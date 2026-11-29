@@ -207,6 +207,32 @@ describe("validation", () => {
     expect((screen.getByRole("button", { name: "Submit" }) as HTMLButtonElement).disabled).toBe(false);
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
+
+  test("Enter twice before the first answer submits once; after it, Enter submits again", async () => {
+    let resolve: () => void = () => {};
+    const onSubmit = vi.fn(() => new Promise<void>((r) => (resolve = r)));
+    const { user } = renderForm({ schema: CA, values: { ca_code: "CA-17", ca_amount: 10 }, onSubmit });
+    const code = screen.getByLabelText(/CA code/);
+    // two submits in one tick, before the disabled button renders
+    fireEvent.submit(code);
+    fireEvent.submit(code);
+    await user.click(code);
+    await user.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await act(async () => resolve());
+    await user.keyboard("{Enter}");
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  test("two outcome clicks in one tick submit once", async () => {
+    const onSubmit = vi.fn(() => new Promise<void>(() => {}));
+    renderForm({ schema: APPR, onSubmit });
+    const approve = screen.getByRole("button", { name: "Approve" });
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    await act(async () => {});
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("approval task", () => {
