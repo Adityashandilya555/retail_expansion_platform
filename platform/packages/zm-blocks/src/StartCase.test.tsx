@@ -195,3 +195,27 @@ test.each(["light", "dark"] as const)("axe passes in %s with the form open", asy
   await openStart();
   await expectNoAxeViolations();
 });
+
+test("a start form's user field picks from the people listed for the flow", async () => {
+  const flows = startableUi.flows.map((f) => {
+    if (!f.start_form) return f;
+    const schema = f.start_form.schema as { properties: Record<string, unknown> };
+    return {
+      ...f,
+      start_form: {
+        schema: { ...schema, properties: { ...schema.properties, owner: { type: "string", title: "Owner", "x-zm-type": "user" } } },
+        layout: [...f.start_form.layout, { key: "who", title: "Who", rows: [[{ field: "owner" }]] }],
+      },
+    };
+  });
+  const calls = drawPage(SITES, {
+    path: "/app/sites",
+    ui: { ...startableUi, flows },
+    routes: { ...reads, "GET /app/fields/owner/people": () => ({ department: null, people: [{ id: "u-asha", name: "Asha Rao", email: "asha@matrix.test" }] }) },
+  });
+  const { user, dialog } = await openStart();
+  await user.click(within(dialog).getByLabelText(/Owner/, { selector: "input" }));
+  expect(await screen.findByRole("option", { name: /Asha Rao/ })).toBeDefined();
+  const asked = calls.find((c) => new URL(c.url).pathname === "/app/fields/owner/people");
+  expect(new URL(asked?.url ?? "").searchParams.get("flow")).toBe("store_launch");
+});

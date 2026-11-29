@@ -81,6 +81,21 @@ class SubmitOut(_Model):
     release_version: int
 
 
+class PersonOut(_Model):
+    id: UUID
+    name: str
+    email: str
+    """Tells two people of the same name apart."""
+
+
+class PeopleOut(_Model):
+    department: str | None
+    """The name of the department whose active members may be picked; null when anyone active
+    may. With `people` empty, nobody there can be picked yet."""
+    people: list[PersonOut]
+    """By name."""
+
+
 def _task(item: tasks.TaskItem) -> TaskItem:
     return TaskItem(**item.__dict__)
 
@@ -119,7 +134,12 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view = await tasks.open_task(ctx, uid, task_id)
     hidden = tasks.hidden_fields(view.release.workflow, view.me.levels)
     fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in hidden]
-    show = made_up if made_up is not None else await tasks.shown_values(ctx, view.case.id, fields)
+    defs = view.release.workflow.get("fields", {})
+    show = (
+        made_up
+        if made_up is not None
+        else await tasks.shown_values(ctx, view.case.id, fields, defs)
+    )
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
@@ -127,6 +147,31 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
+    )
+
+
+@routes.get("/fields/{field}/people")
+async def people_to_pick(
+    field: str,
+    ctx: ClientCtx,
+    uid: UserId,
+    task_id: str | None = None,
+    flow: str | None = None,
+) -> PeopleOut:
+    """Who may be picked for a `user` field, by name: on an open task the user may submit
+    (`task_id`, by the task's own release) or on the start form of a flow they may start
+    (`flow`); send exactly one. The active members of the department of the earliest stage, in
+    the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+    Any other task, flow or field: 404."""
+    if task_id is not None and flow is None:
+        found = await tasks.people_for_task(ctx, uid, task_id, field)
+    elif flow is not None and task_id is None:
+        found = await tasks.people_for_start(ctx, uid, flow, field)
+    else:
+        raise BadRequest("Send exactly one of task_id or flow")
+    return PeopleOut(
+        department=found.department,
+        people=[PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.people],
     )
 
 
