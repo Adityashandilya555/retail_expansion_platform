@@ -196,6 +196,37 @@ test.each(["light", "dark"] as const)("axe passes in %s with the form open", asy
   await expectNoAxeViolations();
 });
 
+test("a start form's document slot uploads for the flow", async () => {
+  const flows = startableUi.flows.map((f) => {
+    if (!f.start_form) return f;
+    const schema = f.start_form.schema as { properties: Record<string, unknown> };
+    const noc = { type: "object", title: "Fire NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } };
+    return {
+      ...f,
+      start_form: {
+        schema: { ...schema, properties: { ...schema.properties, noc } },
+        layout: [...f.start_form.layout, { key: "files", title: "Files", rows: [[{ field: "noc" }]] }],
+      },
+    };
+  });
+  let body: unknown;
+  drawPage(SITES, {
+    path: "/app/sites",
+    ui: { ...startableUi, flows },
+    routes: {
+      ...reads,
+      "POST /app/files/upload": async (r) => {
+        body = await r.json();
+        return problem(503);
+      },
+    },
+  });
+  const { user } = await openStart();
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "noc.pdf", { type: "application/pdf" }));
+  expect(await screen.findByText("Uploads aren't available in this workspace")).toBeDefined();
+  expect(body).toEqual({ flow: "store_launch", field: "noc", name: "noc.pdf", size_bytes: 5 });
+});
+
 test("a start form's user field picks from the people listed for the flow", async () => {
   const flows = startableUi.flows.map((f) => {
     if (!f.start_form) return f;

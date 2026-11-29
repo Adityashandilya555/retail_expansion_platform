@@ -67,7 +67,8 @@ def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_probl
     """Publish and preview (#42) both compile through `_compile`; like /validate, it lists every
     problem at once."""
     draft = matrix_retail()
-    draft["fields"]["site_photos"]["required"] = True  # a document: no uploads in the app yet
+    # a type the app can't fill yet
+    draft["fields"]["site_photos"] = {"type": "line_items", "label": "Photos", "required": True}
     published = [{"gone": {"type": "text", "label": "Gone"}}]  # a released field it deleted
     with pytest.raises(UnprocessableContent, match="can't be published") as e:
         publish._compile("pilot-local", draft, published)

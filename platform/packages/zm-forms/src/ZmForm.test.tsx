@@ -8,6 +8,8 @@ import type { FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
 const CA = caEntry as FormSchema;
+
+afterEach(() => vi.unstubAllGlobals());
 const OUTCOME = "qsr_licences__appr_legal_L3_outcome";
 const COMMENT = "qsr_licences__appr_legal_L3_comment";
 
@@ -30,7 +32,7 @@ function columnCss(label: string): { base: string; sm: string } {
 }
 
 describe("legal_dd_checklist", () => {
-  test("renders 6 yes/no fields, the textarea and the read-only document note in the grid", () => {
+  test("renders 6 yes/no fields, the textarea and the document slot in the grid", () => {
     renderForm({ schema: DD });
     const section = screen.getByRole("group", { name: "Fill DD checklist" });
     expect(within(section).getAllByRole("radiogroup")).toHaveLength(6);
@@ -40,8 +42,96 @@ describe("legal_dd_checklist", () => {
       expect(columnCss(label)).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("100%") });
     }
     expect(within(section).getByLabelText("Notes").tagName).toBe("TEXTAREA");
-    expect((within(section).getByLabelText("DD report") as HTMLInputElement).readOnly).toBe(true);
-    expect(within(section).getByText("Uploads arrive with Files")).toBeDefined();
+    // no file API passed (as in /dev/ui): the slot shows its rule and says why it can't upload
+    const slot = within(section).getByRole("group", { name: "DD report" });
+    expect(within(slot).getByText("PDF, JPG, PNG · up to 25 MB")).toBeDefined();
+    expect(within(slot).getByText("Uploads aren't available here")).toBeDefined();
+  });
+
+  test("an uploaded document goes into the submitted values as {key, sha256, name}", async () => {
+    const value = { key: "cases/MX-0001/legal_dd_checklist/dd_report/1-dd.pdf", sha256: "a".repeat(64), name: "dd.pdf" };
+    const files = { upload: vi.fn(async () => ({ file_id: "f1", upload_url: "http://storage.test/put" })), confirm: vi.fn(async () => value), url: vi.fn() };
+    class Xhr {
+      upload = {};
+      onload: (() => void) | null = null;
+      status = 200;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Xhr);
+    const { user, onSubmit, container } = renderForm({ schema: DD, files });
+    await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
+    expect(await screen.findByText("Attached: dd.pdf")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ dd_report: value });
+  });
+
+  test("a failed submit focuses a document slot's button when it is the first with an error", async () => {
+    const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn() };
+    const schema: FormSchema = { type: "object", required: ["noc"], properties: { noc: { type: "object", title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const { user } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "noc" }]] }], files });
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose file" }));
+  });
+
+  test("Submit is off while a file uploads, so the task can't complete without it", async () => {
+    let stored = () => {};
+    class Xhr {
+      upload = {};
+      onload: (() => void) | null = null;
+      status = 200;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        stored = () => act(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Xhr);
+    const value = { key: "k", sha256: "a".repeat(64), name: "dd.pdf" };
+    const files = { upload: vi.fn(async () => ({ file_id: "f1", upload_url: "http://storage.test/put" })), confirm: vi.fn(async () => value), url: vi.fn() };
+    const { user, onSubmit, container } = renderForm({ schema: DD, files });
+    const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Submit" });
+    await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(container.querySelector("form") as HTMLFormElement); // Enter in a text input
+    expect(onSubmit).not.toHaveBeenCalled();
+    stored();
+    await screen.findByText("Attached: dd.pdf");
+    expect(submit.disabled).toBe(false);
+  });
+
+  test("outcome buttons are off while a file uploads, and on again if it fails", async () => {
+    let fail = () => {};
+    const files = { upload: vi.fn(() => new Promise<never>((_, reject) => (fail = () => reject(new Error("down"))))), confirm: vi.fn(), url: vi.fn() };
+    const schema: FormSchema = { ...APPR, properties: { ...APPR.properties, noc: { title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const layout = [{ key: "s", title: "Files", rows: [[{ field: "noc" }]] }];
+    const { user, container } = renderForm({ schema, layout, files });
+    const buttons = () => (APPR.properties[OUTCOME]?.["x-zm-options"] ?? []).map((o) => screen.getByRole<HTMLButtonElement>("button", { name: o.label }));
+    await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "noc.pdf", { type: "application/pdf" }));
+    expect(buttons().map((b) => b.disabled)).not.toContain(false);
+    await act(async () => fail());
+    expect(buttons().map((b) => b.disabled)).not.toContain(true);
+  });
+
+  test("an approver previews and downloads a document from the case data panel", async () => {
+    const version = { id: "f1", field: "loi_file", version: 1, name: "loi.pdf", size_bytes: 10, content_type: "application/pdf", uploaded_by: "u", uploaded_by_name: "BD", uploaded_at: "2026-11-20T10:00:00Z" };
+    const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn(async () => "http://storage.test/f1"), versions: vi.fn(async () => [version]) };
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const { user } = renderForm({
+      schema: { ...APPR, "x-zm-show": ["loi_file", "city"] },
+      readOnly: true,
+      caseLabel: "Site",
+      caseData: { loi_file: { label: "Signed LOI", value: { key: "k", sha256: "0".repeat(64), name: "loi.pdf" } }, city: { label: "City", value: "Pune" } },
+      files,
+    });
+    const panel = screen.getByRole("region", { name: "Site data" });
+    expect(await within(panel).findByRole("button", { name: "Preview loi.pdf v1" })).toBeDefined();
+    await user.click(within(panel).getByRole("button", { name: "Download loi.pdf v1" }));
+    expect(files.url).toHaveBeenCalledWith("f1", true);
+    expect(files.versions).toHaveBeenCalledTimes(1); // only for the document, not the city
   });
 
   test("shows the case data panel from x-zm-show, read-only", () => {
@@ -377,37 +467,31 @@ describe("field types", () => {
     const CANT: FormSchema = {
       type: "object",
       additionalProperties: false,
-      required: ["where", "deck"],
+      required: ["where", "rooms"],
       properties: {
         where: { type: "object", title: "Shop address", "x-zm-type": "address" },
-        deck: { type: "object", title: "Site deck", "x-zm-type": "document" },
+        rooms: { type: "array", title: "Room list", "x-zm-type": "line_items" },
       },
     };
-    const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "deck" }]] }];
+    const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "rooms" }]] }];
     beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
     afterEach(() => vi.restoreAllMocks());
 
     test("shows Required on submit and sends nothing", async () => {
       const { user, onSubmit } = renderForm({ schema: CANT, layout: rows });
-      for (const label of ["Shop address", "Site deck"]) expect(screen.getByText(label, { selector: "label", exact: false }).textContent).toContain("*");
+      for (const label of ["Shop address", "Room list"]) expect(screen.getByText(label, { selector: "label", exact: false }).textContent).toContain("*");
       await user.click(screen.getByRole("button", { name: "Submit" }));
       expect(onSubmit).not.toHaveBeenCalled();
-      for (const label of [/Shop address/, /Site deck/]) expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
+      for (const label of [/Shop address/, /Room list/]) expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
       expect(screen.getAllByText("Required")).toHaveLength(2);
       expect(document.activeElement).toBe(screen.getByLabelText(/Shop address/)); // the first with an error
-    });
-
-    test("a failed submit focuses a document field when it is the first with an error", async () => {
-      const { user } = renderForm({ schema: CANT, layout: rows, values: { where: { text: "12th Main" } } });
-      await user.click(screen.getByRole("button", { name: "Submit" }));
-      expect(document.activeElement).toBe(screen.getByLabelText(/Site deck/));
     });
 
     test("shows a stored value read-only, and the placeholder when there is none", () => {
       renderForm({ schema: CANT, layout: rows, values: { where: { text: "12th Main, Indiranagar" } } });
       const where = screen.getByLabelText(/Shop address/) as HTMLInputElement;
       expect([where.value, where.readOnly]).toEqual(["12th Main, Indiranagar", true]);
-      expect((screen.getByLabelText(/Site deck/) as HTMLInputElement).value).toBe("");
+      expect((screen.getByLabelText(/Room list/) as HTMLInputElement).value).toBe("");
     });
 
     test.each(["light", "dark"] as const)("has no axe violations with the errors shown (%s)", async (scheme) => {

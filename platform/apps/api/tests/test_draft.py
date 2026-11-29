@@ -191,13 +191,9 @@ def test_a_draft_that_isnt_an_object_is_422() -> None:
     assert drafts.fill_errors([1]) == []
 
 
-def test_a_required_document_slot_waits_for_uploads() -> None:
+def test_a_document_slot_can_be_required() -> None:
     required = [{"op": "replace", "path": "/fields/site_photos/required", "value": True}]
-    with pytest.raises(UnprocessableContent) as e:
-        drafts.patched(matrix_retail(), required)
-    assert [x.path for x in e.value.errors or []] == [
-        "forms.bd_site_details.sections[0].rows[4][0].field"
-    ]
+    assert drafts.fill_errors(drafts.patched(matrix_retail(), required)) == []
 
 
 def test_both_templates_ask_only_for_fields_the_app_can_fill() -> None:

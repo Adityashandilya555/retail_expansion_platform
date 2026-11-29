@@ -51,7 +51,7 @@ DETAILS_FORM = ["carpet_area", "frontage_ft", "monthly_rent", "nearest_competito
 
 # Demo 2's edits, as the agent's tools (#36) make them: state and district from the optional
 # catalogue on the start form, landlord PAN on the site details form, city labelled "Town",
-# address removed, landlord PAN made required (site photos can't be until uploads ship, #51)
+# address removed, landlord PAN made required
 # and a store model added.
 DEMO_2: list[tuple[str, Doc]] = [
     *[

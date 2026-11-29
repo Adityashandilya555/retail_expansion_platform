@@ -661,8 +661,6 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
             "message": CANT_FILL[1],
         }
     ]
-    slot = call(held, "add_document_slot", {**ARGS["add_document_slot"], "required": True})
-    assert slot["ok"] is False  # until uploads ship (#51)
     optional = {**ARGS["update_field"], "key": "shop_address", "label": "Shop address"}
     assert call(held, "update_field", optional)["ok"]
     assert call(held, "arrange_form", placed)["ok"]

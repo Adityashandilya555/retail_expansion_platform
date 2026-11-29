@@ -1,6 +1,7 @@
 import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
+import { FileSlot, FileVersions, isDocument, type DocumentRule, type FileApi } from "./FileSlot";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
@@ -17,6 +18,8 @@ export type ZmFormProps = {
   caseData?: Record<string, { label: string; value: unknown }>;
   /** Gets values that passed the schema (unanswered fields left out); resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values) => Promise<FieldError[] | undefined> | Promise<void>;
+  /** How `document` fields upload and list their files (#51); without it they say uploads aren't available. */
+  files?: FileApi;
   /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
   loadPeople?: (field: string) => Promise<People>;
 };
@@ -142,7 +145,7 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
   );
 }
 
-function Field({ name, field, form, required, readOnly, loadPeople }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; loadPeople?: ZmFormProps["loadPeople"] }) {
+function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"] }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
@@ -178,14 +181,27 @@ function Field({ name, field, form, required, readOnly, loadPeople }: { name: st
     case "user":
       return <PersonPicker {...common} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
     case "document":
-      return <TextInput {...common} {...fixed} value={stored(value)} placeholder="No file yet" description="Uploads arrive with Files" />;
+      return (
+        <FileSlot
+          name={name}
+          label={common.label}
+          rule={field["x-zm-document"] as DocumentRule}
+          value={value}
+          onChange={onChange}
+          error={error}
+          withAsterisk={required}
+          readOnly={readOnly}
+          files={files}
+          onUploading={onUploading}
+        />
+      );
     default:
       return <Unsupported {...common} name={name} type={type} value={stored(value)} />;
   }
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, loadPeople }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   const form = useForm<Values>({ initialValues: values });
@@ -193,6 +209,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
   const busy = useRef(false);
   const [formLevel, setFormLevel] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(0); // slots with a file on its way: submitting now would leave it out
+  const onUploading = (busy: boolean) => setUploading((n) => n + (busy ? 1 : -1));
 
   const props = schema.properties;
   const required = new Set(schema.required ?? []);
@@ -217,11 +235,11 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     form.setErrors(byField);
     setFormLevel(other);
     const first = [...(root.current?.querySelectorAll<HTMLElement>("[data-zm-field]") ?? [])].find((el) => (el.dataset.zmField ?? "") in byField);
-    first?.querySelector<HTMLElement>("input:not([type=hidden]), textarea")?.focus();
+    first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-zm-drop] button")?.focus();
   }
 
   async function submit(outcome?: string) {
-    if (busy.current) return;
+    if (uploading > 0 || busy.current) return;
     busy.current = true;
     try {
       // everything after `busy` is set runs in here, so `finally` always clears it
@@ -258,16 +276,23 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
               {caseLabel} data
             </Title>
             <SimpleGrid component="dl" cols={{ base: 1, sm: 2 }} mt="sm" m={0}>
-              {show.map((k) => (
-                <div key={k}>
-                  <Text component="dt" size="xs" c="dimmed">
-                    {caseData?.[k]?.label ?? k}
-                  </Text>
-                  <Text component="dd" size="sm" m={0}>
-                    {display(caseData?.[k]?.value)}
-                  </Text>
-                </div>
-              ))}
+              {show.map((k) => {
+                const label = caseData?.[k]?.label ?? k;
+                const value = caseData?.[k]?.value;
+                const file = isDocument(value) && files?.versions;
+                return (
+                  // a document takes the whole row, so its preview is readable
+                  <div key={k} style={file ? { gridColumn: "1 / -1" } : undefined}>
+                    <Text component="dt" size="xs" c="dimmed">
+                      {label}
+                    </Text>
+                    <Box component="dd" m={0}>
+                      <Text size="sm">{display(value)}</Text>
+                      {file && <FileVersions name={k} label={label} files={files} />}
+                    </Box>
+                  </div>
+                );
+              })}
             </SimpleGrid>
           </Paper>
         )}
@@ -281,7 +306,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                     const field = props[cell.field]; // absent when the field is hidden
                     return field ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} loadPeople={loadPeople} />
+                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} />
                       </Grid.Col>
                     ) : null;
                   })}
@@ -317,14 +342,14 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                   variant={i === 0 ? "filled" : isReject(o.id) ? "light" : "default"}
                   color={isReject(o.id) ? "red" : undefined}
                   loading={pending === o.id}
-                  disabled={pending !== null}
+                  disabled={pending !== null || uploading > 0}
                   onClick={() => void submit(o.id)}
                 >
                   {o.label}
                 </Button>
               ))
             ) : (
-              <Button type="submit" loading={pending !== null}>
+              <Button type="submit" loading={pending !== null} disabled={uploading > 0}>
                 Submit
               </Button>
             )}

@@ -59,8 +59,7 @@ V1_RENDERS = frozenset(
 )
 # What a person can fill in the client app: a required field of any other type stops every case
 # at the form that places it (`fill_errors`).
-# ponytail: documents draw disabled until uploads ship (#51), which removes the subtraction.
-FILLABLE = V1_RENDERS - {"document"}
+FILLABLE = V1_RENDERS
 
 
 class ChangeOut(BaseModel):
