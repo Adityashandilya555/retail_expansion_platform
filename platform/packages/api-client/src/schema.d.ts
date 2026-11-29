@@ -184,8 +184,9 @@ export interface paths {
          * People To Pick
          * @description Who may be picked for a `user` field, by name: on an open task the user may submit
          *     (`task_id`, by the task's own release) or on the start form of a flow they may start
-         *     (`flow`); send exactly one. The active members of the departments of the stages whose steps
-         *     the field assigns, or anyone active when it assigns none. Any other task, flow or field: 404.
+         *     (`flow`); send exactly one. The active members of the department of the earliest stage, in
+         *     the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+         *     Any other task, flow or field: 404.
          */
         get: operations["people_to_pick_app_fields__field__people_get"];
         put?: never;

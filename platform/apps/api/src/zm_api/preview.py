@@ -138,6 +138,9 @@ def _sees(
     if performer.get("initiator"):  # the role is the one who started the fixture case
         return "mine" if me in tasks.starter_groups(workflow, flow) else None
     if "from_field" in performer:
+        # NOTE: preview shows such a step only to the picker's department (`fc_actuals`, in the
+        # Management stage, only to Project); at runtime level 2+ of the step's own stage
+        # department can also open it read-only (`tasks.may_open`)
         picked = tasks.pickable_department(flow, performer["from_field"]) == who.department
         return "mine" if picked else None
     if performer.get("department") != who.department:

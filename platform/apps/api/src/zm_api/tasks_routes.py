@@ -150,8 +150,9 @@ async def people_to_pick(
 ) -> list[PersonOut]:
     """Who may be picked for a `user` field, by name: on an open task the user may submit
     (`task_id`, by the task's own release) or on the start form of a flow they may start
-    (`flow`); send exactly one. The active members of the departments of the stages whose steps
-    the field assigns, or anyone active when it assigns none. Any other task, flow or field: 404."""
+    (`flow`); send exactly one. The active members of the department of the earliest stage, in
+    the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+    Any other task, flow or field: 404."""
     if task_id is not None and flow is None:
         found = await tasks.people_for_task(ctx, uid, task_id, field)
     elif flow is not None and task_id is None:
