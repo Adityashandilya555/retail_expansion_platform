@@ -159,12 +159,13 @@ def _apply(doc: dict[str, Any], patch: Patch) -> dict[str, Any]:
         raise _invalid([Error("$", f"the patch doesn't apply: {e}")]) from None
 
 
-def fill_errors(doc: Any) -> list[Error]:
+def fill_errors(doc: Any, published: Sequence[dict[str, Any]] = ()) -> list[Error]:
     """Each place a form that cases reach (a flow's start form or a task's) puts a required field
     the client app can't fill (#172): it would stop every case at that form, so it is a problem.
     As in a compiled form (`zm_compiler.forms.build_form`), a hidden, `info` or `computed` field
-    is never asked for, and a field placed twice counts once. A broken draft has none: validate
-    says why."""
+    is never asked for, and a field placed twice counts once. A field in a published release
+    (`published`, every release's fields) can't change type (S2-25), so for it the fix is only to
+    make it optional. A broken draft has none: validate says why."""
     if not isinstance(doc, dict):
         return []
     try:
@@ -175,6 +176,7 @@ def fill_errors(doc: Any) -> list[Error]:
         t.form for flow in wf.flows for stage in flow.stages for t, _, _ in stage_tasks(stage, "")
     }
     passes = FILLABLE | {"info", "computed"}
+    released = {key for fields in published for key in fields}
     found = []
     for name, form in wf.forms.items():
         if name not in reached:
@@ -190,7 +192,8 @@ def fill_errors(doc: Any) -> list[Error]:
                     if f.required and f.type not in passes:
                         where = join("forms", name, "sections", i, "rows", j, k, "field")
                         why = f"'{cell.field}' (type: {f.type}) can't be filled in the app yet"
-                        found.append(Error(where, f"{why}: make it optional or pick another type"))
+                        fix = "" if cell.field in released else " or pick another type"
+                        found.append(Error(where, f"{why}: make it optional{fix}"))
     return found
 
 
@@ -200,7 +203,7 @@ def problems(doc: Any, published: Sequence[dict[str, Any]]) -> list[Error]:
     errors = validate(doc)
     if not isinstance(doc, dict):  # "a workflow document must be a JSON object"
         return errors
-    return errors + fill_errors(doc) + versioning.errors(published, doc)
+    return errors + fill_errors(doc, published) + versioning.errors(published, doc)
 
 
 def patched(

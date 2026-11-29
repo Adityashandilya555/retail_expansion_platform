@@ -96,7 +96,7 @@ def _compile(
     except (SchemaVersionError, ValueError, CompileError) as e:  # ValidationError is a ValueError
         raise UnprocessableContent(f"The draft can't be published: {e}") from None
     # every problem at once, as /validate lists them
-    errors = drafts.fill_errors(draft) + versioning.errors(published, draft)
+    errors = drafts.fill_errors(draft, published) + versioning.errors(published, draft)
     if errors:
         raise UnprocessableContent(
             "The draft can't be published: fix the problems listed", errors=drafts._errors(errors)

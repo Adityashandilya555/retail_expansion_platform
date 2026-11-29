@@ -155,6 +155,22 @@ def test_a_required_field_the_app_cant_fill_placed_on_a_form_is_422() -> None:
         drafts.patched(unplaced, [retype, place])
 
 
+def test_a_released_field_is_only_told_to_become_optional() -> None:
+    """Its type can't change any more (S2-25), so another type is no fix for it."""
+    add, place = SHOP_ADDRESS
+    optional = {**ADDRESS, "required": False}
+    draft, _ = drafts.patched(matrix_retail(), [{**add, "value": optional}, place])
+    required = [{"op": "replace", "path": "/fields/shop_address/required", "value": True}]
+    with pytest.raises(UnprocessableContent) as e:
+        drafts.patched(draft, required, [{"shop_address": optional}])
+    assert [(x.path, x.message) for x in e.value.errors or []] == [
+        (
+            CANT_FILL[0],
+            "'shop_address' (type: address) can't be filled in the app yet: make it optional",
+        )
+    ]
+
+
 def test_only_forms_cases_reach_count_and_a_field_placed_twice_counts_once() -> None:
     add, place = SHOP_ADDRESS
     orphan = {"sections": [{"key": "x", "title": "X", "rows": [[{"field": "shop_address"}]]}]}
