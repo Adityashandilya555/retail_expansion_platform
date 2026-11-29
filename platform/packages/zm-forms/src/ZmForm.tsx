@@ -27,27 +27,37 @@ const answered = (values: Values) => Object.fromEntries(Object.entries(values).f
 /** `/field/sub` → `field` */
 const fieldOf = (path: string) => (path.split("/")[1] ?? "").replaceAll("~1", "/").replaceAll("~0", "~");
 
+/** A stored value as text, by the shapes the compiler gives values: a document's or a user's `name`, an address's
+ * `text`, a date range, line items, lists. Never raw JSON: any other shape is a neutral placeholder. */
 function display(v: unknown): string {
   if (v === null || v === undefined || v === "") return "—";
   if (typeof v === "boolean") return v ? "Yes" : "No";
   if (typeof v === "number") return new Intl.NumberFormat("en-IN").format(v);
   if (Array.isArray(v)) return v.map(display).join(", ");
-  if (typeof v === "object") return "name" in v ? String(v.name) : JSON.stringify(v);
-  return String(v);
+  if (typeof v !== "object") return String(v);
+  const o = v as Record<string, unknown>;
+  if (typeof o.name === "string") return o.name;
+  if (typeof o.text === "string") return o.text;
+  if (typeof o.label === "string") return `${o.label}: ${display(o.amount)}`;
+  if (typeof o.from === "string" && typeof o.to === "string") return `${o.from} – ${o.to}`;
+  return "Not shown in the app yet";
 }
 
-/** A stored value as a disabled input's text; empty (so the placeholder shows) when there is none. */
+/** A stored value as a read-only input's text; empty (so the placeholder shows) when there is none. */
 function stored(v: unknown): string {
   const shown = display(v);
   return shown === "—" ? "" : shown;
 }
 
-/** A type the app can't draw yet: a disabled input showing any stored value, so a required one still shows its asterisk and its error. */
+/** Read-only, not disabled: a failed submit can focus it, so its error is announced. */
+const fixed = { readOnly: true, variant: "filled" } as const;
+
+/** A type the app can't draw yet: a read-only input showing any stored value, so a required one still shows its asterisk and its error. */
 function Unsupported({ name, type, ...input }: TextInputProps & { name: string; type: string }) {
   useEffect(() => {
     if (import.meta.env.DEV) console.warn(`@zm/forms: ${name} is a ${type} field, unsupported in v1`);
   }, [name, type]);
-  return <TextInput {...input} disabled placeholder="Not available in the app yet" />;
+  return <TextInput {...input} {...fixed} placeholder="Not available in the app yet" />;
 }
 
 function Field({ name, field, form, required, readOnly }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean }) {
@@ -84,7 +94,7 @@ function Field({ name, field, form, required, readOnly }: { name: string; field:
         </Radio.Group>
       );
     case "document":
-      return <TextInput {...common} disabled value={stored(value)} placeholder="No file yet" description="Uploads arrive with Files" />;
+      return <TextInput {...common} {...fixed} value={stored(value)} placeholder="No file yet" description="Uploads arrive with Files" />;
     default:
       return <Unsupported {...common} name={name} type={type} value={stored(value)} />;
   }
