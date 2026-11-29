@@ -190,6 +190,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const root = useRef<HTMLFormElement>(null);
   const form = useForm<Values>({ initialValues: values });
   const [pending, setPending] = useState<string | null>(null);
+  // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
+  const busy = useRef(false);
   const [formLevel, setFormLevel] = useState<string[]>([]);
 
   const props = schema.properties;
@@ -219,11 +221,14 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   }
 
   async function submit(outcome?: string) {
-    const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
-    // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
-    for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
-    setFormLevel([]);
+    if (busy.current) return;
+    busy.current = true;
     try {
+      // everything after `busy` is set runs in here, so `finally` always clears it
+      const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
+      // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
+      for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+      setFormLevel([]);
       const errors = formErrors(schema, data);
       if (errors.length) return showErrors(errors);
       setPending(outcome ?? "submit");
@@ -232,6 +237,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     } catch {
       setFormLevel(["Something went wrong. Check your connection and try again."]);
     } finally {
+      busy.current = false;
       setPending(null);
     }
   }

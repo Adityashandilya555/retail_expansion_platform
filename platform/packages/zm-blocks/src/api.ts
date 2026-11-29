@@ -1,6 +1,7 @@
 // How blocks reach the platform API (#30): the shell provides its signed-in client around the
 // pages it draws, and blocks read data through it with TanStack Query.
 import { queryOptions } from "@tanstack/react-query";
+import type { ZmFormProps } from "@zm/forms";
 import type { ApiClient } from "@zm/api-client";
 import { createContext, use } from "react";
 
@@ -29,4 +30,13 @@ export function tasksQuery(api: ApiClient, scope: "mine" | "team", flow?: string
       return { scope: shown, rows: data };
     },
   });
+}
+
+/** The people a `user` field may pick, for one task or one flow's start form. */
+export function peopleLoader(api: ApiClient, slot: { task_id: string } | { flow: string }): NonNullable<ZmFormProps["loadPeople"]> {
+  return async (field) => {
+    const { data, response } = await api.GET("/app/fields/{field}/people", { params: { path: { field }, query: slot } });
+    if (!data) throw new Error(`GET /app/fields/${field}/people answered ${response.status}`);
+    return data;
+  };
 }
