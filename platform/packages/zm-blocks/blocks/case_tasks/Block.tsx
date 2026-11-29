@@ -4,7 +4,7 @@ import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
 import { useMemo } from "react";
 import { useSearchParams } from "react-router";
-import { fileApi, useBlocksApi } from "../../src/api";
+import { fileApi, peopleLoader, useBlocksApi } from "../../src/api";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
@@ -15,6 +15,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [, setParams] = useSearchParams();
+  const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
   const task = useQuery({
     queryKey: ["app", "task", id],
     queryFn: async () => {
@@ -63,6 +64,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
       caseData={caseData}
       onSubmit={submit}
       files={files}
+      loadPeople={loadPeople}
     />
   );
 }

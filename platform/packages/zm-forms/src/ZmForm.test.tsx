@@ -1,9 +1,9 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
-import { sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
+import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
 import type { FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
@@ -67,6 +67,14 @@ describe("legal_dd_checklist", () => {
     expect(await screen.findByText("Attached: dd.pdf")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ dd_report: value });
+  });
+
+  test("a failed submit focuses a document slot's button when it is the first with an error", async () => {
+    const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn() };
+    const schema: FormSchema = { type: "object", required: ["noc"], properties: { noc: { type: "object", title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const { user } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "noc" }]] }], files });
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose file" }));
   });
 
   test("Submit is off while a file uploads, so the task can't complete without it", async () => {
@@ -149,6 +157,25 @@ describe("legal_dd_checklist", () => {
   test.each(["light", "dark"] as const)("has no axe violations (%s)", async (scheme) => {
     const { container } = renderForm({ schema: DD, caseLabel: "Site", caseData: { loi_file: { label: "Signed LOI", value: null } } }, scheme);
     await expectNoAxeViolations(container);
+  });
+
+  test("case data shows each value shape as text, never raw JSON", () => {
+    const shapes: Record<string, unknown> = {
+      owner: { id: "u-17", name: "Asha Rao" },
+      where: { text: "12th Main, Indiranagar" },
+      lease: { from: "2026-11-01", to: "2027-10-31" },
+      costs: [
+        { label: "Rent", amount: 90000 },
+        { label: "Deposit", amount: 180000 },
+      ],
+      tags: ["corner", "metro"],
+      checks: { fire: "yes", noc: "na" },
+    };
+    const caseData = Object.fromEntries(Object.entries(shapes).map(([k, value]) => [k, { label: k, value }]));
+    renderForm({ schema: { type: "object", properties: {}, "x-zm-show": Object.keys(shapes) }, layout: [], caseLabel: "Site", caseData });
+    const panel = screen.getByRole("region", { name: "Site data" });
+    const shown = [...panel.querySelectorAll("dd")].map((dd) => dd.textContent);
+    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "Not shown in the app yet"]);
   });
 });
 
@@ -273,6 +300,119 @@ describe("approval task", () => {
   });
 });
 
+describe("user field", () => {
+  const PEOPLE = {
+    department: "Design",
+    people: [
+      { id: "u-asha", name: "Asha Rao", email: "asha@matrix.test" },
+      { id: "u-asha-b", name: "Asha Rao", email: "asha.b@matrix.test" },
+      { id: "u-dev", name: "Dev Menon", email: "dev@matrix.test" },
+    ],
+  };
+  type Loader = NonNullable<ZmFormProps["loadPeople"]>;
+  const loader = () => vi.fn<Loader>(async () => PEOPLE);
+  const picker = () => screen.getByLabelText(/Design executive/, { selector: "input" }) as HTMLInputElement;
+  const dropdown = async () => (await screen.findByRole("listbox")).textContent;
+
+  test("a searchable picker; two people of one name are told apart by email; submits the picked id", async () => {
+    const loadPeople = loader();
+    const { user, onSubmit } = renderForm({ schema: ALLOC, loadPeople });
+    expect(loadPeople).toHaveBeenCalledWith("design_exec");
+    expect(screen.getByText("Design executive").closest("label")?.textContent).toContain("*"); // withAsterisk
+    await user.type(picker(), "ash");
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Asha Raoasha@matrix.test", "Asha Raoasha.b@matrix.test"]);
+    await user.click(screen.getByRole("option", { name: /asha\.b@matrix\.test/ }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ design_exec: "u-asha-b" });
+  });
+
+  test("while loading the list says so; a search that matches nobody says that", async () => {
+    let answer: (found: typeof PEOPLE) => void = () => {};
+    const { user } = renderForm({ schema: ALLOC, loadPeople: () => new Promise((r) => (answer = r)) });
+    await user.click(picker());
+    expect(await dropdown()).toBe("Loading people…");
+    await act(async () => answer(PEOPLE));
+    await user.type(picker(), "zz");
+    expect(await dropdown()).toBe("Nobody by that name");
+  });
+
+  test.each([
+    ["Design", "No one in Design can be picked yet. Ask your client admin to add someone."],
+    [null, "No one can be picked yet. Ask your client admin to add someone."],
+  ])("nobody to pick (%s): the field says why, in the list too, beside a Required error", async (department, why) => {
+    const { user, onSubmit } = renderForm({ schema: ALLOC, loadPeople: async () => ({ department, people: [] }) });
+    const described = () => (picker().getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
+    await waitFor(() => expect(described()).toContain(why)); // the description, read with the field
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText("Required")).toBeDefined();
+    await user.click(picker());
+    expect(await dropdown()).toBe(why);
+  });
+
+  test("read-only: disabled, nothing fetched, nothing to explain", () => {
+    const loadPeople = loader();
+    renderForm({ schema: ALLOC, readOnly: true, loadPeople });
+    expect(picker().disabled).toBe(true);
+    expect(loadPeople).not.toHaveBeenCalled();
+    expect(screen.queryByText("Can't load people here")).toBeNull();
+  });
+
+  test("an editable form without loadPeople says it can't load people, beside the field's error", async () => {
+    const { user, onSubmit } = renderForm({ schema: ALLOC });
+    expect(picker().disabled).toBe(true);
+    expect(screen.getByText("Can't load people here")).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText("Required")).toBeDefined();
+  });
+
+  test.each([
+    ["read-only, {id, name} from the API", { readOnly: true, values: { design_exec: { id: "u-asha", name: "Asha Rao" } } }, "Asha Rao"],
+    ["read-only, an id alone", { readOnly: true, values: { design_exec: "u-asha" } }, "Someone picked earlier"],
+    ["an id on the list", { loadPeople: loader(), values: { design_exec: "u-dev" } }, "Dev Menon"],
+    ["an id no longer on the list", { loadPeople: loader(), values: { design_exec: "u-gone" } }, "Someone no longer on the list"],
+  ] as const)("the value it holds shows (%s)", async (_, props, shown) => {
+    renderForm({ schema: ALLOC, ...props });
+    await waitFor(() => expect(picker().value).toBe(shown));
+  });
+
+  test("the API's 422 shows on the picker", async () => {
+    const onSubmit = vi.fn(async () => [{ path: "/design_exec", message: "Pick someone from the list" }]);
+    const { user } = renderForm({ schema: ALLOC, loadPeople: loader(), values: { design_exec: "u-gone" }, onSubmit });
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(await screen.findByText("Pick someone from the list")).toBeDefined();
+    expect(picker().getAttribute("aria-invalid")).toBe("true");
+  });
+
+  test("a list that doesn't load says so, and Try again works with the list open", async () => {
+    const loadPeople = vi.fn<Loader>().mockRejectedValueOnce(new Error("503")).mockResolvedValue(PEOPLE);
+    const { user } = renderForm({ schema: ALLOC, loadPeople });
+    expect(await screen.findByText(/Couldn't load the people to pick from\./)).toBeDefined();
+    await user.click(picker());
+    expect(await dropdown()).toBe("Couldn't load the people to pick from");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await user.click(picker());
+    expect(await screen.findByRole("option", { name: /dev@matrix\.test/ })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(loadPeople).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failed load keeps Try again beside a Required error", async () => {
+    const { user } = renderForm({ schema: ALLOC, loadPeople: async () => Promise.reject(new Error("503")) });
+    await screen.findByRole("button", { name: "Try again" });
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(screen.getByText(/^Required\./)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+  });
+
+  test.each(["light", "dark"] as const)("has no axe violations (%s)", async (scheme) => {
+    const { container } = renderForm({ schema: ALLOC, loadPeople: loader() }, scheme);
+    await screen.findByLabelText(/Design executive/, { selector: "input" });
+    await expectNoAxeViolations(container);
+  });
+});
+
 describe("field types", () => {
   const ALL: FormSchema = {
     type: "object",
@@ -296,7 +436,7 @@ describe("field types", () => {
     const { user, onSubmit } = renderForm({ schema: ALL, layout, values: { rent: 250000 } });
     expect((screen.getByLabelText(/Rent/) as HTMLInputElement).value).toBe("₹ 2,50,000");
     expect(screen.getByLabelText(/Opened/).getAttribute("type")).toBe("date");
-    expect(screen.getByText("checklist fields are unsupported in v1")).toBeDefined();
+    expect(screen.getByLabelText("Checks").getAttribute("placeholder")).toBe("Not available in the app yet");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("checklist"));
     expect(columnCss("Name")).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("50%") });
     expect(columnCss("Rent").sm).toContain("33.3");
@@ -321,6 +461,44 @@ describe("field types", () => {
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ name: "Indiranagar", area: -0.5, rent: 150000.5 });
     warn.mockRestore();
+  });
+
+  describe("a required field the app can't fill", () => {
+    const CANT: FormSchema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["where", "rooms"],
+      properties: {
+        where: { type: "object", title: "Shop address", "x-zm-type": "address" },
+        rooms: { type: "array", title: "Room list", "x-zm-type": "line_items" },
+      },
+    };
+    const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "rooms" }]] }];
+    beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
+    afterEach(() => vi.restoreAllMocks());
+
+    test("shows Required on submit and sends nothing", async () => {
+      const { user, onSubmit } = renderForm({ schema: CANT, layout: rows });
+      for (const label of ["Shop address", "Room list"]) expect(screen.getByText(label, { selector: "label", exact: false }).textContent).toContain("*");
+      await user.click(screen.getByRole("button", { name: "Submit" }));
+      expect(onSubmit).not.toHaveBeenCalled();
+      for (const label of [/Shop address/, /Room list/]) expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
+      expect(screen.getAllByText("Required")).toHaveLength(2);
+      expect(document.activeElement).toBe(screen.getByLabelText(/Shop address/)); // the first with an error
+    });
+
+    test("shows a stored value read-only, and the placeholder when there is none", () => {
+      renderForm({ schema: CANT, layout: rows, values: { where: { text: "12th Main, Indiranagar" } } });
+      const where = screen.getByLabelText(/Shop address/) as HTMLInputElement;
+      expect([where.value, where.readOnly]).toEqual(["12th Main, Indiranagar", true]);
+      expect((screen.getByLabelText(/Room list/) as HTMLInputElement).value).toBe("");
+    });
+
+    test.each(["light", "dark"] as const)("has no axe violations with the errors shown (%s)", async (scheme) => {
+      const { container, user } = renderForm({ schema: CANT, layout: rows }, scheme);
+      await user.click(screen.getByRole("button", { name: "Submit" }));
+      await expectNoAxeViolations(container);
+    });
   });
 
   test("read-only shows values without actions", () => {

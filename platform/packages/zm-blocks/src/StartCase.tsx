@@ -5,12 +5,12 @@ import { Button, Modal, useMatches } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { notifyError } from "@zm/ui";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useBlocksApi } from "./api";
+import { fileApi, peopleLoader, useBlocksApi } from "./api";
 import type { AppUi } from "./registry";
 
-/** Extra `ZmForm` props are forwarded to the form (S3-03 adds `loadPeople`). */
+/** Extra `ZmForm` props are forwarded to the form over its own `files` and `loadPeople`. */
 export type StartCaseProps = Omit<ZmFormProps, "schema" | "layout" | "onSubmit"> & { flow: AppUi["flows"][number] };
 
 /** "New <case>" (e.g. "New Site") and its start form, full screen below `sm`; nothing when the
@@ -24,6 +24,8 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false); // `sending` lags a render: a second submit in the same tick must not start a second case
   const fullScreen = useMatches({ base: true, sm: false });
+  const files = useMemo(() => fileApi(api, { flow: flow.key }), [api, flow.key]); // no case yet: no versions
+  const loadPeople = useMemo(() => peopleLoader(api, { flow: flow.key }), [api, flow.key]);
   const start = flow.start_form;
   if (!start) return null;
 
@@ -65,6 +67,8 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
       >
         <ZmForm
           caseLabel={flow.case_label}
+          files={files}
+          loadPeople={loadPeople}
           {...form}
           schema={start.schema as FormSchema}
           layout={start.layout as ZmFormProps["layout"]}
