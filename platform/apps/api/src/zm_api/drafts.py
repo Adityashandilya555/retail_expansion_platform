@@ -55,13 +55,12 @@ NO_DRAFT = "This client has no draft yet"
 # zm_schema's FieldType are valid in a draft but show as "Not available in the app yet". A test
 # keeps the two in step.
 V1_RENDERS = frozenset(
-    {"text", "textarea", "number", "currency", "date", "select", "yes_no", "document"}
+    {"text", "textarea", "number", "currency", "date", "select", "yes_no", "document", "user"}
 )
 # What a person can fill in the client app: a required field of any other type stops every case
 # at the form that places it (`fill_errors`).
-# ponytail: documents draw disabled until uploads ship (#51), which removes the subtraction;
-# `user` is drawn from #171, which adds it to V1_RENDERS (this union goes then).
-FILLABLE = (V1_RENDERS | {"user"}) - {"document"}
+# ponytail: documents draw disabled until uploads ship (#51), which removes the subtraction.
+FILLABLE = V1_RENDERS - {"document"}
 
 
 class ChangeOut(BaseModel):

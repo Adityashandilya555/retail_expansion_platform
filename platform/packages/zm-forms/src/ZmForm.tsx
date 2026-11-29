@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type TextInputProps } from "@mantine/core";
+import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
@@ -17,7 +17,13 @@ export type ZmFormProps = {
   caseData?: Record<string, { label: string; value: unknown }>;
   /** Gets values that passed the schema (unanswered fields left out); resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values) => Promise<FieldError[] | undefined> | Promise<void>;
+  /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
+  loadPeople?: (field: string) => Promise<People>;
 };
+
+export type Person = { id: string; name: string; email: string };
+/** The department whose active members a `user` field may pick (null: anyone active), and them, by name. */
+export type People = { department: string | null; people: Person[] };
 
 // ponytail: reject-type by outcome id (the compiler's and both templates' id); flag it in x-zm-options if others appear.
 const isReject = (id: string) => id === "reject";
@@ -60,7 +66,83 @@ function Unsupported({ name, type, ...input }: TextInputProps & { name: string; 
   return <TextInput {...input} {...fixed} placeholder="Not available in the app yet" />;
 }
 
-function Field({ name, field, form, required, readOnly }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean }) {
+/** A `user` field's value: an id, or `{id, name}` as the API's read-only answers give one. */
+function personOf(value: unknown): { id: string; name?: string } | null {
+  if (typeof value === "string") return value ? { id: value } : null;
+  if (value && typeof value === "object" && "id" in value && typeof value.id === "string") {
+    return { id: value.id, name: "name" in value && typeof value.name === "string" ? value.name : undefined };
+  }
+  return null;
+}
+
+/** A `user` field: a searchable list from `load`, fetched once per field; disabled without one. Each option shows
+ * the person's email under their name (two people may share one). The value it holds always shows, by its name when
+ * known; loading, a failed load (with Try again) and an empty list each say so. */
+function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProps, "value"> & { name: string; load?: ZmFormProps["loadPeople"]; value: unknown; editable: boolean }) {
+  const [attempt, setAttempt] = useState(0);
+  // what a load gave (null when it failed), kept with the loader and attempt it answers: a new
+  // loader or a retry makes it stale, so the list and the failure reset without a setState here
+  const [loaded, setLoaded] = useState<{ load: unknown; attempt: number; found: People | null } | null>(null);
+  useEffect(() => {
+    if (!load) return;
+    let live = true;
+    load(name).then(
+      (found) => {
+        if (live) setLoaded({ load, attempt, found });
+      },
+      () => {
+        if (live) setLoaded({ load, attempt, found: null });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [load, name, attempt]);
+  const settled = loaded && loaded.load === load && loaded.attempt === attempt ? loaded : null;
+  const found = settled?.found ?? null;
+  const failed = settled !== null && found === null;
+  const nobody =
+    found?.people.length === 0 ? `No one${found.department ? ` in ${found.department}` : ""} can be picked yet. Ask your client admin to add someone.` : undefined;
+  const emails = new Map(found?.people.map((p) => [p.id, p.email]));
+  const data = (found?.people ?? []).map((p) => ({ value: p.id, label: p.name }));
+  const current = personOf(value);
+  if (current && !data.some((o) => o.value === current.id)) {
+    data.unshift({ value: current.id, label: current.name ?? (found ? "Someone no longer on the list" : "Someone picked earlier") });
+  }
+  const loadError = failed && (
+    <>
+      Couldn't load the people to pick from.{" "}
+      <Anchor component="button" type="button" size="xs" onClick={() => setAttempt((n) => n + 1)}>
+        Try again
+      </Anchor>
+    </>
+  );
+  return (
+    <Select
+      {...props}
+      value={current?.id ?? null}
+      error={loadError ? <>{props.error && <>{props.error}. </>}{loadError}</> : props.error}
+      description={editable && !load ? "Can't load people here" : nobody}
+      searchable
+      clearable
+      disabled={!load}
+      nothingFoundMessage={load && !settled ? "Loading people…" : failed ? "Couldn't load the people to pick from" : (nobody ?? "Nobody by that name")}
+      renderOption={({ option }) => (
+        <div>
+          <Text size="sm">{option.label}</Text>
+          {emails.has(option.value) && (
+            <Text size="xs" c="dimmed">
+              {emails.get(option.value)}
+            </Text>
+          )}
+        </div>
+      )}
+      data={data}
+    />
+  );
+}
+
+function Field({ name, field, form, required, readOnly, loadPeople }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; loadPeople?: ZmFormProps["loadPeople"] }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
@@ -93,6 +175,8 @@ function Field({ name, field, form, required, readOnly }: { name: string; field:
           </Group>
         </Radio.Group>
       );
+    case "user":
+      return <PersonPicker {...common} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
     case "document":
       return <TextInput {...common} {...fixed} value={stored(value)} placeholder="No file yet" description="Uploads arrive with Files" />;
     default:
@@ -101,7 +185,7 @@ function Field({ name, field, form, required, readOnly }: { name: string; field:
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, loadPeople }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   const form = useForm<Values>({ initialValues: values });
@@ -191,7 +275,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                     const field = props[cell.field]; // absent when the field is hidden
                     return field ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} />
+                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} loadPeople={loadPeople} />
                       </Grid.Col>
                     ) : null;
                   })}

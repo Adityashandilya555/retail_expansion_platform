@@ -188,6 +188,98 @@ def test_a_form_that_shows_an_assignee_field_must_fill_it() -> None:
     tasks._validate(form(doc, "start:store_launch"), START, {"design_exec"})  # not on this form
 
 
+def test_who_can_be_picked_is_the_first_stage_of_the_steps_a_field_assigns() -> None:
+    flow = matrix_retail()["flows"][0]
+    assert tasks.pickable_department(flow, "design_exec") == "design"
+    assert tasks.pickable_department(flow, "pe_exec") == "pe"
+    # Project's, though fc_actuals (also project_exec's) sits in the later management stage
+    assert tasks.pickable_department(flow, "project_exec") == "project"
+    assert tasks.pickable_department(flow, "site_name") is None  # assigns nothing
+
+
+ASHA, ASHA_B, DEV, LENA, MANI, PAT = (uuid.uuid4() for _ in range(6))
+ACTIVE = [  # as the query gives them: active people by name, with their departments
+    (ASHA, "Asha Rao", "asha@x.test", ["design"]),
+    (ASHA_B, "Asha Rao", "asha.b@x.test", ["design"]),  # same name, another person
+    (DEV, "Dev Menon", "dev@x.test", ["design", "pe"]),
+    (LENA, "Lena Joseph", "lena@x.test", ["legal"]),
+    (MANI, "Mani Iyer", "mani@x.test", ["management"]),
+    (PAT, "Pat Shah", "pat@x.test", ["project"]),
+]
+
+
+def candidates(*ids: uuid.UUID) -> dict[str, tasks.Candidate]:
+    found = {str(i): tasks.Candidate(str(i), n, e) for i, n, e, _ in ACTIVE}
+    return {str(i): found[str(i)] for i in ids}
+
+
+def test_the_people_a_field_lists_are_the_active_members_of_its_departments() -> None:
+    doc = matrix_retail()
+    flow = doc["flows"][0]
+    found = tasks.pickable(flow, ["design_exec", "project_exec", "anyone"], ACTIVE)
+    assert found == {
+        "design_exec": candidates(ASHA, ASHA_B, DEV),  # two Asha Raos, told apart by email
+        "project_exec": candidates(PAT),  # no management member
+        "anyone": candidates(*(p[0] for p in ACTIVE)),  # assigns no task: anyone active
+    }
+    assert tasks.user_fields(form(doc, "design_allocate")) == ["design_exec"]
+    assert tasks.user_fields(form(doc, "start:store_launch")) == []
+
+
+def test_a_list_names_its_department_even_when_nobody_is_in_it() -> None:
+    doc = matrix_retail()
+    flow = doc["flows"][0]
+    found = tasks.pickable(flow, ["design_exec", "pe_exec", "anyone"], ACTIVE[:2])
+    listed = tasks._listed(doc, flow, "design_exec", found)
+    assert listed == tasks.Pickable("Design", list(candidates(ASHA, ASHA_B).values()))
+    pe = tasks._listed(doc, flow, "pe_exec", found)
+    assert (pe.department, pe.people) == ("Project estimation", [])  # the UI says why: nobody
+    assert tasks._listed(doc, flow, "anyone", found).department is None
+    with pytest.raises(NotFound):
+        tasks._listed(doc, flow, "site_name", found)  # not a user field of the form
+
+
+def test_a_person_outside_the_list_is_422() -> None:
+    spec = form(matrix_retail(), "design_allocate")
+    people = {"design_exec": candidates(ASHA)}
+    for outsider in (str(LENA), "not-an-id"):
+        with pytest.raises(FormInvalid) as e:
+            tasks._validate(spec, {"design_exec": outsider}, {"design_exec"}, people=people)
+        assert [(err.path, err.message) for err in e.value.errors] == [
+            ("/design_exec", "Pick someone from the list")
+        ]
+    tasks._validate(spec, {"design_exec": str(ASHA)}, {"design_exec"}, people=people)
+    with pytest.raises(FormInvalid) as e:  # empty: one error, the schema's
+        tasks._validate(spec, {}, {"design_exec"}, people=people)
+    assert [err.message for err in e.value.errors] == ["Required"]
+
+
+def test_a_person_reads_by_name_and_an_unknown_id_as_unknown_person() -> None:
+    defs = matrix_retail()["fields"]
+    gone = str(uuid.uuid4())
+    shouted = str(DEV).upper()  # any spelling of an id finds its person
+    values = {
+        "design_exec": str(ASHA),
+        "pe_exec": gone,
+        "project_exec": "Ravi Kumar",  # free text a user field took before #171
+        "site_name": str(DEV),  # not a user field: left as it is
+        "monthly_rent": 5,
+    }
+    names = {str(ASHA): "Asha Rao", str(DEV): "Dev Menon"}
+    assert tasks.person_ids(defs, values) == {ASHA, uuid.UUID(gone)}
+    assert tasks.named(defs, values, names) == {
+        "design_exec": {"id": str(ASHA), "name": "Asha Rao"},
+        "pe_exec": {"id": gone, "name": "Unknown person"},
+        "project_exec": "Ravi Kumar",  # the name it was
+        "site_name": str(DEV),
+        "monthly_rent": 5,
+    }
+    assert tasks.named(defs, {"pe_exec": shouted}, names) == {
+        "pe_exec": {"id": shouted, "name": "Dev Menon"}
+    }
+    assert tasks.named(defs, {"design_exec": None}, {}) == {"design_exec": None}
+
+
 def test_hidden_fields_are_the_ones_no_visible_section_places() -> None:
     doc = with_hidden_section(matrix_retail())
     assert tasks.hidden_fields(doc, {"legal": 1}) == {"dd_partner_notes"}
@@ -397,6 +489,18 @@ def test_routes_need_a_client_token_and_submit_needs_an_idempotency_key(
         assert "Idempotency-Key" in response.json()["detail"]
         long_key = {**user, "Idempotency-Key": "k" * 201}
         assert http.post("/app/tasks/t1/submit", json={}, headers=long_key).status_code == 400
+
+
+def test_people_to_pick_need_exactly_one_of_task_id_and_flow(rows: dict[str, Client]) -> None:
+    with TestClient(create_app(Resolver(FakeRegistry(rows)))) as http:
+        path = "/app/fields/design_exec/people"
+        assert http.get(path, params={"task_id": "t1"}).status_code == 401
+        assert http.get(path, headers=bearer(token("owner", client=None))).status_code == 403
+        user = bearer(token())
+        for params in ({}, {"task_id": "t1", "flow": "store_launch"}):
+            response = http.get(path, params=params, headers=user)
+            assert response.status_code == 400, params
+            assert "task_id or flow" in response.json()["detail"]
 
 
 @respx.mock

@@ -20,10 +20,11 @@ import {
   Title,
 } from "@mantine/core";
 import { ZmForm } from "@zm/forms";
-import { sampleApproval, sampleDdChecklist, sampleLicences } from "@zm/forms/samples";
+import { sampleAllocate, sampleApproval, sampleDdChecklist, sampleLicences, samplePeople } from "@zm/forms/samples";
 import {
   AppFrame,
   DataTable,
+  InviteLink,
   Notice,
   notifyError,
   Num,
@@ -87,6 +88,10 @@ export default function DevUi() {
             </Stack>
           </Section>
 
+          <Section title="Invite link (after an invite, in the console and on People)">
+            <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" />
+          </Section>
+
           <Section title="Stage tracker">
             <Stack gap="sm">
               <StageTracker stages={stages} label="Stages of MX-0001" />
@@ -130,7 +135,7 @@ export default function DevUi() {
             </Group>
           </Section>
 
-          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval">
+          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker">
             <Stack gap="xl">
               <ZmForm
                 schema={sampleDdChecklist}
@@ -152,6 +157,14 @@ export default function DevUi() {
                 caseLabel="Store"
                 caseData={{ store_name: { label: "Store name", value: "Indiranagar" } }}
                 onSubmit={onSubmit}
+              />
+              <ZmForm
+                schema={sampleAllocate}
+                layout={sampleAllocate["x-zm-layout"] ?? []}
+                caseLabel="Site"
+                caseData={{ store_model: { label: "Store model", value: "Kiosk" } }}
+                onSubmit={onSubmit}
+                loadPeople={samplePeople}
               />
               <Code block>Submitted: {submitted}</Code>
             </Stack>

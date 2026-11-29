@@ -99,7 +99,11 @@ export interface paths {
         /** List Users */
         get: operations["list_users_app_admin_users_get"];
         put?: never;
-        /** Invite User */
+        /**
+         * Invite User
+         * @description A new invite, or a new link for someone who never accepted (Resend invite). A client admin,
+         *     pending or not, is the owner's to invite: 403.
+         */
         post: operations["invite_user_app_admin_users_post"];
         delete?: never;
         options?: never;
@@ -165,6 +169,30 @@ export interface paths {
          * @description One case: its stages with times, values by section, open tasks, decisions and activity.
          */
         get: operations["get_case_app_cases__code__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/fields/{field}/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * People To Pick
+         * @description Who may be picked for a `user` field, by name: on an open task the user may submit
+         *     (`task_id`, by the task's own release) or on the start form of a flow they may start
+         *     (`flow`); send exactly one. The active members of the department of the earliest stage, in
+         *     the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+         *     Any other task, flow or field: 404.
+         */
+        get: operations["people_to_pick_app_fields__field__people_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -685,7 +713,7 @@ export interface paths {
         put?: never;
         /**
          * Invite Client Admin
-         * @description The client's admin, invited by email (they manage people, never the flow, forms or UI).
+         * @description The client's admin (they manage people, never the flow, forms or UI), with their link.
          */
         post: operations["invite_client_admin_owner_clients__client_id__client_admin_post"];
         delete?: never;
@@ -1596,6 +1624,45 @@ export interface components {
             /** Name */
             name: string;
         };
+        /**
+         * InviteOut
+         * @description The invited person and their new link, answered once, to the inviter only.
+         */
+        InviteOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Email */
+            email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Invite Expires At
+             * Format: date-time
+             */
+            invite_expires_at: string;
+            /**
+             * Invite Path
+             * @description `/invite/<token>` on the client app. It works once; inviting again kills it.
+             */
+            invite_path: string;
+            /** Is Client Admin */
+            is_client_admin: boolean;
+            /** Memberships */
+            memberships: components["schemas"]["Membership"][];
+            /** Name */
+            name: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "invited" | "active" | "deactivated";
+        };
         /** KeyChanges */
         KeyChanges: {
             /** Added */
@@ -1754,6 +1821,35 @@ export interface components {
             regions: {
                 [key: string]: components["schemas"]["BlockRef"][];
             };
+        };
+        /** PeopleOut */
+        PeopleOut: {
+            /**
+             * Department
+             * @description The name of the department whose active members may be picked; null when anyone active
+             *     may. With `people` empty, nobody there can be picked yet.
+             */
+            department: string | null;
+            /**
+             * People
+             * @description By name.
+             */
+            people: components["schemas"]["PersonOut"][];
+        };
+        /** PersonOut */
+        PersonOut: {
+            /**
+             * Email
+             * @description Tells two people of the same name apart.
+             */
+            email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
         };
         /**
          * Preferences
@@ -2548,10 +2644,12 @@ export interface operations {
             /** @description Successful Response */
             201: {
                 headers: {
+                    /** @description `no-store`: the body holds the link. */
+                    "Cache-Control"?: unknown;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserOut"];
+                    "application/json": components["schemas"]["InviteOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -2685,6 +2783,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    people_to_pick_app_fields__field__people_get: {
+        parameters: {
+            query?: {
+                task_id?: string | null;
+                flow?: string | null;
+            };
+            header?: never;
+            path: {
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeopleOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -3574,10 +3706,12 @@ export interface operations {
             /** @description Successful Response */
             201: {
                 headers: {
+                    /** @description `no-store`: the body holds the link. */
+                    "Cache-Control"?: unknown;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserOut"];
+                    "application/json": components["schemas"]["InviteOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
