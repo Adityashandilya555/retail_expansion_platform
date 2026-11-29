@@ -197,14 +197,20 @@ def test_who_can_be_picked_is_the_first_stage_of_the_steps_a_field_assigns() -> 
     assert tasks.pickable_department(flow, "site_name") is None  # assigns nothing
 
 
-ASHA, DEV, LENA, MANI, PAT = (uuid.uuid4() for _ in range(5))
+ASHA, ASHA_B, DEV, LENA, MANI, PAT = (uuid.uuid4() for _ in range(6))
 ACTIVE = [  # as the query gives them: active people by name, with their departments
-    (ASHA, "Asha Rao", ["design"]),
-    (DEV, "Dev Menon", ["design", "pe"]),
-    (LENA, "Lena Joseph", ["legal"]),
-    (MANI, "Mani Iyer", ["management"]),
-    (PAT, "Pat Shah", ["project"]),
+    (ASHA, "Asha Rao", "asha@x.test", ["design"]),
+    (ASHA_B, "Asha Rao", "asha.b@x.test", ["design"]),  # same name, another person
+    (DEV, "Dev Menon", "dev@x.test", ["design", "pe"]),
+    (LENA, "Lena Joseph", "lena@x.test", ["legal"]),
+    (MANI, "Mani Iyer", "mani@x.test", ["management"]),
+    (PAT, "Pat Shah", "pat@x.test", ["project"]),
 ]
+
+
+def candidates(*ids: uuid.UUID) -> dict[str, tasks.Candidate]:
+    found = {str(i): tasks.Candidate(str(i), n, e) for i, n, e, _ in ACTIVE}
+    return {str(i): found[str(i)] for i in ids}
 
 
 def test_the_people_a_field_lists_are_the_active_members_of_its_departments() -> None:
@@ -212,17 +218,30 @@ def test_the_people_a_field_lists_are_the_active_members_of_its_departments() ->
     flow = doc["flows"][0]
     found = tasks.pickable(flow, ["design_exec", "project_exec", "anyone"], ACTIVE)
     assert found == {
-        "design_exec": {str(ASHA): "Asha Rao", str(DEV): "Dev Menon"},
-        "project_exec": {str(PAT): "Pat Shah"},  # no management member
-        "anyone": {str(i): name for i, name, _ in ACTIVE},  # assigns no task: anyone active
+        "design_exec": candidates(ASHA, ASHA_B, DEV),  # two Asha Raos, told apart by email
+        "project_exec": candidates(PAT),  # no management member
+        "anyone": candidates(*(p[0] for p in ACTIVE)),  # assigns no task: anyone active
     }
     assert tasks.user_fields(form(doc, "design_allocate")) == ["design_exec"]
     assert tasks.user_fields(form(doc, "start:store_launch")) == []
 
 
+def test_a_list_names_its_department_even_when_nobody_is_in_it() -> None:
+    doc = matrix_retail()
+    flow = doc["flows"][0]
+    found = tasks.pickable(flow, ["design_exec", "pe_exec", "anyone"], ACTIVE[:2])
+    listed = tasks._listed(doc, flow, "design_exec", found)
+    assert listed == tasks.Pickable("Design", list(candidates(ASHA, ASHA_B).values()))
+    pe = tasks._listed(doc, flow, "pe_exec", found)
+    assert (pe.department, pe.people) == ("Project estimation", [])  # the UI says why: nobody
+    assert tasks._listed(doc, flow, "anyone", found).department is None
+    with pytest.raises(NotFound):
+        tasks._listed(doc, flow, "site_name", found)  # not a user field of the form
+
+
 def test_a_person_outside_the_list_is_422() -> None:
     spec = form(matrix_retail(), "design_allocate")
-    people = {"design_exec": {str(ASHA): "Asha Rao"}}
+    people = {"design_exec": candidates(ASHA)}
     for outsider in (str(LENA), "not-an-id"):
         with pytest.raises(FormInvalid) as e:
             tasks._validate(spec, {"design_exec": outsider}, {"design_exec"}, people=people)

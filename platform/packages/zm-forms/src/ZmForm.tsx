@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Fieldset, Grid, Group, Input, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps } from "@mantine/core";
+import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, Input, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
@@ -18,10 +18,12 @@ export type ZmFormProps = {
   /** Gets values that passed the schema (unanswered fields left out); resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values) => Promise<FieldError[] | undefined> | Promise<void>;
   /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
-  loadPeople?: (field: string) => Promise<Person[]>;
+  loadPeople?: (field: string) => Promise<People>;
 };
 
-export type Person = { id: string; name: string };
+export type Person = { id: string; name: string; email: string };
+/** The department whose active members a `user` field may pick (null: anyone active), and them, by name. */
+export type People = { department: string | null; people: Person[] };
 
 // ponytail: reject-type by outcome id (the compiler's and both templates' id); flag it in x-zm-options if others appear.
 const isReject = (id: string) => id === "reject";
@@ -62,22 +64,23 @@ function personOf(value: unknown): { id: string; name?: string } | null {
   return null;
 }
 
-/** A `user` field: a searchable list from `load`, fetched once per field (again on opening it after a failure);
- * disabled without one. The value it holds always shows: by its name when known. */
+/** A `user` field: a searchable list from `load`, fetched once per field; disabled without one. Each option shows
+ * the person's email under their name (two people may share one). The value it holds always shows, by its name when
+ * known; loading, a failed load (with Try again) and an empty list each say so. */
 function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProps, "value"> & { name: string; load?: ZmFormProps["loadPeople"]; value: unknown; editable: boolean }) {
   const [attempt, setAttempt] = useState(0);
-  // what a load gave (people, or null when it failed), kept with the loader and attempt it answers:
-  // a new loader or a retry makes it stale, so the list and the failure reset without a setState here
-  const [loaded, setLoaded] = useState<{ load: unknown; attempt: number; people: Person[] | null } | null>(null);
+  // what a load gave (null when it failed), kept with the loader and attempt it answers: a new
+  // loader or a retry makes it stale, so the list and the failure reset without a setState here
+  const [loaded, setLoaded] = useState<{ load: unknown; attempt: number; found: People | null } | null>(null);
   useEffect(() => {
     if (!load) return;
     let live = true;
     load(name).then(
-      (people) => {
-        if (live) setLoaded({ load, attempt, people });
+      (found) => {
+        if (live) setLoaded({ load, attempt, found });
       },
       () => {
-        if (live) setLoaded({ load, attempt, people: null });
+        if (live) setLoaded({ load, attempt, found: null });
       },
     );
     return () => {
@@ -85,27 +88,44 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
     };
   }, [load, name, attempt]);
   const settled = loaded && loaded.load === load && loaded.attempt === attempt ? loaded : null;
-  const people = settled?.people ?? null;
-  const failed = settled !== null && settled.people === null;
-  const retry = () => {
-    if (failed) setAttempt((n) => n + 1);
-  };
+  const found = settled?.found ?? null;
+  const failed = settled !== null && found === null;
+  const nobody =
+    found?.people.length === 0 ? `No one${found.department ? ` in ${found.department}` : ""} can be picked yet. Ask your client admin to add someone.` : undefined;
+  const emails = new Map(found?.people.map((p) => [p.id, p.email]));
+  const data = (found?.people ?? []).map((p) => ({ value: p.id, label: p.name }));
   const current = personOf(value);
-  const data = (people ?? []).map((p) => ({ value: p.id, label: p.name }));
   if (current && !data.some((o) => o.value === current.id)) {
-    data.unshift({ value: current.id, label: current.name ?? (people ? "Someone no longer on the list" : "Someone picked earlier") });
+    data.unshift({ value: current.id, label: current.name ?? (found ? "Someone no longer on the list" : "Someone picked earlier") });
   }
+  const loadError = failed && (
+    <>
+      Couldn't load the people to pick from.{" "}
+      <Anchor component="button" type="button" size="xs" onClick={() => setAttempt((n) => n + 1)}>
+        Try again
+      </Anchor>
+    </>
+  );
   return (
     <Select
       {...props}
       value={current?.id ?? null}
-      error={props.error ?? (failed && "Couldn't load the people to pick from: open the list to try again")}
-      description={editable && !load ? "Can't load people here" : undefined}
+      error={loadError ? <>{props.error && <>{props.error}. </>}{loadError}</> : props.error}
+      description={editable && !load ? "Can't load people here" : nobody}
       searchable
       clearable
       disabled={!load}
-      onDropdownOpen={retry}
-      nothingFoundMessage="Nobody by that name"
+      nothingFoundMessage={load && !settled ? "Loading people…" : failed ? "Couldn't load the people to pick from" : (nobody ?? "Nobody by that name")}
+      renderOption={({ option }) => (
+        <div>
+          <Text size="sm">{option.label}</Text>
+          {emails.has(option.value) && (
+            <Text size="xs" c="dimmed">
+              {emails.get(option.value)}
+            </Text>
+          )}
+        </div>
+      )}
       data={data}
     />
   );

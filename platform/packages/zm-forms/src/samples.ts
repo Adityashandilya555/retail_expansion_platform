@@ -4,7 +4,7 @@ import approval from "../../schema/tests/fixtures/qsr_licences__appr_legal_L3.sc
 import ddChecklist from "../../schema/tests/fixtures/legal_dd_checklist.schema.json";
 import licences from "../../schema/tests/fixtures/qsr_licences.schema.json";
 import type { FormSchema } from "./validate";
-import type { Person } from "./ZmForm";
+import type { People } from "./ZmForm";
 
 export const sampleDdChecklist = ddChecklist as FormSchema;
 export const sampleLicences = licences as FormSchema; // two 6-column cells in a row
@@ -12,8 +12,11 @@ export const sampleApproval = approval as FormSchema;
 export const sampleAllocate = allocate as FormSchema; // a `user` field: the design executive picker
 
 /** A made-up `loadPeople` for the picker: what `GET /app/fields/{field}/people` answers. */
-export const samplePeople = async (): Promise<Person[]> => [
-  { id: "u-asha", name: "Asha Rao" },
-  { id: "u-dev", name: "Dev Menon" },
-  { id: "u-nisha", name: "Nisha Kulkarni" },
-];
+export const samplePeople = async (): Promise<People> => ({
+  department: "Design",
+  people: [
+    { id: "u-asha", name: "Asha Rao", email: "asha.rao@matrix.example" },
+    { id: "u-asha-b", name: "Asha Rao", email: "asha.r@matrix.example" }, // two of a name: the email tells them apart
+    { id: "u-dev", name: "Dev Menon", email: "dev.menon@matrix.example" },
+  ],
+});

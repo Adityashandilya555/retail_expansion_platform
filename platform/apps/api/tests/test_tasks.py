@@ -700,7 +700,7 @@ def act(world: World, user: str, key: str, code: str) -> None:
             listed = world.people(user, field, task_id=task_id)
             assert listed.status_code == 200, listed.text
             picked = str(world.users[PICKS[field]])
-            assert picked in [p["id"] for p in listed.json()], (field, listed.json())
+            assert picked in [p["id"] for p in listed.json()["people"]], (field, listed.json())
             body["values"][field] = picked
         elif prop.get("x-zm-type") == "outcome":
             body["outcome"] = prop["x-zm-options"][0]["id"]  # forward, in every Matrix step
@@ -745,13 +745,21 @@ def design3_left(world: World) -> None:
     vault_sql("pilot", sql, world.users["design3"])
 
 
-def listed(world: World, user: str, field: str, task_id: str) -> list[dict[str, str]]:
-    """The people `field`'s picker offers `user` on the task, only the seeded ones (the vault
-    may hold others)."""
+def listed(world: World, user: str, field: str, task_id: str) -> tuple[str, list[dict[str, str]]]:
+    """The department `field`'s picker names for `user` on the task, and the people it offers,
+    only the seeded ones (the vault may hold others)."""
     found = world.people(user, field, task_id=task_id)
     assert found.status_code == 200, found.text
     ours = {str(i) for i in world.users.values()}
-    return [p for p in found.json() if p["id"] in ours]
+    return found.json()["department"], [p for p in found.json()["people"] if p["id"] in ours]
+
+
+def seeded(world: World, *users: str) -> list[dict[str, str]]:
+    """How the picker lists these seeded users."""
+    return [
+        {"id": str(world.users[u]), "name": NAMES.get(u, u.title()), "email": f"{u}@tasks.test"}
+        for u in users
+    ]
 
 
 def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
@@ -774,11 +782,11 @@ def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
         "select u.id from app.users u join app.memberships m on m.user_id = u.id"
         " where m.department = 'design' and u.status = 'active'",
     )
-    assert {p["id"] for p in found.json()} == {str(r[0]) for r in design}
-    assert listed(world, "design2", "design_exec", task["id"]) == [
-        {"id": str(world.users["design1"]), "name": "Asha Rao"},
-        {"id": str(world.users["design2"]), "name": "Design2"},
-    ]
+    assert {p["id"] for p in found.json()["people"]} == {str(r[0]) for r in design}
+    assert listed(world, "design2", "design_exec", task["id"]) == (
+        "Design",
+        seeded(world, "design1", "design2"),  # Asha Rao, Design2: by name, with their emails
+    )
 
     # someone from another department, or who has left, is refused
     for outsider in ("legal1", "design3"):
@@ -809,10 +817,10 @@ def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
     # project_exec lists Project only, though its fc_actuals sits in the management stage
     drive(world, code, until="project")
     allocate = world.task("project2", "zm:prj_allocate", code)
-    assert listed(world, "project2", "project_exec", allocate["id"]) == [
-        {"id": str(world.users["project1"]), "name": "Project1"},
-        {"id": str(world.users["project2"]), "name": "Project2"},
-    ]
+    assert listed(world, "project2", "project_exec", allocate["id"]) == (
+        "Projects",
+        seeded(world, "project1", "project2"),
+    )
 
     drive(world, code, until="nso")
     case = world.http.get(f"/app/cases/{code}", headers=world.auth("bd1")).json()
@@ -840,7 +848,8 @@ def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_le
     """The audit flow's start form has `audit_owner`, which assigns no step: anyone active."""
     listed = world.people("bd1", "audit_owner", flow="audit")
     assert listed.status_code == 200, listed.text
-    names = [p["name"] for p in listed.json()]
+    assert listed.json()["department"] is None
+    names = [p["name"] for p in listed.json()["people"]]
     assert "Asha Rao" in names and "Leaver" in names and "Design3" not in names
     assert world.people("legal1", "audit_owner", flow="audit").status_code == 404  # no starter
     assert world.people("bd1", "audit_store", flow="audit").status_code == 404  # not a user field

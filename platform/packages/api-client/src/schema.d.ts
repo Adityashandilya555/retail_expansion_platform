@@ -1822,8 +1822,27 @@ export interface components {
                 [key: string]: components["schemas"]["BlockRef"][];
             };
         };
+        /** PeopleOut */
+        PeopleOut: {
+            /**
+             * Department
+             * @description The name of the department whose active members may be picked; null when anyone active
+             *     may. With `people` empty, nobody there can be picked yet.
+             */
+            department: string | null;
+            /**
+             * People
+             * @description By name.
+             */
+            people: components["schemas"]["PersonOut"][];
+        };
         /** PersonOut */
         PersonOut: {
+            /**
+             * Email
+             * @description Tells two people of the same name apart.
+             */
+            email: string;
             /**
              * Id
              * Format: uuid
@@ -2797,7 +2816,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PersonOut"][];
+                    "application/json": components["schemas"]["PeopleOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

@@ -122,10 +122,13 @@ test("a user field picks from the people the API lists for this task, and sends 
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true }] }),
       "GET /app/tasks/t-alloc": () => allocate,
-      "GET /app/fields/design_exec/people": () => [
-        { id: "u-asha", name: "Asha Rao" },
-        { id: "u-dev", name: "Dev Menon" },
-      ],
+      "GET /app/fields/design_exec/people": () => ({
+        department: "Design",
+        people: [
+          { id: "u-asha", name: "Asha Rao", email: "asha@matrix.test" },
+          { id: "u-dev", name: "Dev Menon", email: "dev@matrix.test" },
+        ],
+      }),
       "POST /app/tasks/t-alloc/submit": async (r) => {
         sent = await r.json();
         return committed;
@@ -135,7 +138,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   const picker = await screen.findByLabelText(/Design executive/, { selector: "input" });
   const user = userEvent.setup();
   await user.click(picker);
-  await user.click(await screen.findByRole("option", { name: "Asha Rao" }));
+  await user.click(await screen.findByRole("option", { name: /Asha Rao/ }));
   await user.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(sent).toEqual({ values: { design_exec: "u-asha" } }));
   const people = calls.find((c) => new URL(c.url).pathname === "/app/fields/design_exec/people");

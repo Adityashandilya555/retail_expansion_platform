@@ -2099,8 +2099,43 @@
         "title": "Page",
         "type": "object"
       },
+      "PeopleOut": {
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "title": "Department"
+          },
+          "people": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/PersonOut"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "department",
+          "people"
+        ],
+        "title": "PeopleOut",
+        "type": "object"
+      },
       "PersonOut": {
         "properties": {
+          "email": {
+            "description": "Tells two people of the same name apart.",
+            "title": "Email",
+            "type": "string"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -2113,7 +2148,8 @@
         },
         "required": [
           "id",
-          "name"
+          "name",
+          "email"
         ],
         "title": "PersonOut",
         "type": "object"
@@ -4214,11 +4250,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/PersonOut"
-                  },
-                  "title": "Response People To Pick App Fields  Field  People Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/PeopleOut"
                 }
               }
             },

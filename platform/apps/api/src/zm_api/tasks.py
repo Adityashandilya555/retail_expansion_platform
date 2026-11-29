@@ -154,25 +154,35 @@ def user_fields(form: Mapping[str, Any]) -> list[str]:
     return [k for k, s in props.items() if s.get("x-zm-type") == "user"]
 
 
+@dataclass(frozen=True)
+class Candidate:
+    """Someone a `user` field may pick."""
+
+    id: str
+    name: str
+    email: str
+    """Tells two people of the same name apart."""
+
+
 def pickable(
     flow: Mapping[str, Any],
     fields: Iterable[str],
-    people: Iterable[tuple[UUID, str, Iterable[str]]],
-) -> dict[str, dict[str, str]]:
-    """Each of `fields` → who may be picked for it, id → name: the members of its
-    `pickable_department`, else everyone. `people` are the active ones as `(id, name,
+    people: Iterable[tuple[UUID, str, str, Iterable[str]]],
+) -> dict[str, dict[str, Candidate]]:
+    """Each of `fields` → who may be picked for it, by id: the members of its
+    `pickable_department`, else everyone. `people` are the active ones as `(id, name, email,
     departments)`, by name; each list keeps their order."""
-    found = [(str(i), name, set(departments)) for i, name, departments in people]
-    out: dict[str, dict[str, str]] = {}
+    found = [(Candidate(str(i), n, e), set(ds)) for i, n, e, ds in people]
+    out: dict[str, dict[str, Candidate]] = {}
     for field in fields:
         department = pickable_department(flow, field)
-        out[field] = {i: name for i, name, ds in found if department is None or department in ds}
+        out[field] = {c.id: c for c, ds in found if department is None or department in ds}
     return out
 
 
 async def people_for(
     ctx: ClientContext, flow: Mapping[str, Any], form: Mapping[str, Any]
-) -> dict[str, dict[str, str]]:
+) -> dict[str, dict[str, Candidate]]:
     """`pickable` for the `user` fields of `form`, from one query; a form without one asks
     nothing."""
     fields = user_fields(form)
@@ -181,12 +191,13 @@ async def people_for(
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
-                "select u.id, u.name, array_remove(array_agg(m.department), null) as departments"
+                "select u.id, u.name, u.email,"
+                " array_remove(array_agg(m.department), null) as departments"
                 " from app.users u left join app.memberships m on m.user_id = u.id"
-                " where u.status = 'active' group by u.id order by u.name, u.id"
+                " where u.status = 'active' group by u.id order by u.name, u.email"
             )
         )
-        people = [(r.id, r.name, r.departments) for r in rows]
+        people = [(r.id, r.name, str(r.email), r.departments) for r in rows]
     return pickable(flow, fields, people)
 
 
@@ -611,22 +622,41 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     return TaskView(item, task, case, release, me, editable, key, form)
 
 
-async def people_for_task(
-    ctx: ClientContext, user_id: UUID, task_id: str, field: str
-) -> dict[str, str]:
+@dataclass(frozen=True)
+class Pickable:
+    department: str | None
+    """The name of the department whose active members may be picked; None: anyone active."""
+    people: list[Candidate]
+
+
+def _listed(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    field: str,
+    found: Mapping[str, dict[str, Candidate]],
+) -> Pickable:
+    """`field`'s list from `people_for`, with its department's name; 404 if the form hasn't it."""
+    if field not in found:
+        raise NotFound("No such field")
+    key = pickable_department(flow, field)
+    names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
+    return Pickable(names.get(key, key) if key else None, list(found[field].values()))
+
+
+async def people_for_task(ctx: ClientContext, user_id: UUID, task_id: str, field: str) -> Pickable:
     """Who may be picked for `field` on an open task the user may submit, by the task's own
     release (a running v1 case keeps v1's rules); 404 for any other task or field."""
     view = await open_task(ctx, user_id, task_id)
     flow = _flow(view.release.workflow, view.case.flow)
-    found = (await people_for(ctx, flow, view.form)).get(field) if view.editable and flow else None
-    if found is None:
+    if not view.editable or flow is None:
         raise NotFound("No such field")
-    return found
+    found = await people_for(ctx, flow, view.form)
+    return _listed(view.release.workflow, flow, field, found)
 
 
 async def people_for_start(
     ctx: ClientContext, user_id: UUID, flow_key: str, field: str
-) -> dict[str, str]:
+) -> Pickable:
     """Who may be picked for `field` on the start form of `flow_key` as the user sees it, on the
     active release; 404 unless they may start the flow and the form has the field."""
     async with ctx.db.connect() as conn:
@@ -635,13 +665,10 @@ async def people_for_start(
     if release is None or flow_key not in release.process_keys:
         raise NotFound("No such field")
     flow = _flow(release.workflow, flow_key)
-    found = None
-    if flow is not None and starter_groups(release.workflow, flow) & me.groups:
-        form = visible_form(release.forms[f"start:{flow_key}"], me.levels)
-        found = (await people_for(ctx, flow, form)).get(field)
-    if found is None:
+    if flow is None or not starter_groups(release.workflow, flow) & me.groups:
         raise NotFound("No such field")
-    return found
+    form = visible_form(release.forms[f"start:{flow_key}"], me.levels)
+    return _listed(release.workflow, flow, field, await people_for(ctx, flow, form))
 
 
 UNKNOWN_PERSON = "Unknown person"
