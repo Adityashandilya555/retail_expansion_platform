@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -67,6 +67,63 @@ describe("legal_dd_checklist", () => {
     expect(await screen.findByText("Attached: dd.pdf")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ dd_report: value });
+  });
+
+  test("Submit is off while a file uploads, so the task can't complete without it", async () => {
+    let stored = () => {};
+    class Xhr {
+      upload = {};
+      onload: (() => void) | null = null;
+      status = 200;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        stored = () => act(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Xhr);
+    const value = { key: "k", sha256: "a".repeat(64), name: "dd.pdf" };
+    const files = { upload: vi.fn(async () => ({ file_id: "f1", upload_url: "http://storage.test/put" })), confirm: vi.fn(async () => value), url: vi.fn() };
+    const { user, onSubmit, container } = renderForm({ schema: DD, files });
+    const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Submit" });
+    await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(container.querySelector("form") as HTMLFormElement); // Enter in a text input
+    expect(onSubmit).not.toHaveBeenCalled();
+    stored();
+    await screen.findByText("Attached: dd.pdf");
+    expect(submit.disabled).toBe(false);
+  });
+
+  test("outcome buttons are off while a file uploads, and on again if it fails", async () => {
+    let fail = () => {};
+    const files = { upload: vi.fn(() => new Promise<never>((_, reject) => (fail = () => reject(new Error("down"))))), confirm: vi.fn(), url: vi.fn() };
+    const schema: FormSchema = { ...APPR, properties: { ...APPR.properties, noc: { title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const layout = [{ key: "s", title: "Files", rows: [[{ field: "noc" }]] }];
+    const { user, container } = renderForm({ schema, layout, files });
+    const buttons = () => (APPR.properties[OUTCOME]?.["x-zm-options"] ?? []).map((o) => screen.getByRole<HTMLButtonElement>("button", { name: o.label }));
+    await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "noc.pdf", { type: "application/pdf" }));
+    expect(buttons().map((b) => b.disabled)).not.toContain(false);
+    await act(async () => fail());
+    expect(buttons().map((b) => b.disabled)).not.toContain(true);
+  });
+
+  test("an approver previews and downloads a document from the case data panel", async () => {
+    const version = { id: "f1", field: "loi_file", version: 1, name: "loi.pdf", size_bytes: 10, content_type: "application/pdf", uploaded_by: "u", uploaded_by_name: "BD", uploaded_at: "2026-11-20T10:00:00Z" };
+    const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn(async () => "http://storage.test/f1"), versions: vi.fn(async () => [version]) };
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const { user } = renderForm({
+      schema: { ...APPR, "x-zm-show": ["loi_file", "city"] },
+      readOnly: true,
+      caseLabel: "Site",
+      caseData: { loi_file: { label: "Signed LOI", value: { key: "k", sha256: "0".repeat(64), name: "loi.pdf" } }, city: { label: "City", value: "Pune" } },
+      files,
+    });
+    const panel = screen.getByRole("region", { name: "Site data" });
+    expect(await within(panel).findByRole("button", { name: "Preview loi.pdf v1" })).toBeDefined();
+    await user.click(within(panel).getByRole("button", { name: "Download loi.pdf v1" }));
+    expect(files.url).toHaveBeenCalledWith("f1", true);
+    expect(files.versions).toHaveBeenCalledTimes(1); // only for the document, not the city
   });
 
   test("shows the case data panel from x-zm-show, read-only", () => {

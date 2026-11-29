@@ -49,12 +49,14 @@ export type FileSlotProps = {
   withAsterisk?: boolean;
   readOnly?: boolean;
   files?: FileApi;
+  /** True while a file is on its way, so the form can hold its submit. */
+  onUploading?: (uploading: boolean) => void;
 };
 
 const MB = 1024 * 1024;
 const extension = (name: string) => (name.includes(".") ? (name.split(".").pop() ?? "").toLowerCase() : "");
 const accepted = (rule: DocumentRule) => rule.accept.map((a) => a.toLowerCase().replace(/^\./, ""));
-const isDocument = (v: unknown): v is DocumentValue => typeof v === "object" && v !== null && "name" in v && "key" in v;
+export const isDocument = (v: unknown): v is DocumentValue => typeof v === "object" && v !== null && "name" in v && "key" in v;
 const PREVIEWS: Record<string, "pdf" | "image"> = { "application/pdf": "pdf", "image/png": "image", "image/jpeg": "image" };
 /** The one type, besides `application/octet-stream`, each extension may be stored as (`zm_api.storage.STORED_TYPES`): the API
  * refuses any other, and the bucket's `allowed_mime_types` too. The browser's own `file.type` is never sent: it can be empty, a
@@ -118,18 +120,12 @@ function put(url: string, file: File, onProgress: (fraction: number) => void): P
   });
 }
 
-/** A `document` field (#51): pick or drop a file, checked against the rule here and again by the API, uploaded straight to the
- * client's bucket with its progress announced, then confirmed into the form; the case's versions with download and preview. */
-export function FileSlot({ name, label, rule, value, onChange, error, withAsterisk, readOnly = false, files }: FileSlotProps) {
-  const id = useId();
+/** A slot's versions on the case, with preview and download: under its slot, and in a task's case data panel (where the
+ * approver opens what they approve). `uploads` lists them again; `onUnavailable` gets why this workspace has no files. */
+export function FileVersions({ name, label, files, uploads = 0, onUnavailable }: { name: string; label: string; files: FileApi; uploads?: number; onUnavailable?: (why: string) => void }) {
   const [versions, setVersions] = useState<FileVersion[]>([]);
-  const [unavailable, setUnavailable] = useState<string | null>(files ? null : "Uploads aren't available here");
-  const [progress, setProgress] = useState<number | null>(null);
-  const [status, setStatus] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; url: string; name: string; kind: "pdf" | "image" } | null>(null);
-  const [uploads, setUploads] = useState(0); // each confirmed upload lists the versions again
-  const busy = useRef(false); // set at once: two files dropped together start one upload
 
   useEffect(() => {
     if (!preview) return;
@@ -137,51 +133,24 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
   }, [preview]);
 
   useEffect(() => {
-    if (!files?.versions) return;
+    if (!files.versions) return;
     let live = true;
     files.versions(name).then(
       (found) => live && setVersions(found),
       (e: unknown) => {
         if (!live) return;
         const why = unavailableFor(e);
-        setUnavailable(why);
-        if (!why) setProblem(messageOf(e));
+        if (why) onUnavailable?.(why);
+        else setProblem(messageOf(e));
       },
     );
     return () => {
       live = false;
     };
-  }, [files, name, uploads]);
-
-  async function pick(file: File | null) {
-    if (!file || !files || busy.current) return;
-    setProblem(null);
-    const refused = ruleError(rule, file);
-    if (refused) return setProblem(refused);
-    busy.current = true;
-    setProgress(0);
-    setStatus(`Uploading ${file.name}`);
-    try {
-      const started = await files.upload(name, file);
-      await put(started.upload_url, file, (fraction) => {
-        setProgress(fraction);
-        setStatus(`Uploading ${file.name}: ${Math.floor(fraction * 4) * 25}%`);
-      });
-      onChange(await files.confirm(started.file_id));
-      setStatus(`Uploaded ${file.name}`);
-      setUploads((n) => n + 1);
-    } catch (e) {
-      setStatus("");
-      setUnavailable(unavailableFor(e)); // API answers only: a failed PUT leaves the picker for a retry
-      setProblem(messageOf(e));
-    } finally {
-      busy.current = false;
-      setProgress(null);
-    }
-  }
+  }, [files, name, uploads, onUnavailable]);
 
   async function open(v: FileVersion, attachment: boolean) {
-    if (!files) return;
+    setProblem(null);
     try {
       const url = await files.url(v.id, attachment);
       const type = v.content_type ?? "";
@@ -201,6 +170,89 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
       a.click();
     } catch (e) {
       setProblem(messageOf(e));
+    }
+  }
+
+  return (
+    <>
+      {problem && <Input.Error role="alert">{problem}</Input.Error>}
+      {versions.length > 0 && (
+        <Stack component="ul" gap={4} m={0} p={0} style={{ listStyle: "none" }} aria-label={`${label} versions`}>
+          {versions.map((v) => (
+            <Group component="li" key={v.id} gap="xs" wrap="wrap">
+              <Text size="sm">
+                v{v.version} · {v.name}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {new Date(v.uploaded_at).toLocaleString()}
+                {v.uploaded_by_name ? ` · ${v.uploaded_by_name}` : ""}
+              </Text>
+              {PREVIEWS[v.content_type ?? ""] && (
+                <Button variant="subtle" size="compact-xs" aria-label={`Preview ${v.name} v${v.version}`} onClick={() => void open(v, false)}>
+                  Preview
+                </Button>
+              )}
+              <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => void open(v, true)}>
+                Download
+              </Button>
+            </Group>
+          ))}
+        </Stack>
+      )}
+      {preview && (
+        <Paper withBorder p="xs">
+          <Group justify="space-between" mb={4}>
+            <Text size="sm">{preview.name}</Text>
+            <CloseButton aria-label="Close preview" onClick={() => setPreview(null)} />
+          </Group>
+          {preview.kind === "pdf" ? (
+            <iframe src={preview.url} title={`Preview of ${preview.name}`} style={{ width: "100%", height: 480, border: 0 }} />
+          ) : (
+            <img src={preview.url} alt={preview.name} style={{ maxWidth: "100%" }} />
+          )}
+        </Paper>
+      )}
+    </>
+  );
+}
+
+/** A `document` field (#51): pick or drop a file, checked against the rule here and again by the API, uploaded straight to the
+ * client's bucket with its progress announced, then confirmed into the form; the case's versions with download and preview. */
+export function FileSlot({ name, label, rule, value, onChange, error, withAsterisk, readOnly = false, files, onUploading }: FileSlotProps) {
+  const id = useId();
+  const [unavailable, setUnavailable] = useState<string | null>(files ? null : "Uploads aren't available here");
+  const [progress, setProgress] = useState<number | null>(null);
+  const [status, setStatus] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [uploads, setUploads] = useState(0); // each confirmed upload lists the versions again
+  const busy = useRef(false); // set at once: two files dropped together start one upload
+
+  async function pick(file: File | null) {
+    if (!file || !files || busy.current) return;
+    setProblem(null);
+    const refused = ruleError(rule, file);
+    if (refused) return setProblem(refused);
+    busy.current = true;
+    onUploading?.(true);
+    setProgress(0);
+    setStatus(`Uploading ${file.name}`);
+    try {
+      const started = await files.upload(name, file);
+      await put(started.upload_url, file, (fraction) => {
+        setProgress(fraction);
+        setStatus(`Uploading ${file.name}: ${Math.floor(fraction * 4) * 25}%`);
+      });
+      onChange(await files.confirm(started.file_id));
+      setStatus(`Uploaded ${file.name}`);
+      setUploads((n) => n + 1);
+    } catch (e) {
+      setStatus("");
+      setUnavailable(unavailableFor(e)); // API answers only: a failed PUT leaves the picker for a retry
+      setProblem(messageOf(e));
+    } finally {
+      busy.current = false;
+      onUploading?.(false);
+      setProgress(null);
     }
   }
 
@@ -257,42 +309,7 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
           {shown}
         </Input.Error>
       )}
-      {versions.length > 0 && (
-        <Stack component="ul" gap={4} m={0} p={0} style={{ listStyle: "none" }} aria-label={`${label} versions`}>
-          {versions.map((v) => (
-            <Group component="li" key={v.id} gap="xs" wrap="wrap">
-              <Text size="sm">
-                v{v.version} · {v.name}
-              </Text>
-              <Text size="xs" c="dimmed">
-                {new Date(v.uploaded_at).toLocaleString()}
-                {v.uploaded_by_name ? ` · ${v.uploaded_by_name}` : ""}
-              </Text>
-              {PREVIEWS[v.content_type ?? ""] && (
-                <Button variant="subtle" size="compact-xs" aria-label={`Preview ${v.name} v${v.version}`} onClick={() => void open(v, false)}>
-                  Preview
-                </Button>
-              )}
-              <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => void open(v, true)}>
-                Download
-              </Button>
-            </Group>
-          ))}
-        </Stack>
-      )}
-      {preview && (
-        <Paper withBorder p="xs">
-          <Group justify="space-between" mb={4}>
-            <Text size="sm">{preview.name}</Text>
-            <CloseButton aria-label="Close preview" onClick={() => setPreview(null)} />
-          </Group>
-          {preview.kind === "pdf" ? (
-            <iframe src={preview.url} title={`Preview of ${preview.name}`} style={{ width: "100%", height: 480, border: 0 }} />
-          ) : (
-            <img src={preview.url} alt={preview.name} style={{ maxWidth: "100%" }} />
-          )}
-        </Paper>
-      )}
+      {files && <FileVersions name={name} label={label} files={files} uploads={uploads} onUnavailable={setUnavailable} />}
     </Stack>
   );
 }
