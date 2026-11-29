@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
 import type { FormSchema } from "./validate";
@@ -30,7 +30,7 @@ function columnCss(label: string): { base: string; sm: string } {
 }
 
 describe("legal_dd_checklist", () => {
-  test("renders 6 yes/no fields, the textarea and the disabled document note in the grid", () => {
+  test("renders 6 yes/no fields, the textarea and the read-only document note in the grid", () => {
     renderForm({ schema: DD });
     const section = screen.getByRole("group", { name: "Fill DD checklist" });
     expect(within(section).getAllByRole("radiogroup")).toHaveLength(6);
@@ -40,7 +40,7 @@ describe("legal_dd_checklist", () => {
       expect(columnCss(label)).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("100%") });
     }
     expect(within(section).getByLabelText("Notes").tagName).toBe("TEXTAREA");
-    expect((within(section).getByLabelText("DD report") as HTMLInputElement).disabled).toBe(true);
+    expect((within(section).getByLabelText("DD report") as HTMLInputElement).readOnly).toBe(true);
     expect(within(section).getByText("Uploads arrive with Files")).toBeDefined();
   });
 
@@ -67,6 +67,25 @@ describe("legal_dd_checklist", () => {
   test.each(["light", "dark"] as const)("has no axe violations (%s)", async (scheme) => {
     const { container } = renderForm({ schema: DD, caseLabel: "Site", caseData: { loi_file: { label: "Signed LOI", value: null } } }, scheme);
     await expectNoAxeViolations(container);
+  });
+
+  test("case data shows each value shape as text, never raw JSON", () => {
+    const shapes: Record<string, unknown> = {
+      owner: { id: "u-17", name: "Asha Rao" },
+      where: { text: "12th Main, Indiranagar" },
+      lease: { from: "2026-11-01", to: "2027-10-31" },
+      costs: [
+        { label: "Rent", amount: 90000 },
+        { label: "Deposit", amount: 180000 },
+      ],
+      tags: ["corner", "metro"],
+      checks: { fire: "yes", noc: "na" },
+    };
+    const caseData = Object.fromEntries(Object.entries(shapes).map(([k, value]) => [k, { label: k, value }]));
+    renderForm({ schema: { type: "object", properties: {}, "x-zm-show": Object.keys(shapes) }, layout: [], caseLabel: "Site", caseData });
+    const panel = screen.getByRole("region", { name: "Site data" });
+    const shown = [...panel.querySelectorAll("dd")].map((dd) => dd.textContent);
+    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "Not shown in the app yet"]);
   });
 });
 
@@ -301,7 +320,7 @@ describe("field types", () => {
     const { user, onSubmit } = renderForm({ schema: ALL, layout, values: { rent: 250000 } });
     expect((screen.getByLabelText(/Rent/) as HTMLInputElement).value).toBe("₹ 2,50,000");
     expect(screen.getByLabelText(/Opened/).getAttribute("type")).toBe("date");
-    expect(screen.getByText("checklist fields are unsupported in v1")).toBeDefined();
+    expect(screen.getByLabelText("Checks").getAttribute("placeholder")).toBe("Not available in the app yet");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("checklist"));
     expect(columnCss("Name")).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("50%") });
     expect(columnCss("Rent").sm).toContain("33.3");
@@ -326,6 +345,50 @@ describe("field types", () => {
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ name: "Indiranagar", area: -0.5, rent: 150000.5 });
     warn.mockRestore();
+  });
+
+  describe("a required field the app can't fill", () => {
+    const CANT: FormSchema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["where", "deck"],
+      properties: {
+        where: { type: "object", title: "Shop address", "x-zm-type": "address" },
+        deck: { type: "object", title: "Site deck", "x-zm-type": "document" },
+      },
+    };
+    const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "deck" }]] }];
+    beforeEach(() => void vi.spyOn(console, "warn").mockImplementation(() => {}));
+    afterEach(() => vi.restoreAllMocks());
+
+    test("shows Required on submit and sends nothing", async () => {
+      const { user, onSubmit } = renderForm({ schema: CANT, layout: rows });
+      for (const label of ["Shop address", "Site deck"]) expect(screen.getByText(label, { selector: "label", exact: false }).textContent).toContain("*");
+      await user.click(screen.getByRole("button", { name: "Submit" }));
+      expect(onSubmit).not.toHaveBeenCalled();
+      for (const label of [/Shop address/, /Site deck/]) expect(screen.getByLabelText(label).getAttribute("aria-invalid")).toBe("true");
+      expect(screen.getAllByText("Required")).toHaveLength(2);
+      expect(document.activeElement).toBe(screen.getByLabelText(/Shop address/)); // the first with an error
+    });
+
+    test("a failed submit focuses a document field when it is the first with an error", async () => {
+      const { user } = renderForm({ schema: CANT, layout: rows, values: { where: { text: "12th Main" } } });
+      await user.click(screen.getByRole("button", { name: "Submit" }));
+      expect(document.activeElement).toBe(screen.getByLabelText(/Site deck/));
+    });
+
+    test("shows a stored value read-only, and the placeholder when there is none", () => {
+      renderForm({ schema: CANT, layout: rows, values: { where: { text: "12th Main, Indiranagar" } } });
+      const where = screen.getByLabelText(/Shop address/) as HTMLInputElement;
+      expect([where.value, where.readOnly]).toEqual(["12th Main, Indiranagar", true]);
+      expect((screen.getByLabelText(/Site deck/) as HTMLInputElement).value).toBe("");
+    });
+
+    test.each(["light", "dark"] as const)("has no axe violations with the errors shown (%s)", async (scheme) => {
+      const { container, user } = renderForm({ schema: CANT, layout: rows }, scheme);
+      await user.click(screen.getByRole("button", { name: "Submit" }));
+      await expectNoAxeViolations(container);
+    });
   });
 
   test("read-only shows values without actions", () => {
