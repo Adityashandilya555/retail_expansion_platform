@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
@@ -139,6 +139,29 @@ test("while Submit is in flight the modal can't be closed; the answer then opens
 
   answer(Response.json(CREATED, { status: 201 }));
   await waitFor(() => expect(location()).toBe("/app/cases/MX-0004"));
+});
+
+test("Enter twice in quick succession starts one site", async () => {
+  let answer: (r: Response) => void = () => {};
+  const calls = drawPage(SITES, {
+    path: "/app/sites",
+    ui: startableUi,
+    routes: { ...reads, "POST /app/cases": () => new Promise<Response>((resolve) => (answer = resolve)) },
+  });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  const form = within(dialog).getByLabelText(/Site name/).closest("form") as HTMLFormElement;
+  // both land before the disabled Submit renders
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
+  await user.click(within(dialog).getByLabelText(/Site name/));
+  await user.keyboard("{Enter}");
+  expect(sent(calls, "POST /app/cases")).toHaveLength(1);
+
+  answer(Response.json(CREATED, { status: 201 }));
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0004"));
+  expect(sent(calls, "POST /app/cases")).toHaveLength(1);
 });
 
 test("the modal keeps focus inside, Escape closes it, and focus goes back to New Site", async () => {

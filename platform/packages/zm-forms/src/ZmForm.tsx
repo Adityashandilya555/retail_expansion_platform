@@ -95,6 +95,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const root = useRef<HTMLFormElement>(null);
   const form = useForm<Values>({ initialValues: values });
   const [pending, setPending] = useState<string | null>(null);
+  // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
+  const busy = useRef(false);
   const [formLevel, setFormLevel] = useState<string[]>([]);
 
   const props = schema.properties;
@@ -124,6 +126,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   }
 
   async function submit(outcome?: string) {
+    if (busy.current) return;
+    busy.current = true;
     const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
     // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
     for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
@@ -137,6 +141,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     } catch {
       setFormLevel(["Something went wrong. Check your connection and try again."]);
     } finally {
+      busy.current = false;
       setPending(null);
     }
   }
