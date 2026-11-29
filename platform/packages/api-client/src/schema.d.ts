@@ -211,7 +211,7 @@ export interface paths {
          * Upload File
          * @description Start an upload to a document field of a task the user may submit, or of the start form
          *     of a flow they may start: the type and size must fit the field's rule. PUT the file to
-         *     `upload_url`, then confirm it.
+         *     `upload_url`, then confirm it. A user with 20 uploads started and not finished is 409.
          */
         post: operations["upload_file_app_files_upload_post"];
         delete?: never;
@@ -2467,7 +2467,9 @@ export interface components {
             key: string;
             /**
              * Upload Url
-             * @description PUT the file here, with its Content-Type, before `expires_at`.
+             * @description PUT the file here before `expires_at`, as its extension's own type (application/pdf,
+             *     image/png, image/jpeg, an Office type) or application/octet-stream; confirm refuses any other
+             *     type.
              */
             upload_url: string;
         };

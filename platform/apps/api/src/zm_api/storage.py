@@ -32,6 +32,26 @@ UPLOAD_TTL = 60
 at once."""
 _log = logging.getLogger("zm_api.storage")
 
+OCTET = "application/octet-stream"
+STORED_TYPES = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "doc": "application/msword",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xls": "application/vnd.ms-excel",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "ppt": "application/vnd.ms-powerpoint",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "zip": "application/zip",
+}
+"""The one Content-Type, besides OCTET, that an object of each extension may be stored with
+(Storage serves an object as the type its PUT said, #51). An extension not here may only be
+stored as OCTET; @zm/forms' FileSlot sends the same (`STORED_TYPES` there)."""
+BUCKET_TYPES = sorted({OCTET, *STORED_TYPES.values()})
+"""The bucket's `allowed_mime_types`: Storage itself refuses a PUT of any other type."""
+
 
 class StorageError(ApiError):
     status = 502

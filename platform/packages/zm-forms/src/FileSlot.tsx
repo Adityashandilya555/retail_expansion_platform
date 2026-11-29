@@ -56,8 +56,25 @@ const extension = (name: string) => (name.includes(".") ? (name.split(".").pop()
 const accepted = (rule: DocumentRule) => rule.accept.map((a) => a.toLowerCase().replace(/^\./, ""));
 const isDocument = (v: unknown): v is DocumentValue => typeof v === "object" && v !== null && "name" in v && "key" in v;
 const PREVIEWS: Record<string, "pdf" | "image"> = { "application/pdf": "pdf", "image/png": "image", "image/jpeg": "image" };
-/** The one type each previewable extension is stored as (`zm_api.files.INLINE`). */
-const OWN_TYPES: Record<string, string> = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg" };
+/** The one type, besides `application/octet-stream`, each extension may be stored as (`zm_api.storage.STORED_TYPES`): the API
+ * refuses any other, and the bucket's `allowed_mime_types` too. The browser's own `file.type` is never sent: it can be empty, a
+ * vendor type, or something Storage would serve as a page. */
+const STORED_TYPES: Record<string, string> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  zip: "application/zip",
+};
+
+/** The Content-Type a file is PUT with: its extension's own type, else `application/octet-stream`. */
+export const storedType = (name: string): string => STORED_TYPES[extension(name)] ?? "application/octet-stream";
 const AGAIN = "Something went wrong. Check your connection and try again.";
 
 /** Storage refusing the PUT itself (an expired signed URL, a hiccup): never an API answer, so never "uploads are off". */
@@ -87,8 +104,8 @@ function put(url: string, file: File, onProgress: (fraction: number) => void): P
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);
-    // the type Storage keeps and serves: a pdf / png / jpg as its own (the API checks it), whatever the OS reported
-    xhr.setRequestHeader("Content-Type", OWN_TYPES[extension(file.name)] ?? (file.type || "application/octet-stream"));
+    // the type Storage keeps and serves, from the extension (the API checks it), whatever the OS reported
+    xhr.setRequestHeader("Content-Type", storedType(file.name));
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded / e.total);
     };

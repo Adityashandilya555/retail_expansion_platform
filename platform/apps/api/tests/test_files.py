@@ -103,6 +103,48 @@ def test_a_real_pdf_kept_as_another_type_is_refused() -> None:
     assert files.content_error("p.png", len(PNG), measured(PNG), "image/jpeg") is not None
 
 
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def test_another_type_is_kept_only_as_octet_stream_or_its_own_type() -> None:
+    """A .docx is never served inline by our URLs, but its `download` parameter sits outside the
+    signed token: one PUT as text/html or SVG would render on Storage's origin once stripped."""
+
+    def error(name: str, kept: str) -> str | None:
+        return files.content_error(name, len(EXE), measured(EXE), kept)
+
+    assert error("sheet.docx", "application/octet-stream") is None
+    assert error("sheet.docx", DOCX) is None
+    assert error("SHEET.XLSX", files.STORED_TYPES["xlsx"]) is None
+    assert error("notes.csv", "application/octet-stream") is None  # unknown: octet-stream only
+    for kept in (
+        "text/html",
+        "image/svg+xml",
+        "text/plain",
+        "text/csv",
+        "application/xhtml+xml",
+        "application/xml",
+        "text/javascript",
+        "application/javascript",
+        "application/pdf",  # another extension's own type
+        "image/png",
+        "",
+    ):
+        assert error("sheet.docx", kept) == "The file wasn't sent as a DOCX file; upload it again"
+        assert error("notes.csv", kept) is not None
+    assert error("README", "text/plain") == "The file wasn't sent as a plain file; upload it again"
+
+
+def test_runnable_types_are_text_html_svg_javascript_and_xml() -> None:
+    for kind in ("text/plain", "text/html", "image/svg+xml", "application/javascript"):
+        assert files.runnable(kind)
+    for kind in ("application/xml", "application/rss+xml", "application/ecmascript"):
+        assert files.runnable(kind)
+    for kind in ("application/pdf", "image/png", DOCX, files.STORED_TYPES["pptx"], ""):
+        assert not files.runnable(kind)
+    assert not [t for t in files.STORED_TYPES.values() if files.runnable(t)]
+
+
 # --- Storage ---------------------------------------------------------------------------------
 
 
@@ -457,6 +499,19 @@ def test_a_pdf_stored_as_html_is_deleted_and_rejected(confirming: Any) -> None:
     assert fake.objects == {} and db.statements == [REJECT]
 
 
+def test_a_docx_stored_as_html_or_svg_is_deleted_and_rejected(confirming: Any) -> None:
+    for kind in ("text/html", "image/svg+xml"):
+        row, db, fake = pending(EXE, "deed.docx"), FakeDb(), FakeStorage()
+        with pytest.raises(UnprocessableContent, match="wasn't sent as a DOCX"):
+            confirming(row, EXE, db, fake, kind)
+        assert fake.objects == {} and db.statements == [REJECT]
+    for kind in (DOCX, "application/octet-stream"):  # its own type, or none in particular
+        row, fake = pending(EXE, "deed.docx"), FakeStorage()
+        done = SimpleNamespace(**{**row.__dict__, "status": "confirmed", "sha256": "a" * 64})
+        value = confirming(row, EXE, FakeDb(FakeResult(done)), fake, kind)
+        assert value["name"] == "deed.docx" and fake.objects == {row.key: EXE}
+
+
 def test_a_file_that_isnt_the_announced_size_is_rejected(confirming: Any) -> None:
     fake, db = FakeStorage(), FakeDb()
     with pytest.raises(UnprocessableContent, match="size announced"):
@@ -633,7 +688,7 @@ def test_an_upload_records_a_pending_row_under_its_key_then_signs_it() -> None:
         "cases/MX-0001/legal_dd_checklist/dd_report",
     )
     file_id = uuid.uuid4()
-    db, fake = FakeDb(FakeResult(file_id)), FakeStorage()
+    db, fake = FakeDb(FakeResult(), FakeResult(0), FakeResult(file_id)), FakeStorage()
     ctx = SimpleNamespace(db=db)
     upload = files.upload(ctx, fake.client(), user, slot, "DD report.pdf", 2 * files.MB)  # type: ignore[arg-type]
     found = asyncio.run(upload)
@@ -641,6 +696,83 @@ def test_an_upload_records_a_pending_row_under_its_key_then_signs_it() -> None:
     prefix, _, rest = found.key.rpartition("/")
     assert prefix == "cases/MX-0001/legal_dd_checklist/dd_report"
     assert uuid.UUID(rest[:36]) and rest[36:] == "-DD-report.pdf"
-    assert db.statements[0].startswith("insert into app.files")
+    assert db.statements[2].startswith("insert into app.files")
     assert found.upload_url.startswith("http://kong:8000/storage/v1/object/upload/sign/files/")
     assert "http" not in found.key
+
+
+DD_SLOT = files.Slot(
+    "store_launch",
+    "legal_dd_checklist",
+    "dd_report",
+    NOC,
+    uuid.uuid4(),
+    "cases/MX-0001/legal_dd_checklist/dd_report",
+)
+
+
+def test_a_user_with_20_unfinished_uploads_cant_start_another() -> None:
+    """Each upload starts with a pending row and a signed URL: one user can't pile them up.
+    Uploads are counted under a per-user lock, so two at once can't both pass."""
+    db, fake = FakeDb(FakeResult(), FakeResult(files.MAX_PENDING)), FakeStorage()
+    ctx = SimpleNamespace(db=db)
+    with pytest.raises(Conflict) as e:
+        asyncio.run(files.upload(ctx, fake.client(), uuid.uuid4(), DD_SLOT, "dd.pdf", 2048))  # type: ignore[arg-type]
+    assert e.value.status == 409
+    assert e.value.detail == (
+        "You have 20 uploads that haven't finished; finish them or try again later"
+    )
+    lock, count = db.statements
+    assert lock.startswith("select pg_advisory_xact_lock(")
+    assert count.startswith("select count(*) from app.files where uploaded_by = :u")
+    assert "status = 'pending'" in count and "interval '2 hours'" in count
+    assert fake.requests == []  # nothing recorded, nothing signed
+
+
+def test_a_user_below_the_cap_starts_an_upload() -> None:
+    file_id = uuid.uuid4()
+    db = FakeDb(FakeResult(), FakeResult(files.MAX_PENDING - 1), FakeResult(file_id))
+    ctx = SimpleNamespace(db=db)
+    upload = files.upload(ctx, FakeStorage().client(), uuid.uuid4(), DD_SLOT, "dd.pdf", 2048)  # type: ignore[arg-type]
+    assert asyncio.run(upload).file_id == file_id
+    assert db.statements[2].startswith("insert into app.files")
+
+
+def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Someone else's upload to the same slot that no submission has committed (no version) is
+    not a file the submitter may hand in; a committed version of the case is."""
+    seen: dict[str, Any] = {}
+
+    async def no_prior(*_: Any) -> None:
+        return None
+
+    async def open_task(*_: Any) -> Any:
+        return SimpleNamespace(
+            editable=True,
+            form_key="legal_dd_checklist",
+            form=dd_form(),
+            case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
+            task={"taskDefinitionKey": "legal_dd_checklist"},
+            release=SimpleNamespace(workflow=matrix_retail()),
+        )
+
+    async def documents(_: Any, keys: list[str], slot: str, params: dict[str, Any]) -> Any:
+        seen.update(keys=keys, slot=slot, params=params)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(tasks, "_submission", no_prior)
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(tasks, "_documents", documents)
+    me = uuid.uuid4()
+    ctx = SimpleNamespace(db=FakeDb())
+    with pytest.raises(RuntimeError, match="stop"):
+        asyncio.run(
+            tasks.submit(ctx, me, "t1", {"dd_report": VALUE}, idempotency_key="k")  # type: ignore[arg-type]
+        )
+    assert seen["keys"] == [VALUE["key"]]
+    assert seen["slot"] == (
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)"
+    )
+    assert seen["params"]["u"] == me

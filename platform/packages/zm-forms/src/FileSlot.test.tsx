@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { FileApiError, FileSlot, type FileApi, type FileSlotProps, type FileVersion } from "./FileSlot";
+import { FileApiError, FileSlot, storedType, type FileApi, type FileSlotProps, type FileVersion } from "./FileSlot";
 
 const MB = 1024 * 1024;
 const NOC = { accept: ["pdf", "jpg", "png"], max_mb: 25, keep_versions: true };
@@ -172,6 +172,31 @@ test("a pdf / png / jpg is PUT as its own type, whatever the OS reported", async
   await user.upload(input(), new File(["\u0089PNG"], "Plan.PNG", { type: "" }));
   await waitFor(() => expect(FakeXhr.last).toBeDefined());
   expect(sent().headers["Content-Type"]).toBe("image/png");
+});
+
+test("any other file is PUT as its extension's type or octet-stream, never the browser's", async () => {
+  const rule = { accept: ["docx", "csv", "svg"], max_mb: 25 };
+  const cases: [File, string][] = [
+    [new File(["PK"], "Deed.DOCX", { type: "" }), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    [new File(["a,b"], "sites.csv", { type: "text/csv" }), "application/octet-stream"],
+    [new File(["<svg/>"], "logo.svg", { type: "image/svg+xml" }), "application/octet-stream"],
+  ];
+  for (const [file, type] of cases) {
+    FakeXhr.last = undefined;
+    const { user, input, unmount } = renderSlot({ files: api(), rule });
+    await user.upload(input(), file);
+    await waitFor(() => expect(FakeXhr.last).toBeDefined());
+    expect(sent().headers["Content-Type"]).toBe(type);
+    unmount();
+  }
+});
+
+test("the stored type comes from the extension alone", () => {
+  expect(storedType("a.pdf")).toBe("application/pdf");
+  expect(storedType("A.JPEG")).toBe("image/jpeg");
+  expect(storedType("sheet.xlsx")).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  expect(storedType("page.html")).toBe("application/octet-stream");
+  expect(storedType("README")).toBe("application/octet-stream");
 });
 
 test("two files dropped at once start one upload", async () => {

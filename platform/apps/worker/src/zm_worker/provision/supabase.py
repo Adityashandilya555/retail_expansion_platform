@@ -7,7 +7,7 @@ before the call that uses it, so a kill between the two can't lose it.
 
 import httpx
 
-from zm_api.storage import answer_status, auth_headers
+from zm_api.storage import BUCKET_TYPES, answer_status, auth_headers
 from zm_worker import vault_migrate
 from zm_worker.provision.runner import (
     POLL_SECONDS,
@@ -162,14 +162,15 @@ def data_api_off(ctx: Context) -> None:
 
 def ensure_bucket(http: httpx.Client, project_url: str, service_key: str) -> None:
     """Private bucket `files`, created or updated through the project's Storage API, holding no
-    object over FILE_SIZE_LIMIT. A project whose own upload limit is lower refuses that bucket
-    limit (Storage answers 413, `parseMaxSizeLimit` in supabase/storage `src/storage/storage.ts`);
-    its own limit is then the backstop."""
+    object over FILE_SIZE_LIMIT nor of a type outside BUCKET_TYPES (Storage refuses the PUT; the
+    API checks the type again at confirm, #51). A project whose own upload limit is lower refuses
+    that bucket limit (Storage answers 413, `parseMaxSizeLimit` in supabase/storage
+    `src/storage/storage.ts`); its own limit is then the backstop."""
     headers = auth_headers(service_key)
     url = f"{project_url.rstrip('/')}/storage/v1/bucket"
 
     def save(limit: dict[str, int]) -> httpx.Response:
-        body = {"public": False, **limit}
+        body = {"public": False, "allowed_mime_types": BUCKET_TYPES, **limit}
         created = http.post(url, json={"id": BUCKET, "name": BUCKET, **body}, headers=headers)
         if answer_status(created) != 409:
             return created

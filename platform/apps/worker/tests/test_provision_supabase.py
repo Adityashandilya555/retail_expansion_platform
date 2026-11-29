@@ -14,6 +14,8 @@ import respx
 from cryptography.fernet import Fernet
 
 import zm_worker.__main__ as worker_main
+from zm_api import files
+from zm_api.storage import BUCKET_TYPES
 from zm_worker import dsn, provision, vault_migrate
 from zm_worker.provision import runner, supabase
 from zm_worker.provision.runner import Context, NeedsHuman, Settings
@@ -324,7 +326,11 @@ def test_bucket_is_private_whether_new_or_existing(created: httpx.Response) -> N
     supabase.bucket(context(Recorder({"supabase_ref": REF, "service_role_key": "service-jwt"})))
 
     request = post.calls.last.request
-    limit = {"public": False, "file_size_limit": 100 * 1024 * 1024}  # the schema's max_mb ceiling
+    limit = {
+        "public": False,
+        "allowed_mime_types": BUCKET_TYPES,  # Storage refuses a PUT of any other type (#51)
+        "file_size_limit": 100 * 1024 * 1024,  # the schema's max_mb ceiling
+    }
     assert json.loads(request.content) == {"id": "files", "name": "files", **limit}
     assert request.headers["apikey"] == "service-jwt"
     assert request.headers["authorization"] == "Bearer service-jwt"
@@ -350,7 +356,17 @@ def test_a_project_limit_below_100_mb_stays_the_backstop(too_high: httpx.Respons
     supabase.bucket(context(Recorder({"supabase_ref": REF, "service_role_key": "k"})))
     bodies = [json.loads(c.request.content) for c in post.calls]
     assert [b.get("file_size_limit") for b in bodies] == [100 * 1024 * 1024, None]
-    assert bodies[1] == {"id": "files", "name": "files", "public": False}
+    assert bodies[1] == {
+        "id": "files",
+        "name": "files",
+        "public": False,
+        "allowed_mime_types": BUCKET_TYPES,
+    }
+
+
+def test_the_bucket_takes_no_type_a_browser_would_run() -> None:
+    assert "application/octet-stream" in BUCKET_TYPES and "application/pdf" in BUCKET_TYPES
+    assert not [t for t in BUCKET_TYPES if files.runnable(t)]
 
 
 @respx.mock

@@ -782,8 +782,9 @@ async def submit(
     documents = await _documents(
         ctx,
         _document_keys(view.form, merged),
-        "case_id = :c and task_def_key = :t",
-        {"c": view.case.id, "t": view.task["taskDefinitionKey"]},
+        # an upload no submission has committed yet (no version) is only its uploader's to submit
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
+        {"c": view.case.id, "t": view.task["taskDefinitionKey"], "u": user_id},
     )
     _validate(view.form, merged, assignee_fields(flow) if flow else (), documents=documents)
     outcome = merged.pop(f"{key}_outcome", None)

@@ -4,10 +4,11 @@ private bucket.
 1. `POST /app/files/upload` checks that the user may fill the slot (submit the task, as
    `POST /app/tasks/{id}/submit` does, or start the flow) and the slot's rule (`x-zm-document`:
    the extension in `accept`, the size within `max_mb`), records a `pending` row and answers with
-   a signed upload URL;
+   a signed upload URL (at most MAX_PENDING unfinished ones per user, else 409);
 2. the browser PUTs the file to Storage;
 3. `POST /app/files/{id}/confirm` streams the object back, measures and hashes it, and checks the
-   magic bytes and the stored type of pdf / jpg / png (S3-D2; other types by name only). A file
+   magic bytes and the stored type of pdf / jpg / png (S3-D2); any other file must be stored as
+   `application/octet-stream` or its extension's own type (`storage.STORED_TYPES`). A file
    that fails is deleted and `rejected` (422 with the reason); one that passes is `confirmed` and
    gives the form its value `{key, sha256, name}`.
 
@@ -45,10 +46,15 @@ from zm_api.errors import (
     ServiceUnavailable,
     UnprocessableContent,
 )
-from zm_api.storage import Storage
+from zm_api.storage import OCTET, STORED_TYPES, Storage
 
 MB = 1024 * 1024
 START = "start"  # the task_def_key of a start form's uploads
+MAX_PENDING = 20
+"""Uploads one user may have started and not yet confirmed or had refused, at once."""
+PENDING_HOURS = 2
+"""How long a pending upload counts against MAX_PENDING: its signed URL works at most this long
+(hosted Storage's lifetime), so an older one can never arrive."""
 # S3-D2: the types the API checks by their first bytes, each with the one Content-Type Storage may
 # keep for it (it serves what the uploader's PUT said). Only these are ever served inline, as a
 # preview; every other type only as a download. Other extensions are checked by name only.
@@ -107,10 +113,24 @@ async def measure(chunks: AsyncIterator[bytes], limit: int) -> Measured | None:
     return Measured(size, digest.hexdigest(), head)
 
 
+def runnable(content_type: str) -> bool:
+    """A type a browser would render as a page or run as a script: any text/*, HTML, SVG,
+    JavaScript and XML."""
+    major, _, sub = content_type.partition("/")
+    return (
+        major == "text"
+        or any(word in sub for word in ("html", "svg", "javascript", "ecmascript"))
+        or sub == "xml"
+        or sub.endswith("+xml")
+    )
+
+
 def content_error(name: str, declared: int, found: Measured | None, stored_type: str) -> str | None:
     """Why a stored file isn't the one announced at upload, or None. Its size must be the
     declared one, which passed the slot's `max_mb`; a pdf / png / jpg must start like one and be
-    kept as its own type, so Storage never serves it as anything a browser would run."""
+    kept as its own type; any other file must be kept as OCTET or its extension's one type
+    (`STORED_TYPES`). So Storage never serves a file as anything a browser would run, not even on
+    a download URL whose `download` parameter was stripped (it sits outside the signed token)."""
     if found is None or found.size != declared:
         return "The file isn't the size announced at upload; upload it again"
     ext = extension(name)
@@ -120,6 +140,11 @@ def content_error(name: str, declared: int, found: Measured | None, stored_type:
             return f"This isn't a real {ext.upper()} file"
         if stored_type != mime:
             return f"The file wasn't sent as a {ext.upper()} file; upload it again"
+        return None
+    allowed = {OCTET} | ({STORED_TYPES[ext]} if ext in STORED_TYPES else set())
+    if runnable(stored_type) or stored_type not in allowed:
+        kind = ext.upper() if ext else "plain"
+        return f"The file wasn't sent as a {kind} file; upload it again"
     return None
 
 
@@ -201,6 +226,25 @@ async def upload(
         raise UnprocessableContent(reason)
     key = f"{slot.prefix}/{uuid.uuid4()}-{safe_name(name)}"
     async with ctx.db.begin() as conn:
+        # one user's uploads start one at a time, so two at once can't both pass the count
+        await conn.execute(
+            text("select pg_advisory_xact_lock(hashtext('app.files:' || :u))"),
+            {"u": str(user_id)},
+        )
+        waiting = (
+            await conn.execute(
+                text(
+                    "select count(*) from app.files where uploaded_by = :u and status = 'pending'"
+                    f" and created_at > now() - interval '{PENDING_HOURS} hours'"
+                ),
+                {"u": user_id},
+            )
+        ).scalar_one()
+        if waiting >= MAX_PENDING:
+            raise Conflict(
+                f"You have {MAX_PENDING} uploads that haven't finished; finish them or try again"
+                " later"
+            )
         file_id = (
             await conn.execute(
                 text(
@@ -338,7 +382,9 @@ class UploadIn(_Model):
 class UploadOut(_Model):
     file_id: UUID
     upload_url: str
-    """PUT the file here, with its Content-Type, before `expires_at`."""
+    """PUT the file here before `expires_at`, as its extension's own type (application/pdf,
+    image/png, image/jpeg, an Office type) or application/octet-stream; confirm refuses any other
+    type."""
     key: str
     expires_at: datetime
 
@@ -371,7 +417,7 @@ class FileOut(_Model):
 async def upload_file(body: UploadIn, ctx: ClientCtx, uid: UserId) -> UploadOut:
     """Start an upload to a document field of a task the user may submit, or of the start form
     of a flow they may start: the type and size must fit the field's rule. PUT the file to
-    `upload_url`, then confirm it."""
+    `upload_url`, then confirm it. A user with 20 uploads started and not finished is 409."""
     storage = storage_of(ctx)
     if (body.task_id is None) == (body.flow is None):
         raise BadRequest("Send either task_id or flow")

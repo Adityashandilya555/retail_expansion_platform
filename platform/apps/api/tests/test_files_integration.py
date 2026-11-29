@@ -290,14 +290,18 @@ def test_a_renamed_exe_is_refused_and_deleted_and_a_30_mb_pdf_never_uploads(
     )
     assert status == "rejected"
     assert storage("GET", f"object/authenticated/files/{key}").status_code in {400, 404}
-    # a real PDF PUT as text/html would be served as a page on its preview URL
-    file_id, as_html = upload(
-        world, "legal1", "noc.pdf", pdf(2048), "text/html", task_id=case["task"], field="dd_report"
-    )
-    assert as_html.status_code == 422, as_html.text
-    assert as_html.json()["detail"] == "The file wasn't sent as a PDF file; upload it again"
-    ((key,),) = vault_sql("pilot", "select key from app.files where id = %s", file_id)
-    assert storage("GET", f"object/authenticated/files/{key}").status_code in {400, 404}
+    # a real PDF PUT as text/html would be served as a page on its preview URL: the bucket's
+    # allowed_mime_types refuses the PUT, and confirm refuses anything that got through anyway
+    for kind in ("text/html", "image/svg+xml"):
+        started = begin(world, "legal1", "noc.pdf", 2048, task_id=case["task"], field="dd_report")
+        assert started.status_code == 201, started.text
+        sent = httpx.put(
+            started.json()["upload_url"], content=pdf(2048), headers={"Content-Type": kind}
+        )
+        assert sent.status_code in {400, 415}, (kind, sent.status_code, sent.text)
+        file_id = started.json()["file_id"]
+        refused = world.http.post(f"/app/files/{file_id}/confirm", headers=world.auth("legal1"))
+        assert refused.status_code == 409, refused.text  # nothing arrived; the row stays pending
 
     big = begin(world, "legal1", "noc.pdf", 30 * MB, task_id=case["task"], field="dd_report")
     assert big.status_code == 422 and big.json()["detail"] == "The file is larger than 25 MB"
