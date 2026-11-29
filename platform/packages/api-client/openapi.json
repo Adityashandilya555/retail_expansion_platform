@@ -2099,6 +2099,61 @@
         "title": "Page",
         "type": "object"
       },
+      "PeopleOut": {
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "title": "Department"
+          },
+          "people": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/PersonOut"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "department",
+          "people"
+        ],
+        "title": "PeopleOut",
+        "type": "object"
+      },
+      "PersonOut": {
+        "properties": {
+          "email": {
+            "description": "Tells two people of the same name apart.",
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email"
+        ],
+        "title": "PersonOut",
+        "type": "object"
+      },
       "Preferences": {
         "description": "A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:\nthe client's, then the preset's). The shell skips accents it doesn't know, so the accent list\nlives only there.",
         "properties": {
@@ -4138,6 +4193,81 @@
           }
         },
         "summary": "Get Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/fields/{field}/people": {
+      "get": {
+        "description": "Who may be picked for a `user` field, by name: on an open task the user may submit\n(`task_id`, by the task's own release) or on the start form of a flow they may start\n(`flow`); send exactly one. The active members of the department of the earliest stage, in\nthe flow's order, that holds a step the field assigns, or anyone active when it assigns none.\nAny other task, flow or field: 404.",
+        "operationId": "people_to_pick_app_fields__field__people_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "flow",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Flow"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "People To Pick",
         "tags": [
           "app"
         ]
