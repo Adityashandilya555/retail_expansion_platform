@@ -128,11 +128,12 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   async function submit(outcome?: string) {
     if (busy.current) return;
     busy.current = true;
-    const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
-    // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
-    for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
-    setFormLevel([]);
     try {
+      // everything after `busy` is set runs in here, so `finally` always clears it
+      const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
+      // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
+      for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+      setFormLevel([]);
       const errors = formErrors(schema, data);
       if (errors.length) return showErrors(errors);
       setPending(outcome ?? "submit");
