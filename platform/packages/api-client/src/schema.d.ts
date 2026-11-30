@@ -1814,6 +1814,15 @@ export interface components {
             n: number;
             /** Name */
             name: string;
+            /**
+             * Scope
+             * @description Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open
+             *     task of theirs), `department` (own, plus every case that has reached a stage of the
+             *     department) or `all`. Someone in several departments gets the widest of their levels.
+             * @default all
+             * @enum {string}
+             */
+            scope: "own" | "department" | "all";
         };
         /** LoginIn */
         LoginIn: {

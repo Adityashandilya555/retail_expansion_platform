@@ -94,9 +94,20 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "set_levels",
-        {"department": "legal", "levels": ["Legal Executive", "Legal Supervisor", "Legal Head"]},
-        lambda d: dept(d, "legal")["levels"][2],
-        {"n": 3, "name": "Legal Head"},
+        {
+            "department": "legal",
+            "levels": [
+                {"name": "Legal Executive", "scope": "own"},
+                {"name": "Legal Supervisor", "scope": "department"},
+                {"name": "Legal Head", "scope": "all"},
+            ],
+        },
+        lambda d: dept(d, "legal")["levels"],
+        [
+            {"n": 1, "name": "Legal Executive", "scope": "own"},
+            {"n": 2, "name": "Legal Supervisor", "scope": "department"},
+            {"n": 3, "name": "Legal Head"},  # `all` is the default: left out
+        ],
     ),
     (
         "add_stage",

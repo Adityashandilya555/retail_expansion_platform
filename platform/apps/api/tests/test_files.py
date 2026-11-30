@@ -561,6 +561,7 @@ def stored(name: str, **changes: Any) -> SimpleNamespace:
         "name": name,
         "field": "dd_report",
         "case_id": uuid.uuid4(),
+        "code": "MX-0001",
         "version": 1,
         "uploaded_by": uuid.uuid4(),
         "workflow": matrix_retail(),
@@ -576,6 +577,16 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
         return tasks.Person(user_id, {"legal": 1})
 
     monkeypatch.setattr(tasks, "person", legal_l1)
+    in_scope: dict[str, bool] = {"MX-0001": True}
+
+    async def by_code(_: Any, codes: Any) -> dict[str, Any]:
+        return {c: SimpleNamespace(code=c) for c in codes}
+
+    async def visible(_ctx: Any, _user: Any, case: Any, _levels: Any) -> bool:
+        return in_scope.get(case.code, False)
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(files.cases, "visible", visible)
 
     def run(row: SimpleNamespace, user: uuid.UUID, attachment: bool = False) -> dict[str, list]:
         ctx = SimpleNamespace(db=FakeDb(FakeResult(row)), storage=FakeStorage().client())
@@ -583,6 +594,12 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
         return parse_qs(urlsplit(url).query)
 
     return run
+
+
+def test_a_file_of_a_case_outside_the_users_scope_is_404(downloading: Any) -> None:
+    """#56: a case the user's scope doesn't reach has no files for them either."""
+    with pytest.raises(NotFound):
+        downloading(stored("noc.pdf", code="MX-0002"), uuid.uuid4())
 
 
 def test_only_a_pdf_png_or_jpg_is_served_inline(downloading: Any) -> None:

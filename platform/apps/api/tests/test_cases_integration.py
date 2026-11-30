@@ -370,10 +370,29 @@ def test_a_section_visible_to_legal_l2_is_masked_for_legal_l1(world: World) -> N
         assert brief["fields"][0]["value"] == "Title chain is long"
 
 
+def test_scope_own_department_and_all(world: World) -> None:
+    """#56 with the template's Legal scopes (L1 `own`, L2 `department`): A waits for Legal, B never
+    reached Legal, C was closed in Legal after legal1 submitted its checklist.
+    - Legal L1 (`own`): A (an open task of their group) and C (they submitted in), not B;
+    - Legal L2 (`department`): A and C, which reached Legal, not B;
+    - BD (no scope set: `all`): every case.
+    A case outside the scope is 404, like an unknown code, and so are its files."""
+    a, b, c = (world.codes[k] for k in "ABC")
+    assert {a, c} <= set(rows(world, "legal1")) and b not in rows(world, "legal1")
+    assert {a, c} <= set(rows(world, "legal2")) and b not in rows(world, "legal2")
+    assert {a, b, c} <= set(rows(world, "bd1"))
+    for user in ("legal1", "legal2"):
+        hidden = world.http.get(f"/app/cases/{b}", headers=world.auth(user))
+        assert hidden.status_code == 404, hidden.text
+        assert hidden.json()["detail"] == "No such case"
+        assert world.http.get(f"/app/cases/{a}", headers=world.auth(user)).status_code == 200
+    assert world.http.get(f"/app/cases/{b}", headers=world.auth("bd1")).status_code == 200
+
+
 def test_my_tasks_count_in_the_list(world: World) -> None:
     found = rows(world, "legal1")
     assert found[world.codes["A"]]["my_tasks"] == 1  # legal_dd_checklist
-    assert found[world.codes["B"]]["my_tasks"] == 0
+    assert world.codes["B"] not in found  # #56: Legal L1 is `own`, and B never reached Legal
     assert rows(world, "bd2")[world.codes["B"]]["my_tasks"] == 0  # bd_site_details is bd1's
     assert rows(world, "bd1")[world.codes["B"]]["my_tasks"] == 1
 

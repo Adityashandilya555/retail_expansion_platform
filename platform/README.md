@@ -256,7 +256,12 @@ For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<s
 - **Nav and pages** (`GET /app/ui`, `ui.visible_ui`): a nav item is sent when it admits the user and its page does; a page is sent when it admits the user (its own `visible_to`, if any) and a nav item the user can see points at it or none points at it at all (the `case` page).
 - **Sections:** one whose `visible_to` excludes the user drops out of task forms, start forms, the case's values and the files they may list, exactly as `hidden_below_level` does (`tasks._hidden`). Preview applies the same rules to the preview role.
 - **Agent:** `arrange_form`, `set_page` and `set_nav` take the same entries.
-- Case scope (own / department / all) is the second part of #56.
+- **Case scope** (`Level.scope`, `zm_api.scope`): `own` covers cases the user started, submitted a step in, or has an open task in (their inbox). `department` adds every case that has reached a stage of one of their departments. `all` (the default) is every case. Someone in several departments gets the widest scope of their levels; a client admin sees all. Someone with no membership sees only their own, but only once a level restricts scope: a release that sets no scope keeps v1's "everyone sees every case". The rules come from the active release's org.
+  - `GET /app/cases` applies the scope before the 500-row cap, as it does `?status=`. `GET /app/cases/{code}`, `GET /app/cases/{code}/files` and file downloads answer **404** for a case outside the scope, like an unknown code, so its decisions and comments aren't readable either.
+  - A lead whose scope is `own` sees team tasks only on their own cases.
+  - The agent sets scope per level with `set_levels` (`{name, scope}` per level).
+  - Matrix Retail: Legal L1 is `own` and Legal L2 `department`, as the blueprint's Legal example; every other level is `all`.
+  - Preview's made-up cases aren't scoped.
 
 ## Files (#51)
 A `document` field is a slot with its own rule (`x-zm-document`: `accept` extensions, `max_mb` ≤ 100, `keep_versions`). Files go straight from the browser into the client's private bucket `files`; `app.files` (vault migration `0012`) keeps each object's key, size and sha256, never a URL.

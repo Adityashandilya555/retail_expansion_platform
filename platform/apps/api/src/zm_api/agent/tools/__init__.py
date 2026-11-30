@@ -86,10 +86,18 @@ class RenameDepartment(_Edit):
     name: str
 
 
+class LevelIn(_Args):
+    name: str
+    scope: Literal["own", "department", "all"]
+    """Which cases people at this level see (#56): `own` (they started, submitted in or have an
+    open task in), `department` (own, plus every case that reached their department's stage) or
+    `all` (the default; keep it unless asked)."""
+
+
 class Levels(_Edit):
     department: str
-    levels: list[str]
-    """Every level's name, L1 (most junior) first; replaces the ladder."""
+    levels: list[LevelIn]
+    """Every level, L1 (most junior) first; replaces the ladder."""
 
 
 class LevelPerformer(_Args):
@@ -466,7 +474,11 @@ def update_department(doc: Doc, a: RenameDepartment) -> Patch:
 
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
-    return [{"op": "replace", "path": f"{at}/levels", "value": _levels(a.levels)}]
+    levels = [
+        {"n": n, "name": lv.name, **({} if lv.scope == "all" else {"scope": lv.scope})}
+        for n, lv in enumerate(a.levels, 1)
+    ]
+    return [{"op": "replace", "path": f"{at}/levels", "value": levels}]
 
 
 def add_stage(doc: Doc, a: NewStage) -> Patch:
@@ -787,10 +799,10 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Renamed department {a.department}: {a.name}",
     ),
     "set_levels": Tool(
-        "Replace a department's level ladder.",
+        "Replace a department's level ladder: each level's name and which cases it sees.",
         Levels,
         edit=set_levels,
-        summary=lambda a: f"Levels of {a.department}: {', '.join(a.levels)}",
+        summary=lambda a: f"Levels of {a.department}: {', '.join(lv.name for lv in a.levels)}",
     ),
     # flow
     "add_stage": Tool(

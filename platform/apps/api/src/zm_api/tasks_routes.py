@@ -8,6 +8,7 @@ from fastapi import Header
 from pydantic import BaseModel, ConfigDict, Field
 
 from zm_api import preview, tasks
+from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
 
@@ -121,7 +122,15 @@ async def list_tasks(
     if isinstance(uid, Preview):
         release = await preview.draft_release(ctx)
         return [_task(t) for t in preview.list_tasks(release, uid, scope, flow, case)]
-    return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
+    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
+    if scope == "team":  # a lead whose level's scope is `own` sees only their own cases' (#56)
+        async with ctx.db.connect() as conn:
+            me = await tasks.person(conn, uid)
+            who = await case_scope.viewer(conn, uid, me.levels, ())
+        if who.scope == "own":
+            inbox = {t.case_code for t in await tasks.list_tasks(ctx, uid, "mine", flow, case)}
+            found = [t for t in found if t.case_code in who.own | inbox]
+    return [_task(t) for t in found]
 
 
 @routes.get("/tasks/{task_id}")

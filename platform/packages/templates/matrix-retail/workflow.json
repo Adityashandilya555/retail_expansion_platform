@@ -22,11 +22,13 @@
         "levels": [
           {
             "n": 1,
-            "name": "Legal Executive"
+            "name": "Legal Executive",
+            "scope": "own"
           },
           {
             "n": 2,
-            "name": "Legal Supervisor"
+            "name": "Legal Supervisor",
+            "scope": "department"
           }
         ]
       },
