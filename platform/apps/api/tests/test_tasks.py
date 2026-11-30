@@ -1003,6 +1003,145 @@ def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
         assert submitted[step] == world.users[PICKS[field]], step
 
 
+def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: None) -> None:
+    """#186: Asha (design1) is picked for design_exec; Design L2 hands her recce to Design2. It
+    leaves her inbox and enters theirs, the case's activity says who did it, and the next step
+    design_exec assigns (design_2d) follows. Asha herself, another department, someone the field
+    can't pick and a step not assigned from a field are refused."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # picks Asha (PICKS)
+    recce = world.task("design1", "zm:design_recce", code)
+    path = f"/app/tasks/{recce['id']}/assignee"
+
+    def move(user: str, to: str) -> httpx.Response:
+        body = {"user_id": str(world.users[to])}
+        return world.http.post(path, json=body, headers=world.auth(user))
+
+    # who may: the stage's level 2 only; the list is the field's own
+    assert move("design1", "design2").status_code == 403  # Asha can't hand off her own step
+    assert world.http.get(f"{path}/candidates", headers=world.auth("bd2")).status_code == 404
+    found = world.http.get(f"{path}/candidates", headers=world.auth("design2"))
+    assert found.status_code == 200, found.text
+    ours = {str(world.users[u]) for u in ("design1", "design2")}
+    assert ours <= {p["id"] for p in found.json()["people"]}
+    assert str(world.users["design3"]) not in {p["id"] for p in found.json()["people"]}
+    for outsider in ("legal1", "design3"):  # another department; left
+        refused = move("design2", outsider)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["errors"][0]["path"] == "/user_id"
+
+    detail = world.http.get(f"/app/cases/{code}", headers=world.auth("design2")).json()
+    assert [t["can_reassign"] for t in detail["tasks"] if t["id"] == recce["id"]] == [True]
+    moved = move("design2", "design2")
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["assignee_name"] == "Design2"
+    assert "zm:design_recce" not in [t["form_key"] for t in world.tasks("design1", case=code)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design2", case=code)]
+
+    detail = world.http.get(f"/app/cases/{code}", headers=world.auth("bd1")).json()
+    (event,) = [e for e in detail["events"] if e["kind"] == "reassigned"]
+    assert (event["task"], event["by_name"], event["from_name"], event["to_name"]) == (
+        "design_recce",
+        "Design2",
+        "Asha Rao",
+        "Design2",
+    )
+    assert all(not t["can_reassign"] for t in detail["tasks"])  # bd1 isn't Design's L2
+
+    # the field now names Design2, so the next step it assigns goes to them, not Asha
+    act(world, "design2", "design_recce", code)
+    review = world.task("design2", "zm:design_recce_review", code)
+    group_step = f"/app/tasks/{review['id']}/assignee"
+    body = {"user_id": str(world.users["design1"])}
+    assert world.http.post(group_step, json=body, headers=world.auth("design2")).status_code == 409
+    act(world, "design2", "design_recce_review", code)
+    assert "zm:design_2d" in [t["form_key"] for t in world.tasks("design2", case=code)]
+    assert "zm:design_2d" not in [t["form_key"] for t in world.tasks("design1", case=code)]
+
+
+def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
+    world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine fails on the hand-over (the first call): nothing is recorded, and the same
+    request again finishes it. Then every running instance of the case, the root (which passes
+    the field to later stages) and the design stage, names the new person."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # Asha
+    recce = world.task("design1", "zm:design_recce", code)
+    path = f"/app/tasks/{recce['id']}/assignee"
+    body = {"user_id": str(world.users["design2"])}
+
+    async def down(self: OperatonClient, task_id: str, user_id: str) -> None:
+        raise OperatonError("set_assignee", 503, "unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_assignee", down)
+        failed = world.http.post(path, json=body, headers=world.auth("design2"))
+    assert failed.status_code >= 500, failed.text
+    moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
+
+    again = world.http.post(path, json=body, headers=world.auth("design2"))
+    assert again.status_code == 200, again.text
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(1,)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design2", case=code)]
+    # once more is a no-op: no second history row
+    assert world.http.post(path, json=body, headers=world.auth("design2")).status_code == 200
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(1,)]
+    with op("pilot") as client:
+        running = client.post("process-instance", json={"businessKey": code}).json()
+        assert len(running) >= 2  # the root and the design stage
+        for instance in running:
+            found = client.get(f"process-instance/{instance['id']}/variables/design_exec").json()
+            assert found["value"] == str(world.users["design2"]), instance["definitionId"]
+
+
+def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
+    world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step moves, then setting the field fails (a submit racing it ends a stage): the step
+    goes back to Asha and every instance's copy of the field is as it was (the root's is still
+    null until the design stage ends), so engine and rows agree and nothing is recorded."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # Asha
+    recce = world.task("design1", "zm:design_recce", code)
+    body = {"user_id": str(world.users["design2"])}
+
+    def fields() -> dict[str, Any]:
+        with op("pilot") as client:
+            found = client.post("process-instance", json={"businessKey": code}).json()
+            return {
+                i["id"]: client.get(f"process-instance/{i['id']}/variables/design_exec").json()[
+                    "value"
+                ]
+                for i in found
+            }
+
+    before = fields()
+    assert str(world.users["design1"]) in before.values()  # the design stage names Asha
+
+    async def gone(self: OperatonClient, instance_id: str, values: Any) -> None:
+        if values.get("design_exec") == body["user_id"]:  # the undo, which writes Asha, goes on
+            raise OperatonError("set_variables", 404, "instance ended")
+        await real(self, instance_id, values)
+
+    real = OperatonClient.set_variables
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_variables", gone)
+        failed = world.http.post(
+            f"/app/tasks/{recce['id']}/assignee", json=body, headers=world.auth("design2")
+        )
+    assert failed.status_code >= 400, failed.text
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
+    moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
+    assert fields() == before
+
+
 def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_left: None) -> None:
     """The audit flow's start form has `audit_owner`, which assigns no step: anyone active."""
     listed = world.people("bd1", "audit_owner", flow="audit")

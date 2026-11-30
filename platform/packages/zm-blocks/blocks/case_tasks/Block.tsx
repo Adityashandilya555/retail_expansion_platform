@@ -1,14 +1,98 @@
-import { Accordion, Group, Stack, Text, Title } from "@mantine/core";
+import { Accordion, Button, Group, Modal, Select, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, useBlocksApi } from "../../src/api";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 type Decision = CaseDetail["history"][number];
+type OpenTask = CaseDetail["tasks"][number];
+
+/** S3-12: hand an open step assigned from a person field to someone else that field could pick;
+ * offered to the step's stage level 2 (`can_reassign`). */
+function Reassign({ task }: { task: OpenTask }) {
+  const api = useBlocksApi();
+  const queries = useQueryClient();
+  const [opened, setOpened] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const people = useQuery({
+    queryKey: ["app", "task", task.id, "assignee-candidates"],
+    enabled: opened,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/app/tasks/{task_id}/assignee/candidates", { params: { path: { task_id: task.id } } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't load who can take this step.");
+      return data;
+    },
+  });
+  const now = people.data?.holder_name;
+  const send = async () => {
+    if (!picked || sending) return;
+    setSending(true);
+    try {
+      const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", { params: { path: { task_id: task.id } }, body: { user_id: picked } });
+      if (!data) {
+        notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't reassign this step.");
+        return;
+      }
+      notifyInfo("Reassigned", `${task.name} is now ${data.assignee_name}'s.`);
+      setOpened(false);
+      setPicked(null);
+      await Promise.all([queries.invalidateQueries({ queryKey: ["app", "case"] }), queries.invalidateQueries({ queryKey: ["app", "tasks"] })]);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <>
+      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`Reassign ${task.name}`}>
+        Reassign
+      </Button>
+      <Modal
+        opened={opened}
+        onClose={() => !sending && setOpened(false)} // never mid-request: its answer would land unseen
+        closeOnEscape={!sending}
+        closeOnClickOutside={!sending}
+        title={`Reassign ${task.name}`}
+        closeButtonProps={{ "aria-label": "Close", disabled: sending }}
+      >
+        <Stack gap="sm">
+          {people.isError ? (
+            <Failed message={people.error.message} onRetry={() => void people.refetch()} />
+          ) : (
+            <>
+              {now && <Text size="sm">Now with {now}.</Text>}
+              <Select
+                label={people.data?.department ? `Who takes it (${people.data.department})` : "Who takes it"}
+                placeholder={people.isPending ? "Loading…" : "Pick a person"}
+                searchable
+                data={(people.data?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: `${p.name} · ${p.email}` }))}
+                value={picked}
+                onChange={setPicked}
+                disabled={people.isPending}
+              />
+              {people.data && (
+                <Text size="xs" c="dimmed">
+                  {people.data.moves_field
+                    ? "Their other open steps from the same person field, and the later ones, go to them too."
+                    : "Only this step moves: the later steps stay with whoever the case names for them."}
+                </Text>
+              )}
+              <Group justify="flex-end">
+                <Button onClick={() => void send()} disabled={!picked} loading={sending}>
+                  Reassign
+                </Button>
+              </Group>
+            </>
+          )}
+        </Stack>
+      </Modal>
+    </>
+  );
+}
 
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
 function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
@@ -81,6 +165,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
       {(c, label) => {
         // a lead opening a teammate's task from the team inbox (`?task=`) reads it
         const shown = c.tasks.filter((t) => t.can_act || t.id === open);
+        const movable = c.tasks.filter((t) => t.can_reassign);
         return (
           <Stack gap="xl">
             <Stack gap="sm">
@@ -121,6 +206,22 @@ export function CaseTasks({ ui, page }: BlockProps) {
                 </Accordion>
               )}
             </Stack>
+            {movable.length > 0 && (
+              <Stack gap="sm">
+                <Title order={2} size="h4">
+                  Assigned steps you can reassign
+                </Title>
+                {movable.map((t) => (
+                  <Group key={t.id} gap="sm" justify="space-between">
+                    <Group gap="sm">
+                      <Text>{t.name}</Text>
+                      {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                    </Group>
+                    <Reassign task={t} />
+                  </Group>
+                ))}
+              </Stack>
+            )}
             <DataTable<Decision>
               caption="Decision history"
               rows={c.history}

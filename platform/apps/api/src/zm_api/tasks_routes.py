@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import preview, tasks
+from zm_api import preview, reassign, tasks
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
 
@@ -217,4 +217,51 @@ async def submit_task(
         status=sub.status,
         case_id=sub.case_id,
         release_version=sub.release_version,
+    )
+
+
+class ReassignIn(_Model):
+    user_id: UUID
+    """Who takes the step: someone its person field could pick."""
+
+
+class ReassignOut(_Model):
+    task_id: str
+    assignee: UUID
+    assignee_name: str
+
+
+class CandidatesOut(PeopleOut):
+    holder_name: str | None
+    """Who holds the step now, whatever their status; null if nobody does."""
+    moves_field: bool
+    """True: the field changes for the whole case, so its later steps (and the holder's other
+    open ones) follow. False: only this step moves."""
+
+
+@routes.get("/tasks/{task_id}/assignee/candidates")
+async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> CandidatesOut:
+    """Who an open step assigned from a person field may be handed to (S3-12): the people that
+    field could pick. Only a level-2 member of the step's stage department (403); a step not
+    assigned from a field is 409; one the user can't see is 404."""
+    found = await reassign.candidates(ctx, uid, task_id)
+    return CandidatesOut(
+        department=found.pickable.department,
+        people=[
+            PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.pickable.people
+        ],
+        holder_name=found.holder_name,
+        moves_field=found.moves_field,
+    )
+
+
+@routes.post("/tasks/{task_id}/assignee")
+async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
+    """Hand an open step assigned from a person field to someone else (S3-12): it leaves the
+    current person's inbox and enters theirs, the field now names them (so the later steps it
+    assigns follow), and the case's activity records who did it. Someone the field couldn't
+    pick is 422; access as for the candidates."""
+    done = await reassign.reassign(ctx, uid, task_id, body.user_id)
+    return ReassignOut(
+        task_id=done.task_id, assignee=UUID(done.assignee), assignee_name=done.assignee_name
     )
