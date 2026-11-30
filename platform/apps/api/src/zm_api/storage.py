@@ -8,7 +8,10 @@ database; signed URLs are made per request and never stored. Each call logs `op`
 Routes as in supabase/storage `src/http/routes/object/` (read on GitHub, 2026-11-27):
 `POST /object/upload/sign/{bucket}/{key}` → `{url}`, `GET /object/authenticated/{bucket}/{key}`,
 `DELETE /object/{bucket}/{key}`, and `POST /object/sign/{bucket}/{key} {expiresIn}` →
-`{signedURL}`. Both URLs are relative to `/storage/v1`.
+`{signedURL}`. Both URLs are relative to `/storage/v1`. The cleanup job (#178) lists with
+`POST /object/list-v2/{bucket} {prefix, limit, cursor}` (no delimiter: every object under the
+prefix, `{objects, hasNext, nextCursor}`) and deletes with `DELETE /object/{bucket} {prefixes}`
+(the objects it deleted; missing ones are skipped).
 """
 
 import logging
@@ -30,6 +33,8 @@ UPLOAD_TTL = 60
 """Seconds a signed upload URL surely works: Storage sets its lifetime itself
 (`UPLOAD_SIGNED_URL_EXPIRATION_TIME`, 60 by default, 2 h on hosted projects); the browser PUTs
 at once."""
+LIST_PAGE = 1000  # objects per list-v2 call, Storage's own maximum
+DELETE_BATCH = 100  # keys per batch delete; Storage takes up to 1000, or a project's lower limit
 _log = logging.getLogger("zm_api.storage")
 
 OCTET = "application/octet-stream"
@@ -172,6 +177,27 @@ class Storage:
     async def delete(self, key: str) -> None:
         """Remove an object; one already gone is fine."""
         await self._call("delete", "DELETE", self._object("", key), missing_ok=True)
+
+    async def list_objects(self, prefix: str) -> list[tuple[str, datetime]]:
+        """Every object whose key starts with `prefix`, in sub-folders too, with its creation
+        time: list-v2 without a delimiter, LIST_PAGE at a time (#178)."""
+        path, body = f"object/list-v2/{quote(self.bucket, safe='')}", {"prefix": prefix}
+        found: list[tuple[str, datetime]] = []
+        while True:
+            response = await self._call("list", "POST", path, json={**body, "limit": LIST_PAGE})
+            page = response.json()
+            found += [(o["name"], datetime.fromisoformat(o["created_at"])) for o in page["objects"]]
+            if not page["hasNext"]:
+                return found
+            body["cursor"] = page["nextCursor"]
+
+    async def delete_many(self, keys: list[str]) -> int:
+        """Remove these objects, DELETE_BATCH per call; answers how many there were (#178)."""
+        path, deleted = f"object/{quote(self.bucket, safe='')}", 0
+        for i in range(0, len(keys), DELETE_BATCH):
+            batch = {"prefixes": keys[i : i + DELETE_BATCH]}
+            deleted += len((await self._call("delete_many", "DELETE", path, json=batch)).json())
+        return deleted
 
     @asynccontextmanager
     async def read(self, key: str) -> AsyncIterator[Stored | None]:

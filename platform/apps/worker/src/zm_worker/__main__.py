@@ -16,6 +16,8 @@ RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
 _last_reconcile: float | None = None
 _warned = False
+CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); the first at start
+_last_cleanup: float | None = None
 
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
@@ -46,7 +48,8 @@ def start_provisioner(stop: threading.Event, interval: float) -> threading.Threa
 
 def tick() -> None:
     """One pass of the worker loop: the submission reconciler (#26) at most every minute, once
-    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning has its own thread."""
+    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning has its own thread.
+    The storage cleanup (#178) needs the same and runs from here too, once a day."""
     global _last_reconcile, _warned
     log.info("tick")
     now = time.monotonic()
@@ -56,6 +59,7 @@ def tick() -> None:
             log.warning("reconciler off: set %s", " and ".join(missing))
             _warned = True
         return
+    clean_storage(now)
     if _last_reconcile is not None and now - _last_reconcile < RECONCILE_EVERY:
         return
     _last_reconcile = now
@@ -67,6 +71,21 @@ def tick() -> None:
         reconcile.run_once()
     except Exception:  # the registry is down: try again next minute, keep the loop alive
         log.exception("reconcile pass failed")
+
+
+def clean_storage(now: float) -> None:
+    """The storage cleanup (#178) at most once a day, from the tick: right after the worker
+    starts, then every CLEANUP_EVERY seconds. A failing pass is logged and tried again then."""
+    global _last_cleanup
+    if _last_cleanup is not None and now - _last_cleanup < CLEANUP_EVERY:
+        return
+    _last_cleanup = now
+    try:
+        from zm_worker import storage_cleanup  # imports zm_api, like the reconciler
+
+        storage_cleanup.run_once()
+    except Exception:
+        log.exception("storage cleanup pass failed")
 
 
 def run(stop: threading.Event, interval: float) -> None:
@@ -222,11 +241,17 @@ def main(argv: list[str] | None = None) -> None:
 
         reconcile.run_once()
         return
+    if args[:1] == ["cleanup-storage"]:  # one pass by hand (#178)
+        from zm_worker import storage_cleanup
+
+        storage_cleanup.main(args[1:])
+        return
     if args:
         sys.exit(
             f"unknown command {args[0]!r}; usage: zm-worker"
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
+            " | cleanup-storage [--client SLUG]"
             " | reconcile | compat-live | deprovision SLUG --yes]"
         )
     stop = threading.Event()
