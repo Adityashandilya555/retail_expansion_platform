@@ -703,9 +703,10 @@ def test_idempotency_a_lost_201_retried_lands_on_the_one_case(world: World, mx1:
 def test_idempotency_two_starts_with_one_key_at_once_make_one_case(
     world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both requests pass the first look and start a process instance; the unique key lets one
-    case in, and the other deletes its instance and answers with that case. The first two looks
-    are forced to find nothing, so the race really happens whatever the timing."""
+    """The backstop under the per-key lock: both requests pass the first look and start a
+    process instance; the unique key lets one case in, and the other deletes its instance and
+    answers with that case. Called below the lock (`_start_case`), with the first two looks
+    forced to find nothing, so the race really happens whatever the timing."""
     values = {"audit_store": "Koramangala"}
     real_look = tasks._started_with
     looks = {"n": 0}
@@ -729,7 +730,7 @@ def test_idempotency_two_starts_with_one_key_at_once_make_one_case(
             ctx = await stack.ctx(world.slugs["pilot"])
             return await asyncio.gather(
                 *(
-                    tasks.start_case(ctx, world.users["bd1"], "audit", values, "double-click")
+                    tasks._start_case(ctx, world.users["bd1"], "audit", values, "double-click")
                     for _ in range(2)
                 ),
                 return_exceptions=True,
@@ -745,6 +746,49 @@ def test_idempotency_two_starts_with_one_key_at_once_make_one_case(
     assert len(_instances(a.code)) == 1
     assert _running() == before + 1  # the loser's instance, under its skipped code, is gone
     assert len(deleted) == 1 and deleted[0] != a.process_instance_id  # the compensation ran
+
+
+def test_idempotency_a_retry_sent_while_the_first_still_runs_waits_for_it(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server slower than the browser's 30 s wait: the retry arrives while the first request is
+    still starting the case. It waits on the key's lock and gets that case; no second process
+    instance ever starts (not even briefly), so nothing has to be cleaned up."""
+    values = {"audit_store": "Jayanagar"}
+    started: list[str] = []
+    real_start = OperatonClient.start
+
+    async def slow_start(self: OperatonClient, *args: Any, **kwargs: Any) -> Any:
+        found = await real_start(self, *args, **kwargs)
+        started.append(found["id"])
+        await asyncio.sleep(0.5)  # the first request is still running when the retry lands
+        return found
+
+    monkeypatch.setattr(OperatonClient, "start", slow_start)
+
+    async def both() -> list:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            first = asyncio.create_task(
+                tasks.start_case(ctx, world.users["bd1"], "audit", values, "slow-server")
+            )
+            await asyncio.sleep(0.1)
+            retry = tasks.start_case(ctx, world.users["bd1"], "audit", values, "slow-server")
+            return await asyncio.gather(first, retry)
+
+    (a, a_started), (b, b_started) = asyncio.run(both())
+    assert a.id == b.id and (a_started, b_started) == (True, False)
+    assert len(started) == 1  # one process instance, ever
+
+
+def test_idempotency_the_same_key_with_other_values_is_refused(world: World, mx1: dict) -> None:
+    """A key reused for a different form (other values) is a new request, not a retry: 409, never
+    the first case passed off as this one."""
+    first = _start_keyed(world, "bd1", "audit", {"audit_store": "Hebbal"}, "reused-key")
+    assert first.status_code == 201, first.text
+    other = _start_keyed(world, "bd1", "audit", {"audit_store": "Yelahanka"}, "reused-key")
+    assert other.status_code == 409, other.text
+    assert first.json()["code"] in other.json()["detail"]
 
 
 def _running() -> int:
