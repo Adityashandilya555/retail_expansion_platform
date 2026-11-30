@@ -241,6 +241,8 @@ Each step is idempotent, and every generated secret is sealed into `clients.secr
 
 For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<slug>` and the Supabase project, marks the client `suspended`, and takes its unfinished steps out of the queue; the worker never claims a suspended client's steps. Nothing calls it automatically.
 
+Security (#58): `zm-worker rotate-service-account <slug> | --all` rotates a client's Operaton service account, `zm-worker check-exposure` re-runs `data_api_off`'s probes for every ready cloud client (an exposed one's step turns `failed`), and `zm-worker reseal` moves the registry to a new `SECRETS_ENCRYPTION_KEY`. Where every secret lives and the runbooks: [docs/SECURITY.md](docs/SECURITY.md).
+
 ### Cases read API (#91)
 | Endpoint | What it returns |
 |---|---|
