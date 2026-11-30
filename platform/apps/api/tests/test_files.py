@@ -625,6 +625,7 @@ def test_a_workspace_without_storage_answers_503(rows: dict[str, Client]) -> Non
         ):
             assert response.status_code == 503
             assert response.json()["detail"] == "Files aren't set up for this workspace"
+            assert response.json()["code"] == "storage_not_configured"
 
 
 def test_an_upload_names_a_task_or_a_flow_and_fits_size_limits(rows: dict[str, Client]) -> None:
@@ -655,7 +656,9 @@ def test_file_routes_need_a_client_user_and_refuse_previews(rows: dict[str, Clie
             ("GET", "/app/cases/MX-0001/files"),
         ):
             assert http.request(method, path).status_code == 401
-            assert http.request(method, path, headers=preview).status_code == 403
+            refused = http.request(method, path, headers=preview)
+            assert refused.status_code == 403
+            assert refused.json()["code"] == "preview"  # #185: the slot tells it from other 403s
             owner = bearer(token("owner", client=None))
             assert http.request(method, path, headers=owner).status_code == 403
 
@@ -727,6 +730,36 @@ def test_a_user_with_20_unfinished_uploads_cant_start_another() -> None:
     assert count.startswith("select count(*) from app.files where uploaded_by = :u")
     assert "status = 'pending'" in count and "interval '2 hours'" in count
     assert fake.requests == []  # nothing recorded, nothing signed
+
+
+def test_a_failed_signing_drops_its_pending_row_so_the_user_isnt_locked_out() -> None:
+    """#185: no URL went out, so nothing can arrive; left pending, 20 such failures would hold
+    the user to the cap for 2 hours."""
+    file_id = uuid.uuid4()
+    db, fake = FakeDb(FakeResult(), FakeResult(0), FakeResult(file_id)), FakeStorage()
+    fake.fail = True
+    ctx = SimpleNamespace(db=db)
+    with pytest.raises(StorageError) as e:
+        asyncio.run(files.upload(ctx, fake.client(), uuid.uuid4(), DD_SLOT, "dd.pdf", 2048))  # type: ignore[arg-type]
+    assert e.value.code == "storage_failed"
+    assert db.statements[2].startswith("insert into app.files")
+    assert db.statements[3] == "delete from app.files where id = :id and status = 'pending'"
+
+
+def test_the_cap_says_why_in_its_code() -> None:
+    db = FakeDb(FakeResult(), FakeResult(files.MAX_PENDING))
+    with pytest.raises(Conflict) as e:
+        asyncio.run(
+            files.upload(
+                SimpleNamespace(db=db),
+                FakeStorage().client(),
+                uuid.uuid4(),
+                DD_SLOT,
+                "dd.pdf",
+                2048,
+            )
+        )  # type: ignore[arg-type]
+    assert e.value.code == "too_many_pending"
 
 
 def test_a_user_below_the_cap_starts_an_upload() -> None:

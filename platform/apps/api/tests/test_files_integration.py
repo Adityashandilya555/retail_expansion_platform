@@ -11,6 +11,7 @@ the last one submits it. Another client's file id is the isolation suite's check
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -445,3 +446,22 @@ def test_a_signed_download_url_stops_working_after_60_seconds(world: World, case
     assert httpx.get(signed["url"]).status_code == 200
     time.sleep(61)
     assert httpx.get(signed["url"]).status_code != 200
+
+
+def test_a_second_put_to_the_same_signed_url_is_refused_and_the_first_file_stays(
+    world: World,
+) -> None:
+    """#185: signed uploads never upsert. Whoever holds the URL can't swap the object after it
+    arrived (and after confirm checked and hashed it): Storage refuses the second PUT. A start
+    form's slot, so no task has to be open."""
+    started = begin(world, "bd1", "first.pdf", 4096, flow="store_launch", field="site_plan")
+    assert started.status_code == 201, started.text
+    url, file_id = started.json()["upload_url"], started.json()["file_id"]
+    first, second = pdf(4096), b"%PDF-" + b"x" * 4091
+    kind = {"Content-Type": "application/pdf"}
+    assert httpx.put(url, content=first, headers=kind).status_code == 200
+    again = httpx.put(url, content=second, headers=kind)
+    assert again.status_code >= 400, again.text  # 400/409 "The resource already exists"
+    confirmed = world.http.post(f"/app/files/{file_id}/confirm", headers=world.auth("bd1"))
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["sha256"] == hashlib.sha256(first).hexdigest()

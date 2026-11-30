@@ -264,12 +264,44 @@ test("read-only: the versions show, nothing can be uploaded", async () => {
 });
 
 test.each([
-  [503, "Uploads aren't available in this workspace"],
-  [403, "Uploads are off in preview"],
-])("a %i on the versions says why and offers no upload", async (status, message) => {
-  renderSlot({ files: api({ versions: async () => Promise.reject(new FileApiError(status, "x")) }) });
+  [503, "storage_not_configured", "Uploads aren't available in this workspace"],
+  [403, "preview", "Uploads are off in preview"],
+])("a %i with code %s on the versions says why and offers no upload", async (status, code, message) => {
+  renderSlot({ files: api({ versions: async () => Promise.reject(new FileApiError(status, "x", code)) }) });
   expect(await screen.findByText(message)).toBeDefined();
   expect(screen.queryByRole("button", { name: "Choose file" })).toBeNull();
+});
+
+test.each([
+  [403, "forbidden", "You can't start this flow"],
+  [502, "storage_failed", "File storage could not handle the request; try again"],
+  [503, null, "The service is busy; try again"],
+  [403, null, "Not allowed"],
+])("a %i with code %s on upload shows the API's own message and keeps the picker (S3-11)", async (status, code, message) => {
+  const { user, input } = renderSlot({ files: api({ upload: async () => Promise.reject(new FileApiError(status, message, code)) }) });
+  await user.upload(input(), pdf());
+  expect(await screen.findByText(message)).toBeDefined();
+  expect(screen.queryByText("Uploads are off in preview")).toBeNull();
+  expect(screen.queryByText("Uploads aren't available in this workspace")).toBeNull();
+  expect(screen.getByRole("button", { name: "Choose file" })).toBeDefined();
+});
+
+test("an optional field's file can be removed: the value clears, and it says so (S3-11)", async () => {
+  const { user, onChange } = renderSlot({ files: api(), value: VALUE });
+  await user.click(screen.getByRole("button", { name: "Remove dd.pdf" }));
+  expect(onChange).toHaveBeenCalledWith(null);
+  expect(screen.getByRole("status").textContent).toBe("Removed dd.pdf");
+});
+
+test("a required field, a read-only one or one that can't upload offers no Remove", async () => {
+  const { unmount } = renderSlot({ files: api(), value: VALUE, withAsterisk: true });
+  expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  unmount();
+  const view = renderSlot({ files: api(), value: VALUE, readOnly: true });
+  expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  view.unmount();
+  renderSlot({ files: undefined, value: VALUE });
+  expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
 });
 
 test("without a file API (the /dev/ui previews) the slot says uploads aren't available here", () => {

@@ -77,6 +77,30 @@ describe("legal_dd_checklist", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose file" }));
   });
 
+  test("a failed submit focuses a slot that can't upload: its group, so the error is still reached (S3-11)", async () => {
+    const schema: FormSchema = { type: "object", required: ["noc"], properties: { noc: { type: "object", title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const { user } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "noc" }]] }] });
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: /NOC/ }));
+  });
+
+  test("a removed optional file isn't submitted (S3-11)", async () => {
+    const value = { key: "cases/MX-0001/t/noc/1-noc.pdf", sha256: "a".repeat(64), name: "noc.pdf" };
+    const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn() };
+    const schema: FormSchema = {
+      type: "object",
+      properties: {
+        noc: { type: "object", title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } },
+        note: { type: "string", title: "Note", "x-zm-type": "text" },
+      },
+    };
+    const { user, onSubmit } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "noc" }], [{ field: "note" }]] }], files, values: { noc: value, note: "ok" } });
+    await user.click(screen.getByRole("button", { name: "Remove noc.pdf" }));
+    expect(screen.queryByText("Attached: noc.pdf")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ note: "ok" });
+  });
+
   test("Submit is off while a file uploads, so the task can't complete without it", async () => {
     let stored = () => {};
     class Xhr {

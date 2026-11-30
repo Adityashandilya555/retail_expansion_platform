@@ -153,7 +153,9 @@ def content_error(name: str, declared: int, found: Measured | None, stored_type:
 
 def storage_of(ctx: ClientContext) -> Storage:
     if ctx.storage is None:
-        raise ServiceUnavailable("Files aren't set up for this workspace")
+        raise ServiceUnavailable(
+            "Files aren't set up for this workspace", code="storage_not_configured"
+        )
     return ctx.storage
 
 
@@ -204,7 +206,7 @@ async def start_slot(ctx: ClientContext, user_id: UUID, flow_key: str, field: st
     if flow is None or flow_key not in release.process_keys:
         raise NotFound("No such flow")
     if not tasks.starter_groups(release.workflow, flow) & me.groups:
-        raise Forbidden("You can't start this flow")
+        raise Forbidden("You can't start this flow", code="forbidden")
     form = tasks.visible_form(release.forms[f"start:{flow_key}"], me.levels)
     prefix = f"start/{flow_key}/{user_id}/{field}"
     return Slot(flow_key, START, field, _rule(form, field), None, prefix)
@@ -243,7 +245,8 @@ async def upload(
         if waiting >= MAX_PENDING:
             raise Conflict(
                 f"You have {MAX_PENDING} uploads that haven't finished; finish them or try again"
-                " later"
+                " later",
+                code="too_many_pending",
             )
         file_id = (
             await conn.execute(
@@ -264,7 +267,17 @@ async def upload(
                 },
             )
         ).scalar_one()
-    url, expires = await storage.signed_upload(key)
+    try:
+        url, expires = await storage.signed_upload(key)
+    except BaseException:
+        # no URL went out, so nothing can arrive: the row mustn't count against MAX_PENDING for
+        # PENDING_HOURS (#185); the next upload gets a new key anyway
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("delete from app.files where id = :id and status = 'pending'"),
+                {"id": file_id},
+            )
+        raise
     return Upload(file_id, url, key, expires)
 
 

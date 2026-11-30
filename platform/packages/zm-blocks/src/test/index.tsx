@@ -239,8 +239,8 @@ export const sampleTask: TaskDetail = {
 
 type Handler = (request: Request) => unknown;
 
-export const problem = (status: number, errors: { path: string; message: string }[] | null = null) =>
-  Response.json({ type: "about:blank", title: "x", status, detail: "x", request_id: "r", errors }, { status });
+export const problem = (status: number, errors: { path: string; message: string }[] | null = null, code: string | null = null) =>
+  Response.json({ type: "about:blank", title: "x", status, detail: "x", request_id: "r", errors, code }, { status });
 
 /** A client whose requests are answered by `routes` ("METHOD /path" → a body, or a Response), never
  * the network; unknown routes are 404. `calls` keeps every request, e.g. to read its headers. */
