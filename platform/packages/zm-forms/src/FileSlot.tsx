@@ -234,13 +234,7 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
   const [uploads, setUploads] = useState(0); // each confirmed upload lists the versions again
   const busy = useRef(false); // set at once: two files dropped together start one upload
   const picker = useRef<HTMLButtonElement>(null); // after Remove, keyboard focus lands here
-  const removed = useRef(false);
-  const attached = isDocument(value);
-  useEffect(() => {
-    if (!removed.current || attached) return;
-    removed.current = false;
-    picker.current?.focus(); // the Remove button is gone once the form clears the value: "Choose file" takes its place
-  }, [attached]);
+  const slot = useRef<HTMLDivElement>(null); // or on the slot, if it can't upload any more
 
   async function pick(file: File | null) {
     if (!file || !files || busy.current) return;
@@ -282,7 +276,7 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
   const types = accepted(rule);
   return (
     // focusable from script only: a failed submit focuses the slot when it has no button to focus (S3-11)
-    <Stack gap={6} role="group" tabIndex={-1} data-zm-slot aria-labelledby={`${id}-label`} aria-describedby={describedBy}>
+    <Stack ref={slot} gap={6} role="group" tabIndex={-1} data-zm-slot aria-labelledby={`${id}-label`} aria-describedby={describedBy}>
       <div>
         <Input.Label id={`${id}-label`} required={withAsterisk}>
           {label}
@@ -304,7 +298,8 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
                 setProblem(null);
                 onChange(null);
                 setStatus(`Removed ${current.name}`);
-                removed.current = true;
+                // once the form has re-rendered without the file (the Remove button is gone): "Choose file", else the slot
+                requestAnimationFrame(() => (picker.current ?? slot.current)?.focus());
               }}
             >
               Remove

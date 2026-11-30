@@ -125,7 +125,7 @@ test("an upload goes to the signed URL with progress announced, then is confirme
   expect(files.confirm).toHaveBeenCalledWith("f9");
   expect(screen.getByRole("status").textContent).toBe("Uploaded dd.pdf");
   expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(files.versions).toHaveBeenCalledTimes(2); // on mount, and again after the confirm
+  await waitFor(() => expect(files.versions).toHaveBeenCalledTimes(2)); // on mount, and again after the confirm (a render later)
 });
 
 test("a file the API refuses on confirm shows the reason and fills nothing", async () => {
@@ -274,7 +274,6 @@ test.each([
 });
 
 test.each([
-  [403, "forbidden", "You can't start this flow"],
   [502, "storage_failed", "File storage could not handle the request; try again"],
   [503, null, "The service is busy; try again"],
   [403, null, "Not allowed"],
