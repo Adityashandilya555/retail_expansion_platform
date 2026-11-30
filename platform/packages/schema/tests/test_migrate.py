@@ -54,3 +54,10 @@ def test_missing_step_is_an_error(monkeypatch: pytest.MonkeyPatch, minimal: dict
 
 def test_non_object_document() -> None:
     assert [e.path for e in validate([1, 2])] == ["$"]
+
+
+@pytest.mark.parametrize("doc", [[], "workflow", 3, None])
+def test_a_non_object_is_a_version_error_not_a_crash(doc: Any) -> None:
+    # #187: publishing such a draft answered 500 from an AttributeError
+    with pytest.raises(SchemaVersionError, match="JSON object"):
+        migrate(doc)

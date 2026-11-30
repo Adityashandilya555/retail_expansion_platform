@@ -14,6 +14,15 @@ RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
 RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 # all set (and PLATFORM_DATABASE_URL, SECRETS_ENCRYPTION_KEY), or no provisioning, e.g. in compose
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
+# provision-local's passwords when unset: dev-up.sh's and docker-compose.yml's defaults (#187)
+LOCAL_PASSWORDS = {
+    "ZM_ENGINE_DB_PASSWORD": "zm-engine-local",
+    "ZM_API_DB_PASSWORD": "zm-api-local",
+    "ZM_ADMIN_USER_PASSWORD": "zm-local-only",
+    "ZM_ISO_ENGINE_DB_PASSWORD": "zm-engine-iso-local",
+    "ZM_ISO_API_DB_PASSWORD": "zm-api-iso-local",
+    "ZM_ISO_ADMIN_USER_PASSWORD": "zm-iso-local-only",
+}
 _last_reconcile: float | None = None
 _warned = False
 
@@ -108,7 +117,8 @@ def provision_local(argv: list[str]) -> None:
     """`zm-worker provision-local <slug> --dsn … --operaton-url …`: register a client on local
     resources (#31). Passwords come from ZM_API_DB_PASSWORD, ZM_ENGINE_DB_PASSWORD and
     ZM_ADMIN_USER_PASSWORD, or the ZM_ISO_* ones for the isolation client (LOCAL_ISO_CLIENT_SLUG,
-    default qsr-local); needs PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY. Files (#51): with
+    default qsr-local), each defaulting to the local stack's (LOCAL_PASSWORDS, #187); needs
+    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY. Files (#51): with
     LOCAL_STORAGE_URL and LOCAL_STORAGE_SERVICE_KEY (and LOCAL_STORAGE_CONTAINER_URL when the API
     runs in its container), any client but the isolation one gets the Supabase CLI's Storage."""
     from zm_worker.provision import local
@@ -133,7 +143,11 @@ def provision_local(argv: list[str]) -> None:
         for role in vault_migrate.ROLES
     }
     service_var = f"{prefix}ADMIN_USER_PASSWORD"
-    needed = [*env.values(), service_var, "PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY"]
+
+    def password(var: str) -> str:  # the local stack's own when unset, as dev-up.sh sets them
+        return os.environ.get(var) or LOCAL_PASSWORDS[var]
+
+    needed = ["PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY"]
     storage = None
     if prefix == "ZM_" and os.environ.get("LOCAL_STORAGE_URL"):  # qsr-local has no Storage (D11)
         needed.append("LOCAL_STORAGE_SERVICE_KEY")
@@ -152,8 +166,8 @@ def provision_local(argv: list[str]) -> None:
         template=template,
         name=args.name or args.slug.replace("-", " ").title(),
         workspace_code=args.workspace_code or args.slug.upper(),
-        passwords={role: os.environ[var] for role, var in env.items()},
-        service_password=os.environ[service_var],
+        passwords={role: password(var) for role, var in env.items()},
+        service_password=password(service_var),
         storage=storage,
     )
     applied = local.provision(os.environ["PLATFORM_DATABASE_URL"], client)

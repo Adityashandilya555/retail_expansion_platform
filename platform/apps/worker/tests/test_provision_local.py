@@ -42,7 +42,22 @@ def test_the_cli_needs_its_env(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     with pytest.raises(SystemExit):
         worker.main(args)
     err = capsys.readouterr().err
-    assert "ZM_API_DB_PASSWORD" in err and "SECRETS_ENCRYPTION_KEY" in err
+    assert "PLATFORM_DATABASE_URL" in err and "SECRETS_ENCRYPTION_KEY" in err
+    assert "ZM_API_DB_PASSWORD" not in err  # passwords default to the local stack's (#187)
+
+
+def test_unset_passwords_default_to_the_local_stacks(
+    full_env: None, seen: list[tuple[str, local.LocalClient]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in worker.LOCAL_PASSWORDS:
+        monkeypatch.delenv(var, raising=False)
+    for slug in ("pilot-local", "qsr-local"):
+        worker.main(["provision-local", slug, "--dsn", "postgresql://v", "--operaton-url", "e"])
+    pilot, qsr = seen[0][1], seen[1][1]
+    assert pilot.passwords == {"zm_engine": "zm-engine-local", "zm_api": "zm-api-local"}
+    assert pilot.service_password == "zm-local-only"
+    assert qsr.passwords == {"zm_engine": "zm-engine-iso-local", "zm_api": "zm-api-iso-local"}
+    assert qsr.service_password == "zm-iso-local-only"
 
 
 def test_an_unknown_slug_needs_a_template(full_env: None, capsys) -> None:
