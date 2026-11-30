@@ -308,6 +308,11 @@ class _Compiler:
             ids.append(aid if aid not in ids else f"{aid}_{i}")
         return ids
 
+    def judged(self, t: Task) -> list[str]:
+        """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
+        answers and documents), so the approver sees, and can open, what they approve."""
+        return list(dict.fromkeys([*t.show, *_filled(self.wf, t)]))
+
     def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
         """One user task + gateway per approval chain entry after `t` (send back, reject)."""
         assert t.approval is not None
@@ -346,9 +351,22 @@ class _Compiler:
                     Outcome(id="reject", label=APPROVAL_OUTCOMES["reject"], comment_required=True)
                 )
             self.forms[aid] = build_form(
-                self.wf, None, outcome_var=f"{aid}_outcome", outcomes=outcomes, show=list(t.show)
+                self.wf, None, outcome_var=f"{aid}_outcome", outcomes=outcomes, show=self.judged(t)
             )
             self.routing[aid] = [f"{aid}_outcome", f"{aid}_comment"]
+
+
+def _filled(wf: WorkflowV1, t: Task) -> list[str]:
+    """The fields `t`'s own form asks for, in layout order: what an approver of `t` judges."""
+    form = wf.forms.get(t.form) if t.form else None
+    out: list[str] = []
+    for section in form.sections if form else []:
+        for row in section.rows:
+            for cell in row:
+                f = wf.fields[cell.field]
+                if not f.hidden and f.type != "info" and cell.field not in out:
+                    out.append(cell.field)
+    return out
 
 
 def _tasks(stage: Stage) -> list[Task]:

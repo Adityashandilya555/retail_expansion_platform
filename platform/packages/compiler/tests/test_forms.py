@@ -64,6 +64,17 @@ def test_approval_form() -> None:
     assert list(v.iter_errors({"qsr_licences__appr_legal_L2_outcome": "send_back"}))
 
 
+def test_an_approval_shows_what_the_approved_step_filled() -> None:
+    """The approver judges the step's answers and documents: its own fields join its `show`, so
+    the Fire NOC the licences step uploaded is in the approver's panel (to preview or download)."""
+    r = compile(template("qsr"), "qsr")
+    shown = r.forms["qsr_licences__appr_legal_L2"].schema["x-zm-show"]
+    assert shown == ["store_name", "fssai_no", "licence_valid_until", "fire_noc"]
+    assert r.forms["qsr_licences"].schema["x-zm-show"] == [
+        "store_name"
+    ]  # the step itself: as before
+
+
 def test_layout_and_metadata() -> None:
     r = compile(template("qsr"), "qsr")
     capex = r.forms["qsr_capex"].schema

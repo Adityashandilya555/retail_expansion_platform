@@ -728,13 +728,15 @@ def test_a_user_with_20_unfinished_uploads_cant_start_another() -> None:
     lock, count = db.statements
     assert lock.startswith("select pg_advisory_xact_lock(")
     assert count.startswith("select count(*) from app.files where uploaded_by = :u")
-    assert "status = 'pending'" in count and "interval '2 hours'" in count
+    # only uploads whose signed URL may still work count: a failed PUT frees its place in 60 s
+    assert files.PENDING_SECONDS == 60
+    assert "status = 'pending'" in count and "make_interval(secs => :ttl)" in count
     assert fake.requests == []  # nothing recorded, nothing signed
 
 
 def test_a_failed_signing_drops_its_pending_row_so_the_user_isnt_locked_out() -> None:
     """#185: no URL went out, so nothing can arrive; left pending, 20 such failures would hold
-    the user to the cap for 2 hours."""
+    the user to the cap."""
     file_id = uuid.uuid4()
     db, fake = FakeDb(FakeResult(), FakeResult(0), FakeResult(file_id)), FakeStorage()
     fake.fail = True

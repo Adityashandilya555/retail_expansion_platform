@@ -47,16 +47,17 @@ from zm_api.errors import (
     ServiceUnavailable,
     UnprocessableContent,
 )
-from zm_api.storage import OCTET, STORED_TYPES, Storage
+from zm_api.storage import OCTET, STORED_TYPES, UPLOAD_TTL, Storage
 
 _log = logging.getLogger("zm_api.files")
 MB = 1024 * 1024
 START = "start"  # the task_def_key of a start form's uploads
 MAX_PENDING = 20
 """Uploads one user may have started and not yet confirmed or had refused, at once."""
-PENDING_HOURS = 2
-"""How long a pending upload counts against MAX_PENDING: its signed URL works at most this long
-(hosted Storage's lifetime), so an older one can never arrive."""
+PENDING_SECONDS = UPLOAD_TTL
+"""How long a pending upload counts against MAX_PENDING: the time its signed URL surely works.
+A failed PUT (a bad network) frees its place a minute later, not hours later (#185). Hosted
+Storage keeps URLs working longer (2 h), so this caps uploads started per minute, not URLs alive."""
 # S3-D2: the types the API checks by their first bytes, each with the one Content-Type Storage may
 # keep for it (it serves what the uploader's PUT said). Only these are ever served inline, as a
 # preview; every other type only as a download. Other extensions are checked by name only.
@@ -239,9 +240,9 @@ async def upload(
             await conn.execute(
                 text(
                     "select count(*) from app.files where uploaded_by = :u and status = 'pending'"
-                    f" and created_at > now() - interval '{PENDING_HOURS} hours'"
+                    " and created_at > now() - make_interval(secs => :ttl)"
                 ),
-                {"u": user_id},
+                {"u": user_id, "ttl": PENDING_SECONDS},
             )
         ).scalar_one()
         if waiting >= MAX_PENDING:
@@ -272,8 +273,8 @@ async def upload(
     try:
         url, expires = await storage.signed_upload(key)
     except Exception:
-        # no URL went out, so nothing can arrive: the row mustn't count against MAX_PENDING for
-        # PENDING_HOURS (#185); the next upload gets a new key anyway. Best effort: a failed
+        # no URL went out, so nothing can arrive: the row mustn't count against MAX_PENDING
+        # (#185); the next upload gets a new key anyway. Best effort: a failed
         # delete leaves the row as before this cleanup, and never hides the signing's own error.
         try:
             async with ctx.db.begin() as conn:
