@@ -191,7 +191,7 @@ test("a workspace without Storage: the slot says uploads aren't available", asyn
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
       "GET /app/tasks/t-dd": () => sampleTask,
-      "GET /app/cases/MX-0001/files": () => problem(503),
+      "GET /app/cases/MX-0001/files": () => problem(503, null, "storage_not_configured"),
     },
   });
   expect(await screen.findByText("Uploads aren't available in this workspace")).toBeDefined();

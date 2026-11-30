@@ -2022,6 +2022,12 @@ export interface components {
          * @description Problem details (RFC 9457), the body of every error response.
          */
         Problem: {
+            /**
+             * Code
+             * @description Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
+             *     `preview` or a 503's `storage_not_configured`; null when the status says it all.
+             */
+            code: string | null;
             /** Detail */
             detail: string | null;
             /**

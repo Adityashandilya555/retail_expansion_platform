@@ -217,7 +217,7 @@ test("a start form's document slot uploads for the flow", async () => {
       ...reads,
       "POST /app/files/upload": async (r) => {
         body = await r.json();
-        return problem(503);
+        return problem(503, null, "storage_not_configured");
       },
     },
   });

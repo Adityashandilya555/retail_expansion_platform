@@ -2376,6 +2376,18 @@
       "Problem": {
         "description": "Problem details (RFC 9457), the body of every error response.",
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's\n`preview` or a 503's `storage_not_configured`; null when the status says it all.",
+            "title": "Code"
+          },
           "detail": {
             "anyOf": [
               {
@@ -2433,7 +2445,8 @@
           "status",
           "detail",
           "request_id",
-          "errors"
+          "errors",
+          "code"
         ],
         "title": "Problem",
         "type": "object"

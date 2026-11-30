@@ -57,7 +57,9 @@ class StorageError(ApiError):
     status = 502
 
     def __init__(self) -> None:
-        super().__init__("File storage could not handle the request; try again")
+        super().__init__(
+            "File storage could not handle the request; try again", code="storage_failed"
+        )
 
 
 def auth_headers(key: str) -> dict[str, str]:
