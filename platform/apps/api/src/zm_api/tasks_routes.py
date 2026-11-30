@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Header
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import cases, preview, tasks
+from zm_api import cases, preview, releases, tasks
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest, NotFound
@@ -123,13 +123,27 @@ async def list_tasks(
         release = await preview.draft_release(ctx)
         return [_task(t) for t in preview.list_tasks(release, uid, scope, flow, case)]
     found = await tasks.list_tasks(ctx, uid, scope, flow, case)
-    if scope == "team":  # a lead whose level's scope is `own` sees only their own cases' (#56)
+    if scope == "team":  # only what opening it would show (#56): its case in their scope
         async with ctx.db.connect() as conn:
             me = await tasks.person(conn, uid)
             who = await case_scope.viewer(conn, uid, me.levels, ())
-        if who.scope == "own":
+            active = await releases.active_release(conn)
+        if who.scope != "all":
             inbox = {t.case_code for t in await tasks.list_tasks(ctx, uid, "mine", flow, case)}
-            found = [t for t in found if t.case_code in who.own | inbox]
+            # a team task's stage is open, so its department counts as reached: kept where their
+            # level there reaches department-wide (a mixed-level lead: Ops L2 `department` but
+            # Legal L2 `own` sees Ops' team tasks, and only their own cases' in Legal)
+            departments = {
+                st["key"]: st["department"]
+                for fl in (active.workflow["flows"] if active else [])
+                for st in fl["stages"]
+            }
+            found = [
+                t
+                for t in found
+                if t.case_code in who.own | inbox
+                or departments.get(t.stage or "") in who.departments
+            ]
     return [_task(t) for t in found]
 
 

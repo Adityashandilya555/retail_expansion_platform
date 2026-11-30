@@ -926,3 +926,27 @@ def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
         {"n": 1, "name": "Counsel", "scope": "own"},
         {"n": 2, "name": "Senior counsel"},
     ]
+
+
+def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
+    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names."""
+    doc = matrix_retail()
+    patch = tools.set_levels(
+        doc,
+        tools.Levels.model_validate(
+            {
+                "draft_sha256": "x",
+                "department": "legal",
+                "levels": [
+                    {"name": "Legal Trainee", "scope": None},
+                    {"name": "Legal Executive", "scope": None},
+                    {"name": "Legal Supervisor", "scope": None},
+                ],
+            }
+        ),
+    )
+    assert patch[0]["value"] == [
+        {"n": 1, "name": "Legal Trainee"},  # new: all
+        {"n": 2, "name": "Legal Executive", "scope": "own"},
+        {"n": 3, "name": "Legal Supervisor", "scope": "department"},
+    ]

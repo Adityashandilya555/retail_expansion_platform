@@ -31,7 +31,7 @@ def level_scopes(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> dict
     """Department → the scope of the user's level in it. A level the ladder no longer has (the
     ladder shrank under a membership) is `own`: a lost rule never widens access."""
     out: dict[str, str] = {}
-    for d in workflow["org"]["departments"]:
+    for d in workflow.get("org", {}).get("departments", []):
         n = levels.get(d["key"])
         if n is None:
             continue
