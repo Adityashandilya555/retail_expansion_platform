@@ -387,6 +387,12 @@ def test_scope_own_department_and_all(world: World) -> None:
         assert hidden.json()["detail"] == "No such case"
         assert world.http.get(f"/app/cases/{a}", headers=world.auth(user)).status_code == 200
     assert world.http.get(f"/app/cases/{b}", headers=world.auth("bd1")).status_code == 200
+    # nor are its files, or its tasks read by id
+    files = world.http.get(f"/app/cases/{b}/files", headers=world.auth("legal1"))
+    assert files.status_code in (404, 503), files.text  # 503 where the client has no Storage
+    b_task = next(t["id"] for t in world.get("bd1", f"/app/cases/{b}")["tasks"])  # bd1's own
+    for user in ("legal1", "legal2"):
+        assert world.http.get(f"/app/tasks/{b_task}", headers=world.auth(user)).status_code == 404
 
 
 def test_my_tasks_count_in_the_list(world: World) -> None:

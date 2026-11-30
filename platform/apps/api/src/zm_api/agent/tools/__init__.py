@@ -88,10 +88,10 @@ class RenameDepartment(_Edit):
 
 class LevelIn(_Args):
     name: str
-    scope: Literal["own", "department", "all"]
+    scope: Literal["own", "department", "all"] | None
     """Which cases people at this level see (#56): `own` (they started, submitted in or have an
     open task in), `department` (own, plus every case that reached their department's stage) or
-    `all` (the default; keep it unless asked)."""
+    `all`. Null keeps the level's scope as it is (a new level: `all`); set it only when asked."""
 
 
 class Levels(_Edit):
@@ -476,10 +476,12 @@ def update_department(doc: Doc, a: RenameDepartment) -> Patch:
 
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
-    levels = [
-        {"n": n, "name": lv.name, **({} if lv.scope == "all" else {"scope": lv.scope})}
-        for n, lv in enumerate(a.levels, 1)
-    ]
+    dept = next(d for d in doc["org"]["departments"] if d["key"] == a.department)
+    kept = {lv["n"]: lv["scope"] for lv in dept["levels"] if "scope" in lv}
+    levels = []
+    for n, lv in enumerate(a.levels, 1):
+        scope = kept.get(n, "all") if lv.scope is None else lv.scope
+        levels.append({"n": n, "name": lv.name, **({} if scope == "all" else {"scope": scope})})
     return [{"op": "replace", "path": f"{at}/levels", "value": levels}]
 
 

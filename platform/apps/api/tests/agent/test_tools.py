@@ -99,7 +99,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "levels": [
                 {"name": "Legal Executive", "scope": "own"},
                 {"name": "Legal Supervisor", "scope": "department"},
-                {"name": "Legal Head", "scope": "all"},
+                {"name": "Legal Head", "scope": None},  # a new level: all
             ],
         },
         lambda d: dept(d, "legal")["levels"],
@@ -903,4 +903,26 @@ def test_load_template_replaces_the_seeded_draft_but_not_one_with_work_in_it(
     assert vault_sql("pilot", "select tool from app.draft_changes order by id") == [
         ("load_template",),
         ("add_field",),
+    ]
+
+
+def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
+    """#56: a rename sends `scope: null`, which must not drop Legal L1's `own`."""
+    doc = matrix_retail()
+    patch = tools.set_levels(
+        doc,
+        tools.Levels.model_validate(
+            {
+                "draft_sha256": "x",
+                "department": "legal",
+                "levels": [
+                    {"name": "Counsel", "scope": None},
+                    {"name": "Senior counsel", "scope": "all"},
+                ],
+            }
+        ),
+    )
+    assert patch[0]["value"] == [
+        {"n": 1, "name": "Counsel", "scope": "own"},
+        {"n": 2, "name": "Senior counsel"},
     ]

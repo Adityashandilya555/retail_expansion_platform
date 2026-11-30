@@ -257,10 +257,15 @@ async def list_cases(
                 await conn.execute(
                     text(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                        " or flow_key = :f) order by created_at desc, code desc"
-                        + ("" if status or who.scope != "all" else " limit :n")
+                        " or flow_key = :f)"
+                        # `own` is a list of codes: filtered here, so the cap still applies
+                        + (" and code = any(:own)" if who.scope == "own" else "")
+                        + " order by created_at desc, code desc"
+                        # `department` is decided from history: every case is read first
+                        + ("" if status or who.scope == "department" else " limit :n")
                     ),
-                    {"f": flow, "n": MAX_CASES + 1},  # one more tells a cut-off list
+                    # one more tells a cut-off list
+                    {"f": flow, "n": MAX_CASES + 1, "own": sorted(who.own)},
                 )
             )
             .mappings()
@@ -271,6 +276,11 @@ async def list_cases(
         workflows = await tasks._workflows(conn, versions)
         start_forms = await _start_forms(conn, versions)
         newly = await tasks.hidden_now(conn, None, me.levels)  # the active release's rules too
+        submitted = (
+            await _submitted_departments(conn, cases, workflows)
+            if who.scope == "department"
+            else {}
+        )
     if not cases:
         return [], False
     names = {"case_status"} | {
@@ -287,10 +297,10 @@ async def list_cases(
             )
         if status is not None and case_status(variables) != status:
             continue
-        if who.scope != "all":
+        if who.scope == "department":  # `own` is filtered in SQL already
             flow_def = tasks._flow(workflows[c.release_version], c.flow)
             states = stage_states(flow_def["stages"], variables) if flow_def else []
-            if not who.admits(c.code, scope.reached(states)):
+            if not who.admits(c.code, scope.reached(states, submitted.get(c.id, ()))):
                 continue
         picked.append(c)
     truncated = len(picked) > MAX_CASES
@@ -347,6 +357,26 @@ async def list_cases(
             )
         )
     return out, truncated
+
+
+async def _submitted_departments(
+    conn: AsyncConnection, cases: list[tasks.Case], workflows: Mapping[int, Mapping[str, Any]]
+) -> dict[UUID, set[str]]:
+    """Case id → the departments of the steps committed in it (scope `department`, #56)."""
+    by_id = {c.id: c for c in cases}
+    rows = await conn.execute(
+        text(
+            "select distinct case_id, task_def_key from app.submissions"
+            " where status = 'committed' and case_id = any(:ids)"
+        ),
+        {"ids": list(by_id)},
+    )
+    out: dict[UUID, set[str]] = {}
+    for r in rows:
+        stage = tasks.stage_of(workflows[by_id[r.case_id].release_version], r.task_def_key)
+        if stage is not None:
+            out.setdefault(r.case_id, set()).add(stage["department"])
+    return out
 
 
 async def _start_forms(
@@ -418,6 +448,9 @@ async def visible(
         if who.scope == "all" or case.code in who.own:
             return True
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+        submitted = (
+            await _submitted_departments(conn, [case], {case.release_version: workflow})
+        ).get(case.id, set())
     if any(
         t.case_code == case.code
         for t in await tasks.list_tasks(ctx, user_id, "mine", case=case.code)
@@ -429,7 +462,7 @@ async def visible(
     names = ["case_status", *(f"m_{s['key']}" for s in flow["stages"])]
     found = await ctx.operaton.history_variables([case.process_instance_id], names)
     variables = _by_instance(found).get(case.process_instance_id, {})
-    return who.admits(case.code, scope.reached(stage_states(flow["stages"], variables)))
+    return who.admits(case.code, scope.reached(stage_states(flow["stages"], variables), submitted))
 
 
 async def case_files(
@@ -652,7 +685,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         release_version=case.release_version,
     )
 
-    if not who.admits(case.code, scope.reached(row.stages)):
+    done_in = {
+        stage["department"]
+        for d in decisions
+        if (stage := tasks.stage_of(workflow, d.task_def_key)) is not None
+    }
+    if not who.admits(case.code, scope.reached(row.stages, done_in)):
         raise NotFound("No such case")
     seen = {t.id: t for t in mine}
     if any(n >= 2 for n in me.levels.values()):

@@ -27,30 +27,44 @@ Scope = Literal["own", "department", "all"]
 WIDTH: dict[str, int] = {"own": 0, "department": 1, "all": 2}
 
 
-def scope_of(workflow: Mapping[str, Any] | None, levels: Mapping[str, int], admin: bool) -> Scope:
-    """The widest scope among the user's levels in `workflow`'s org (unset = `all`)."""
-    if admin or workflow is None:
-        return "all"
-    every = [lv.get("scope", "all") for d in workflow["org"]["departments"] for lv in d["levels"]]
-    if all(sc == "all" for sc in every):  # no level restricts anything: v1, everyone sees all
-        return "all"
-    found: list[str] = []
+def level_scopes(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, str]:
+    """Department → the scope of the user's level in it. A level the ladder no longer has (the
+    ladder shrank under a membership) is `own`: a lost rule never widens access."""
+    out: dict[str, str] = {}
     for d in workflow["org"]["departments"]:
         n = levels.get(d["key"])
         if n is None:
             continue
-        level = next((lv for lv in d["levels"] if lv["n"] == n), {})
-        found.append(level.get("scope", "all"))
+        level = next((lv for lv in d["levels"] if lv["n"] == n), None)
+        found = "own" if level is None else level.get("scope", "all")
+        out[d["key"]] = found if found in WIDTH else "own"
+    return out
+
+
+def _unrestricted(workflow: Mapping[str, Any]) -> bool:
+    """No level restricts anything: v1, everyone sees every case."""
+    return all(
+        lv.get("scope", "all") == "all"
+        for d in workflow["org"]["departments"]
+        for lv in d["levels"]
+    )
+
+
+def scope_of(workflow: Mapping[str, Any] | None, levels: Mapping[str, int], admin: bool) -> Scope:
+    """The widest scope among the user's levels in `workflow`'s org (unset = `all`)."""
+    if admin or workflow is None or _unrestricted(workflow):
+        return "all"
+    found = level_scopes(workflow, levels).values()
     if not found:
         return "own"
-    widest = max(found, key=lambda s: WIDTH.get(s, 0))
-    return widest if widest in WIDTH else "own"  # type: ignore[return-value]
+    return max(found, key=lambda sc: WIDTH[sc])  # type: ignore[return-value]
 
 
 @dataclass(frozen=True)
 class Viewer:
     scope: Scope
     departments: frozenset[str] = frozenset()
+    """The departments where the user's level reaches department-wide (`department` or wider)."""
     own: frozenset[str] = field(default_factory=frozenset)
     """Case codes the user started or submitted in, plus those of their open tasks."""
 
@@ -71,9 +85,17 @@ async def viewer(
             text("select is_client_admin from app.users where id = :u"), {"u": user_id}
         )
     ).scalar_one_or_none()
-    scope = scope_of(release.workflow if release else None, levels, bool(admin))
+    workflow = release.workflow if release else None
+    scope = scope_of(workflow, levels, bool(admin))
     if scope == "all":
         return Viewer("all")
+    # department reach only where their level there has it: Legal L1 (`own`) who is also Ops L2
+    # (`department`) sees the cases that reached Ops, not every case that reached Legal
+    wide = frozenset(
+        d
+        for d, sc in level_scopes(workflow or {"org": {"departments": []}}, levels).items()
+        if WIDTH[sc] >= WIDTH["department"]
+    )
     rows = await conn.execute(
         text(
             "select code from app.cases where created_by = :u union select c.code from"
@@ -82,7 +104,7 @@ async def viewer(
         {"u": user_id},
     )
     own = frozenset({r.code for r in rows} | set(open_codes))
-    return Viewer(scope, frozenset(levels), own)
+    return Viewer(scope, wide, own)
 
 
 class _Stage(Protocol):
@@ -90,6 +112,8 @@ class _Stage(Protocol):
     state: str
 
 
-def reached(stages: Iterable[_Stage]) -> set[str]:
-    """Departments of the case's stages that have started (`cases.stage_states`)."""
-    return {s.department for s in stages if s.state != "queued"}
+def reached(stages: Iterable[_Stage], submitted: Iterable[str] = ()) -> set[str]:
+    """Departments the case has reached: its stages that have started (`cases.stage_states`),
+    and those of the steps submitted in it (`submitted`: departments), which a stage forced back
+    to `queued` by a close still counts."""
+    return {s.department for s in stages if s.state != "queued"} | set(submitted)
