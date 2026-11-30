@@ -197,10 +197,15 @@ def _describe(exc: Exception) -> str:
 
 
 def failure(
-    exc: Exception, attempts: int, secrets: Mapping[str, Any], slug: str
+    exc: Exception, attempts: int, secrets: Mapping[str, Any], slug: str, step: str
 ) -> tuple[str, str, int]:
-    """(status, last_error, attempts) after a failed attempt; secrets never reach either."""
-    log.error("step failed: %s", redact(traceback.format_exc(), secrets), extra={"client": slug})
+    """(status, last_error, attempts) after a failed attempt; secrets never reach either. The
+    log line is also the Sentry event, tagged with `client` and `step` (#60)."""
+    log.error(
+        "step failed: %s",
+        redact(traceback.format_exc(), secrets),
+        extra={"client": slug, "step": step},
+    )
     attempts += 1
     status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
     return status, redact(_describe(exc), secrets)[:1000], attempts
@@ -215,7 +220,7 @@ def attempt(step: Step, ctx: Context, attempts: int) -> tuple[str, str | None, i
     except Stopped:
         return "pending", None, attempts
     except Exception as exc:
-        return failure(exc, attempts, ctx.secrets, ctx.slug)
+        return failure(exc, attempts, ctx.secrets, ctx.slug, step.__name__)  # STEPS keys
     return "done", None, attempts
 
 
@@ -311,7 +316,7 @@ def run_one(
     try:  # a broken row or key is the step's error, like any other
         ctx = open_context(conn, client_id, settings, mgmt, http, step, lease, stop)
     except Exception as exc:
-        status, error, attempts = failure(exc, attempts, {}, slug)
+        status, error, attempts = failure(exc, attempts, {}, slug, step)
     else:
         slug = ctx.slug
         log.info("step %s: attempt %d", step, attempts + 1, extra={"client": slug})

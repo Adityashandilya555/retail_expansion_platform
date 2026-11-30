@@ -11,6 +11,7 @@ from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
+import sentry_sdk
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -180,6 +181,7 @@ class CrashGuard:
             await self.app(scope, receive, track)
         except Exception as exc:
             scope.setdefault("state", {})["error"] = exc
+            sentry_sdk.capture_exception(exc)  # a no-op without SENTRY_DSN_API
             if not started:
                 await problem(500, "Something went wrong")(scope, receive, send)
 

@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 
+from zm_api import sentry
 from zm_worker import logs, vault_migrate
 
 log = logging.getLogger("zm_worker")
@@ -205,6 +206,7 @@ def compat(argv: list[str]) -> None:
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     logs.configure(os.environ.get("LOG_LEVEL", "info"))
+    sentry.init()
     if args[:1] == ["vault-migrate"]:
         migrate(args[1:])
         return
