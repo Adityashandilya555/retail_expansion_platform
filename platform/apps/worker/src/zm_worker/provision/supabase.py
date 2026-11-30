@@ -5,6 +5,8 @@ Every step is idempotent: it looks for its earlier work first, and seals a gener
 before the call that uses it, so a kill between the two can't lose it.
 """
 
+from collections.abc import Callable
+
 import httpx
 
 from zm_api.storage import BUCKET_TYPES, answer_status, auth_headers
@@ -123,23 +125,23 @@ def _key(keys: list[dict], legacy_name: str, new_type: str) -> str:
     raise RuntimeError(f"project has no {legacy_name} or {new_type} API key")
 
 
-def data_api_off(ctx: Context) -> None:
-    """Expose no schema through PostgREST, then prove it: the config reads back as set, and the
-    anon key reads nothing (a table in `app` and in `operaton` included)."""
-    ref = ctx.secrets["supabase_ref"]
-    keys = ctx.mgmt.get(f"/v1/projects/{ref}/api-keys", params={"reveal": "true"})
+def _api_keys(mgmt: httpx.Client, ref: str) -> list[dict]:
+    keys = mgmt.get(f"/v1/projects/{ref}/api-keys", params={"reveal": "true"})
     keys.raise_for_status()
-    anon = _key(keys.json(), "anon", "publishable")
-    ctx.seal(service_role_key=_key(keys.json(), "service_role", "secret"))
-    postgrest = f"/v1/projects/{ref}/postgrest"
-    ctx.mgmt.patch(postgrest, json={"db_schema": NO_EXPOSED_SCHEMAS}).raise_for_status()
+    return keys.json()
 
-    # the API has no on/off flag: if this didn't take, a person flips it; re-checked every RECHECK
-    click = f"Dashboard → {_name(ctx)} → Integrations → Data API → off"
-    config = ctx.mgmt.get(postgrest)
+
+def exposure(
+    mgmt: httpx.Client, http: httpx.Client, ref: str, sleep: Callable[[float], None]
+) -> str | None:
+    """What project `ref`'s Data API still exposes, or None: its PostgREST config must read back
+    as no schema, and its anon key must read nothing (a table in `app` and in `operaton`
+    included). `data_api_off` runs it once; `zm-worker check-exposure` every day (#58)."""
+    anon = _key(_api_keys(mgmt, ref), "anon", "publishable")
+    config = mgmt.get(f"/v1/projects/{ref}/postgrest")
     config.raise_for_status()
     if config.json().get("db_schema") != NO_EXPOSED_SCHEMAS:
-        raise NeedsHuman(f"PostgREST still exposes {config.json().get('db_schema')!r}. {click}")
+        return f"PostgREST still exposes {config.json().get('db_schema')!r}"
     base = f"{_project_url(ref)}/rest/v1/"
     probes = (
         (base, {}),
@@ -150,14 +152,25 @@ def data_api_off(ctx: Context) -> None:
         answered = [
             (url, probe.status_code)
             for url, headers in probes
-            if (probe := ctx.http.get(url, headers={"apikey": anon, **headers})).is_success
+            if (probe := http.get(url, headers={"apikey": anon, **headers})).is_success
         ]
         if not answered:
-            return
+            return None
         if tried < PROBE_TRIES:
-            ctx.sleep(POLL_SECONDS)
+            sleep(POLL_SECONDS)
     url, status = answered[0]
-    raise NeedsHuman(f"The Data API still answers {url} ({status}). {click}")
+    return f"The Data API still answers {url} ({status})"
+
+
+def data_api_off(ctx: Context) -> None:
+    """Expose no schema through PostgREST, then prove it (`exposure`)."""
+    ref = ctx.secrets["supabase_ref"]
+    ctx.seal(service_role_key=_key(_api_keys(ctx.mgmt, ref), "service_role", "secret"))
+    postgrest = f"/v1/projects/{ref}/postgrest"
+    ctx.mgmt.patch(postgrest, json={"db_schema": NO_EXPOSED_SCHEMAS}).raise_for_status()
+    # the API has no on/off flag: if this didn't take, a person flips it; re-checked every RECHECK
+    if problem := exposure(ctx.mgmt, ctx.http, ref, ctx.sleep):
+        raise NeedsHuman(f"{problem}. Dashboard → {_name(ctx)} → Integrations → Data API → off")
 
 
 def ensure_bucket(http: httpx.Client, project_url: str, service_key: str) -> None:

@@ -202,6 +202,17 @@ def operaton_service(ctx: Context) -> None:
         ctx.seal(deploy_pending=False)
 
 
+def set_variables(ctx: Context, variables: dict[str, str]) -> None:
+    """Set `variables` on the client's engine without a redeploy; its next deploy reads them
+    (`zm-worker rotate-service-account`, #58)."""
+    project, env, auth = _railway(ctx.settings)
+    service = _find(ctx.http, auth, env, _service_name(ctx))
+    if service is None:
+        raise RuntimeError(f"{_service_name(ctx)} isn't in this Railway environment")
+    upsert = {"projectId": project, "environmentId": env, "serviceId": service}
+    gql(ctx.http, auth, UPSERT, input={**upsert, "variables": variables, "skipDeploys": True})
+
+
 def _log_tail(ctx: Context) -> str:
     """The newest deployment log lines that fit in LOG_CHARS, oldest first; '' if unavailable."""
     try:
