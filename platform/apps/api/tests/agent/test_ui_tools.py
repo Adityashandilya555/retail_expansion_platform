@@ -181,3 +181,11 @@ def test_no_tool_sets_the_theme_or_accent() -> None:
     # D19: the client's theme preset and default accent are picked in the owner console
     schemas = {d["name"]: json.dumps(d["input_schema"]) for d in tools.definitions()}
     assert not [n for n, s in schemas.items() if re.search("theme|accent", n + s)]
+
+
+def test_an_empty_visible_to_is_refused_not_dropped(held: SimpleNamespace) -> None:  # noqa: F811
+    """#56: `_set` drops [] as "no rule" (everyone): set_page refuses it instead."""
+    args = {**NEW_PAGE, "key": "bd", "visible_to": []}
+    result = call(held, "set_page", sent("set_page", args))
+    assert result["ok"] is False and "can't be empty" in str(result)
+    assert held.doc == matrix_retail()

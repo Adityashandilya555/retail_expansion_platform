@@ -257,8 +257,9 @@ class SectionIn(_Args):
     hidden_below_level: DeptLevel | None
     """Hide the section from levels below this one; null = shown to all."""
     visible_to: list[str] | None
-    """Who sees the section: `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`; null = all.
-    Its fields drop out of the form and the case's values for anyone else."""
+    """Who sees the section: `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`; null = all
+    (sending null removes a rule the section had). Its fields drop out of the form and the case's
+    values for anyone else. Never empty."""
 
 
 class FormLayout(_Edit):
@@ -288,7 +289,8 @@ class PageIn(_Edit):
     """Flow key, from get_overview; a `case` page needs one. Null = none."""
     visible_to: list[str] | None
     """Who may open the page, as a nav item's `visible_to`; null = whoever its menu items show
-    to."""
+    to, and sending null removes a rule the page had: send its current one (get_page) to keep
+    it. Never empty. Not on a `case` page (cases follow scope)."""
 
 
 class NewBlock(_Edit):
@@ -542,13 +544,22 @@ def remove_field(doc: Doc, a: FieldRef) -> Patch:
 
 
 def arrange_form(doc: Doc, a: FormLayout) -> Patch:
+    for section in a.sections:
+        _no_empty_audience(section.visible_to, f"Section {section.key}")
     value = a.model_dump(include={"sections"}, exclude_none=True)
     return [{"op": "add", "path": _ptr("forms", a.form), "value": value}]
 
 
 # ponytail: these take a draft's `apps.pages`/`nav` and a page's `regions` as there (every
 # template has them); without them a change is refused as "the patch doesn't apply".
+def _no_empty_audience(visible_to: list[str] | None, what: str) -> None:
+    # an empty list would be dropped as "no rule" (everyone): refuse it rather than widen access
+    if visible_to == []:
+        raise UnprocessableContent(f"{what}: visible_to can't be empty; null shows it to everyone")
+
+
 def set_page(doc: Doc, a: PageIn) -> Patch:
+    _no_empty_audience(a.visible_to, f"Page {a.key}")
     if a.key not in [p["key"] for p in doc.get("apps", {}).get("pages", [])]:
         page = {**a.model_dump(exclude_none=True), "regions": {}}
         return [{"op": "add", "path": "/apps/pages/-", "value": page}]

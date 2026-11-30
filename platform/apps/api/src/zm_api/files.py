@@ -350,10 +350,11 @@ async def download(
                 {"id": file_id},
             )
         ).one_or_none()
+        hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
     if (
         row is None
         or (row.version is None and row.uploaded_by != user_id)
-        or (row.case_id is not None and row.field in tasks.hidden_fields(row.workflow, me.levels))
+        or (row.case_id is not None and row.field in hidden)
     ):
         raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE

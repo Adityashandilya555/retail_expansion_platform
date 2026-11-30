@@ -255,6 +255,9 @@ For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<s
 - **`visible_to`** on a nav item, a page or a form section is a list of entries: `"*"` (everyone), `"<dept>"` (that department, any level) or `"<dept>:<n>"` (that department at level n or above). `zm_schema.audience.admits` decides; a malformed entry never widens access, and validation refuses an unknown department or level. Pages and sections without one behave as before; a nav item always has one.
 - **Nav and pages** (`GET /app/ui`, `ui.visible_ui`): a nav item is sent when it admits the user and its page does; a page is sent when it admits the user (its own `visible_to`, if any) and a nav item the user can see points at it or none points at it at all (the `case` page).
 - **Sections:** one whose `visible_to` excludes the user drops out of task forms, start forms, the case's values and the files they may list, exactly as `hidden_below_level` does (`tasks._hidden`). Preview applies the same rules to the preview role.
+- **Running cases follow the newest rules:** a field the active release hides from the user is hidden on cases and tasks of older releases too (`tasks.hidden_now`: the case's own release's rules plus the active one's), in the case list and page, a task's form and `show`, and its files. Both `visible_to` and `hidden_below_level` work this way.
+- **Case pages** can't take `visible_to`: the shell opens any case on a default page, so who sees a case is its scope (the second part of #56). A page rule hides the screen, not the data its blocks read.
+- **Agent:** `set_page` with `visible_to: null` removes a page's rule (send the current one to keep it); an empty list is refused rather than read as "everyone".
 - **Agent:** `arrange_form`, `set_page` and `set_nav` take the same entries.
 - Case scope (own / department / all) is the second part of #56.
 
