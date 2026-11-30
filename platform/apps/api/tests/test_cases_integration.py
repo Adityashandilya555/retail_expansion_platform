@@ -26,7 +26,9 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import cases
+from zm_api import cases, tasks
+from zm_api.context import PlatformRegistry, Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.publish import publish
@@ -393,6 +395,24 @@ def test_scope_own_department_and_all(world: World) -> None:
     b_task = next(t["id"] for t in world.get("bd1", f"/app/cases/{b}")["tasks"])  # bd1's own
     for user in ("legal1", "legal2"):
         assert world.http.get(f"/app/tasks/{b_task}", headers=world.auth(user)).status_code == 404
+
+    # opening it is refused in tasks.open_task itself, which every task route (files, the people
+    # picker, reassign) goes through, not only GET /app/tasks/{id}
+    async def opened(user: str) -> int:
+        resolver = Resolver(PlatformRegistry())
+        try:
+            ctx = await resolver.resolve(world.slug)
+            assert ctx is not None
+            try:
+                await tasks.open_task(ctx, world.users[user], b_task)
+            except NotFound:
+                return 404
+            return 200
+        finally:
+            await resolver.aclose()
+
+    assert asyncio.run(opened("legal2")) == 404
+    assert asyncio.run(opened("bd1")) == 200
 
 
 def test_my_tasks_count_in_the_list(world: World) -> None:

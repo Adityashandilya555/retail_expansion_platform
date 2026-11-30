@@ -67,12 +67,16 @@ class Viewer:
     """The departments where the user's level reaches department-wide (`department` or wider)."""
     own: frozenset[str] = field(default_factory=frozenset)
     """Case codes the user started or submitted in, plus those of their open tasks."""
+    reached: frozenset[str] = field(default_factory=frozenset)
+    """For `department`: codes of the cases that reached one of `departments` (`cases.viewer`)."""
 
-    def admits(self, code: str, reached: Iterable[str]) -> bool:
-        """`reached`: the departments of the case's stages that have started."""
-        if self.scope == "all" or code in self.own:
-            return True
-        return self.scope == "department" and bool(self.departments & set(reached))
+    @property
+    def seen(self) -> frozenset[str]:
+        """Every code a restricted scope admits."""
+        return self.own | (self.reached if self.scope == "department" else frozenset())
+
+    def admits(self, code: str) -> bool:
+        return self.scope == "all" or code in self.seen
 
 
 async def viewer(
@@ -99,7 +103,8 @@ async def viewer(
     rows = await conn.execute(
         text(
             "select code from app.cases where created_by = :u union select c.code from"
-            " app.cases c join app.submissions s on s.case_id = c.id where s.submitted_by = :u"
+            " app.cases c join app.submissions s on s.case_id = c.id"
+            " where s.submitted_by = :u and s.status <> 'failed'"  # a refused one did nothing
         ),
         {"u": user_id},
     )

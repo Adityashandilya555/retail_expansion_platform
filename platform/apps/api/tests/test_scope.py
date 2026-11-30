@@ -55,11 +55,12 @@ class S:
 def test_admits() -> None:
     reached = scope.reached([S("bd", "done"), S("legal", "open"), S("design", "queued")])
     assert reached == {"bd", "legal"}
-    own = scope.Viewer("own", frozenset({"legal"}), frozenset({"MX-0001"}))
-    assert own.admits("MX-0001", set()) and not own.admits("MX-0002", reached)
-    dept = scope.Viewer("department", frozenset({"legal"}), frozenset())
-    assert dept.admits("MX-0002", reached) and not dept.admits("MX-0003", {"bd"})
-    assert scope.Viewer("all").admits("MX-0009", set())
+    # `own` never admits the department's reach, even when it was computed
+    own = scope.Viewer("own", frozenset({"legal"}), frozenset({"MX-0001"}), frozenset({"MX-0002"}))
+    assert own.admits("MX-0001") and not own.admits("MX-0002")
+    dept = scope.Viewer("department", frozenset({"legal"}), frozenset(), frozenset({"MX-0002"}))
+    assert dept.admits("MX-0002") and not dept.admits("MX-0003")
+    assert scope.Viewer("all").admits("MX-0009")
 
 
 def test_a_level_the_ladder_lost_is_own_not_all() -> None:

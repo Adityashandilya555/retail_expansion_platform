@@ -478,20 +478,26 @@ def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
     dept = next(d for d in doc["org"]["departments"] if d["key"] == a.department)
     # a null scope keeps the level's own, found by its name (a level inserted or removed shifts
-    # the numbers), by its number only when it is renamed in place
+    # the numbers), by its number only when it is renamed in place. Memberships hold a number, so
+    # an implicit scope is never wider than the one that number had: inserting a level below
+    # `own` must not hand its members `all`. Only a scope the owner gave widens anything.
     by_name = {lv["name"]: lv.get("scope", "all") for lv in dept["levels"]}
     by_n = {lv["n"]: lv.get("scope", "all") for lv in dept["levels"]}
     renamed_in_place = len(a.levels) == len(dept["levels"])
+    width = {"own": 0, "department": 1, "all": 2}
     levels = []
     for n, lv in enumerate(a.levels, 1):
         if lv.scope is not None:
             scope = lv.scope
-        elif lv.name in by_name:
-            scope = by_name[lv.name]
-        elif renamed_in_place:
-            scope = by_n.get(n, "all")
         else:
-            scope = "all"  # a new level
+            if lv.name in by_name:
+                scope = by_name[lv.name]
+            elif renamed_in_place:
+                scope = by_n.get(n, "all")
+            else:
+                scope = "all"  # a new level
+            if n in by_n and width[by_n[n]] < width[scope]:
+                scope = by_n[n]
         levels.append({"n": n, "name": lv.name, **({} if scope == "all" else {"scope": scope})})
     return [{"op": "replace", "path": f"{at}/levels", "value": levels}]
 

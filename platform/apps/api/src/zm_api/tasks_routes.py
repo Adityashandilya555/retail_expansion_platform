@@ -7,10 +7,10 @@ from uuid import UUID
 from fastapi import Header
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import cases, preview, releases, tasks
+from zm_api import preview, releases, tasks
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
-from zm_api.errors import BadRequest, NotFound
+from zm_api.errors import BadRequest
 
 routes = client_router()
 
@@ -154,11 +154,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if isinstance(uid, Preview):
         view, made_up = preview.open_task(await preview.draft_release(ctx), uid, task_id)
     else:
-        view = await tasks.open_task(ctx, uid, task_id)
-        # one they may submit is theirs; one they may only read needs its case in their scope
-        # (#56), or a lead whose level is `own` would read any department task by id
-        if not view.editable and not await cases.visible(ctx, uid, view.case, view.me.levels):
-            raise NotFound("No such task")
+        view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     if made_up is None:  # the task's release's rules and the active one's (#56)
         async with ctx.db.connect() as conn:
             hidden = await tasks.hidden_now(conn, view.release.workflow, view.me.levels)

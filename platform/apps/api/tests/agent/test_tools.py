@@ -929,7 +929,9 @@ def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
 
 
 def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
-    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names."""
+    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names, but never wider
+    than the number had, since memberships hold numbers: today's Legal L1 people (`own`) are the
+    Trainees now, and must not see every case."""
     doc = matrix_retail()
     patch = tools.set_levels(
         doc,
@@ -946,7 +948,7 @@ def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
         ),
     )
     assert patch[0]["value"] == [
-        {"n": 1, "name": "Legal Trainee"},  # new: all
+        {"n": 1, "name": "Legal Trainee", "scope": "own"},  # new, but L1 was `own`
         {"n": 2, "name": "Legal Executive", "scope": "own"},
         {"n": 3, "name": "Legal Supervisor", "scope": "department"},
     ]
