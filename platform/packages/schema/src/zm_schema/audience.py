@@ -18,7 +18,7 @@ def parse(entry: str) -> tuple[str, int] | None:
     department, sep, level = entry.partition(":")
     if not sep:
         return department, 1
-    if not level.isdigit() or int(level) < 1:
+    if not (level.isascii() and level.isdigit()) or int(level) < 1:
         raise ValueError(f"'{entry}': the level after ':' must be a whole number from 1")
     return department, int(level)
 

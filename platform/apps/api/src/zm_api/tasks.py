@@ -234,28 +234,44 @@ def case_code(pattern: str, seq: int) -> str:
     return _SEQ.sub(lambda m: str(seq).zfill(int(m.group(1))), pattern)
 
 
-def visible_form(form: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, Any]:
+def visible_form(
+    form: Mapping[str, Any], levels: Mapping[str, int], also_hidden: Iterable[str] = ()
+) -> dict[str, Any]:
     """The form without the sections hidden below the user's level in their department, removed
     from both the layout and the schema; a value for a removed field is then "Not a field of this
-    form" (422). A field also placed in a visible section stays."""
+    form" (422). A field also placed in a visible section stays. `also_hidden`: fields to drop as
+    well, e.g. those a newer release hides from the user (`hidden_now`)."""
     layout = form["layout"]
+    extra = set(also_hidden) & set(form["schema"].get("properties", {}))
 
     def hidden(section: Mapping[str, Any]) -> bool:
         return _hidden(section, levels)
 
     shown = [s for s in layout if not hidden(s)]
-    if len(shown) == len(layout):
+    if len(shown) == len(layout) and not extra:
         return {"schema": form["schema"], "layout": layout}
 
     def fields(sections: list[Mapping[str, Any]]) -> set[str]:
         return {cell["field"] for s in sections for row in s["rows"] for cell in row}
 
-    drop = fields([s for s in layout if hidden(s)]) - fields(shown)
+    drop = fields([s for s in layout if hidden(s)]) - fields(shown) | extra
     schema = dict(form["schema"])
     schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in drop}
     schema["required"] = [k for k in schema.get("required", []) if k not in drop]
     schema["x-zm-layout"] = shown
     return {"schema": schema, "layout": shown}
+
+
+async def hidden_now(
+    conn: AsyncConnection, workflow: Mapping[str, Any] | None, levels: Mapping[str, int]
+) -> set[str]:
+    """Fields hidden from the user by a case's own release or by the active one (#56): a rule a
+    newer release adds protects the cases already running on older ones too."""
+    out = hidden_fields(workflow, levels) if workflow else set()
+    active = await releases.active_release(conn)
+    if active is not None:
+        out |= hidden_fields(active.workflow, levels)
+    return out
 
 
 def _hidden(section: Mapping[str, Any], levels: Mapping[str, int]) -> bool:
@@ -700,6 +716,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
+        newly = await hidden_now(conn, None, me.levels)  # the active release's own rules
     found = await _items(ctx, [task], None)
     if not found:
         raise NotFound("No such task")
@@ -713,7 +730,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
-    form = visible_form(release.forms[key], me.levels)
+    form = visible_form(release.forms[key], me.levels, newly)
     return TaskView(item, task, case, release, me, editable, key, form)
 
 

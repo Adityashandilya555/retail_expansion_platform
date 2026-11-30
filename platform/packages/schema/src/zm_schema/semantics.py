@@ -301,6 +301,10 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
         if page.department is not None and page.department not in levels:
             err(join(pp, "department"), f"unknown department '{page.department}'")
         check_audience(page.visible_to, join(pp, "visible_to"))
+        if page.visible_to is not None and page.layout == "case":
+            # the shell opens any case on a default page anyway: a rule here would hide nothing
+            # (who sees a case is its scope, #56)
+            err(join(pp, "visible_to"), "a case page can't have visible_to: cases follow scope")
         if page.flow is not None and page.flow not in flow_keys:
             err(join(pp, "flow"), f"unknown flow '{page.flow}'")
         on = f"page '{page.key}'"

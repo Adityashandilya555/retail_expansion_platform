@@ -211,16 +211,16 @@ def test_a_nav_item_for_bd_level_2_is_neither_listed_nor_its_page_sent_to_bd_l1(
 
 
 def test_a_pages_own_visible_to_hides_it_and_its_nav_item() -> None:
-    """A page may say who opens it, whatever its menu item says; a page with no menu item (the
-    `case` page) is hidden by its own rule too."""
+    """A page may say who opens it, whatever its menu item says (a `case` page can't: cases
+    follow scope)."""
     wf = matrix_retail()
     for p in wf["apps"]["pages"]:
-        if p["key"] in {"sites", "site"}:
+        if p["key"] == "sites":
             p["visible_to"] = ["bd", "management"]
     legal = keys(ui.visible_ui("M", release(workflow=wf), {"legal": 2}))
-    assert "sites" not in legal[0] and "sites" not in legal[1] and "site" not in legal[1]
+    assert "sites" not in legal[0] and "sites" not in legal[1]
     bd = keys(ui.visible_ui("M", release(workflow=wf), {"bd": 1}))
-    assert "sites" in bd[0] and {"sites", "site"} <= set(bd[1])
+    assert "sites" in bd[0] and "sites" in bd[1]
 
 
 def test_a_release_without_the_new_keys_draws_as_before() -> None:
@@ -357,3 +357,40 @@ def test_app_ui_before_the_first_publish_is_404(api: TestClient, vault: dict[str
 def test_app_ui_for_a_deactivated_user_is_401(api: TestClient, vault: dict[str, Any]) -> None:
     vault["levels"] = None
     assert api.get("/app/ui", headers=bearer(token())).status_code == 401
+
+
+def test_a_rule_a_newer_release_adds_hides_the_field_on_older_tasks_too() -> None:
+    """#56: a task on v1 whose form shows a field gets it dropped when the active release hides
+    it from the user (`also_hidden`, from `hidden_now`)."""
+    wf = matrix_retail()
+    form = release(workflow=wf).forms["legal_dd_checklist"]
+    some = next(iter(form["schema"]["properties"]))
+    shown = tasks.visible_form(form, {"legal": 1}, {some})
+    assert some not in shown["schema"]["properties"]
+    assert some not in shown["schema"].get("required", [])
+    assert tasks.visible_form(form, {"legal": 1}) == {
+        "schema": form["schema"],
+        "layout": form["layout"],
+    }
+
+
+def test_hidden_now_adds_the_active_releases_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    newer = matrix_retail()
+    newer["fields"]["dd_counsel_notes"] = {"type": "textarea", "label": "Counsel notes"}
+    newer["forms"]["start"]["sections"][0]["visible_to"] = ["bd", "legal:2"]
+
+    async def active(_: Any) -> ReleaseRow:
+        return release(version=2, workflow=newer)
+
+    monkeypatch.setattr(tasks.releases, "active_release", active)
+    start_fields = {
+        c["field"]
+        for s in newer["forms"]["start"]["sections"][:1]
+        for row in s["rows"]
+        for c in row
+    }
+    hidden = asyncio.run(tasks.hidden_now(None, matrix_retail(), {"legal": 1}))  # type: ignore[arg-type]
+    assert start_fields <= hidden
+    assert not start_fields & asyncio.run(tasks.hidden_now(None, matrix_retail(), {"legal": 2}))  # type: ignore[arg-type]
