@@ -22,6 +22,7 @@ API_PORT="${API_PORT:-8000}"
 WEB_PORT="${WEB_PORT:-5173}"
 CONSOLE_PORT="${CONSOLE_PORT:-5174}"
 CREDENTIALS=.local-credentials
+SETUP_DONE="# setup complete"
 SLUG=pilot-local
 OWNER_EMAIL="${LOCAL_OWNER_EMAIL:-owner@local.demo}"
 
@@ -38,7 +39,8 @@ if command -v supabase >/dev/null; then supabase=(supabase); else supabase=(npx 
 setup=false
 case "${1:-}" in
   --setup) setup=true ;;
-  "") [[ -f "$CREDENTIALS" ]] || setup=true ;;
+  # setup marks its end in the credentials file: one that failed halfway runs again
+  "") grep -qx "$SETUP_DONE" "$CREDENTIALS" 2>/dev/null || setup=true ;;
   *) die "unknown argument $1 (only --setup)" ;;
 esac
 
@@ -84,9 +86,10 @@ export API_BASE_URL="http://localhost:${API_PORT}"
 export CLIENT_APP_BASE_URL="http://localhost:${WEB_PORT}"
 
 # ── the stack from dev-up.sh must be up ─────────────────────────────────────────────────────
-curl -fsS "$OPERATON_URL/version" -o /dev/null \
-  -u "${ZM_ADMIN_USER_ID:-zm-service}:${ZM_ADMIN_USER_PASSWORD:-zm-local-only}" \
-  || die "operaton-pilot isn't answering: run scripts/dev-up.sh first"
+# the credentials go to curl on stdin (-K -), never on its command line where `ps` shows them
+printf 'user = "%s:%s"\n' "${ZM_ADMIN_USER_ID:-zm-service}" "${ZM_ADMIN_USER_PASSWORD:-zm-local-only}" \
+  | curl -fsS -K - "$OPERATON_URL/version" -o /dev/null \
+  || die "operaton-pilot isn't answering at $OPERATON_URL: run scripts/dev-up.sh first"
 if docker compose ps --status running --services 2>/dev/null | grep -qx api; then
   echo "stopping compose's api container: the API runs on this host instead"
   docker compose stop api >/dev/null
@@ -116,43 +119,59 @@ if $setup; then
     --operaton-url "$OPERATON_URL"
   uv run --no-build zm-api drafts publish --client "$SLUG" --if-none
 
+  # Every line is appended straight to the credentials file the moment it exists, so a setup
+  # that fails later never loses a password (earlier runs' lines stay above).
   umask 077
   {
     echo "# Z-Matrix local sign-ins ($(date '+%Y-%m-%d %H:%M')). Gitignored: never commit or paste."
     echo "owner console  http://localhost:${CONSOLE_PORT}"
     echo "client app     http://localhost:${WEB_PORT}   workspace code: $(echo "$SLUG" | tr '[:lower:]' '[:upper:]')"
-  } >"$CREDENTIALS.new"
+  } >>"$CREDENTIALS"
+  chmod 600 "$CREDENTIALS"
   owner_password="$(uv run --no-build python -c 'import secrets; print(secrets.token_urlsafe(18))')"
+  owner_err="$(mktemp)"
   if printf '%s\n' "$owner_password" \
     | uv run --no-build zm-api owners create --email "$OWNER_EMAIL" --name "Local owner" \
-      --password-stdin >/dev/null 2>"$CREDENTIALS.err"; then
-    printf 'owner\t%s\t%s\n' "$OWNER_EMAIL" "$owner_password" >>"$CREDENTIALS.new"
-  elif grep -q "already exists" "$CREDENTIALS.err"; then
-    printf 'owner\t%s\t(unchanged: see the earlier %s)\n' "$OWNER_EMAIL" "$CREDENTIALS" >>"$CREDENTIALS.new"
+      --password-stdin >/dev/null 2>"$owner_err"; then
+    printf 'owner\t%s\t%s\n' "$OWNER_EMAIL" "$owner_password" >>"$CREDENTIALS"
+  elif grep -q "already exists" "$owner_err"; then
+    printf 'owner\t%s\t(unchanged: see an earlier run above)\n' "$OWNER_EMAIL" >>"$CREDENTIALS"
   else
-    cat "$CREDENTIALS.err" >&2; rm -f "$CREDENTIALS.err" "$CREDENTIALS.new"; die "owner create failed"
+    cat "$owner_err" >&2; rm -f "$owner_err"; die "owner create failed"
   fi
-  rm -f "$CREDENTIALS.err"
+  rm -f "$owner_err"
   unset owner_password
   uv run --no-build zm-api users seed --client "$SLUG" packages/templates/matrix-retail/demo-users.json \
-    | sed 's/^/user\t/' >>"$CREDENTIALS.new"
-  # keep earlier passwords: append this run's lines under the old file
-  if [[ -f "$CREDENTIALS" ]]; then cat "$CREDENTIALS.new" >>"$CREDENTIALS"; rm "$CREDENTIALS.new"
-  else mv "$CREDENTIALS.new" "$CREDENTIALS"; fi
-  chmod 600 "$CREDENTIALS"
+    | sed 's/^/user\t/' >>"$CREDENTIALS"
+  echo "$SETUP_DONE" >>"$CREDENTIALS"
   echo "sign-ins written to $CREDENTIALS"
 fi
 
 # ── run ─────────────────────────────────────────────────────────────────────────────────────
-trap 'trap - EXIT INT TERM; kill 0 2>/dev/null; wait 2>/dev/null' EXIT INT TERM
+# only the three servers this script started are stopped (never its caller's process group),
+# and the script's own exit status is kept
+pids=()
+stop() {
+  local status=$?
+  trap - EXIT INT TERM
+  [[ ${#pids[@]} -gt 0 ]] && kill "${pids[@]}" 2>/dev/null
+  wait 2>/dev/null
+  exit "$status"
+}
+trap stop EXIT INT TERM
 uv run --no-build uvicorn zm_api.main:app --host 127.0.0.1 --port "$API_PORT" --no-access-log &
+api_pid=$!
+pids+=("$api_pid")
 VITE_API_BASE_URL="$API_BASE_URL" "${pnpm[@]}" --filter @zm/web exec vite \
   --port "$WEB_PORT" --strictPort &
+pids+=($!)
 VITE_API_BASE_URL="$API_BASE_URL" VITE_WEB_URL="http://localhost:${WEB_PORT}" \
   "${pnpm[@]}" --filter @zm/console exec vite --port "$CONSOLE_PORT" --strictPort &
+pids+=($!)
 
 for _ in $(seq 60); do
   curl -fsS "$API_BASE_URL/healthz" >/dev/null 2>&1 && break
+  kill -0 "$api_pid" 2>/dev/null || die "the API exited while starting (its log is above)"
   sleep 1
 done
 curl -fsS "$API_BASE_URL/healthz" -o /dev/null || die "the API didn't start (its log is above)"

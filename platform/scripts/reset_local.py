@@ -39,22 +39,30 @@ class Target:
     """The engine's service account."""
 
 
+def _engine(env: dict[str, str], port_var: str, url_var: str, default_port: str) -> str:
+    """As local-run.sh finds it: a moved port (`OPERATON_PILOT_PORT`) wins, then .env's URL, then
+    compose's default port."""
+    if env.get(port_var):
+        return f"http://localhost:{env[port_var]}/engine-rest"
+    return env.get(url_var) or f"http://localhost:{default_port}/engine-rest"
+
+
 def targets(env: dict[str, str]) -> dict[str, Target]:
     """The two local clients, from the same variables and defaults as dev-up.sh and compose."""
-    pilot_engine = env.get("OPERATON_PILOT_PORT", "8080")
-    iso_engine = env.get("OPERATON_ISO_PORT", "8081")
+    pilot_engine = _engine(env, "OPERATON_PILOT_PORT", "OPERATON_URL", "8080")
+    iso_engine = _engine(env, "OPERATON_ISO_PORT", "OPERATON_ISO_URL", "8081")
     return {
         "pilot-local": Target(
             "pilot-local",
             "postgresql://postgres:postgres@localhost:54322/postgres",
-            f"http://localhost:{pilot_engine}/engine-rest",
+            pilot_engine,
             env.get("ZM_ADMIN_USER_ID") or "zm-service",
             env.get("ZM_ADMIN_USER_PASSWORD") or "zm-local-only",
         ),
         "qsr-local": Target(
             "qsr-local",
             f"postgresql://postgres:postgres@localhost:{env.get('PG_ISO_PORT', '5434')}/postgres",
-            f"http://localhost:{iso_engine}/engine-rest",
+            iso_engine,
             env.get("ZM_ADMIN_USER_ID") or "zm-service",
             env.get("ZM_ISO_ADMIN_USER_PASSWORD") or "zm-iso-local-only",
         ),
@@ -103,6 +111,13 @@ VAULT_SQL = (
 )
 
 
+def count_cases(dsn: str) -> int:
+    """The vault's cases; also proves the vault answers before the engine is touched."""
+    with psycopg.connect(dsn, connect_timeout=5) as conn:
+        found = conn.execute("select count(*) from app.cases").fetchone()
+    return int(found[0]) if found else 0
+
+
 def clear_vault(dsn: str) -> int:
     """Returns how many cases were deleted."""
     with psycopg.connect(dsn) as conn:
@@ -128,9 +143,18 @@ def main(
     if not (is_local(target.dsn) and is_local(target.engine)):  # never anything but this machine
         print(f"refusing: {args.slug} isn't on this machine", file=sys.stderr)
         return 2
+    try:  # the vault first: never leave cases pointing at instances already deleted
+        found = count_cases(target.dsn)
+    except psycopg.Error as e:
+        print(
+            f"{args.slug}'s vault doesn't answer ({type(e).__name__}); nothing deleted",
+            file=sys.stderr,
+        )
+        return 1
     if not args.yes:
         answer = confirm(
-            f"Delete every case of {args.slug} and every process instance in its engine? [y/N] "
+            f"Delete {found} cases of {args.slug} and every process instance in the engine at"
+            f" {target.engine}? Stop the API first. [y/N] "
         )
         if answer.strip().lower() not in {"y", "yes"}:
             print("nothing deleted")

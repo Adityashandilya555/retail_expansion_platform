@@ -70,6 +70,7 @@ def test_reset_clears_root_instances_then_history_then_the_vault(
     mod = script()
     seen: list[str] = []
     vault: list[str] = []
+    monkeypatch.setattr(mod, "count_cases", lambda dsn: 3)
     monkeypatch.setattr(mod, "clear_vault", lambda dsn: vault.append(dsn) or 3)
     code = mod.main(
         ["pilot-local", "--yes"],
@@ -93,6 +94,7 @@ def test_reset_clears_root_instances_then_history_then_the_vault(
 def test_reset_asks_first_and_does_nothing_on_no(monkeypatch: pytest.MonkeyPatch) -> None:
     mod = script()
     touched: list[Any] = []
+    monkeypatch.setattr(mod, "count_cases", lambda dsn: 0)
     monkeypatch.setattr(mod, "clear_vault", touched.append)
     code = mod.main(
         ["qsr-local"], env={}, confirm=lambda _q: "n", engine_client=lambda t: touched.append(t)
@@ -121,3 +123,36 @@ def test_reset_refuses_anything_but_this_machine(monkeypatch: pytest.MonkeyPatch
     assert touched == []
     assert mod.is_local("http://127.0.0.1:8081/engine-rest")
     assert not mod.is_local("https://operaton-pilot.up.railway.app/engine-rest")
+
+
+def test_reset_finds_the_engine_as_local_run_does() -> None:
+    mod = script()
+    assert mod.targets({})["pilot-local"].engine == "http://localhost:8080/engine-rest"
+    env = {"OPERATON_URL": "http://localhost:8090/engine-rest"}  # .env's, moved
+    assert mod.targets(env)["pilot-local"].engine == "http://localhost:8090/engine-rest"
+    env["OPERATON_PILOT_PORT"] = "8095"  # a port on the command line wins, as in local-run.sh
+    assert mod.targets(env)["pilot-local"].engine == "http://localhost:8095/engine-rest"
+    iso = {"OPERATON_ISO_URL": "http://127.0.0.1:8091/engine-rest"}
+    assert mod.targets(iso)["qsr-local"].engine == "http://127.0.0.1:8091/engine-rest"
+
+
+def test_reset_refuses_an_engine_url_from_env_on_another_host() -> None:
+    mod = script()
+    for env in (
+        {"OPERATON_URL": "https://operaton-pilot.up.railway.app/engine-rest"},
+        {"OPERATON_PILOT_PORT": "8080@evil.example"},
+    ):
+        assert mod.main(["pilot-local", "--yes"], env=env, engine_client=pytest.fail) == 2
+
+
+def test_reset_touches_nothing_when_the_vault_doesnt_answer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    mod = script()
+
+    def down(_dsn: str) -> int:
+        raise mod.psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(mod, "count_cases", down)
+    code = mod.main(["pilot-local", "--yes"], env={}, engine_client=pytest.fail)
+    assert code == 1 and "nothing deleted" in capsys.readouterr().err

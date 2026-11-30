@@ -43,9 +43,9 @@ scripts/reset-local.sh         # no cases left; the next code is MX-0001 again (
   - registers pilot-local with the Supabase CLI's Storage;
   - publishes its draft if it has no release yet (`zm-api drafts publish --if-none`);
   - creates the owner `owner@local.demo` (`LOCAL_OWNER_EMAIL`) and seeds `demo-users.json`. That file holds L1 and L2 of every department, plus a second L1 wherever there are two levels.
-- **Sign-ins:** new passwords go to `.local-credentials` (gitignored, mode 600), never to the terminal. The workspace code is `PILOT-LOCAL`.
+- **Sign-ins:** new passwords go to `.local-credentials` (gitignored, mode 600), never to the terminal, each the moment it exists, so a setup that fails halfway keeps them; it ends with `# setup complete`, and a run without that line sets up again. The workspace code is `PILOT-LOCAL`.
 - **The API runs on the host.** `provision-local` seals `localhost` URLs that compose's `api` container can't reach, so the script stops that container. Use `localhost` (not `127.0.0.1`) in the browser: the refresh cookie is `SameSite=Strict` and `Secure`. Chrome and Firefox keep it on `http://localhost`; Safari doesn't, so sign-in there doesn't survive a reload.
-- **Reset** deletes every process instance in the client's engine, running and finished, and the vault's cases, `app.files` rows and case-code counters. Releases, users and the draft stay. `scripts/reset-local.sh qsr-local` resets the isolation client. It refuses any host but this machine.
+- **Reset** finds the engine as `local-run.sh` does (`OPERATON_PILOT_PORT`, then `.env`'s `OPERATON_URL`), checks the vault answers before touching anything, names the engine in its prompt, and deletes every process instance in the client's engine, running and finished, and the vault's cases, `app.files` rows and case-code counters. Releases, users and the draft stay. `scripts/reset-local.sh qsr-local` resets the isolation client. It refuses any host but this machine.
 - **Scripts without a terminal:** `zm-api owners create --email … --password-stdin` reads the password from stdin's first line.
 
 ## Checks (what CI runs)
