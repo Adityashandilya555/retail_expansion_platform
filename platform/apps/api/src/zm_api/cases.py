@@ -268,6 +268,7 @@ async def list_cases(
         versions = {c.release_version for c in cases}
         workflows = await tasks._workflows(conn, versions)
         start_forms = await _start_forms(conn, versions)
+        newly = await tasks.hidden_now(conn, None, me.levels)  # the active release's rules too
     if not cases:
         return [], False
     names = {"case_status"} | {
@@ -309,9 +310,13 @@ async def list_cases(
         variables = history.get(c.process_instance_id, {})
         shown = tasks.named(
             workflow.get("fields", {}),
-            masked_start_values(
-                start_forms.get((c.release_version, c.flow)), values.get(c.id, {}), me.levels
-            ),
+            {
+                k: v
+                for k, v in masked_start_values(
+                    start_forms.get((c.release_version, c.flow)), values.get(c.id, {}), me.levels
+                ).items()
+                if k not in newly
+            },
             names,
         )
         out.append(
@@ -407,7 +412,7 @@ async def case_files(
         if case is None:
             raise NotFound("No such case")
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-        hidden = tasks.hidden_fields(workflow, me.levels)
+        hidden = await tasks.hidden_now(conn, workflow, me.levels)
         if field in hidden:
             raise NotFound("No such field")
         rows = await conn.execute(
@@ -562,6 +567,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one_or_none()
         values = (await _start_values(conn, [case.id])).get(case.id, {})
+        newly = await tasks.hidden_now(conn, None, me.levels)  # the active release's rules too
         defs = release.workflow.get("fields", {})  # the case's release recorded the values
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
         decisions = (
@@ -608,7 +614,11 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     activities = await ctx.operaton.history_activities(case.process_instance_id)
     key = f"start:{case.flow}"
     start = forms.get(key)
-    shown = tasks.named(defs, masked_start_values(start, values, me.levels), names)
+    shown = tasks.named(
+        defs,
+        {k: v for k, v in masked_start_values(start, values, me.levels).items() if k not in newly},
+        names,
+    )
     # the active release's start form when it is newer than the case's own (an older one, after
     # a rollback, lacks fields the case has) and still has the flow; else the case's own
     now = newer if newer is not None and key in newer.forms else release

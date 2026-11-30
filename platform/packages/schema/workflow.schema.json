@@ -509,7 +509,7 @@
           "type": "string"
         },
         "visible_to": {
-          "description": "Department keys, or `\"*\"` for everyone.",
+          "description": "`\"<dept>\"` (any level), `\"<dept>:<n>\"` (level n or above), or `\"*\"` for everyone (#56).",
           "items": {
             "type": "string"
           },
@@ -633,6 +633,22 @@
           "default": null,
           "description": "Required for the `case` layout."
         },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."
+        },
         "regions": {
           "additionalProperties": {
             "items": {
@@ -721,6 +737,22 @@
             }
           ],
           "default": null
+        },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who sees the section (#56): `\"<dept>\"`, `\"<dept>:<n>\"` (level n or above) or `\"*\"`;\nabsent = everyone. Its fields drop out of the form and the case's values for anyone else."
         },
         "rows": {
           "items": {

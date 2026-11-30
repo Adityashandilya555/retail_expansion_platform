@@ -82,6 +82,16 @@ def workflow() -> dict[str, Any]:
             "rows": [[{"field": "deal_notes"}]],
         }
     )
+    # #56: BD (any level) fills it, Legal sees it from level 2 only
+    doc["fields"]["site_brief"] = {"type": "textarea", "label": "Brief for counsel"}
+    doc["forms"]["start"]["sections"].append(
+        {
+            "key": "brief",
+            "title": "Brief",
+            "visible_to": ["bd", "legal:2"],
+            "rows": [[{"field": "site_brief"}]],
+        }
+    )
     # also on a later task's form, visibly: fields must still follow the start form's masking
     doc["forms"]["bd_site_details"]["sections"].append(
         {"key": "deal_again", "title": "Deal", "rows": [[{"field": "deal_notes"}]]}
@@ -209,7 +219,16 @@ def _start(w: World, user: str, values: dict[str, Any]) -> str:
 
 def _drive(w: World) -> World:
     # A: BD L2 starts it (so the deal section is filled; its own review step is skipped)
-    a = _start(w, "bd2", {**START, "site_name": "Indiranagar", "deal_notes": "Rent can drop 5%"})
+    a = _start(
+        w,
+        "bd2",
+        {
+            **START,
+            "site_name": "Indiranagar",
+            "deal_notes": "Rent can drop 5%",
+            "site_brief": "Title chain is long",
+        },
+    )
     for user, task, body in TO_LEGAL_FROM_L1[1:]:
         w.do("bd2" if user == "bd1" else user, task, a, **body)
     # B: first stage, after BD L2's review with a comment
@@ -333,6 +352,22 @@ def test_hidden_sections_are_masked_in_both_endpoints(world: World) -> None:
     l2 = world.get("bd2", f"/app/cases/{code}")
     deal = next(s for s in l2["sections"] if s["key"] == "deal")
     assert deal["fields"][0]["value"] == "Rent can drop 5%"
+
+
+def test_a_section_visible_to_legal_l2_is_masked_for_legal_l1(world: World) -> None:
+    """#56: `visible_to: ["bd", "legal:2"]` on a start section: Legal L1 gets neither the
+    section nor its value, in the list or the case; Legal L2 and BD get both."""
+    code = world.codes["A"]
+    assert "site_brief" not in rows(world, "legal1")[code]["fields"]
+    l1 = world.get("legal1", f"/app/cases/{code}")
+    assert "brief" not in [s["key"] for s in l1["sections"]]
+    assert "site_brief" not in l1["fields"]
+    for user in ("legal2", "bd1"):
+        assert rows(world, user)[code]["fields"]["site_brief"] == "Title chain is long"
+        brief = next(
+            s for s in world.get(user, f"/app/cases/{code}")["sections"] if s["key"] == "brief"
+        )
+        assert brief["fields"][0]["value"] == "Title chain is long"
 
 
 def test_my_tasks_count_in_the_list(world: World) -> None:

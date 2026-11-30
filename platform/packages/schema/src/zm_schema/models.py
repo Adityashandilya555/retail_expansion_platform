@@ -259,6 +259,9 @@ class Section(_Model):
     key: Id
     title: Text
     hidden_below_level: DeptLevel | None = None
+    visible_to: list[str] | None = Field(default=None, min_length=1)
+    """Who sees the section (#56): `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`;
+    absent = everyone. Its fields drop out of the form and the case's values for anyone else."""
     rows: list[list[Cell]] = Field(min_length=1)
 
 
@@ -278,7 +281,7 @@ class NavItem(_Model):
     page: str
     label: Text
     visible_to: list[str] = Field(min_length=1)
-    """Department keys, or `"*"` for everyone."""
+    """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
 
 
 class Page(_Model):
@@ -287,6 +290,8 @@ class Page(_Model):
     department: str | None = None
     flow: str | None = None
     """Required for the `case` layout."""
+    visible_to: list[str] | None = Field(default=None, min_length=1)
+    """Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."""
     regions: dict[str, list[BlockRef]] = {}
 
 

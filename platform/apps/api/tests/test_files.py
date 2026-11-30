@@ -577,6 +577,11 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(tasks, "person", legal_l1)
 
+    async def no_active(_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks.releases, "active_release", no_active)
+
     def run(row: SimpleNamespace, user: uuid.UUID, attachment: bool = False) -> dict[str, list]:
         ctx = SimpleNamespace(db=FakeDb(FakeResult(row)), storage=FakeStorage().client())
         url, _ = asyncio.run(files.download(ctx, user, uuid.uuid4(), attachment))  # type: ignore[arg-type]

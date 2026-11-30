@@ -244,6 +244,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                         [{"field": "loi_signed_on", "span": 6}, {"field": "loi_file", "span": 6}]
                     ],
                     "hidden_below_level": None,
+                    "visible_to": None,
                 }
             ],
         },
@@ -253,7 +254,13 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     # pages, blocks and the menu (#39)
     (
         "set_page",
-        {"key": "openings", "layout": "standard", "department": "nso", "flow": "store_launch"},
+        {
+            "key": "openings",
+            "layout": "standard",
+            "department": "nso",
+            "flow": "store_launch",
+            "visible_to": None,
+        },
         lambda d: page(d, "openings"),
         {
             "key": "openings",
@@ -422,6 +429,7 @@ BAD: Doc = {
                     "title": "X",
                     "rows": [[{"field": "nope", "span": 12}]],
                     "hidden_below_level": None,
+                    "visible_to": None,
                 }
             ],
         },
