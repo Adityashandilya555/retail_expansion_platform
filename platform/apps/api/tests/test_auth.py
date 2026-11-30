@@ -289,12 +289,19 @@ def test_a_failed_mirror_still_hands_out_the_new_passwords(
             assert ctx is not None
             person = {"email": email, "name": "No Mirror", "department": "bd", "level": 1}
             [seeded] = await seed_users(ctx, [person])
-            async with ctx.db.connect() as conn:
+            async with ctx.db.begin() as conn:
                 behind = await conn.execute(
                     text("select unsynced_since is not null from app.users where email = :e"),
                     {"e": email},
                 )
-                return seeded, behind.scalar_one()
+                found = behind.scalar_one()
+                # the vault is shared with other modules' clients: leave nobody for their
+                # reconciler tests to mirror
+                await conn.execute(
+                    text("update app.users set unsynced_since = null where email = :e"),
+                    {"e": email},
+                )
+                return seeded, found
         finally:
             await resolver.aclose()
 
