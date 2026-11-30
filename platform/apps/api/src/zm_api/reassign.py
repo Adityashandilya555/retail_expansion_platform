@@ -2,10 +2,14 @@
 
 A step with `performer: {from_field: <field>}` goes to whoever the field holds (the compiled
 `operaton:assignee="${<field>}"`). A level-2 member of the step's stage department may hand the
-open step to someone else the field could have picked (`tasks.pickable_department`). Doing so also
-sets the field to that person, in the engine and in the case's values, so the later steps the
-same field assigns follow; the case's activity records who reassigned it, from whom and to whom
-(`app.task_reassignments`, vault migration 0015). Operaton is called as the service account.
+open step to someone else the field could have picked (`tasks.pickable_department`). Doing so sets
+the field to that person on every running instance of the case and in the case's values, and
+hands them every open step the field assigns that the old person held, so the later steps
+follow; the case's activity records who reassigned it, from whom and to whom
+(`app.task_reassignments`, vault migration 0015). The new value is a case value without a
+submission, like the start form's: a field placed on the start form shows the person holding it
+now. Operaton is called as the service account; the engine calls are safe to repeat, so a
+failure part-way is finished by trying again.
 """
 
 from collections.abc import Mapping
@@ -66,6 +70,8 @@ async def reassignable(ctx: ClientContext, user_id: UUID, task_id: str) -> Reass
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         dept = names.get(stage.get("department", ""), stage.get("department", "its department"))
         raise Forbidden(f"Only a level-2 member of {dept} can reassign this step")
+    if field in tasks.hidden_fields(workflow, view.me.levels):  # who holds it is that field's value
+        raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
     return Reassignable(view, field, tasks._listed(workflow, flow, field, found))
@@ -90,40 +96,64 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
                 FieldError(path="/user_id", message="Not someone this step can be assigned to")
             ],
         )
-    before = view.task.get("assignee")
-    if before == str(to):
-        return Reassigned(task_id, picked.id, picked.name)
-    # the rows commit only once the engine has the change; a failed call leaves both as they were
+    flow = tasks._flow(view.release.workflow, view.case.flow) or {"stages": []}
+    code, new = view.case.code, str(to)
+    async with ctx.db.connect() as conn:
+        latest = (
+            await conn.execute(
+                text(
+                    "select value from app.case_values where case_id = :c and field = :f"
+                    " order by at desc, id desc limit 1"
+                ),
+                {"c": view.case.id, "f": field},
+            )
+        ).scalar_one_or_none()
+    before = latest if isinstance(latest, str) else view.task.get("assignee")
+    # every running instance of the case holds its own copy of the field (`operaton:in variables=
+    # "all"`), and a stage copies all of its variables back to the root when it ends: each one
+    # gets the new value, or a parallel stage ending later would bring the old person back
+    instances = [i["id"] for i in await ctx.operaton.find_instances({"businessKey": code})]
+    # every open step the field assigns that the old person holds moves, this one included
+    held = [
+        t
+        for t in await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
+        if assigned_from(flow, t["taskDefinitionKey"]) == field
+        and t.get("assignee") in {before, view.task.get("assignee")}
+        and t.get("assignee") != new
+    ]
+    if latest == new and not held:
+        return Reassigned(task_id, picked.id, picked.name)  # done already
+    # Safe to repeat: the variables first, the tasks last, the rows committed only after both.
+    # A failed engine call rolls the rows back, and a retry finishes whatever is left.
     async with ctx.db.begin() as conn:
-        await conn.execute(
-            text(
-                "insert into app.case_values (case_id, field, value, release_version)"
-                " values (:c, :f, :v, :r)"
-            ).bindparams(bindparam("v", type_=JSONB)),
-            {"c": view.case.id, "f": field, "v": str(to), "r": view.case.release_version},
-        )
-        await conn.execute(
-            text(
-                "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id,"
-                " field, from_user, to_user, by_user) values (:c, :t, :o, :f, :fr, :to, :by)"
-            ),
-            {
-                "c": view.case.id,
-                "t": view.task["taskDefinitionKey"],
-                "o": task_id,
-                "f": field,
-                "fr": _uuid(before),
-                "to": to,
-                "by": by,
-            },
-        )
-        await ctx.operaton.set_assignee(task_id, str(to))
-        # the stage's own instance holds its copy of the field (`operaton:in variables="all"`);
-        # the case's root passes it to the stages that start later
-        for instance in dict.fromkeys(
-            [view.task["processInstanceId"], view.case.process_instance_id]
-        ):
-            await ctx.operaton.set_variables(instance, {field: str(to)})
+        if latest != new:
+            # the field's value from now on (the case's values show the person now holding it)
+            await conn.execute(
+                text(
+                    "insert into app.case_values (case_id, field, value, release_version)"
+                    " values (:c, :f, :v, :r)"
+                ).bindparams(bindparam("v", type_=JSONB)),
+                {"c": view.case.id, "f": field, "v": new, "r": view.case.release_version},
+            )
+            await conn.execute(
+                text(
+                    "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id,"
+                    " field, from_user, to_user, by_user) values (:c, :t, :o, :f, :fr, :to, :by)"
+                ),
+                {
+                    "c": view.case.id,
+                    "t": view.task["taskDefinitionKey"],
+                    "o": task_id,
+                    "f": field,
+                    "fr": _uuid(before),
+                    "to": to,
+                    "by": by,
+                },
+            )
+        for instance in instances:
+            await ctx.operaton.set_variables(instance, {field: new})
+        for t in held:
+            await ctx.operaton.set_assignee(t["id"], new)
     return Reassigned(task_id, picked.id, picked.name)
 
 

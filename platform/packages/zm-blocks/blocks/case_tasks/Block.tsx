@@ -51,7 +51,14 @@ function Reassign({ task }: { task: OpenTask }) {
       <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`Reassign ${task.name}`}>
         Reassign
       </Button>
-      <Modal opened={opened} onClose={() => setOpened(false)} title={`Reassign ${task.name}`} closeButtonProps={{ "aria-label": "Close", disabled: sending }}>
+      <Modal
+        opened={opened}
+        onClose={() => !sending && setOpened(false)} // never mid-request: its answer would land unseen
+        closeOnEscape={!sending}
+        closeOnClickOutside={!sending}
+        title={`Reassign ${task.name}`}
+        closeButtonProps={{ "aria-label": "Close", disabled: sending }}
+      >
         <Stack gap="sm">
           {people.isError ? (
             <Failed message={people.error.message} onRetry={() => void people.refetch()} />
@@ -68,7 +75,7 @@ function Reassign({ task }: { task: OpenTask }) {
                 disabled={people.isPending}
               />
               <Text size="xs" c="dimmed">
-                Later steps assigned from the same person field go to them too.
+                Their other open steps from the same person field, and the later ones, go to them too.
               </Text>
               <Group justify="flex-end">
                 <Button onClick={() => void send()} disabled={!picked} loading={sending}>

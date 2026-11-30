@@ -928,6 +928,45 @@ def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: 
     assert "zm:design_2d" not in [t["form_key"] for t in world.tasks("design1", case=code)]
 
 
+def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
+    world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine fails on the hand-over (the last call): nothing is recorded, and the same
+    request again finishes it. Then every running instance of the case, the root (which passes
+    the field to later stages) and the design stage, names the new person."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # Asha
+    recce = world.task("design1", "zm:design_recce", code)
+    path = f"/app/tasks/{recce['id']}/assignee"
+    body = {"user_id": str(world.users["design2"])}
+
+    async def down(self: OperatonClient, task_id: str, user_id: str) -> None:
+        raise OperatonError("set_assignee", 503, "unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_assignee", down)
+        failed = world.http.post(path, json=body, headers=world.auth("design2"))
+    assert failed.status_code >= 500, failed.text
+    moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
+
+    again = world.http.post(path, json=body, headers=world.auth("design2"))
+    assert again.status_code == 200, again.text
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(1,)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design2", case=code)]
+    # once more is a no-op: no second history row
+    assert world.http.post(path, json=body, headers=world.auth("design2")).status_code == 200
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(1,)]
+    with op("pilot") as client:
+        running = client.post("process-instance", json={"businessKey": code}).json()
+        assert len(running) >= 2  # the root and the design stage
+        for instance in running:
+            found = client.get(f"process-instance/{instance['id']}/variables/design_exec").json()
+            assert found["value"] == str(world.users["design2"]), instance["definitionId"]
+
+
 def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_left: None) -> None:
     """The audit flow's start form has `audit_owner`, which assigns no step: anyone active."""
     listed = world.people("bd1", "audit_owner", flow="audit")

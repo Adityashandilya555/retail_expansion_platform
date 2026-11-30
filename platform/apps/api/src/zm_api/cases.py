@@ -633,7 +633,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         # a step assigned to one person (from a field, #171) has no candidate group, so the team
         # list misses it: its stage's level 2 still sees it here, and may reassign it (#186)
         lead = {d for d, n in me.levels.items() if n >= 2}
-        found = await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
+        assigned = tasks.assignee_fields(flow_def)  # none: the team list has every step
+        found = (
+            await ctx.operaton.all_tasks({"processInstanceBusinessKey": code}) if assigned else []
+        )
         for item, _, stage in await tasks._items(ctx, found, None):
             if stage is not None and stage["department"] in lead:
                 seen.setdefault(item.id, item)
@@ -648,7 +651,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             # form keys are `zm:<task id>` (the compiler's)
             reassign.may_reassign(
                 workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels
-            ),
+            )
+            # who holds it is the field's value: not for someone the field is hidden from
+            and reassign.assigned_from(flow_def, (t.form_key or "").removeprefix("zm:"))
+            not in hidden,
         )
         for t in seen.values()
     ]
