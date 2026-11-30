@@ -7,5 +7,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091
-if [ -f .env ]; then set -a; . ./.env; set +a; fi
+if [[ -f .env ]]; then set -a; . ./.env; set +a; fi
 exec uv run --no-build python scripts/reset_local.py "$@"

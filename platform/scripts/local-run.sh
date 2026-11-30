@@ -31,19 +31,19 @@ for tool in uv docker node lsof; do
   command -v "$tool" >/dev/null || die "missing: $tool (see README.md → Prerequisites)"
 done
 node_major="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$node_major" -ge 22 ] || die "Node $(node -v) is too old: the web apps need Node ≥ 22.12"
+[[ "$node_major" -ge 22 ]] || die "Node $(node -v) is too old: the web apps need Node ≥ 22.12"
 if command -v pnpm >/dev/null; then pnpm=(pnpm); else pnpm=(corepack pnpm); fi
 if command -v supabase >/dev/null; then supabase=(supabase); else supabase=(npx -y supabase); fi
 
 setup=false
 case "${1:-}" in
   --setup) setup=true ;;
-  "") [ -f "$CREDENTIALS" ] || setup=true ;;
+  "") [[ -f "$CREDENTIALS" ]] || setup=true ;;
   *) die "unknown argument $1 (only --setup)" ;;
 esac
 
 # ── .env: copied from the example once; the two local secrets generated when empty ──────────
-[ -f .env ] || { cp .env.example .env; echo "created .env from .env.example"; }
+[[ -f .env ]] || { cp .env.example .env; echo "created .env from .env.example"; }
 uv run --no-build python - <<'PY'
 import re, secrets
 from pathlib import Path
@@ -69,8 +69,13 @@ set -a
 # shellcheck disable=SC1091
 . ./.env
 set +a
+# the local stack's own credentials when unset, exactly as dev-up.sh and docker-compose.yml set them
+# (provision-local reads them; these are local-only defaults, never a deployed value)
+export ZM_ENGINE_DB_PASSWORD="${ZM_ENGINE_DB_PASSWORD:-zm-engine-local}"
+export ZM_API_DB_PASSWORD="${ZM_API_DB_PASSWORD:-zm-api-local}"
+export ZM_ADMIN_USER_PASSWORD="${ZM_ADMIN_USER_PASSWORD:-zm-local-only}"
 # an engine moved off 8080 (OPERATON_PILOT_PORT, as dev-up.sh takes it) wins over .env's URL
-if [ -n "${OPERATON_PILOT_PORT:-}" ]; then
+if [[ -n "${OPERATON_PILOT_PORT:-}" ]]; then
   OPERATON_URL="http://localhost:${OPERATON_PILOT_PORT}/engine-rest"
 fi
 export OPERATON_URL="${OPERATON_URL:-http://localhost:8080/engine-rest}"
@@ -96,13 +101,13 @@ done
 # ── setup ───────────────────────────────────────────────────────────────────────────────────
 if $setup; then
   echo "setting up $SLUG …"
-  if [ -z "${LOCAL_STORAGE_SERVICE_KEY:-}" ]; then
+  if [[ -z "${LOCAL_STORAGE_SERVICE_KEY:-}" ]]; then
     LOCAL_STORAGE_SERVICE_KEY="$("${supabase[@]}" --workdir infra status -o env 2>/dev/null \
       | sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p')"
   fi
   export LOCAL_STORAGE_URL="${LOCAL_STORAGE_URL:-http://127.0.0.1:54321}" LOCAL_STORAGE_SERVICE_KEY
   unset LOCAL_STORAGE_CONTAINER_URL  # the API runs on the host
-  [ -n "$LOCAL_STORAGE_SERVICE_KEY" ] || die "no Storage key from supabase status: is the CLI stack up?"
+  [[ -n "$LOCAL_STORAGE_SERVICE_KEY" ]] || die "no Storage key from supabase status: is the CLI stack up?"
 
   uv run --no-build alembic -c apps/api/alembic.ini -x db=platform upgrade head
   uv run --no-build zm-api templates sync
@@ -132,7 +137,7 @@ if $setup; then
   uv run --no-build zm-api users seed --client "$SLUG" packages/templates/matrix-retail/demo-users.json \
     | sed 's/^/user\t/' >>"$CREDENTIALS.new"
   # keep earlier passwords: append this run's lines under the old file
-  if [ -f "$CREDENTIALS" ]; then cat "$CREDENTIALS.new" >>"$CREDENTIALS"; rm "$CREDENTIALS.new"
+  if [[ -f "$CREDENTIALS" ]]; then cat "$CREDENTIALS.new" >>"$CREDENTIALS"; rm "$CREDENTIALS.new"
   else mv "$CREDENTIALS.new" "$CREDENTIALS"; fi
   chmod 600 "$CREDENTIALS"
   echo "sign-ins written to $CREDENTIALS"
