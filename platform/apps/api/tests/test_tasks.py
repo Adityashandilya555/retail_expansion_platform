@@ -700,10 +700,29 @@ def test_idempotency_a_lost_201_retried_lands_on_the_one_case(world: World, mx1:
     assert world.start("bd1", "audit", values).json()["code"] not in {code, other.json()["code"]}
 
 
-def test_idempotency_two_starts_with_one_key_at_once_make_one_case(world: World, mx1: dict) -> None:
+def test_idempotency_two_starts_with_one_key_at_once_make_one_case(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Both requests pass the first look and start a process instance; the unique key lets one
-    case in, and the other deletes its instance and answers with that case."""
+    case in, and the other deletes its instance and answers with that case. The first two looks
+    are forced to find nothing, so the race really happens whatever the timing."""
     values = {"audit_store": "Koramangala"}
+    real_look = tasks._started_with
+    looks = {"n": 0}
+
+    async def late_look(*args: Any) -> Any:
+        looks["n"] += 1
+        return None if looks["n"] <= 2 else await real_look(*args)
+
+    deleted: list[str] = []
+    real_delete = OperatonClient.delete_process_instance
+
+    async def delete(self: OperatonClient, instance_id: str) -> None:
+        deleted.append(instance_id)
+        await real_delete(self, instance_id)
+
+    monkeypatch.setattr(tasks, "_started_with", late_look)
+    monkeypatch.setattr(OperatonClient, "delete_process_instance", delete)
 
     async def both() -> list:
         async with Stack() as stack:
@@ -725,6 +744,7 @@ def test_idempotency_two_starts_with_one_key_at_once_make_one_case(world: World,
     assert vault_sql("pilot", "select count(*) from app.cases where start_key = %s", key) == [(1,)]
     assert len(_instances(a.code)) == 1
     assert _running() == before + 1  # the loser's instance, under its skipped code, is gone
+    assert len(deleted) == 1 and deleted[0] != a.process_instance_id  # the compensation ran
 
 
 def _running() -> int:

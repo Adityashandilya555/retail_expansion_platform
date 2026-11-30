@@ -4,7 +4,7 @@
 import { Button, Group, Modal, useMatches } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
-import { notifyError } from "@zm/ui";
+import { notifyError, notifyInfo } from "@zm/ui";
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { fileApi, peopleLoader, useBlocksApi } from "./api";
@@ -34,6 +34,8 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
   // one form = one key: a new form (after a start or Discard) remounts ZmForm empty with a new key
   const [form_, setForm] = useState(() => ({ n: 0, key: crypto.randomUUID() }));
   const fresh = () => setForm((f) => ({ n: f.n + 1, key: crypto.randomUUID() }));
+  // a send that got no answer may still have started a case: Discard says so (its key goes with the form)
+  const unanswered = useRef(false);
   const inFlight = useRef(false); // `sending` lags a render: a second submit in the same tick must not start a second case
   const fullScreen = useMatches({ base: true, sm: false });
   const files = useMemo(() => fileApi(api, { flow: flow.key }), [api, flow.key]); // no case yet: no versions
@@ -59,6 +61,11 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
         notifyError(error?.detail ?? `Couldn't start this ${flow.case_label.toLowerCase()}.`);
         return;
       }
+      unanswered.current = false;
+      if (response.status === 200) {
+        // a repeat of a send that had started the case: that case, as it was then
+        notifyInfo(`This ${flow.case_label.toLowerCase()} was already started`, "Changes made after the first send weren't saved.");
+      }
       // the new case lists in every case table, and its first task is in someone's inbox
       void queries.invalidateQueries({ queryKey: ["app", "cases"] });
       void queries.invalidateQueries({ queryKey: ["app", "tasks"] });
@@ -67,6 +74,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
       navigate(`/app/cases/${encodeURIComponent(data.code)}`);
     } catch {
       // no answer in time, or the request never got one: the case may have started, and a retry's same key finds it
+      unanswered.current = true;
       notifyError(abort.signal.aborted ? NO_ANSWER : "Couldn't reach the server. Try again.");
     } finally {
       clearTimeout(timer);
@@ -90,7 +98,8 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
         closeButtonProps={{ "aria-label": "Close", disabled: sending }}
       >
         <ZmForm
-          key={form_.n}
+          // a release that changes the start form starts a new one, rather than keep values for fields it dropped
+          key={`${form_.n}:${Object.keys((start.schema as FormSchema).properties).join()}`}
           caseLabel={flow.case_label}
           files={files}
           loadPeople={loadPeople}
@@ -106,6 +115,10 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
             size="xs"
             disabled={sending}
             onClick={() => {
+              if (unanswered.current) {
+                notifyInfo("The earlier send may still have started it", `Check the list before starting this ${flow.case_label.toLowerCase()} again.`);
+                unanswered.current = false;
+              }
               fresh();
               setOpened(false);
             }}

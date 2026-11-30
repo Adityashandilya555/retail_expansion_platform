@@ -100,7 +100,11 @@ def _task(item: tasks.TaskItem) -> TaskItem:
     return TaskItem(**item.__dict__)
 
 
-@routes.post("/cases", status_code=201)
+@routes.post(
+    "/cases",
+    status_code=201,
+    responses={200: {"model": CaseOut, "description": "A repeat: the case its key started"}},
+)
 async def start_case(
     body: CaseIn,
     ctx: ClientCtx,

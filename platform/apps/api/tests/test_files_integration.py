@@ -272,6 +272,27 @@ def test_a_start_upload_is_keyed_by_user_and_claimed_by_its_case(world: World, c
     assert [(f["field"], f["version"], f["name"]) for f in listed] == [("site_plan", 1, "plan.pdf")]
 
 
+def test_a_start_retried_with_its_key_after_its_upload_was_claimed_is_the_same_case(
+    world: World,
+) -> None:
+    """#184: the first start claimed the form's upload, so the retry's values would fail
+    validation ("not your upload"); the key is looked up before validation, so the retry gets
+    the first case (200) and the file stays claimed once, by it."""
+    file_id, confirmed = upload(
+        world, "bd1", "plan.pdf", pdf(2048), flow="store_launch", field="site_plan"
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    body = {"flow": "store_launch", "values": {**START, "site_plan": confirmed.json()}}
+    headers = {**world.auth("bd1"), "Idempotency-Key": "lost-answer-with-file"}
+    first = world.http.post("/app/cases", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    again = world.http.post("/app/cases", json=body, headers=headers)
+    assert again.status_code == 200, again.text
+    assert again.json()["code"] == first.json()["code"]
+    claimed = vault_sql("pilot", "select case_id, version from app.files where id = %s", file_id)
+    assert [(str(c), v) for c, v in claimed] == [(first.json()["id"], 1)]
+
+
 def test_a_renamed_exe_is_refused_and_deleted_and_a_30_mb_pdf_never_uploads(
     world: World, case: dict
 ) -> None:

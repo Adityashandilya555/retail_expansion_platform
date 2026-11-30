@@ -270,6 +270,8 @@ test("a retry of one form sends the same Idempotency-Key; the next form gets a n
   await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
   await user.click(within(dialog).getByRole("button", { name: "Submit" })); // the retry: the first case comes back
   await waitFor(() => expect(location()).toBe("/app/cases/MX-0004"));
+  // a 200 is a repeat: the person learns later edits weren't saved
+  expect(await screen.findByText("This site was already started")).toBeDefined();
   const [first, retry] = sent(calls, "POST /app/cases");
   expect(keyOf(first)).toMatch(/^[0-9a-f-]{36}$/);
   expect(keyOf(retry)).toBe(keyOf(first));
@@ -339,4 +341,24 @@ test("a start with no answer unlocks after 30 s and says so; the retry reuses th
   const [first, retry] = sent(calls, "POST /app/cases");
   expect(keyOf(first)).toMatch(/^[0-9a-f-]{36}$/);
   expect(keyOf(retry)).toBe(keyOf(first));
+});
+
+test("Discard after a send with no answer warns the site may already exist (S3-10)", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  drawPage(SITES, {
+    path: "/app/sites",
+    ui: startableUi,
+    routes: {
+      ...reads,
+      "POST /app/cases": (r) => new Promise<Response>((_, reject) => r.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+    },
+  });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  act(() => vi.advanceTimersByTime(START_TIMEOUT_MS));
+  expect(await screen.findByText("The server didn't answer. Try again.")).toBeDefined();
+  await waitFor(() => expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Discard" }).disabled).toBe(false));
+  await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+  expect(await screen.findByText("The earlier send may still have started it")).toBeDefined();
 });

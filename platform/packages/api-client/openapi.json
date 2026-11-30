@@ -4353,6 +4353,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseOut"
+                }
+              }
+            },
+            "description": "A repeat: the case its key started"
+          },
           "201": {
             "content": {
               "application/json": {
