@@ -4320,8 +4320,28 @@
         ]
       },
       "post": {
-        "description": "Start a case of one of the workflow's flows, with its start form's values.",
+        "description": "Start a case of one of the workflow's flows, with its start form's values. With an\n`Idempotency-Key` (one per opened form, kept across retries), sending it again returns the\ncase the first request started, 200 instead of 201; the same key for another flow is 409.",
         "operationId": "start_case_app_cases_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

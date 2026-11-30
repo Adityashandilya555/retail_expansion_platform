@@ -148,7 +148,9 @@ export interface paths {
         put?: never;
         /**
          * Start Case
-         * @description Start a case of one of the workflow's flows, with its start form's values.
+         * @description Start a case of one of the workflow's flows, with its start form's values. With an
+         *     `Idempotency-Key` (one per opened form, kept across retries), sending it again returns the
+         *     case the first request started, 200 instead of 201; the same key for another flow is 409.
          */
         post: operations["start_case_app_cases_post"];
         delete?: never;
@@ -2914,7 +2916,9 @@ export interface operations {
     start_case_app_cases_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

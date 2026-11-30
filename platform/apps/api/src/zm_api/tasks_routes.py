@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Header
+from fastapi import Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from zm_api import preview, tasks
@@ -101,9 +101,21 @@ def _task(item: tasks.TaskItem) -> TaskItem:
 
 
 @routes.post("/cases", status_code=201)
-async def start_case(body: CaseIn, ctx: ClientCtx, uid: UserId) -> CaseOut:
-    """Start a case of one of the workflow's flows, with its start form's values."""
-    case = await tasks.start_case(ctx, uid, body.flow, body.values)
+async def start_case(
+    body: CaseIn,
+    ctx: ClientCtx,
+    uid: UserId,
+    response: Response,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200)
+    ] = None,
+) -> CaseOut:
+    """Start a case of one of the workflow's flows, with its start form's values. With an
+    `Idempotency-Key` (one per opened form, kept across retries), sending it again returns the
+    case the first request started, 200 instead of 201; the same key for another flow is 409."""
+    case, started = await tasks.start_case(ctx, uid, body.flow, body.values, idempotency_key)
+    if not started:
+        response.status_code = 200
     return CaseOut(**case.__dict__)
 
 

@@ -666,6 +666,74 @@ def test_a_refused_completion_gives_the_task_back_to_its_group(
     assert world.submit("bd1", task["id"], outcome="pass").json()["status"] == "committed"
 
 
+def _start_keyed(world: World, user: str, flow: str, values: dict, key: str) -> httpx.Response:
+    body = {"flow": flow, "values": values}
+    headers = {**world.auth(user), "Idempotency-Key": key}
+    return world.http.post("/app/cases", json=body, headers=headers)
+
+
+def _instances(code: str) -> list[dict]:
+    with op("pilot") as client:
+        # a stage's call activity carries the business key too: count the case's root only
+        params = {"businessKey": code, "rootProcessInstances": "true"}
+        return client.get("process-instance", params=params).json()
+
+
+def test_idempotency_a_lost_201_retried_lands_on_the_one_case(world: World, mx1: dict) -> None:
+    """#184: the browser never saw the 201 and sends the same form again with the same key: the
+    first case comes back (200), no second case or process instance starts, and another key is a
+    new case. The same key from another user is theirs alone."""
+    values = {"audit_store": "Basavanagudi"}
+    first = _start_keyed(world, "bd1", "audit", values, "open-form-1")
+    assert first.status_code == 201, first.text
+    again = _start_keyed(world, "bd1", "audit", values, "open-form-1")
+    assert again.status_code == 200, again.text
+    assert again.json() == first.json()
+    code = first.json()["code"]
+    keyed = "select count(*) from app.cases where start_key = %s"
+    assert vault_sql("pilot", keyed, "open-form-1") == [(1,)]
+    assert len(_instances(code)) == 1
+    other = _start_keyed(world, "bd2", "audit", values, "open-form-1")
+    assert other.status_code == 201 and other.json()["code"] != code
+    other_flow = _start_keyed(world, "bd1", "store_launch", START, "open-form-1")
+    assert other_flow.status_code == 409
+    assert world.start("bd1", "audit", values).json()["code"] not in {code, other.json()["code"]}
+
+
+def test_idempotency_two_starts_with_one_key_at_once_make_one_case(world: World, mx1: dict) -> None:
+    """Both requests pass the first look and start a process instance; the unique key lets one
+    case in, and the other deletes its instance and answers with that case."""
+    values = {"audit_store": "Koramangala"}
+
+    async def both() -> list:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            return await asyncio.gather(
+                *(
+                    tasks.start_case(ctx, world.users["bd1"], "audit", values, "double-click")
+                    for _ in range(2)
+                ),
+                return_exceptions=True,
+            )
+
+    before = _running()
+    results = asyncio.run(both())
+    assert not [r for r in results if isinstance(r, BaseException)], results
+    (a, a_started), (b, b_started) = results
+    assert a.id == b.id and {a_started, b_started} == {True, False}
+    key = "double-click"
+    assert vault_sql("pilot", "select count(*) from app.cases where start_key = %s", key) == [(1,)]
+    assert len(_instances(a.code)) == 1
+    assert _running() == before + 1  # the loser's instance, under its skipped code, is gone
+
+
+def _running() -> int:
+    with op("pilot") as client:
+        return client.get("process-instance/count", params={"rootProcessInstances": "true"}).json()[
+            "count"
+        ]
+
+
 def test_a_case_starts_with_its_flows_routing_variables_null(world: World, mx1: dict) -> None:
     with op("pilot") as client:
         found = client.get(
