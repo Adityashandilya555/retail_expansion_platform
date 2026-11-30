@@ -6,7 +6,8 @@ runs Matrix Retail where the DD checklist has four document slots: `dd_report` (
 PDF, 25 MB, versions kept), `dd_annexure` (versions kept), `dd_photo` (PNG/JPG, latest only) and
 `dd_partner_report` in a section hidden below Legal L2; the start form has `site_plan`. One case
 is started with a start upload and driven to the DD checklist; the tests follow it in order, and
-the last one submits it. Another client's file id is the isolation suite's check (#31).
+the last one, the storage cleanup (#178), deletes it. Another client's file id is the isolation
+suite's check (#31).
 """
 
 import argparse
@@ -15,7 +16,9 @@ import json
 import os
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -29,8 +32,9 @@ from zm_api import secrets, tasks
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
-from zm_api.storage import auth_headers
+from zm_api.storage import OCTET, auth_headers
 from zm_api.users import seed_users
+from zm_worker import storage_cleanup
 from zm_worker.provision.supabase import ensure_bucket
 
 from .conftest import JWT_SECRET
@@ -445,3 +449,67 @@ def test_a_signed_download_url_stops_working_after_60_seconds(world: World, case
     assert httpx.get(signed["url"]).status_code == 200
     time.sleep(61)
     assert httpx.get(signed["url"]).status_code != 200
+
+
+def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(
+    world: World, case: dict
+) -> None:
+    """#178, last as it deletes the case: a pending upload older than a day goes with its
+    object, one a minute old stays; a day later every upload nothing committed goes, and so do
+    objects no row references; committed versions of any age stay until their case is deleted.
+    `now` stands in for the clock: Storage keeps each object's own creation time."""
+
+    def clean(days: int = 0) -> Counter[str]:
+        now = datetime.now(UTC) + timedelta(days=days)
+        return asyncio.run(storage_cleanup.clean_all(world.slug, now))[world.slug]
+
+    def stored(key: str) -> bool:
+        return storage("GET", f"object/authenticated/files/{key}").status_code == 200
+
+    sent = {}
+    for name in ("stale.pdf", "fresh.pdf"):  # PUT, never confirmed
+        started = begin(world, "bd1", name, 2048, flow="store_launch", field="site_plan")
+        assert started.status_code == 201, started.text
+        put = httpx.put(
+            started.json()["upload_url"],
+            content=pdf(2048),
+            headers={"Content-Type": "application/pdf"},
+        )
+        assert put.status_code == 200, put.text
+        sent[name] = started.json()
+    stale, fresh = sent["stale.pdf"], sent["fresh.pdf"]
+    vault_sql(
+        "pilot",
+        "update app.files set created_at = now() - interval '2 days' where id = %s",
+        stale["file_id"],
+    )
+    vault_sql(  # committed versions of any age stay (S3-D1)
+        "pilot", "update app.files set created_at = now() - interval '1 year' where version > 0"
+    )
+    committed = [k for (k,) in vault_sql("pilot", "select key from app.files where version > 0")]
+    orphan = f"cases/{case['code']}/x/y/{uuid.uuid4()}-orphan.pdf"  # written outside the API
+    planted = storage(
+        "POST", f"object/files/{orphan}", content=pdf(1024), headers={"Content-Type": OCTET}
+    )
+    assert planted.status_code == 200, planted.text
+
+    done = clean()
+    assert (done["pending"], done["objects"]) == (1, 1), done
+    ids = {str(i) for (i,) in vault_sql("pilot", "select id from app.files")}
+    assert stale["file_id"] not in ids and fresh["file_id"] in ids
+    assert not stored(stale["key"])
+    assert stored(fresh["key"]) and stored(orphan)  # a minute old: in flight, for all we know
+
+    done = clean(days=2)
+    assert done["unclaimed"] >= 1 and done["orphans"] >= 1, done
+    assert vault_sql("pilot", "select count(*) from app.files where version is null") == [(0,)]
+    assert not stored(fresh["key"]) and not stored(orphan)
+    left = [k for (k,) in vault_sql("pilot", "select key from app.files")]
+    assert sorted(left) == sorted(committed) and all(stored(k) for k in committed)
+
+    vault_sql("pilot", "delete from app.cases where id = %s", case["id"])  # its rows cascade
+    assert clean(days=2)["orphans"] == len(committed)
+    listed = storage("POST", "object/list-v2/files", json={"prefix": f"cases/{case['code']}/"})
+    assert listed.status_code == 200 and listed.json()["objects"] == []
+    assert not any(stored(k) for k in committed)
+    assert not any(clean(days=2).values())  # safe to run again

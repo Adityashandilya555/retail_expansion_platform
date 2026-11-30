@@ -22,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from zm_api import files, secrets, tasks
+from zm_api import storage as storage_module
 from zm_api.context import Resolver, open_context
 from zm_api.errors import Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.main import create_app
@@ -176,6 +177,19 @@ class FakeStorage:
         if self.fail:
             return httpx.Response(500, json={"error": "boom"})
         path = unquote(request.url.path).removeprefix("/storage/v1/object/")
+        if request.method == "POST" and path == "list-v2/files":  # no delimiter: every object
+            body = json.loads(request.content)
+            names = sorted(k for k in self.objects if k.startswith(body["prefix"]))
+            start = names.index(body["cursor"]) + 1 if "cursor" in body else 0
+            page = names[start : start + body["limit"]]
+            more = start + len(page) < len(names)
+            entries = [{"name": n, "id": n, "created_at": "2026-11-28T09:30:00.123Z"} for n in page]
+            out = {"folders": [], "objects": entries, "hasNext": more}
+            return httpx.Response(200, json=out | ({"nextCursor": page[-1]} if more else {}))
+        if request.method == "DELETE" and path == "files":  # many at once; missing ones skipped
+            keys = json.loads(request.content)["prefixes"]
+            gone = [{"name": k} for k in keys if self.objects.pop(k, None) is not None]
+            return httpx.Response(200, json=gone)
         route, _, key = path.partition("files/")
         if request.method == "POST" and route == "upload/sign/":
             return httpx.Response(200, json={"url": f"/object/{path}?token={signed_token(7200)}"})
@@ -248,6 +262,42 @@ def test_reading_streams_the_object_and_a_missing_one_is_none() -> None:
     asyncio.run(storage.delete("k/noc.pdf"))
     asyncio.run(storage.delete("k/noc.pdf"))  # already gone: fine
     assert fake.objects == {}
+
+
+def test_listing_pages_through_every_object_under_a_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#178: list-v2 without a delimiter, so objects in sub-folders too, a page at a time."""
+    fake = FakeStorage()
+    keys = [f"cases/MX-000{n}/t/f/{n}-a.pdf" for n in range(5)]
+    for key in keys:
+        fake.put(key, PDF)
+    fake.put("start/store_launch/u/f/1-a.pdf", PDF)
+    monkeypatch.setattr(storage_module, "LIST_PAGE", 2)
+    listed = asyncio.run(fake.client().list_objects("cases/"))
+    assert [k for k, _ in listed] == keys
+    assert {t for _, t in listed} == {datetime(2026, 11, 28, 9, 30, 0, 123000, UTC)}
+    pages = [json.loads(r.content) for r in fake.requests]
+    assert [p.get("cursor") for p in pages] == [None, keys[1], keys[3]]
+    assert all(p["limit"] == 2 and p["prefix"] == "cases/" for p in pages)
+
+
+def test_deleting_many_goes_in_batches_and_counts_what_was_there(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeStorage()
+    keys = [f"cases/MX-0001/t/f/{n}-secret.pdf" for n in range(250)]
+    for key in keys[:120]:
+        fake.put(key, PDF)
+    caplog.set_level(logging.DEBUG)
+    storage = fake.client()
+    assert asyncio.run(storage.delete_many(keys)) == 120
+    assert fake.objects == {}
+    batches = [json.loads(r.content)["prefixes"] for r in fake.requests]
+    assert [len(b) for b in batches] == [100, 100, 50] and sum(batches, []) == keys
+    assert asyncio.run(storage.delete_many([])) == 0 and len(fake.requests) == 3
+    everything = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert "secret" not in everything
 
 
 def test_a_storage_error_or_silence_is_a_502_and_logs_no_key_or_url(
