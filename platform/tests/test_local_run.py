@@ -2,6 +2,7 @@
 reset_local.py clears the engine before the vault and never touches another host."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -156,3 +157,90 @@ def test_reset_touches_nothing_when_the_vault_doesnt_answer(
     monkeypatch.setattr(mod, "count_cases", down)
     code = mod.main(["pilot-local", "--yes"], env={}, engine_client=pytest.fail)
     assert code == 1 and "nothing deleted" in capsys.readouterr().err
+
+
+def local_env() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("local_env", ROOT / "scripts/local_env.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+LOCAL = {
+    "ENVIRONMENT": "local",
+    "PLATFORM_DATABASE_URL": "postgresql+asyncpg://postgres:postgres@localhost:5433/postgres",
+    "OPERATON_URL": "http://127.0.0.1:8080/engine-rest",
+}
+
+
+def test_setup_runs_only_against_this_machine() -> None:
+    mod = local_env()
+    assert mod.refusal(LOCAL) is None
+    assert mod.refusal({**LOCAL, "PLATFORM_DATABASE_URL": "postgresql://u:p@[::1]:5433/x"}) is None
+    for changed in (
+        {"ENVIRONMENT": "test"},
+        {"ENVIRONMENT": ""},
+        {"PLATFORM_DATABASE_URL": "postgresql://postgres:pw@db.abc.supabase.co:5432/postgres"},
+        {"PLATFORM_DATABASE_URL": "postgresql://postgres:pw@localhost.evil.example:5432/x"},
+        {"PLATFORM_DATABASE_URL": ""},
+        {"OPERATON_URL": "https://operaton-pilot.up.railway.app/engine-rest"},
+    ):
+        assert mod.refusal({**LOCAL, **changed}), changed
+    assert mod.refusal({k: v for k, v in LOCAL.items() if k != "ENVIRONMENT"})
+
+
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("export SECRETS_ENCRYPTION_KEY=abc", True),  # set: a new key would orphan every secret
+        ('SECRETS_ENCRYPTION_KEY="abc"', True),
+        ("SECRETS_ENCRYPTION_KEY=abc   # local", True),
+        ('SECRETS_ENCRYPTION_KEY=""', False),
+        ("SECRETS_ENCRYPTION_KEY=''", False),
+        ("export SECRETS_ENCRYPTION_KEY=", False),
+        ("SECRETS_ENCRYPTION_KEY=   # fill me", False),
+    ],
+)
+def test_the_secret_filler_reads_values_as_the_shell_does(line: str, kept: bool) -> None:
+    mod = local_env()
+    text, done = mod.fill(f"A=1\n{line}\nB=2\n", {"SECRETS_ENCRYPTION_KEY": lambda: "NEW"})
+    assert text.count("SECRETS_ENCRYPTION_KEY") == 1  # replaced in place, never appended twice
+    assert ("NEW" in text) is not kept and (done == []) is kept
+    assert text.startswith("A=1\n") and text.endswith("B=2\n")
+    if not kept:
+        assert f"{line.split('SECRETS')[0]}SECRETS_ENCRYPTION_KEY=NEW\n" in text  # export kept
+
+
+def test_the_secret_filler_appends_a_missing_one_and_fills_the_last_of_two() -> None:
+    mod = local_env()
+    text, done = mod.fill("A=1", {"JWT_SECRET": lambda: "J"})
+    assert (text, done) == ("A=1\nJWT_SECRET=J\n", ["JWT_SECRET"])
+    text, _ = mod.fill("JWT_SECRET=old\nJWT_SECRET=\n", {"JWT_SECRET": lambda: "J"})
+    assert text == "JWT_SECRET=old\nJWT_SECRET=J\n"  # the shell keeps the last one
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_local_run_stops_before_setup_on_a_remote_database(tmp_path: Path) -> None:
+    """The whole script, with a .env for another platform: it stops at the check."""
+    (tmp_path / "scripts").mkdir()
+    for name in ("local-run.sh", "local_env.py"):
+        shutil.copy(ROOT / "scripts" / name, tmp_path / "scripts" / name)
+    remote = LOCAL | {"PLATFORM_DATABASE_URL": "postgresql://p:p@db.abc.supabase.co:5432/postgres"}
+    env_lines = [f"{k}={v}" for k, v in remote.items()]
+    (tmp_path / ".env").write_text(
+        "\n".join([*env_lines, "JWT_SECRET=x", "SECRETS_ENCRYPTION_KEY=y"])
+    )
+    bin_ = tmp_path / "bin"  # a docker that fails the test if the script gets as far as using it
+    bin_.mkdir()
+    (bin_ / "docker").write_text("#!/bin/sh\necho docker was called >&2; exit 99\n")
+    (bin_ / "docker").chmod(0o755)
+    run = subprocess.run(
+        ["bash", str(tmp_path / "scripts/local-run.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "UV_PROJECT": str(ROOT), "PATH": f"{bin_}:{os.environ['PATH']}"},
+    )
+    assert run.returncode != 0
+    assert "PLATFORM_DATABASE_URL isn't on this machine" in run.stderr, run.stderr

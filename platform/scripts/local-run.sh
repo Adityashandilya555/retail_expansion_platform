@@ -6,9 +6,11 @@
 #   scripts/local-run.sh --setup    set up again (idempotent), then start
 #   API_PORT=8010 WEB_PORT=5180 CONSOLE_PORT=5181 scripts/local-run.sh
 #
-# Setup (once, or with --setup): fills JWT_SECRET and SECRETS_ENCRYPTION_KEY in .env when empty,
-# migrates the control plane, syncs templates, registers pilot-local with the Supabase CLI's
-# Storage, publishes its draft if it has no release, creates the owner and seeds the demo users.
+# Refuses to run unless .env says ENVIRONMENT=local and the database and engine are on this
+# machine (scripts/local_env.py check). Setup (once, or with --setup): fills JWT_SECRET and
+# SECRETS_ENCRYPTION_KEY in .env when empty, migrates the control plane, syncs templates,
+# registers pilot-local with the Supabase CLI's Storage, publishes its draft if it has no
+# release, creates the owner and seeds the demo users.
 # New passwords go to .local-credentials (gitignored, mode 600), never to the terminal.
 #
 # The API runs on the host, not in compose's `api` container: provision-local seals localhost
@@ -27,8 +29,18 @@ SLUG=pilot-local
 OWNER_EMAIL="${LOCAL_OWNER_EMAIL:-owner@local.demo}"
 
 die() { echo "local-run: $*" >&2; exit 1; }
+# a server listens on the port; with lsof it also names it (slim Linux images have no lsof)
+listening() {
+  owner=""
+  if command -v lsof >/dev/null; then
+    owner="$(lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1}')"
+    [[ -n "$owner" ]]
+  else
+    (: </dev/tcp/127.0.0.1/"$1") 2>/dev/null || (: </dev/tcp/::1/"$1") 2>/dev/null
+  fi
+}
 
-for tool in uv docker node lsof; do
+for tool in uv docker node; do
   command -v "$tool" >/dev/null || die "missing: $tool (see README.md → Prerequisites)"
 done
 node_major="$(node -p 'process.versions.node.split(".")[0]')"
@@ -46,27 +58,7 @@ esac
 
 # ── .env: copied from the example once; the two local secrets generated when empty ──────────
 [[ -f .env ]] || { cp .env.example .env; echo "created .env from .env.example"; }
-uv run --no-build python - <<'PY'
-import re, secrets
-from pathlib import Path
-from cryptography.fernet import Fernet
-
-env = Path(".env")
-text = env.read_text()
-for var, make in (
-    ("JWT_SECRET", lambda: secrets.token_hex(32)),
-    ("SECRETS_ENCRYPTION_KEY", lambda: Fernet.generate_key().decode()),
-):
-    line = re.search(rf"^{var}=([^\s#]*)", text, re.M)
-    if line is None:
-        text += f"\n{var}={make()}\n"
-    elif not line.group(1):
-        text = text[: line.start(1)] + make() + text[line.end(1) :]
-    else:
-        continue
-    print(f"set {var} in .env (generated, local only)")
-env.write_text(text)
-PY
+uv run --no-build python scripts/local_env.py fill .env
 set -a
 # shellcheck disable=SC1091
 . ./.env
@@ -84,6 +76,8 @@ export OPERATON_URL="${OPERATON_URL:-http://localhost:8080/engine-rest}"
 export CORS_ALLOWED_ORIGINS="http://localhost:${WEB_PORT},http://localhost:${CONSOLE_PORT}"
 export API_BASE_URL="http://localhost:${API_PORT}"
 export CLIENT_APP_BASE_URL="http://localhost:${WEB_PORT}"
+# before anything touches a database, an engine or a container: this machine's stack only
+uv run --no-build python scripts/local_env.py check || exit 1
 
 # ── the stack from dev-up.sh must be up ─────────────────────────────────────────────────────
 # the credentials go to curl on stdin (-K -), never on its command line where `ps` shows them
@@ -95,9 +89,8 @@ if docker compose ps --status running --services 2>/dev/null | grep -qx api; the
   docker compose stop api >/dev/null
 fi
 for port in "$API_PORT" "$WEB_PORT" "$CONSOLE_PORT"; do
-  if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
-    die "port $port is taken ($(lsof -nP -iTCP:"$port" -sTCP:LISTEN | awk 'NR==2 {print $1}')); \
-choose others with API_PORT, WEB_PORT, CONSOLE_PORT"
+  if listening "$port"; then
+    die "port $port is taken${owner:+ ($owner)}; choose others with API_PORT, WEB_PORT, CONSOLE_PORT"
   fi
 done
 

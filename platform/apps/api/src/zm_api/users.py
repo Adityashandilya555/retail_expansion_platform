@@ -140,7 +140,9 @@ class Seeded:
 async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Seeded]:
     """Demo users until invites exist (S2-23): `[{email, name, department, level}]`. Creates
     missing users as active with a generated password, sets each one's membership, then mirrors
-    them into Operaton. Running it again changes nobody's password."""
+    them into Operaton. Running it again changes nobody's password. A mirror that fails is left to
+    the reconciler (`unsynced_since`, as `resync` reads it): the new passwords are still returned,
+    since a second run would only say "unchanged"."""
     out: list[Seeded] = []
     async with ctx.db.begin() as conn:
         for u in users:
@@ -169,9 +171,21 @@ async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Se
                 ),
                 {"id": existing, "d": u["department"], "l": int(u["level"])},
             )
+            await conn.execute(
+                text(
+                    "update app.users set unsynced_since = coalesce(unsynced_since, now())"
+                    " where id = :id"
+                ),
+                {"id": existing},
+            )
             out.append(Seeded(u["email"], existing, password))
     for s in out:
-        await sync_user(ctx, s.id)
+        try:
+            await sync_user(ctx, s.id)
+        except Exception:  # engine down: the reconciler mirrors them later
+            _log.exception(
+                "mirroring seeded user %s failed", s.id, extra={"client": ctx.client.slug}
+            )
     return out
 
 
