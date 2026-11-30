@@ -13,6 +13,8 @@ task a second time.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -449,11 +451,76 @@ async def _claim(conn: AsyncConnection, case_id: UUID, keys: list[str], user_id:
         raise FileTaken
 
 
+def start_hash(flow_key: str, values: Mapping[str, Any]) -> str:
+    """What a start request asked for, to tell a retry from a new request under an old key."""
+    body = json.dumps({"flow": flow_key, "values": values}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+async def _started_with(
+    conn: AsyncConnection, user_id: UUID, start_key: str
+) -> tuple[Case, str | None] | None:
+    row = await conn.execute(
+        text(
+            f"select {_CASE_COLUMNS}, start_hash from app.cases"
+            " where created_by = :u and start_key = :k"
+        ),
+        {"u": user_id, "k": start_key},
+    )
+    found = row.mappings().one_or_none()
+    if found is None:
+        return None
+    found = dict(found)
+    return Case(**{k: v for k, v in found.items() if k != "start_hash"}), found["start_hash"]
+
+
+def _same_start(first: tuple[Case, str | None], flow_key: str, values: Mapping[str, Any]) -> Case:
+    """The first request's case, if this one is its retry: the same flow and values."""
+    case, asked = first
+    if case.flow != flow_key:
+        raise Conflict("This Idempotency-Key started another flow's case; send a new key")
+    if asked is not None and asked != start_hash(flow_key, values):
+        raise Conflict(
+            f"This Idempotency-Key already started {case.code} with other values; send a new key"
+        )
+    return case
+
+
 async def start_case(
-    ctx: ClientContext, user_id: UUID, flow_key: str, values: Mapping[str, Any]
-) -> Case:
-    """Start a case of `flow_key` on the active release, as its initiator."""
+    ctx: ClientContext,
+    user_id: UUID,
+    flow_key: str,
+    values: Mapping[str, Any],
+    start_key: str | None = None,
+) -> tuple[Case, bool]:
+    """Start a case of `flow_key` on the active release, as its initiator. With `start_key` (the
+    request's Idempotency-Key, #184), a repeat by the same user with the same values returns the
+    case the first one started (other values: 409); the bool says whether this call started it.
+    Requests with one key run one at a time: a retry sent while the first is still running (a
+    server slower than the browser's wait) waits for it, so it never starts a second process."""
+    if start_key is None:
+        return await _start_case(ctx, user_id, flow_key, values, None)
+    async with ctx.db.begin() as conn:
+        # held until the first request's case is committed (its own transaction, below)
+        await conn.execute(
+            text("select pg_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"zm_start:{user_id}:{start_key}"},
+        )
+        return await _start_case(ctx, user_id, flow_key, values, start_key)
+
+
+async def _start_case(
+    ctx: ClientContext,
+    user_id: UUID,
+    flow_key: str,
+    values: Mapping[str, Any],
+    start_key: str | None,
+) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
+        # before validation: the first request claimed the form's uploads, so a retry's values
+        # would no longer pass
+        if start_key is not None and (first := await _started_with(conn, user_id, start_key)):
+            return _same_start(first, flow_key, values), False
         me = await person(conn, user_id)
         release = await _active(conn)
     flow = startable_flow(release, flow_key, me.groups)
@@ -511,8 +578,8 @@ async def start_case(
                     await conn.execute(
                         text(
                             "insert into app.cases (flow_key, code, release_version,"
-                            " process_instance_id, created_by) values (:f, :c, :r, :p, :u)"
-                            f" returning {_CASE_COLUMNS}"
+                            " process_instance_id, created_by, start_key, start_hash)"
+                            f" values (:f, :c, :r, :p, :u, :k, :h) returning {_CASE_COLUMNS}"
                         ),
                         {
                             "f": flow_key,
@@ -520,6 +587,8 @@ async def start_case(
                             "r": release.version,
                             "p": instance["id"],
                             "u": user_id,
+                            "k": start_key,
+                            "h": start_hash(flow_key, values) if start_key else None,
                         },
                     )
                 )
@@ -538,12 +607,18 @@ async def start_case(
                 code,
                 extra={"client": ctx.client.slug},
             )
+        if start_key is not None and isinstance(e, IntegrityError):
+            # the same key raced us in (cases_start_key): theirs is the case
+            async with ctx.db.connect() as conn:
+                first = await _started_with(conn, user_id, start_key)
+            if first is not None:
+                return _same_start(first, flow_key, values), False
         if isinstance(e, FileTaken):
             raise Conflict(
                 "A file on this form went to another case just now; upload it again"
             ) from e
         raise ServiceUnavailable("Couldn't record the case; start it again") from e
-    return Case(**row)
+    return Case(**row), True
 
 
 async def _cases_by_code(conn: AsyncConnection, codes: Iterable[str]) -> dict[str, Case]:
