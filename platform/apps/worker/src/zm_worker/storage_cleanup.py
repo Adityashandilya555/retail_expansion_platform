@@ -6,7 +6,8 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
    delete failed or a PUT came after it) and `confirmed` ones no case claimed or no submission
    took (`unclaimed`: a start upload whose case never started, a task upload replaced or never
    submitted). Pending and rejected rows aren't kept for audit: nothing reads them once their
-   upload URL has expired.
+   upload URL has expired. An upload a live (`pending`/`completed`) submission holds stays:
+   its commit, maybe the reconciler's, versions it.
 2. objects under `cases/` and `start/` older than GRACE that match no `app.files.key`
    (`orphans`): a deleted case's (its rows go with it, `on delete cascade`), an object whose
    delete above failed, anything written outside the API.
@@ -46,8 +47,11 @@ async def clean(ctx: ClientContext, now: datetime) -> Counter[str]:
         dropped = (
             await conn.execute(
                 text(
-                    "delete from app.files where version is null and created_at < :cutoff"
-                    " returning key, status"
+                    "delete from app.files f where f.version is null and f.created_at < :cutoff"
+                    " and not exists (select 1 from app.submissions s"
+                    " where s.status in ('pending', 'completed')"
+                    " and s.values -> f.field ->> 'key' = f.key)"
+                    " returning f.key, f.status"
                 ),
                 {"cutoff": cutoff},
             )

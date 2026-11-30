@@ -455,8 +455,9 @@ def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(
     world: World, case: dict
 ) -> None:
     """#178, last as it deletes the case: a pending upload older than a day goes with its
-    object, one a minute old stays; a day later every upload nothing committed goes, and so do
-    objects no row references; committed versions of any age stay until their case is deleted.
+    object, one a minute old stays; a day later every upload nothing committed (or holds, as a
+    stuck submission does) goes, and so do objects no row references; committed versions of any
+    age stay until their case is deleted.
     `now` stands in for the clock: Storage keeps each object's own creation time."""
 
     def clean(days: int = 0) -> Counter[str]:
@@ -500,10 +501,38 @@ def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(
     assert not stored(stale["key"])
     assert stored(fresh["key"]) and stored(orphan)  # a minute old: in flight, for all we know
 
+    # an upload a stuck submission holds stays: its commit (the reconciler's) versions it
+    ((held, field),) = vault_sql(
+        "pilot",
+        "select key, field from app.files where status = 'confirmed' and version is null"
+        " and case_id = %s order by created_at limit 1",
+        case["id"],
+    )
+    stuck = str(uuid.uuid4())
+    vault_sql(
+        "pilot",
+        "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        " release_version, values, submitted_by, idempotency_key) select id, 'legal_dd_checklist',"
+        " %s, 'zm:legal_dd_checklist', release_version,"
+        " jsonb_build_object(%s::text, jsonb_build_object('key', %s::text)), %s, %s"
+        " from app.cases where id = %s",
+        stuck,
+        field,
+        held,
+        world.users["legal1"],
+        stuck,
+        case["id"],
+    )
+
     done = clean(days=2)
     assert done["unclaimed"] >= 1 and done["orphans"] >= 1, done
-    assert vault_sql("pilot", "select count(*) from app.files where version is null") == [(0,)]
+    unversioned = vault_sql("pilot", "select key from app.files where version is null")
+    assert unversioned == [(held,)] and stored(held)
     assert not stored(fresh["key"]) and not stored(orphan)
+    vault_sql(
+        "pilot", "update app.submissions set status = 'failed' where idempotency_key = %s", stuck
+    )
+    assert clean(days=2)["unclaimed"] == 1 and not stored(held)
     left = [k for (k,) in vault_sql("pilot", "select key from app.files")]
     assert sorted(left) == sorted(committed) and all(stored(k) for k in committed)
 

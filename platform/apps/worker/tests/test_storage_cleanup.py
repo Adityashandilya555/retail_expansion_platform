@@ -161,7 +161,7 @@ def test_rows_go_before_any_object_and_a_second_pass_deletes_nothing() -> None:
     ctx = SimpleNamespace(db=vault, storage=bucket)
     assert asyncio.run(storage_cleanup.clean(ctx, NOW)) == counts(pending=1, objects=1, orphans=1)
     assert order[0] == "objects after 1 statement(s)"
-    assert vault.statements[0].startswith("delete from app.files where version is null")
+    assert vault.statements[0].startswith("delete from app.files f where f.version is null")
     assert asyncio.run(storage_cleanup.clean(ctx, NOW)) == counts()
 
 
