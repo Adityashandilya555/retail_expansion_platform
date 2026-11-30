@@ -46,6 +46,7 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
 - **Which client:** only the JWT claim `client` (a registry slug) decides it, never the path or body. `ClientCtx` gives a route that client's database (`zm_api` role, pool 5), its Operaton (`OperatonClient`, as the `zm-service` account) and its bucket. Registry rows are cached for 60 s; the per-client engines and clients are created lazily and closed when evicted. `OwnerCtx` (owner console) has no client resources. Put `/app/*` routes on `client_router()` and `/owner/*` routes on `owner_router()`, so each needs its token even without a Ctx parameter.
 - **Errors:** everything is RFC 9457 `application/problem+json` `{type, title, status, detail, request_id, errors}` (`errors`: per-field `{path, message}` by JSON Pointer on 422, else null). `Problem` is every route's `default` response in the OpenAPI document, so the TS client types errors from it. Another client's ids are 404, never 403. From Operaton: 404 or "Cannot find … with id" → 404, 400 → 400, anything else → 502; Operaton's own message goes to the log only.
 - **Logs:** one JSON line per request that reaches the app (CORS, the outermost middleware, answers preflights itself) (`client`, `request_id`, `method`, `route`, `status`, `ms`) plus one per Operaton call (`op`, `status`, `ms`). `X-Request-Id` is echoed or generated. Level from `LOG_LEVEL`.
+- **Sentry (#60):** off until `SENTRY_DSN_API` is set (api and worker). An unhandled crash (`CrashGuard`) and every ERROR log line become an event tagged `client` and `request_id` (a failed provisioning step: `client` and `step`); `environment` from `ENVIRONMENT`, release from `RAILWAY_GIT_COMMIT_SHA`. Request bodies, cookies, `Authorization` and stack-frame locals are never sent. The web apps: `VITE_SENTRY_DSN`, loaded after the app, errors only, root error boundary, URL hashes (preview tokens, #42) scrubbed.
 - **TS client:** after an API change, run `uv run zm-api openapi` (writes `packages/api-client/openapi.json`), then `pnpm --filter @zm/api-client gen`. CI fails if either is stale. Apps use `createApiClient(import.meta.env.VITE_API_BASE_URL, getToken)`.
 
 ## Sign-in (#22)
@@ -85,7 +86,7 @@ There are two projects in the Vercel **Pro** team (D18); Hobby is non-commercial
 
 | Project | Root directory | Env vars (Production + Preview) |
 |---|---|---|
-| `zm-web` | `platform/apps/web` | `VITE_API_BASE_URL=https://<railway-api-domain>` |
+| `zm-web` | `platform/apps/web` | `VITE_API_BASE_URL=https://<railway-api-domain>`; optional `VITE_SENTRY_DSN` (#60) |
 | `zm-console` | `platform/apps/console` | same |
 
 Setup:
