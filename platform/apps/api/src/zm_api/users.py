@@ -171,13 +171,6 @@ async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Se
                 ),
                 {"id": existing, "d": u["department"], "l": int(u["level"])},
             )
-            await conn.execute(
-                text(
-                    "update app.users set unsynced_since = coalesce(unsynced_since, now())"
-                    " where id = :id"
-                ),
-                {"id": existing},
-            )
             out.append(Seeded(u["email"], existing, password))
     for s in out:
         try:
@@ -186,6 +179,14 @@ async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Se
             _log.exception(
                 "mirroring seeded user %s failed", s.id, extra={"client": ctx.client.slug}
             )
+            async with ctx.db.begin() as conn:
+                await conn.execute(
+                    text(
+                        "update app.users set unsynced_since = coalesce(unsynced_since, now())"
+                        " where id = :id"
+                    ),
+                    {"id": s.id},
+                )
     return out
 
 

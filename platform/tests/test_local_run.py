@@ -244,3 +244,25 @@ def test_local_run_stops_before_setup_on_a_remote_database(tmp_path: Path) -> No
     )
     assert run.returncode != 0
     assert "PLATFORM_DATABASE_URL isn't on this machine" in run.stderr, run.stderr
+
+
+def test_fill_writes_the_env_file_in_the_current_folder_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    mod = local_env()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("ENVIRONMENT=local\nJWT_SECRET=\n")
+    assert mod.main(["fill"]) == 0
+    text = (tmp_path / ".env").read_text()
+    assert "JWT_SECRET=\n" not in text and "SECRETS_ENCRYPTION_KEY=" in text
+    assert "set JWT_SECRET" in capsys.readouterr().out
+    assert mod.main(["fill", "../elsewhere/.env"]) == 2  # no path argument
+
+
+def test_check_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = local_env()
+    for k, v in LOCAL.items():
+        monkeypatch.setenv(k, v)
+    assert mod.main(["check"]) == 0
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    assert mod.main(["check"]) == 1

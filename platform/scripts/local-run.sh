@@ -58,7 +58,7 @@ esac
 
 # ── .env: copied from the example once; the two local secrets generated when empty ──────────
 [[ -f .env ]] || { cp .env.example .env; echo "created .env from .env.example"; }
-uv run --no-build python scripts/local_env.py fill .env
+uv run --no-build python scripts/local_env.py fill
 set -a
 # shellcheck disable=SC1091
 . ./.env

@@ -1,6 +1,7 @@
 """local-run.sh's .env steps (#187).
 
-    python scripts/local_env.py fill .env   generate JWT_SECRET and SECRETS_ENCRYPTION_KEY if empty
+    python scripts/local_env.py fill        generate JWT_SECRET and SECRETS_ENCRYPTION_KEY in ./.env
+                                            when empty
     python scripts/local_env.py check       refuse unless the sourced env is a local stack
 
 `check` reads the environment local-run.sh has sourced, so it sees what the setup would use.
@@ -70,10 +71,10 @@ def main(argv: list[str]) -> int:
             print(f"local-run: {why}. This script only sets up a local stack.", file=sys.stderr)
             return 1
         return 0
-    if argv[:1] == ["fill"] and len(argv) == 2:
+    if argv == ["fill"]:
         from cryptography.fernet import Fernet
 
-        env = Path(argv[1])
+        env = Path(".env")  # local-run.sh's own, in platform/: never a path from outside
         text, done = fill(
             env.read_text(),
             {
