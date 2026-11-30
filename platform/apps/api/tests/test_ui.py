@@ -361,7 +361,8 @@ def test_app_ui_for_a_deactivated_user_is_401(api: TestClient, vault: dict[str, 
 
 def test_a_rule_a_newer_release_adds_hides_the_field_on_older_tasks_too() -> None:
     """#56: a task on v1 whose form shows a field gets it dropped when the active release hides
-    it from the user (`also_hidden`, from `hidden_now`)."""
+    it from the user (`also_hidden`, from `hidden_now`); `open_task` does this only for a task
+    the user reads, never one they must fill."""
     wf = matrix_retail()
     form = release(workflow=wf).forms["legal_dd_checklist"]
     some = next(iter(form["schema"]["properties"]))
