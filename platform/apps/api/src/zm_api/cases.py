@@ -25,7 +25,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import scope, tasks
+from zm_api import reassign, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -529,6 +529,7 @@ class OpenTask:
     stage: str | None
     assignee: str | None
     can_act: bool
+    can_reassign: bool = False
 
 
 @dataclass
@@ -542,7 +543,9 @@ class Decision:
     at: datetime
 
 
-EventKind = Literal["created", "stage_started", "stage_done", "stage_closed", "submitted"]
+EventKind = Literal[
+    "created", "stage_started", "stage_done", "stage_closed", "submitted", "reassigned"
+]
 
 
 @dataclass
@@ -556,6 +559,10 @@ class Event:
     task_name: str | None = None
     by: UUID | None = None
     by_name: str | None = None
+    from_name: str | None = None
+    """`reassigned`: who held the step before (null if nobody did)."""
+    to_name: str | None = None
+    """`reassigned`: who holds it now."""
 
 
 def events(created: Event, activities: list[Json], submitted: Iterable[Event]) -> list[Event]:
@@ -664,6 +671,19 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        moves = (
+            await conn.execute(
+                text(
+                    "select r.task_def_key, r.field, r.at, r.by_user, b.name as by_name,"
+                    " f.name as from_name, t.name as to_name from app.task_reassignments r"
+                    " left join app.users b on b.id = r.by_user"
+                    " left join app.users f on f.id = r.from_user"
+                    " left join app.users t on t.id = r.to_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         creator = (
             await conn.execute(
                 text(
@@ -674,6 +694,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
     workflow, forms = release.workflow, release.forms
+    hidden = tasks.hidden_fields(workflow, me.levels)
     flow_def = tasks._flow(workflow, case.flow)
     if flow_def is None:
         raise NotFound("No such case")
@@ -708,9 +729,33 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     if any(n >= 2 for n in me.levels.values()):
         for t in await tasks.list_tasks(ctx, user_id, "team", case=code):
             seen.setdefault(t.id, t)
+        # a step assigned to one person (from a field, #171) has no candidate group, so the team
+        # list misses it: its stage's level 2 still sees it here, and may reassign it (#186)
+        lead = {d for d, n in me.levels.items() if n >= 2}
+        assigned = tasks.assignee_fields(flow_def)  # none: the team list has every step
+        found = (
+            await ctx.operaton.all_tasks({"processInstanceBusinessKey": code}) if assigned else []
+        )
+        for item, _, stage in await tasks._items(ctx, found, None):
+            if stage is not None and stage["department"] in lead:
+                seen.setdefault(item.id, item)
     mine_ids = {t.id for t in mine}
     open_tasks = [
-        OpenTask(t.id, t.name, t.stage, t.assignee, t.id in mine_ids) for t in seen.values()
+        OpenTask(
+            t.id,
+            t.name,
+            t.stage,
+            t.assignee,
+            t.id in mine_ids,
+            # form keys are `zm:<task id>` (the compiler's)
+            reassign.may_reassign(
+                workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels
+            )
+            # who holds it is the field's value: not for someone the field is hidden from
+            and reassign.assigned_from(flow_def, (t.form_key or "").removeprefix("zm:"))
+            not in hidden,
+        )
+        for t in seen.values()
     ]
     row.open_tasks = (await _task_counts(ctx, [code])).get(code, 0)  # as in the list: all of them
     row.my_tasks = len(mine_ids)
@@ -752,6 +797,22 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     by_name=d.name,
                 )
                 for d in decisions
+            ]
+            + [
+                # who held the step and who holds it is the person field's value: only for a
+                # user who may see that field (the timeline carries no hidden value)
+                Event(
+                    "reassigned",
+                    m.at,
+                    stage=(tasks.stage_of(workflow, m.task_def_key) or {}).get("key"),
+                    task=m.task_def_key,
+                    task_name=task_name(workflow, m.task_def_key),
+                    by=m.by_user,
+                    by_name=m.by_name,
+                    from_name=None if m.field in hidden else m.from_name,
+                    to_name=None if m.field in hidden else m.to_name,
+                )
+                for m in moves
             ],
         ),
     )

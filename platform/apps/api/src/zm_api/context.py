@@ -35,6 +35,8 @@ from zm_api.storage import Storage
 
 SERVICE_ACCOUNT = "zm-service"  # ZM_ADMIN_USER_ID on every client's Operaton (#25)
 VAULT_POOL = 5  # connections per client vault engine, in each API process
+PREVIEW = "preview"
+"""`Problem.code` of every 403 a preview token gets (#185): the shell says "off in preview"."""
 PREVIEW_ROUTES = frozenset(
     {"/app/me", "/app/ui", "/app/tasks", "/app/tasks/{task_id}", "/app/cases", "/app/cases/{code}"}
 )
@@ -244,10 +246,10 @@ def _claims(request: Request, kind: str) -> dict[str, Any]:
         raise Unauthorized()
     if claims["kind"] == "preview" and kind == "client":
         if request.method not in {"GET", "HEAD"}:
-            raise Forbidden("A preview is read-only")
+            raise Forbidden("A preview is read-only", code=PREVIEW)
         route = request.scope.get("route")  # set by FastAPI when the route matched
         if getattr(route, "path", None) not in PREVIEW_ROUTES:
-            raise Forbidden("This isn't part of the preview")
+            raise Forbidden("This isn't part of the preview", code=PREVIEW)
         return claims
     if claims["kind"] != kind:
         raise Forbidden("This sign-in can't be used here")
@@ -272,7 +274,7 @@ def user_id(request: Request) -> UUID:
     A preview token is nobody in the client: 403."""
     claims = _claims(request, "client")
     if claims["kind"] == "preview":
-        raise Forbidden("This isn't part of the preview")
+        raise Forbidden("This isn't part of the preview", code=PREVIEW)
     try:
         return UUID(claims["sub"])
     except ValueError:

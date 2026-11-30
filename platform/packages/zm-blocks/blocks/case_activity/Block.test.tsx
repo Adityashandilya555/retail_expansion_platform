@@ -43,3 +43,23 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   await items();
   await expectNoAxeViolations();
 });
+
+test("S3-12: a reassignment reads from and to whom, or only that it moved when the field is hidden", async () => {
+  const at = "2026-10-21T09:00:00Z";
+  const moved = { kind: "reassigned" as const, at, stage: "design", task: "design_recce", task_name: "Site recce", by: "u-d2", by_name: "Design Lead" };
+  drawPage(activityPage, {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({
+          events: [
+            { ...moved, from_name: "Asha Rao", to_name: "Ravi Kumar" },
+            { ...moved, at: "2026-10-22T09:00:00Z", from_name: null, to_name: null },
+          ],
+        }),
+    },
+  });
+  const found = await items();
+  expect(titles(found)).toEqual(["Site recce reassigned from Asha Rao to Ravi Kumar", "Site recce reassigned"]);
+  expect(found[0]?.textContent).toContain("Design Lead");
+});

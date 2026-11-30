@@ -11,6 +11,7 @@ the last one submits it. Another client's file id is the isolation suite's check
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -272,6 +273,27 @@ def test_a_start_upload_is_keyed_by_user_and_claimed_by_its_case(world: World, c
     assert [(f["field"], f["version"], f["name"]) for f in listed] == [("site_plan", 1, "plan.pdf")]
 
 
+def test_a_start_retried_with_its_key_after_its_upload_was_claimed_is_the_same_case(
+    world: World,
+) -> None:
+    """#184: the first start claimed the form's upload, so the retry's values would fail
+    validation ("not your upload"); the key is looked up before validation, so the retry gets
+    the first case (200) and the file stays claimed once, by it."""
+    file_id, confirmed = upload(
+        world, "bd1", "plan.pdf", pdf(2048), flow="store_launch", field="site_plan"
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    body = {"flow": "store_launch", "values": {**START, "site_plan": confirmed.json()}}
+    headers = {**world.auth("bd1"), "Idempotency-Key": "lost-answer-with-file"}
+    first = world.http.post("/app/cases", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    again = world.http.post("/app/cases", json=body, headers=headers)
+    assert again.status_code == 200, again.text
+    assert again.json()["code"] == first.json()["code"]
+    claimed = vault_sql("pilot", "select case_id, version from app.files where id = %s", file_id)
+    assert [(str(c), v) for c, v in claimed] == [(first.json()["id"], 1)]
+
+
 def test_a_renamed_exe_is_refused_and_deleted_and_a_30_mb_pdf_never_uploads(
     world: World, case: dict
 ) -> None:
@@ -445,3 +467,24 @@ def test_a_signed_download_url_stops_working_after_60_seconds(world: World, case
     assert httpx.get(signed["url"]).status_code == 200
     time.sleep(61)
     assert httpx.get(signed["url"]).status_code != 200
+
+
+def test_a_second_put_to_the_same_signed_url_is_refused_and_the_first_file_stays(
+    world: World,
+) -> None:
+    """#185: signed uploads never upsert. Whoever holds the URL can't swap the object after it
+    arrived (and after confirm checked and hashed it): Storage refuses the second PUT. A start
+    form's slot, so no task has to be open."""
+    started = begin(world, "bd1", "first.pdf", 4096, flow="store_launch", field="site_plan")
+    assert started.status_code == 201, started.text
+    url, file_id = started.json()["upload_url"], started.json()["file_id"]
+    first, second = pdf(4096), b"%PDF-" + b"x" * 4091
+    kind = {"Content-Type": "application/pdf"}
+    assert httpx.put(url, content=first, headers=kind).status_code == 200
+    again = httpx.put(url, content=second, headers=kind)
+    # refused because the object exists, not for another reason (an expired or bad token)
+    assert again.status_code in (400, 409), again.text
+    assert "already exists" in again.text, again.text
+    confirmed = world.http.post(f"/app/files/{file_id}/confirm", headers=world.auth("bd1"))
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["sha256"] == hashlib.sha256(first).hexdigest()

@@ -72,13 +72,12 @@ def test_demo_users(matrix_retail: dict) -> None:
     levels = {
         d["key"]: {lv["n"] for lv in d["levels"]} for d in matrix_retail["org"]["departments"]
     }
-    assert [(u["department"], u["level"]) for u in users] == [
-        ("bd", 1),
-        ("bd", 2),
-        ("legal", 1),
-        ("legal", 2),
-        ("management", 1),
-    ]
+    # #187: every level of every department, so a tester can take a case through every stage,
+    # plus a second L1 wherever there are two levels, to pick or reassign to (#171, #186)
+    have = [(u["department"], u["level"]) for u in users]
+    assert set(have) == {(d, n) for d, ns in levels.items() for n in ns}
+    assert all(have.count((d, 1)) == 2 for d, ns in levels.items() if len(ns) > 1)
+    assert len({u["email"] for u in users}) == len(users)
     for u in users:
         assert u["level"] in levels[u["department"]]
         assert u["email"].endswith(".demo")

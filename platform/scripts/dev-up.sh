@@ -25,12 +25,13 @@ docker compose up -d --build --wait
 uv run --no-build python scripts/local_iso_password.py \
   || echo "warning: operaton-iso keeps its old service password; pytest -m isolation will say so" >&2
 
-cat <<'URLS'
+cat <<URLS
 
 Z-Matrix local stack is up:
-  api             http://localhost:8000/healthz
-  operaton-pilot  http://localhost:8080/engine-rest/engine   (DB: Supabase CLI, :54322)
-  operaton-iso    http://localhost:8081/engine-rest/engine   (DB: pg-iso, :5434)
-  pg-platform     postgresql://postgres:postgres@localhost:5433/postgres
+  api             http://localhost:${API_PORT:-8000}/healthz
+  operaton-pilot  http://localhost:${OPERATON_PILOT_PORT:-8080}/engine-rest/engine   (DB: Supabase CLI, :54322)
+  operaton-iso    http://localhost:${OPERATON_ISO_PORT:-8081}/engine-rest/engine   (DB: pg-iso, :${PG_ISO_PORT:-5434})
+  pg-platform     postgresql://postgres:postgres@localhost:${PG_PLATFORM_PORT:-5433}/postgres
 Smoke test: uv run pytest -m integration
+Browser test: scripts/local-run.sh (README → Local run for testers)
 URLS
