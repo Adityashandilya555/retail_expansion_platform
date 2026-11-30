@@ -1,5 +1,8 @@
 """#56: `visible_to` on nav items, pages and sections: `"*"`, `"<dept>"`, `"<dept>:<n>"`."""
 
+import copy
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -73,3 +76,71 @@ def test_a_case_page_cant_have_visible_to(minimal: dict[str, Any]) -> None:
         errors.get("apps.pages[1].visible_to")
         == "a case page can't have visible_to: cases follow scope"
     )
+
+
+TEMPLATE = Path(__file__).resolve().parents[2] / "templates/matrix-retail/workflow.json"
+
+
+def matrix() -> dict[str, Any]:
+    return json.loads(TEMPLATE.read_text())
+
+
+def section(doc: dict[str, Any], form: str) -> dict[str, Any]:
+    return doc["forms"][form]["sections"][0]
+
+
+@pytest.mark.parametrize(
+    ("form", "rule", "path", "message"),
+    [
+        # legal_agreement is Legal L2's step: a section only BD sees hides agreement_status
+        (
+            "legal_agreement",
+            {"visible_to": ["bd"]},
+            "forms.legal_agreement.sections[0].visible_to",
+            "'agreement_status' is required, but legal L2 fills this form and can't see it",
+        ),
+        # design_boq goes to whoever design_exec picks: any Design level
+        (
+            "design_boq",
+            {"visible_to": ["design:2"]},
+            "forms.design_boq.sections[0].visible_to",
+            "'boq_estimate' is required, but design L1 fills this form and can't see it",
+        ),
+        (
+            "design_boq",
+            {"hidden_below_level": {"department": "design", "level": 2}},
+            "forms.design_boq.sections[0].hidden_below_level",
+            "'boq_estimate' is required, but design L1 fills this form and can't see it",
+        ),
+        # the start form: BD L1 and above start a case
+        (
+            "start",
+            {"visible_to": ["bd:2"]},
+            "forms.start.sections[0].visible_to",
+            None,  # the message names the first required field, whichever it is
+        ),
+    ],
+)
+def test_a_section_hidden_from_who_fills_it_is_refused(
+    form: str, rule: dict[str, Any], path: str, message: str | None
+) -> None:
+    """#56: the section would drop out of their form, required fields and all, and the step
+    would complete without them."""
+    doc = matrix()
+    section(doc, form).update(rule)
+    found = {e.path: e.message for e in validate(doc)}
+    assert path in found, found
+    if message:
+        assert found[path] == message
+
+
+def test_a_section_only_readers_miss_is_allowed() -> None:
+    """Hidden from others, seen by whoever fills it; or its required field shown elsewhere."""
+    doc = matrix()
+    section(doc, "legal_agreement")["visible_to"] = ["legal:2"]  # Legal L2's own step
+    assert validate(doc) == []
+    doc = matrix()
+    sections = doc["forms"]["design_boq"]["sections"]
+    sections.append({**copy.deepcopy(sections[0]), "key": "again"})  # boq_estimate placed twice
+    sections[0]["visible_to"] = ["design:2"]
+    assert validate(doc) == []

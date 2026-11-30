@@ -280,6 +280,78 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     group_filled |= form_fields.get(t.form, set()) if t.form else set()
                 before |= group_filled
 
+    # ── whoever fills a form sees its required fields (#56) ──
+    # A section hidden from the person doing the step drops out of their form, required fields
+    # and all, so the step would complete without them.
+    def hides(section: Any, lv: dict[str, int]) -> str | None:
+        """The key hiding `section` from someone at `lv`, or None."""
+        rule = section.hidden_below_level
+        if rule and lv.get(rule.department, 0) < rule.level:
+            return "hidden_below_level"
+        return None if audience.admits(section.visible_to, lv) else "visible_to"
+
+    def fillers(perf: object, picker: dict[str, str], starters: list[dict[str, int]]) -> list:
+        """Each level that can do a step: the performer's (and above with `or_above`), every
+        level of a picked person's department, or the starters for the initiator."""
+        if isinstance(perf, LevelPerformer):
+            ns = sorted(levels.get(perf.department, set()))
+            return [
+                {perf.department: n}
+                for n in ns
+                if n == perf.level or (perf.or_above and n > perf.level)
+            ]
+        if isinstance(perf, FieldPerformer):
+            d = picker.get(perf.from_field)
+            return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        return starters  # the initiator
+
+    reported: set[str] = set()
+
+    def check_fillers(form_id: str | None, who: list[dict[str, int]]) -> None:
+        form = doc.forms.get(form_id or "")
+        if form is None:
+            return
+        for lv in who:
+            shown = {
+                c.field
+                for s in form.sections
+                if hides(s, lv) is None
+                for row in s.rows
+                for c in row
+            }
+            for si, s in enumerate(form.sections):
+                if (key := hides(s, lv)) is None:
+                    continue
+                needed = [
+                    c.field
+                    for row in s.rows
+                    for c in row
+                    if (f := doc.fields.get(c.field)) is not None
+                    and f.required
+                    and not f.hidden
+                    and f.type not in {"info", "computed"}
+                    and c.field not in shown
+                ]
+                path = join("forms", form_id, "sections", si, key)
+                if needed and path not in reported:
+                    reported.add(path)
+                    [(d, n)] = lv.items()
+                    err(
+                        path,
+                        f"'{needed[0]}' is required, but {d} L{n} fills this form and can't see it",
+                    )
+
+    for flow in doc.flows:
+        steps = [(st, t) for st in flow.stages for t, _, _ in stage_tasks(st, "")]
+        picker: dict[str, str] = {}
+        for st, t in steps:
+            if isinstance(t.performer, FieldPerformer):
+                picker.setdefault(t.performer.from_field, st.department)
+        starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
+        check_fillers(flow.start.form, starters)
+        for _, t in steps:
+            check_fillers(t.form, fillers(t.performer, picker, starters))
+
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}
     for f in doc.flows:
