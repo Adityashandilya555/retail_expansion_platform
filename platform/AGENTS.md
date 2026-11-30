@@ -66,7 +66,7 @@ Who builds what: **we** (developers with Claude) build the packages — tokens, 
 | Headless engine | Operaton Run, REST only | `distro/run/` (`assembly/resources/default.yml`, `production.yml`, `run.sh --rest`) |
 
 ### Engine constraints found while mapping (verified in source)
-- **Resource id whitelist.** By default Operaton accepts only `[a-zA-Z0-9]+|operaton-admin` for user, group and tenant ids (`generalResourceWhitelistPattern`, `ProcessEngineConfiguration.java:331` on `main`, `:323` at `v2.1.5`; checked in `EnsureUtil.java:416-456`, called from `SaveUserCmd`, `SaveGroupCmd`, `SaveTenantCmd`). BPMN parsing accepts `legal__L1`, but **creating that group over REST fails**, and so would UUID user ids. Decision: our Operaton image ships a config override setting `operaton.bpm.generic-properties.properties.group-resource-whitelist-pattern` and `user-resource-whitelist-pattern` to `[a-zA-Z0-9_-]+|operaton-admin` (the `generic-properties` block that `distro/run/assembly/resources/production.yml` uses for other keys; `production.yml` itself does not set these). Done in S1-02: `platform/infra/operaton/default.yml`, proven by `platform/infra/operaton/tests/test_image.py` (group `legal__L2` and a UUID user are created over REST; an id like `bad id!` is still rejected, with HTTP 500 because Operaton maps that `ProcessEngineException` to 500).
+- **Resource id whitelist.** By default Operaton accepts only `[a-zA-Z0-9]+|operaton-admin` for user, group and tenant ids (`generalResourceWhitelistPattern`, `ProcessEngineConfiguration.java:331` on `main` and at `v2.2.2`; checked in `EnsureUtil.java:416-456`, called from `SaveUserCmd`, `SaveGroupCmd`, `SaveTenantCmd`). BPMN parsing accepts `legal__L1`, but **creating that group over REST fails**, and so would UUID user ids. Decision: our Operaton image ships a config override setting `operaton.bpm.generic-properties.properties.group-resource-whitelist-pattern` and `user-resource-whitelist-pattern` to `[a-zA-Z0-9_-]+|operaton-admin` (the `generic-properties` block that `distro/run/assembly/resources/production.yml` uses for other keys; `production.yml` itself does not set these). Done in S1-02: `platform/infra/operaton/default.yml`, proven by `platform/infra/operaton/tests/test_image.py` (group `legal__L2` and a UUID user are created over REST; an id like `bad id!` is still rejected, with HTTP 500 because Operaton maps that `ProcessEngineException` to 500).
 - **Candidate groups** come from the client's department levels and approval chains in `workflow.json` (`<dept>__L<n>`), not copied from a free-text role as the prototype does today.
 
 ## The prototype (`platform/prototype/`, reference only)
@@ -108,13 +108,13 @@ Sourcegraph is the first stop for any question about Operaton, the prototype or 
 **Access**
 - MCP server `sourcegraph`: `${SRC_ENDPOINT:-http://localhost:7080}/.api/mcp`, authorised with `SRC_ACCESS_TOKEN` (export it in your shell; never commit it). Adi runs the instance locally; it indexes `github.com/operaton/operaton`, `github.com/Adityashandilya555/retail_expansion_platform` and `github.com/Shrey2149/outpost`.
 - No instance? Fall back, in this order, and say in the issue or PR which source you used:
-  1. a local clone of `operaton/operaton`: `git grep`, and `git show v2.1.5:<path>` for the pinned release;
+  1. a local clone of `operaton/operaton`: `git grep`, and `git show v2.2.2:<path>` for the pinned release;
   2. GitHub code search for upstream (`gh search code --repo operaton/operaton <terms>`);
   3. this checkout (`git grep` outside `platform/` is Operaton as forked).
 
 **Query rules**
 1. **Scope the repo with an anchored regex.** Upstream: `repo:^github.com/operaton/operaton$`. This fork: `repo:^github.com/Adityashandilya555/retail_expansion_platform$ fork:yes`. Without `fork:yes` Sourcegraph silently returns nothing for the fork.
-2. **Choose the revision deliberately.** The default branch is `main` (2.2.0-SNAPSHOT), but we **run 2.1.5** (plan decision D1). For runtime behaviour add `rev:v2.1.5`; `rev:` always needs a `repo:` filter. Line numbers differ between the two (`generalResourceWhitelistPattern` is line 331 on `main` and 323 at `v2.1.5`), so give every line number with its revision.
+2. **Choose the revision deliberately.** The default branch is `main`, but we **run 2.2.2** (#67; plan decision D1 pinned 2.1.5 before). For runtime behaviour add `rev:v2.2.2`; `rev:` always needs a `repo:` filter. Line numbers differ between revisions (`generalResourceWhitelistPattern` was line 323 at `v2.1.5` and is 331 at `v2.2.2`), so give every line number with its revision.
 3. **Narrow by path:**
    - `file:^engine/src/main/` for the engine, `file:^engine-rest/` for REST, `file:^distro/run/` for Operaton Run, `file:^spring-boot-starter/` for the starter properties;
    - `file:^platform/` for our code;
@@ -126,7 +126,7 @@ Sourcegraph is the first stop for any question about Operaton, the prototype or 
    - reading code → `read_file` with a line range, never a whole large file;
    - layout → `list_files`;
    - history → `commit_search`, `diff_search`;
-   - what changed between two points → `compare_revisions`. Run it on this fork between the last synced upstream commit and `main` to list our deltas, or on upstream between `v2.1.5` and a new tag before an engine upgrade.
+   - what changed between two points → `compare_revisions`. Run it on this fork between the last synced upstream commit and `main` to list our deltas, or on upstream between `v2.2.2` and a new tag before an engine upgrade.
 5. **Verify before you cite.** Every path:line in an issue, PR, ADR or vault note comes from a search or read in the current session, with its revision. Mark anything you couldn't confirm `UNVERIFIED`.
 6. **Mind index lag.** The instance can trail GitHub. For code merged in the last hour, read the git tree or the PR instead.
 7. **Keep context small.** Return findings (path, lines, one line on why), not file dumps. For more than about five lookups, delegate to the `operaton-researcher` subagent.
@@ -158,7 +158,7 @@ Impeccable (impeccable.style, `github.com/pbakaus/impeccable`, Apache-2.0) is a 
 
 ### Validating an issue: `/refine-issue`
 Run `/refine-issue <n>` before `/implement-issue <n>`, and again when a dependency merges with a different shape than its spec described.
-- It checks labels and size, product and convention fit, dependency drift, every Operaton reference (at `main` and `rev:v2.1.5`), repo facts and env vars, testable acceptance criteria, overlap with other issues, and time-sensitive vendor facts.
+- It checks labels and size, product and convention fit, dependency drift, every Operaton reference (at `main` and `rev:v2.2.2`), repo facts and env vars, testable acceptance criteria, overlap with other issues, and time-sensitive vendor facts.
 - It reports a verdict (Ready / Needs refinement / Invalid) with evidence and a proposed rewrite.
 - It edits the issue only with `--apply` and your confirmation.
 

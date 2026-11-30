@@ -337,3 +337,10 @@ Setup, run from `platform/`:
 Later changes: edit `.railway/railway.ts` in a PR, then run `config plan` and `config apply` after merge. Run `config plan --detailed-exit-code` to check for drift.
 
 The file is the named partial `platform` (#25): it owns only `api` and `worker`, so `config apply` leaves the worker's `operaton-<slug>` services alone. A whole-project file deletes every service it doesn't declare. `railway config partials list` shows who owns what.
+
+### Operaton upgrades (#67)
+The engine image is `infra/operaton`: the official image pinned by digest, plus `default.yml` and `upgrade.sql`. Operaton's `schema-update` only creates missing tables, so `upgrade.sql` applies Operaton's upgrade scripts on every engine start, before the engine serves (idempotent; a vault the engine hasn't created yet is skipped). Local engines upgrade on their next `scripts/dev-up.sh` (compose rebuilds the image). Cloud engines go one client at a time (blueprint §07), on `test` first:
+1. After the merge, `zm-operaton-image.yml` publishes `ghcr.io/adityashandilya555/zm-operaton:<version>-zm.<run>`; take the tag from that run.
+2. For one client: Railway → zm-platform → the environment → `operaton-<slug>` → Settings → Source image → the new tag → Deploy. Railway keeps the old engine serving until `/health` answers.
+3. Check it: `/health` reports the new `version`, `GET /engine-rest/schema/log` lists the new schema version, a case moves in the client app, and `python -m zm_worker compat-live` passes. Then the next client.
+4. When every client runs it, set `OPERATON_IMAGE` in `.railway/railway.ts` (and `.env.example`) to the new tag, so new clients start on it. Until then, re-running a client's provisioning puts it back on the old image.
