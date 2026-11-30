@@ -41,5 +41,12 @@ spring.datasource.hikari:
   maximum-pool-size: 5
   minimum-idle: 1
 
+# Brings a vault created by an older engine up to this one's schema on every start (upgrade.sql, #67): schema-update above
+# only creates missing tables. The file is one DO block, so it runs as one statement; any error stops the engine.
+spring.sql.init:
+  mode: always
+  data-locations: file:/operaton/configuration/upgrade.sql
+  separator: "^^^ END OF SCRIPT ^^^"
+
 # Kept from the image's default.yml: never serve static content from the classpath.
 spring.web.resources.static-locations: NULL

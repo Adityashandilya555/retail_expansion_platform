@@ -1,4 +1,5 @@
-"""S1-02 (#11): our Operaton image, checked against compose `operaton-pilot` (scripts/dev-up.sh).
+"""S1-02 (#11), Operaton 2.2.2 since #67: our image, checked against compose `operaton-pilot`
+(scripts/dev-up.sh).
 
 Host ports and the service account follow docker-compose.yml, including its overrides.
 Each test cleans up after itself, so it also passes on a kept data volume.
@@ -6,6 +7,7 @@ Each test cleans up after itself, so it also passes on a kept data volume.
 
 import os
 import uuid
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -76,7 +78,8 @@ def test_uuid_user_is_created_and_joins_the_group(rest, legal_l2):
 
 def test_id_pattern_is_still_enforced(rest):
     response = rest.post("/group/create", json={"id": "bad id!", "name": "Bad", "type": "WORKFLOW"})
-    # Operaton 2.1.5 maps the whitelist's ProcessEngineException to 500, not 400 (EnsureUtil.java).
+    # Operaton maps the whitelist's ProcessEngineException to 500, not 400 (EnsureUtil.java; the
+    # same at v2.1.5 and v2.2.2).
     assert response.status_code == 500, response.text
     assert "not a valid resource identifier" in response.json()["message"]
 
@@ -86,8 +89,16 @@ def test_rest_needs_credentials_but_health_does_not():
     assert httpx.get(f"{BASE}/health", timeout=10).status_code == 200
 
 
-def test_webapps_are_off():
-    assert httpx.get(f"{BASE}/operaton/app/tasklist/", timeout=10).status_code == 404
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/operaton/app/tasklist/",
+        "/",  # webapps-neo, shipped in the image since 2.2 (#87 decides when it's turned on)
+        "/swaggerui/index.html",
+    ],
+)
+def test_webapps_are_off(path):
+    assert httpx.get(f"{BASE}{path}", timeout=10).status_code == 404
 
 
 def test_bpmn_without_history_ttl_deploys(rest):
@@ -141,3 +152,19 @@ def test_engine_tables_live_only_in_operaton_schema(db_port):
             " where table_name like 'act\\_%' group by table_schema"
         ).fetchall()
     assert set(dict(rows)) == {"operaton"}, rows
+
+
+def test_upgrade_sql_brings_a_2_1_vault_to_2_2_once():
+    # What the image runs on every start (default.yml's spring.sql.init); rolled back afterwards.
+    upgrade = (Path(__file__).parents[1] / "upgrade.sql").read_text()
+    log = "select id_, version_ from operaton.act_ge_schema_log order by id_"
+    with connect(PG_ISO) as conn, conn.transaction(force_rollback=True):
+        conn.execute("delete from operaton.act_ge_schema_log")  # as Operaton 2.1.5 created it
+        conn.execute("insert into operaton.act_ge_schema_log values ('0', now(), '7.24.0')")
+        conn.execute(upgrade)
+        conn.execute(upgrade)
+        upgraded = conn.execute(log).fetchall()
+        # a vault the engine hasn't created yet is left alone
+        conn.execute("alter table operaton.act_ge_schema_log rename to act_ge_schema_log_later")
+        conn.execute(upgrade)
+    assert upgraded == [("0", "7.24.0"), ("1400", "7.25.0")]
