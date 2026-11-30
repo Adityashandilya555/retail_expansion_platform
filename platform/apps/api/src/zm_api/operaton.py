@@ -275,9 +275,10 @@ class OperatonClient:
     async def claim(self, task_id: str, user_id: str) -> None:
         await self._call("claim", "POST", f"task/{_id(task_id)}/claim", json={"userId": user_id})
 
-    async def set_assignee(self, task_id: str, user_id: str) -> None:
+    async def set_assignee(self, task_id: str, user_id: str | None) -> None:
         """`POST /task/{id}/assignee`: hand the task to someone, whoever holds it now
-        (TaskResource.setAssignee, engine-rest at v2.1.5); unlike claim, never refused."""
+        (TaskResource.setAssignee, engine-rest at v2.1.5); unlike claim, never refused. None leaves
+        it with nobody."""
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
 

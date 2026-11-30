@@ -1163,6 +1163,31 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** CandidatesOut */
+        CandidatesOut: {
+            /**
+             * Department
+             * @description The name of the department whose active members may be picked; null when anyone active
+             *     may. With `people` empty, nobody there can be picked yet.
+             */
+            department: string | null;
+            /**
+             * Holder Name
+             * @description Who holds the step now, whatever their status; null if nobody does.
+             */
+            holder_name: string | null;
+            /**
+             * Moves Field
+             * @description True: the field changes for the whole case, so its later steps (and the holder's other
+             *     open ones) follow. False: only this step moves.
+             */
+            moves_field: boolean;
+            /**
+             * People
+             * @description By name.
+             */
+            people: components["schemas"]["PersonOut"][];
+        };
         /** CaseDetail */
         CaseDetail: {
             /** Code */
@@ -3400,7 +3425,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PeopleOut"];
+                    "application/json": components["schemas"]["CandidatesOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

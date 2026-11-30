@@ -215,15 +215,27 @@ class ReassignOut(_Model):
     assignee_name: str
 
 
+class CandidatesOut(PeopleOut):
+    holder_name: str | None
+    """Who holds the step now, whatever their status; null if nobody does."""
+    moves_field: bool
+    """True: the field changes for the whole case, so its later steps (and the holder's other
+    open ones) follow. False: only this step moves."""
+
+
 @routes.get("/tasks/{task_id}/assignee/candidates")
-async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> PeopleOut:
+async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> CandidatesOut:
     """Who an open step assigned from a person field may be handed to (S3-12): the people that
     field could pick. Only a level-2 member of the step's stage department (403); a step not
     assigned from a field is 409; one the user can't see is 404."""
     found = await reassign.candidates(ctx, uid, task_id)
-    return PeopleOut(
-        department=found.department,
-        people=[PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.people],
+    return CandidatesOut(
+        department=found.pickable.department,
+        people=[
+            PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.pickable.people
+        ],
+        holder_name=found.holder_name,
+        moves_field=found.moves_field,
     )
 
 

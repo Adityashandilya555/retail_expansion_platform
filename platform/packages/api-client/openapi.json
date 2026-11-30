@@ -198,6 +198,55 @@
         "title": "BlockRef",
         "type": "object"
       },
+      "CandidatesOut": {
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "title": "Department"
+          },
+          "holder_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who holds the step now, whatever their status; null if nobody does.",
+            "title": "Holder Name"
+          },
+          "moves_field": {
+            "description": "True: the field changes for the whole case, so its later steps (and the holder's other\nopen ones) follow. False: only this step moves.",
+            "title": "Moves Field",
+            "type": "boolean"
+          },
+          "people": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/PersonOut"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "department",
+          "people",
+          "holder_name",
+          "moves_field"
+        ],
+        "title": "CandidatesOut",
+        "type": "object"
+      },
       "CaseDetail": {
         "properties": {
           "code": {
@@ -5025,7 +5074,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PeopleOut"
+                  "$ref": "#/components/schemas/CandidatesOut"
                 }
               }
             },

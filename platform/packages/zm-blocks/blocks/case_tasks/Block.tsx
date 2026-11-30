@@ -28,7 +28,7 @@ function Reassign({ task }: { task: OpenTask }) {
       return data;
     },
   });
-  const now = people.data?.people.find((p) => p.id === task.assignee)?.name;
+  const now = people.data?.holder_name;
   const send = async () => {
     if (!picked || sending) return;
     setSending(true);
@@ -74,9 +74,13 @@ function Reassign({ task }: { task: OpenTask }) {
                 onChange={setPicked}
                 disabled={people.isPending}
               />
-              <Text size="xs" c="dimmed">
-                Their other open steps from the same person field, and the later ones, go to them too.
-              </Text>
+              {people.data && (
+                <Text size="xs" c="dimmed">
+                  {people.data.moves_field
+                    ? "Their other open steps from the same person field, and the later ones, go to them too."
+                    : "Only this step moves: the later steps stay with whoever the case names for them."}
+                </Text>
+              )}
               <Group justify="flex-end">
                 <Button onClick={() => void send()} disabled={!picked} loading={sending}>
                   Reassign

@@ -249,6 +249,8 @@ test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can'
       { id: "u-asha", name: "Asha Rao", email: "asha@x.demo" },
       { id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" },
     ],
+    holder_name: "Asha Rao",
+    moves_field: true,
   };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
@@ -272,6 +274,28 @@ test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can'
   await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
   await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi" }));
   expect(await screen.findByText("Site recce is now Ravi Kumar's.")).toBeDefined();
+});
+
+test("the dialog names a deactivated holder, and says when only this step moves", async () => {
+  const actuals = { id: "t-fc", name: "FC actuals", stage: "closure", assignee: "u-left", can_act: false, can_reassign: true };
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [actuals] }),
+      // the holder has left, so the candidates (active people) don't include them
+      "GET /app/tasks/t-fc/assignee/candidates": () => ({
+        department: "Projects",
+        people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Former Exec",
+        moves_field: false,
+      }),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reassign FC actuals" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign FC actuals" });
+  expect(await within(dialog).findByText("Now with Former Exec.")).toBeDefined();
+  expect(within(dialog).getByText(/Only this step moves/)).toBeDefined();
 });
 
 test("a step the user can't reassign shows no Reassign", async () => {

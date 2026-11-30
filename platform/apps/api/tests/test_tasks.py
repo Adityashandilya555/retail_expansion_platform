@@ -931,7 +931,7 @@ def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: 
 def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
     world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine fails on the hand-over (the last call): nothing is recorded, and the same
+    """The engine fails on the hand-over (the first call): nothing is recorded, and the same
     request again finishes it. Then every running instance of the case, the root (which passes
     the field to later stages) and the design stage, names the new person."""
     code = world.start("bd1", "store_launch", START).json()["code"]
@@ -965,6 +965,40 @@ def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
         for instance in running:
             found = client.get(f"process-instance/{instance['id']}/variables/design_exec").json()
             assert found["value"] == str(world.users["design2"]), instance["definitionId"]
+
+
+def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
+    world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step moves, then setting the field fails (a submit racing it ends a stage): the step
+    goes back to Asha and the field still names her, as the case's rows do, so engine and rows
+    agree and nothing is recorded."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # Asha
+    recce = world.task("design1", "zm:design_recce", code)
+    body = {"user_id": str(world.users["design2"])}
+
+    async def gone(self: OperatonClient, instance_id: str, values: Any) -> None:
+        if values.get("design_exec") == body["user_id"]:  # the undo, which writes Asha, goes on
+            raise OperatonError("set_variables", 404, "instance ended")
+        await real(self, instance_id, values)
+
+    real = OperatonClient.set_variables
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_variables", gone)
+        failed = world.http.post(
+            f"/app/tasks/{recce['id']}/assignee", json=body, headers=world.auth("design2")
+        )
+    assert failed.status_code >= 400, failed.text
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
+    moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
+    asha = str(world.users["design1"])
+    with op("pilot") as client:
+        for instance in client.post("process-instance", json={"businessKey": code}).json():
+            found = client.get(f"process-instance/{instance['id']}/variables/design_exec").json()
+            assert found["value"] == asha, instance["definitionId"]
 
 
 def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_left: None) -> None:
