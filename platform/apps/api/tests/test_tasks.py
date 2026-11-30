@@ -871,6 +871,63 @@ def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
         assert submitted[step] == world.users[PICKS[field]], step
 
 
+def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: None) -> None:
+    """#186: Asha (design1) is picked for design_exec; Design L2 hands her recce to Design2. It
+    leaves her inbox and enters theirs, the case's activity says who did it, and the next step
+    design_exec assigns (design_2d) follows. Asha herself, another department, someone the field
+    can't pick and a step not assigned from a field are refused."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # picks Asha (PICKS)
+    recce = world.task("design1", "zm:design_recce", code)
+    path = f"/app/tasks/{recce['id']}/assignee"
+
+    def move(user: str, to: str) -> httpx.Response:
+        body = {"user_id": str(world.users[to])}
+        return world.http.post(path, json=body, headers=world.auth(user))
+
+    # who may: the stage's level 2 only; the list is the field's own
+    assert move("design1", "design2").status_code == 403  # Asha can't hand off her own step
+    assert world.http.get(f"{path}/candidates", headers=world.auth("bd2")).status_code == 404
+    found = world.http.get(f"{path}/candidates", headers=world.auth("design2"))
+    assert found.status_code == 200, found.text
+    ours = {str(world.users[u]) for u in ("design1", "design2")}
+    assert ours <= {p["id"] for p in found.json()["people"]}
+    assert str(world.users["design3"]) not in {p["id"] for p in found.json()["people"]}
+    for outsider in ("legal1", "design3"):  # another department; left
+        refused = move("design2", outsider)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["errors"][0]["path"] == "/user_id"
+
+    detail = world.http.get(f"/app/cases/{code}", headers=world.auth("design2")).json()
+    assert [t["can_reassign"] for t in detail["tasks"] if t["id"] == recce["id"]] == [True]
+    moved = move("design2", "design2")
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["assignee_name"] == "Design2"
+    assert "zm:design_recce" not in [t["form_key"] for t in world.tasks("design1", case=code)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design2", case=code)]
+
+    detail = world.http.get(f"/app/cases/{code}", headers=world.auth("bd1")).json()
+    (event,) = [e for e in detail["events"] if e["kind"] == "reassigned"]
+    assert (event["task"], event["by_name"], event["from_name"], event["to_name"]) == (
+        "design_recce",
+        "Design2",
+        "Asha Rao",
+        "Design2",
+    )
+    assert all(not t["can_reassign"] for t in detail["tasks"])  # bd1 isn't Design's L2
+
+    # the field now names Design2, so the next step it assigns goes to them, not Asha
+    act(world, "design2", "design_recce", code)
+    review = world.task("design2", "zm:design_recce_review", code)
+    group_step = f"/app/tasks/{review['id']}/assignee"
+    body = {"user_id": str(world.users["design1"])}
+    assert world.http.post(group_step, json=body, headers=world.auth("design2")).status_code == 409
+    act(world, "design2", "design_recce_review", code)
+    assert "zm:design_2d" in [t["form_key"] for t in world.tasks("design2", case=code)]
+    assert "zm:design_2d" not in [t["form_key"] for t in world.tasks("design1", case=code)]
+
+
 def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_left: None) -> None:
     """The audit flow's start form has `audit_owner`, which assigns no step: anyone active."""
     listed = world.people("bd1", "audit_owner", flow="audit")

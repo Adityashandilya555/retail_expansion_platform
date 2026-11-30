@@ -1366,7 +1366,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who started the case or submitted the task.",
+            "description": "Who started the case, submitted the task or reassigned it.",
             "title": "By"
           },
           "by_name": {
@@ -1380,6 +1380,18 @@
             ],
             "title": "By Name"
           },
+          "from_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`reassigned` (S3-12): who held the step before; null if nobody did.",
+            "title": "From Name"
+          },
           "kind": {
             "description": "`stage_closed`: the case was closed in the stage, or the close cut it short.",
             "enum": [
@@ -1387,7 +1399,8 @@
               "stage_started",
               "stage_done",
               "stage_closed",
-              "submitted"
+              "submitted",
+              "reassigned"
             ],
             "title": "Kind",
             "type": "string"
@@ -1425,6 +1438,18 @@
               }
             ],
             "title": "Task Name"
+          },
+          "to_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`reassigned`: who holds it now.",
+            "title": "To Name"
           }
         },
         "required": [
@@ -2061,6 +2086,12 @@
             "title": "Can Act",
             "type": "boolean"
           },
+          "can_reassign": {
+            "default": false,
+            "description": "The user may hand it to someone else (S3-12): it is assigned from a person field, and they\nare level 2 in its stage's department. `POST /app/tasks/{id}/assignee`.",
+            "title": "Can Reassign",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -2465,6 +2496,45 @@
           "sha256"
         ],
         "title": "PublishOut",
+        "type": "object"
+      },
+      "ReassignIn": {
+        "properties": {
+          "user_id": {
+            "description": "Who takes the step: someone its person field could pick.",
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "ReassignIn",
+        "type": "object"
+      },
+      "ReassignOut": {
+        "properties": {
+          "assignee": {
+            "format": "uuid",
+            "title": "Assignee",
+            "type": "string"
+          },
+          "assignee_name": {
+            "title": "Assignee Name",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "assignee",
+          "assignee_name"
+        ],
+        "title": "ReassignOut",
         "type": "object"
       },
       "Refused": {
@@ -4877,6 +4947,102 @@
           }
         },
         "summary": "Get Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/assignee": {
+      "post": {
+        "description": "Hand an open step assigned from a person field to someone else (S3-12): it leaves the\ncurrent person's inbox and enters theirs, the field now names them (so the later steps it\nassigns follow), and the case's activity records who did it. Someone the field couldn't\npick is 422; access as for the candidates.",
+        "operationId": "reassign_task_app_tasks__task_id__assignee_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReassignOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Reassign Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/assignee/candidates": {
+      "get": {
+        "description": "Who an open step assigned from a person field may be handed to (S3-12): the people that\nfield could pick. Only a level-2 member of the step's stage department (403); a step not\nassigned from a field is 409; one the user can't see is 404.",
+        "operationId": "reassign_candidates_app_tasks__task_id__assignee_candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Reassign Candidates",
         "tags": [
           "app"
         ]

@@ -194,7 +194,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
         ],
       },
     ],
-    tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true }],
+    tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true, can_reassign: false }],
     history: [
       { task: "bd_send_legal", task_name: "Send to Legal", by: "u-bd2", by_name: "BD Manager", outcome: null, comment: null, at: AT },
     ],

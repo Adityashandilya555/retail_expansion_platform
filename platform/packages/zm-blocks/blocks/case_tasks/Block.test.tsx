@@ -95,7 +95,7 @@ test("the API's 422 shows on the field", async () => {
 });
 
 test("tasks the user can only read aren't listed; no history says so", async () => {
-  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: null, can_act: false };
+  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: null, can_act: false, can_reassign: false };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
     routes: { "GET /app/cases/MX-0001": () => sampleCase({ tasks: [lead], history: [] }) },
@@ -106,7 +106,7 @@ test("tasks the user can only read aren't listed; no history says so", async () 
 });
 
 test("a teammate's task opened from the team inbox (?task=) shows read-only", async () => {
-  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: "u-l2b", can_act: false };
+  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: "u-l2b", can_act: false, can_reassign: false };
   const readOnly = { ...sampleTask, editable: false, task: { ...sampleTask.task, id: "t-v", name: "Finalise DD verdict" } };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-v`,
@@ -204,7 +204,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   const calls = drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-alloc`,
     routes: {
-      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true }] }),
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true, can_reassign: false }] }),
       "GET /app/tasks/t-alloc": () => allocate,
       "GET /app/fields/design_exec/people": () => ({
         department: "Design",
@@ -237,4 +237,46 @@ test.each(["light", "dark"] as const)("axe passes in %s with a form open", async
   });
   await screen.findByRole("group", { name: "Fill DD checklist" });
   await expectNoAxeViolations();
+});
+
+test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can't", async () => {
+  const recce = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true };
+  let state = sampleCase({ tasks: [recce] });
+  let sent: unknown;
+  const people = {
+    department: "Design",
+    people: [
+      { id: "u-asha", name: "Asha Rao", email: "asha@x.demo" },
+      { id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" },
+    ],
+  };
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-r/assignee/candidates": () => people,
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent = await r.json();
+        state = sampleCase({ tasks: [{ ...recce, assignee: "u-ravi" }] });
+        return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar" };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign Site recce" });
+  expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it \(Design\)/ }));
+  expect(screen.queryByRole("option", { name: /Asha Rao/ })).toBeNull(); // not who has it now
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi" }));
+  expect(await screen.findByText("Site recce is now Ravi Kumar's.")).toBeDefined();
+});
+
+test("a step the user can't reassign shows no Reassign", async () => {
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks`, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  await screen.findByText("Fill DD checklist");
+  expect(screen.queryByRole("button", { name: /^Reassign/ })).toBeNull();
+  expect(screen.queryByText("Assigned steps you can reassign")).toBeNull();
 });
