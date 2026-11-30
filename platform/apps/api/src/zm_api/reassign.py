@@ -98,7 +98,14 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
         )
     flow = tasks._flow(view.release.workflow, view.case.flow) or {"stages": []}
     code, new = view.case.code, str(to)
-    async with ctx.db.connect() as conn:
+    # Safe to repeat: the engine's variables first, its tasks next, the rows last, all inside one
+    # transaction that commits only after the engine took every change. A failed engine call
+    # rolls the rows back, and a retry finishes whatever is left.
+    async with ctx.db.begin() as conn:
+        # one reassignment of a case at a time: two at once would split its steps between people
+        await conn.execute(
+            text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_reassign:{view.case.id}"}
+        )
         latest = (
             await conn.execute(
                 text(
@@ -108,24 +115,33 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
                 {"c": view.case.id, "f": field},
             )
         ).scalar_one_or_none()
-    before = latest if isinstance(latest, str) else view.task.get("assignee")
-    # every running instance of the case holds its own copy of the field (`operaton:in variables=
-    # "all"`), and a stage copies all of its variables back to the root when it ends: each one
-    # gets the new value, or a parallel stage ending later would bring the old person back
-    instances = [i["id"] for i in await ctx.operaton.find_instances({"businessKey": code})]
-    # every open step the field assigns that the old person holds moves, this one included
-    held = [
-        t
-        for t in await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
-        if assigned_from(flow, t["taskDefinitionKey"]) == field
-        and t.get("assignee") in {before, view.task.get("assignee")}
-        and t.get("assignee") != new
-    ]
-    if latest == new and not held:
-        return Reassigned(task_id, picked.id, picked.name)  # done already
-    # Safe to repeat: the variables first, the tasks last, the rows committed only after both.
-    # A failed engine call rolls the rows back, and a retry finishes whatever is left.
-    async with ctx.db.begin() as conn:
+        open_now = await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
+        this = next((t for t in open_now if t["id"] == task_id), None)
+        if this is None:
+            raise Conflict("This step isn't open any more")
+        holder = this.get("assignee")
+        if holder == new:
+            held: list[dict[str, Any]] = []
+        elif holder is None:
+            held = [this]  # nobody holds it: only this one, never every unassigned step
+        else:
+            # the steps the field assigns that this step's holder holds move with it
+            held = [
+                t
+                for t in open_now
+                if assigned_from(flow, t["taskDefinitionKey"]) == field
+                and t.get("assignee") == holder
+            ]
+        if latest == new and not held:
+            return Reassigned(task_id, picked.id, picked.name)  # done already
+        # every running instance of the case holds its own copy of the field (`operaton:in
+        # variables="all"`), and a stage copies all of its variables back to the root when it
+        # ends: each one gets the new value, or a parallel stage ending later would bring the
+        # old person back
+        for instance in await ctx.operaton.find_instances({"businessKey": code}):
+            await ctx.operaton.set_variables(instance["id"], {field: new})
+        for t in held:
+            await ctx.operaton.set_assignee(t["id"], new)
         if latest != new:
             # the field's value from now on (the case's values show the person now holding it)
             await conn.execute(
@@ -135,6 +151,7 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
                 ).bindparams(bindparam("v", type_=JSONB)),
                 {"c": view.case.id, "f": field, "v": new, "r": view.case.release_version},
             )
+        if held:  # a step moved: the activity says from whom (its holder) and to whom
             await conn.execute(
                 text(
                     "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id,"
@@ -142,18 +159,14 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
                 ),
                 {
                     "c": view.case.id,
-                    "t": view.task["taskDefinitionKey"],
+                    "t": this["taskDefinitionKey"],
                     "o": task_id,
                     "f": field,
-                    "fr": _uuid(before),
+                    "fr": _uuid(holder),
                     "to": to,
                     "by": by,
                 },
             )
-        for instance in instances:
-            await ctx.operaton.set_variables(instance, {field: new})
-        for t in held:
-            await ctx.operaton.set_assignee(t["id"], new)
     return Reassigned(task_id, picked.id, picked.name)
 
 
