@@ -26,7 +26,9 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import cases
+from zm_api import cases, tasks
+from zm_api.context import PlatformRegistry, Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.publish import publish
@@ -370,10 +372,53 @@ def test_a_section_visible_to_legal_l2_is_masked_for_legal_l1(world: World) -> N
         assert brief["fields"][0]["value"] == "Title chain is long"
 
 
+def test_scope_own_department_and_all(world: World) -> None:
+    """#56 with the template's Legal scopes (L1 `own`, L2 `department`): A waits for Legal, B never
+    reached Legal, C was closed in Legal after legal1 submitted its checklist.
+    - Legal L1 (`own`): A (an open task of their group) and C (they submitted in), not B;
+    - Legal L2 (`department`): A and C, which reached Legal, not B;
+    - BD (no scope set: `all`): every case.
+    A case outside the scope is 404, like an unknown code, and so are its files."""
+    a, b, c = (world.codes[k] for k in "ABC")
+    assert {a, c} <= set(rows(world, "legal1")) and b not in rows(world, "legal1")
+    assert {a, c} <= set(rows(world, "legal2")) and b not in rows(world, "legal2")
+    assert {a, b, c} <= set(rows(world, "bd1"))
+    for user in ("legal1", "legal2"):
+        hidden = world.http.get(f"/app/cases/{b}", headers=world.auth(user))
+        assert hidden.status_code == 404, hidden.text
+        assert hidden.json()["detail"] == "No such case"
+        assert world.http.get(f"/app/cases/{a}", headers=world.auth(user)).status_code == 200
+    assert world.http.get(f"/app/cases/{b}", headers=world.auth("bd1")).status_code == 200
+    # nor are its files, or its tasks read by id
+    files = world.http.get(f"/app/cases/{b}/files", headers=world.auth("legal1"))
+    assert files.status_code in (404, 503), files.text  # 503 where the client has no Storage
+    b_task = next(t["id"] for t in world.get("bd1", f"/app/cases/{b}")["tasks"])  # bd1's own
+    for user in ("legal1", "legal2"):
+        assert world.http.get(f"/app/tasks/{b_task}", headers=world.auth(user)).status_code == 404
+
+    # opening it is refused in tasks.open_task itself, which every task route (files, the people
+    # picker, reassign) goes through, not only GET /app/tasks/{id}
+    async def opened(user: str) -> int:
+        resolver = Resolver(PlatformRegistry())
+        try:
+            ctx = await resolver.resolve(world.slug)
+            assert ctx is not None
+            try:
+                await tasks.open_task(ctx, world.users[user], b_task)
+            except NotFound:
+                return 404
+            return 200
+        finally:
+            await resolver.aclose()
+
+    assert asyncio.run(opened("legal2")) == 404
+    assert asyncio.run(opened("bd1")) == 200
+
+
 def test_my_tasks_count_in_the_list(world: World) -> None:
     found = rows(world, "legal1")
     assert found[world.codes["A"]]["my_tasks"] == 1  # legal_dd_checklist
-    assert found[world.codes["B"]]["my_tasks"] == 0
+    assert world.codes["B"] not in found  # #56: Legal L1 is `own`, and B never reached Legal
     assert rows(world, "bd2")[world.codes["B"]]["my_tasks"] == 0  # bd_site_details is bd1's
     assert rows(world, "bd1")[world.codes["B"]]["my_tasks"] == 1
 

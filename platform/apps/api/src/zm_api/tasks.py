@@ -801,6 +801,13 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
     editable = may_open(me, task, candidates, stage["department"] if stage else None)
+    if not editable:
+        # one they may submit is theirs; one they may only read needs its case in their scope
+        # (#56), here so that every route opening a task (read, files, reassign) checks it
+        from zm_api import cases  # cases imports this module
+
+        if not await cases.visible(ctx, user_id, case, me.levels):
+            raise NotFound("No such task")
     release = await releases.release_for_task(ctx, task["processDefinitionId"])
     key = _form_key(task)
     if key not in release.forms:

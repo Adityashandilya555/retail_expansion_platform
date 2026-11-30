@@ -353,17 +353,17 @@ async def confirm(ctx: ClientContext, user_id: UUID, file_id: UUID) -> dict[str,
 async def download(
     ctx: ClientContext, user_id: UUID, file_id: UUID, attachment: bool
 ) -> tuple[str, datetime]:
-    """A signed URL for a confirmed file, if the user may see its case and its field: anyone in
-    the client sees every case (visibility v1), and a field every section of which is hidden
-    below the user's level is 404. A file nothing has committed yet (no version) is only its
-    uploader's. Only a pdf / png / jpg is served inline; anything else always downloads."""
+    """A signed URL for a confirmed file, if the user may see its case (its scope, #56) and its
+    field: a field every section of which is hidden from the user is 404. A file nothing has
+    committed yet (no version) is only its uploader's. Only a pdf / png / jpg is served inline;
+    anything else always downloads."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         row = (
             await conn.execute(
                 text(
                     "select f.key, f.name, f.field, f.case_id, f.version, f.uploaded_by,"
-                    " r.workflow from app.files f left join app.cases c on c.id = f.case_id"
+                    " c.code, r.workflow from app.files f left join app.cases c on c.id = f.case_id"
                     " left join app.releases r on r.version = c.release_version"
                     " where f.id = :id and f.status = 'confirmed'"
                 ),
@@ -377,6 +377,11 @@ async def download(
         or (row.case_id is not None and row.field in hidden)
     ):
         raise NotFound("No such file")
+    if row.case_id is not None:  # a case outside the user's scope (#56) has no files for them
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [row.code])).get(row.code)
+        if case is None or not await cases.visible(ctx, user_id, case, me.levels):
+            raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE
     return await storage_of(ctx).signed_download(row.key, None if inline else row.name)
 

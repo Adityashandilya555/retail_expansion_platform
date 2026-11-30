@@ -86,10 +86,18 @@ class RenameDepartment(_Edit):
     name: str
 
 
+class LevelIn(_Args):
+    name: str
+    scope: Literal["own", "department", "all"] | None
+    """Which cases people at this level see (#56): `own` (they started, submitted in or have an
+    open task in), `department` (own, plus every case that reached their department's stage) or
+    `all`. Null keeps the level's scope as it is (a new level: `all`); set it only when asked."""
+
+
 class Levels(_Edit):
     department: str
-    levels: list[str]
-    """Every level's name, L1 (most junior) first; replaces the ladder."""
+    levels: list[LevelIn]
+    """Every level, L1 (most junior) first; replaces the ladder."""
 
 
 class LevelPerformer(_Args):
@@ -468,7 +476,30 @@ def update_department(doc: Doc, a: RenameDepartment) -> Patch:
 
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
-    return [{"op": "replace", "path": f"{at}/levels", "value": _levels(a.levels)}]
+    dept = next(d for d in doc["org"]["departments"] if d["key"] == a.department)
+    # a null scope keeps the level's own, found by its name (a level inserted or removed shifts
+    # the numbers), by its number only when it is renamed in place. Memberships hold a number, so
+    # an implicit scope is never wider than the one that number had: inserting a level below
+    # `own` must not hand its members `all`. Only a scope the owner gave widens anything.
+    by_name = {lv["name"]: lv.get("scope", "all") for lv in dept["levels"]}
+    by_n = {lv["n"]: lv.get("scope", "all") for lv in dept["levels"]}
+    renamed_in_place = len(a.levels) == len(dept["levels"])
+    width = {"own": 0, "department": 1, "all": 2}
+    levels = []
+    for n, lv in enumerate(a.levels, 1):
+        if lv.scope is not None:
+            scope = lv.scope
+        else:
+            if lv.name in by_name:
+                scope = by_name[lv.name]
+            elif renamed_in_place:
+                scope = by_n.get(n, "all")
+            else:
+                scope = "all"  # a new level
+            if n in by_n and width[by_n[n]] < width[scope]:
+                scope = by_n[n]
+        levels.append({"n": n, "name": lv.name, **({} if scope == "all" else {"scope": scope})})
+    return [{"op": "replace", "path": f"{at}/levels", "value": levels}]
 
 
 def add_stage(doc: Doc, a: NewStage) -> Patch:
@@ -798,10 +829,10 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Renamed department {a.department}: {a.name}",
     ),
     "set_levels": Tool(
-        "Replace a department's level ladder.",
+        "Replace a department's level ladder: each level's name and which cases it sees.",
         Levels,
         edit=set_levels,
-        summary=lambda a: f"Levels of {a.department}: {', '.join(a.levels)}",
+        summary=lambda a: f"Levels of {a.department}: {', '.join(lv.name for lv in a.levels)}",
     ),
     # flow
     "add_stage": Tool(

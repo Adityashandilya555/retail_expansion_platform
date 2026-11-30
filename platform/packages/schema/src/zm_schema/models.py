@@ -57,6 +57,10 @@ class _Model(BaseModel):
 class Level(_Model):
     n: LevelNo
     name: Text
+    scope: Literal["own", "department", "all"] = "all"
+    """Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open
+    task of theirs), `department` (own, plus every case that has reached a stage of the
+    department) or `all`. Someone in several departments gets the widest of their levels."""
 
 
 class Department(_Model):

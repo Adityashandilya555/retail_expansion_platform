@@ -41,6 +41,12 @@ export interface Department {
 export interface Level {
   n: number;
   name: string;
+  /**
+   * Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open
+   * task of theirs), `department` (own, plus every case that has reached a stage of the
+   * department) or `all`. Someone in several departments gets the widest of their levels.
+   */
+  scope?: "own" | "department" | "all";
 }
 export interface Flow {
   key: string;

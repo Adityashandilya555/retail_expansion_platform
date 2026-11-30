@@ -7,7 +7,8 @@ from uuid import UUID
 from fastapi import Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import preview, reassign, tasks
+from zm_api import preview, reassign, releases, tasks
+from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
 
@@ -137,7 +138,29 @@ async def list_tasks(
     if isinstance(uid, Preview):
         release = await preview.draft_release(ctx)
         return [_task(t) for t in preview.list_tasks(release, uid, scope, flow, case)]
-    return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
+    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
+    if scope == "team":  # only what opening it would show (#56): its case in their scope
+        async with ctx.db.connect() as conn:
+            me = await tasks.person(conn, uid)
+            who = await case_scope.viewer(conn, uid, me.levels, ())
+            active = await releases.active_release(conn)
+        if who.scope != "all":
+            inbox = {t.case_code for t in await tasks.list_tasks(ctx, uid, "mine", flow, case)}
+            # a team task's stage is open, so its department counts as reached: kept where their
+            # level there reaches department-wide (a mixed-level lead: Ops L2 `department` but
+            # Legal L2 `own` sees Ops' team tasks, and only their own cases' in Legal)
+            departments = {
+                st["key"]: st["department"]
+                for fl in (active.workflow["flows"] if active else [])
+                for st in fl["stages"]
+            }
+            found = [
+                t
+                for t in found
+                if t.case_code in who.own | inbox
+                or departments.get(t.stage or "") in who.departments
+            ]
+    return [_task(t) for t in found]
 
 
 @routes.get("/tasks/{task_id}")
@@ -147,7 +170,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if isinstance(uid, Preview):
         view, made_up = preview.open_task(await preview.draft_release(ctx), uid, task_id)
     else:
-        view = await tasks.open_task(ctx, uid, task_id)
+        view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     if made_up is None:  # the task's release's rules and the active one's (#56)
         async with ctx.db.connect() as conn:
             hidden = await tasks.hidden_now(conn, view.release.workflow, view.me.levels)

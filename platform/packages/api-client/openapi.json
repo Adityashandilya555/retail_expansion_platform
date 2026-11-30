@@ -1901,6 +1901,17 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "scope": {
+            "default": "all",
+            "description": "Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open\ntask of theirs), `department` (own, plus every case that has reached a stage of the\ndepartment) or `all`. Someone in several departments gets the widest of their levels.",
+            "enum": [
+              "own",
+              "department",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
           }
         },
         "required": [
