@@ -15,6 +15,11 @@ const walk = (dir) =>
 const files = walk(dist).filter((f) => /\.(js|css|html)$/.test(f));
 const problems = [];
 if (files.length === 0) problems.push(`no build output in ${dist}`);
+// initial JS = what index.html loads (entry + modulepreloads); lazy chunks such as Sentry's (#60) aren't
+const index = join(dist, "index.html");
+const html = files.includes(index) ? readFileSync(index, "utf8") : "";
+const initial = new Set([...html.matchAll(/(?:src|href)="\/([^"]+\.js)"/g)].map((m) => join(dist, m[1])));
+if (initial.size === 0) problems.push("index.html loads no JS");
 
 let jsGzip = 0;
 for (const file of files) {
@@ -24,7 +29,7 @@ for (const file of files) {
   if (text.includes("Every @zm/ui extra") || /DevUi/.test(text)) problems.push(`${name}: contains the /dev/ui preview`);
   if (text.includes("/dev/layouts") || /DevLayouts/.test(text)) problems.push(`${name}: contains the /dev/layouts preview`);
   if (text.includes("fonts.googleapis.com")) problems.push(`${name}: references fonts.googleapis.com`);
-  if (file.endsWith(".js")) jsGzip += gzipSync(bytes).length;
+  if (initial.has(file)) jsGzip += gzipSync(bytes).length;
 }
 if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${(jsGzip / 1024).toFixed(1)} kB gzip (budget 300 kB)`);
 
