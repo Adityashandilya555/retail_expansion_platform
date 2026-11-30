@@ -223,6 +223,11 @@ export interface Section {
   title: string;
   hidden_below_level?: DeptLevel | null;
   /**
+   * Who sees the section (#56): `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`;
+   * absent = everyone. Its fields drop out of the form and the case's values for anyone else.
+   */
+  visible_to?: [string, ...string[]] | null;
+  /**
    * @minItems 1
    */
   rows: [Cell[], ...Cell[][]];
@@ -244,7 +249,7 @@ export interface NavItem {
   page: string;
   label: string;
   /**
-   * Department keys, or `"*"` for everyone.
+   * `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
    *
    * @minItems 1
    */
@@ -258,6 +263,10 @@ export interface Page {
    * Required for the `case` layout.
    */
   flow?: string | null;
+  /**
+   * Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
+   */
+  visible_to?: [string, ...string[]] | null;
   regions?: {
     [k: string]: BlockRef[];
   };

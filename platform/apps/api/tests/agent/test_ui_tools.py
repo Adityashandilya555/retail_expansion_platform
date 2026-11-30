@@ -20,7 +20,13 @@ INBOX = {
     "props": {"scope": "team"},
     "index": None,
 }
-NEW_PAGE = {"key": "store", "layout": "standard", "department": None, "flow": None}
+NEW_PAGE = {
+    "key": "store",
+    "layout": "standard",
+    "department": None,
+    "flow": None,
+    "visible_to": None,
+}
 
 # (tool, arguments, the problem it is refused with as `path: message`; None = done)
 CASES: list[tuple[str, Doc, str | None]] = [
@@ -126,7 +132,13 @@ def test_a_ui_edit_is_checked_against_the_manifests(
 
 
 def test_set_page_changes_a_page_and_keeps_its_blocks(held: SimpleNamespace) -> None:  # noqa: F811
-    args = {"key": "bd", "layout": "standard", "department": None, "flow": "store_launch"}
+    args = {
+        "key": "bd",
+        "layout": "standard",
+        "department": None,
+        "flow": "store_launch",
+        "visible_to": None,
+    }
     assert call(held, "set_page", sent("set_page", args))["ok"]
     bd = page(matrix_retail(), "bd")
     assert bd["department"] == "bd" and "flow" not in bd

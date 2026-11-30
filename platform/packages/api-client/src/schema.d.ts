@@ -1872,7 +1872,7 @@ export interface components {
             page: string;
             /**
              * Visible To
-             * @description Department keys, or `"*"` for everyone.
+             * @description `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
              */
             visible_to: string[];
         };
@@ -1947,6 +1947,11 @@ export interface components {
             regions: {
                 [key: string]: components["schemas"]["BlockRef"][];
             };
+            /**
+             * Visible To
+             * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
+             */
+            visible_to?: string[] | null;
         };
         /** PeopleOut */
         PeopleOut: {

@@ -42,7 +42,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import group_id, submission_errors
+from zm_schema import audience, group_id, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -259,8 +259,11 @@ def visible_form(form: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str
 
 
 def _hidden(section: Mapping[str, Any], levels: Mapping[str, int]) -> bool:
+    """Hidden below a level (`hidden_below_level`), or not for this user (`visible_to`, #56)."""
     rule = section.get("hidden_below_level")
-    return bool(rule) and levels.get(rule["department"], 0) < rule["level"]
+    if rule and levels.get(rule["department"], 0) < rule["level"]:
+        return True
+    return not audience.admits(section.get("visible_to"), levels)
 
 
 def hidden_fields(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> set[str]:

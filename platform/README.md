@@ -251,6 +251,13 @@ For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<s
 
 **Department overview (#94):** a `standard` page's `hero` takes `kpi_strip`: 2 to 4 tiles (`open_cases`, `in_stage`, `awaiting_me`, `overdue`, `done`, each optionally narrowed to a `stage`) counted in the browser from `GET /app/cases`. Past its 500 cases, the tiles show "N+" (at least N) and `case_table` says it shows the newest 500; exact counts come with #55. Picking a tile puts `?kpi=` in the URL, and the page's `case_table` then shows exactly the cases it counts. An optional `stages[].sla_days` in `workflow.json` makes a case `overdue` once it has spent more whole days in that stage, shown as a pill in `case_table`. The sidebar shows the user's open tasks per department page (`GET /app/tasks?scope=mine`, one request; a dot when collapsed), and the `case` page's Activity tab is `case_activity`, drawn from `events`.
 
+## Access rules (#56)
+- **`visible_to`** on a nav item, a page or a form section is a list of entries: `"*"` (everyone), `"<dept>"` (that department, any level) or `"<dept>:<n>"` (that department at level n or above). `zm_schema.audience.admits` decides; a malformed entry never widens access, and validation refuses an unknown department or level. Pages and sections without one behave as before; a nav item always has one.
+- **Nav and pages** (`GET /app/ui`, `ui.visible_ui`): a nav item is sent when it admits the user and its page does; a page is sent when it admits the user (its own `visible_to`, if any) and a nav item the user can see points at it or none points at it at all (the `case` page).
+- **Sections:** one whose `visible_to` excludes the user drops out of task forms, start forms, the case's values and the files they may list, exactly as `hidden_below_level` does (`tasks._hidden`). Preview applies the same rules to the preview role.
+- **Agent:** `arrange_form`, `set_page` and `set_nav` take the same entries.
+- Case scope (own / department / all) is the second part of #56.
+
 ## Files (#51)
 A `document` field is a slot with its own rule (`x-zm-document`: `accept` extensions, `max_mb` ≤ 100, `keep_versions`). Files go straight from the browser into the client's private bucket `files`; `app.files` (vault migration `0012`) keeps each object's key, size and sha256, never a URL.
 

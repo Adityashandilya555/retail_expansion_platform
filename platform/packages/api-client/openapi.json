@@ -1973,7 +1973,7 @@
             "type": "string"
           },
           "visible_to": {
-            "description": "Department keys, or `\"*\"` for everyone.",
+            "description": "`\"<dept>\"` (any level), `\"<dept>:<n>\"` (level n or above), or `\"*\"` for everyone (#56).",
             "items": {
               "type": "string"
             },
@@ -2183,6 +2183,22 @@
             "default": {},
             "title": "Regions",
             "type": "object"
+          },
+          "visible_to": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.",
+            "title": "Visible To"
           }
         },
         "required": [

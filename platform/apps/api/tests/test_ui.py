@@ -198,6 +198,65 @@ def test_the_start_form_drops_sections_hidden_below_the_users_level() -> None:
     assert [s["key"] for s in l2["layout"]] == ["site", "lead"]
 
 
+def test_a_nav_item_for_bd_level_2_is_neither_listed_nor_its_page_sent_to_bd_l1() -> None:
+    """#56: `"bd:2"` is BD at level 2 or above; L1 gets neither the item nor its page."""
+    wf = matrix_retail()
+    bd = next(n for n in wf["apps"]["nav"] if n["page"] == "bd")
+    bd["visible_to"] = ["bd:2"]
+    out1, out2 = (ui.visible_ui("M", release(workflow=wf), {"bd": n}) for n in (1, 2))
+    assert "bd" not in keys(out1)[0] and "bd" not in keys(out1)[1]
+    assert "bd" in keys(out2)[0] and "bd" in keys(out2)[1]
+    # another department at level 2 isn't BD at level 2
+    assert "bd" not in keys(ui.visible_ui("M", release(workflow=wf), {"legal": 2}))[0]
+
+
+def test_a_pages_own_visible_to_hides_it_and_its_nav_item() -> None:
+    """A page may say who opens it, whatever its menu item says; a page with no menu item (the
+    `case` page) is hidden by its own rule too."""
+    wf = matrix_retail()
+    for p in wf["apps"]["pages"]:
+        if p["key"] in {"sites", "site"}:
+            p["visible_to"] = ["bd", "management"]
+    legal = keys(ui.visible_ui("M", release(workflow=wf), {"legal": 2}))
+    assert "sites" not in legal[0] and "sites" not in legal[1] and "site" not in legal[1]
+    bd = keys(ui.visible_ui("M", release(workflow=wf), {"bd": 1}))
+    assert "sites" in bd[0] and {"sites", "site"} <= set(bd[1])
+
+
+def test_a_release_without_the_new_keys_draws_as_before() -> None:
+    """#56 is additive: the template, which sets none of them, gives each user what it did."""
+    for levels in ({"bd": 1}, {"legal": 2}, {"management": 1}, {}):
+        out = ui.visible_ui("M", release(), levels)
+        before = [n.page for n in out.nav]
+        assert before == [
+            n["page"]
+            for n in matrix_retail()["apps"]["nav"]
+            if "*" in n["visible_to"] or levels.keys() & set(n["visible_to"])
+        ]
+
+
+def test_a_section_for_legal_level_2_leaves_legal_l1s_form() -> None:
+    """`visible_to: ["legal:2"]` on a section drops its fields from the form and from every value
+    the user is shown (`hidden_fields`), as `hidden_below_level` does."""
+    wf = matrix_retail()
+    wf["fields"]["dd_counsel_notes"] = {"type": "textarea", "label": "Counsel notes"}
+    wf["forms"]["legal_dd_checklist"]["sections"].append(
+        {
+            "key": "counsel",
+            "title": "Counsel",
+            "visible_to": ["legal:2"],
+            "rows": [[{"field": "dd_counsel_notes"}]],
+        }
+    )
+    form = release(workflow=wf).forms["legal_dd_checklist"]
+    l1, l2 = (tasks.visible_form(form, {"legal": n}) for n in (1, 2))
+    assert "dd_counsel_notes" not in l1["schema"]["properties"]
+    assert "dd_counsel_notes" in l2["schema"]["properties"]
+    assert "dd_counsel_notes" in tasks.hidden_fields(wf, {"legal": 1})
+    assert "dd_counsel_notes" not in tasks.hidden_fields(wf, {"legal": 2})
+    assert "dd_counsel_notes" in tasks.hidden_fields(wf, {"management": 1})
+
+
 # --- the endpoint ------------------------------------------------------------------------------
 
 

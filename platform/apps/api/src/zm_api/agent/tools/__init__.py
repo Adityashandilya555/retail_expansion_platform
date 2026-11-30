@@ -256,6 +256,9 @@ class SectionIn(_Args):
     """Rows of cells; a row's spans add up to 12 at most."""
     hidden_below_level: DeptLevel | None
     """Hide the section from levels below this one; null = shown to all."""
+    visible_to: list[str] | None
+    """Who sees the section: `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`; null = all.
+    Its fields drop out of the form and the case's values for anyone else."""
 
 
 class FormLayout(_Edit):
@@ -283,6 +286,9 @@ class PageIn(_Edit):
     """The department the page is for; null = none."""
     flow: str | None
     """Flow key, from get_overview; a `case` page needs one. Null = none."""
+    visible_to: list[str] | None
+    """Who may open the page, as a nav item's `visible_to`; null = whoever its menu items show
+    to."""
 
 
 class NewBlock(_Edit):
@@ -314,7 +320,8 @@ class NavItem(_Args):
     """Page key, from get_overview."""
     label: str
     visible_to: list[str]
-    """Department keys, or `["*"]` for everyone."""
+    """Who sees the item: `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `["*"]`
+    for everyone."""
 
 
 class Nav(_Edit):

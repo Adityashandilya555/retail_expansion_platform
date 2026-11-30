@@ -10,7 +10,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from zm_schema import catalogue
+from zm_schema import audience, catalogue
 from zm_schema.errors import Error, join
 from zm_schema.models import (
     DeptLevel,
@@ -106,6 +106,22 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
         elif dl.level not in levels[dl.department]:
             err(join(path, "level"), f"department '{dl.department}' has no level {dl.level}")
 
+    def check_audience(visible_to: list[str] | None, path: str) -> None:
+        """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
+        for vi, v in enumerate(visible_to or []):
+            try:
+                rule = audience.parse(v)
+            except ValueError as e:
+                err(join(path, vi), str(e))
+                continue
+            if rule is None:
+                continue
+            department, level = rule
+            if department not in levels:
+                err(join(path, vi), f"unknown department '{department}'")
+            elif ":" in v and level not in levels[department]:
+                err(join(path, vi), f"department '{department}' has no level {level}")
+
     # ── fields and forms ──
     for key, f in doc.fields.items():
         p = join("fields", key)
@@ -127,6 +143,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
             sp = join("forms", fid, "sections", si)
             if s.hidden_below_level:
                 check_dept_level(s.hidden_below_level, join(sp, "hidden_below_level"))
+            check_audience(s.visible_to, join(sp, "visible_to"))
             for ri, row in enumerate(s.rows):
                 for ci, cell in enumerate(row):
                     if cell.field not in doc.fields:
@@ -283,6 +300,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
         page_keys.add(page.key)
         if page.department is not None and page.department not in levels:
             err(join(pp, "department"), f"unknown department '{page.department}'")
+        check_audience(page.visible_to, join(pp, "visible_to"))
         if page.flow is not None and page.flow not in flow_keys:
             err(join(pp, "flow"), f"unknown flow '{page.flow}'")
         on = f"page '{page.key}'"
@@ -344,9 +362,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                 join(np_, "page"),
                 f"page '{nav.page}' is a case page: it opens on a case, not from the menu",
             )
-        for vi, v in enumerate(nav.visible_to):
-            if v != "*" and v not in levels:
-                err(join(np_, "visible_to", vi), f"unknown department '{v}'")
+        check_audience(nav.visible_to, join(np_, "visible_to"))
 
     # ── kpis ──
     kpi_keys: set[str] = set()
