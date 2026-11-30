@@ -140,7 +140,9 @@ class _Done:
     latest: Any = None
     """The field's value in the case's rows."""
     moved: list[str] = dataclass_field(default_factory=list)
-    changed: list[str] = dataclass_field(default_factory=list)
+    changed: list[tuple[str, Any]] = dataclass_field(default_factory=list)
+    """Each instance set, with its own value before (the root's can be null while a stage's
+    names someone)."""
 
 
 async def _undo(ctx: ClientContext, name: str, done: _Done) -> None:
@@ -150,9 +152,9 @@ async def _undo(ctx: ClientContext, name: str, done: _Done) -> None:
             await ctx.operaton.set_assignee(task_id, done.holder)
         except Exception:
             _log.exception("reassign: couldn't give task %s back", task_id)
-    for instance_id in done.changed:
+    for instance_id, before in done.changed:
         try:
-            await ctx.operaton.set_variables(instance_id, {name: done.latest})
+            await ctx.operaton.set_variables(instance_id, {name: before})
         except Exception:
             _log.exception("reassign: couldn't restore %s on %s", name, instance_id)
 
@@ -214,8 +216,9 @@ async def _reassign(
         # ends: each one gets the new value, or a parallel stage ending later would bring the
         # old person back
         for instance in await ctx.operaton.find_instances({"businessKey": code}):
+            before = await ctx.operaton.variable(instance["id"], name)
             await ctx.operaton.set_variables(instance["id"], {name: new})
-            done.changed.append(instance["id"])
+            done.changed.append((instance["id"], before))
         # the field's value from now on (the case's values show the person now holding it)
         await conn.execute(
             text(

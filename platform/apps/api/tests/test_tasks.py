@@ -971,13 +971,26 @@ def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
     world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The step moves, then setting the field fails (a submit racing it ends a stage): the step
-    goes back to Asha and the field still names her, as the case's rows do, so engine and rows
-    agree and nothing is recorded."""
+    goes back to Asha and every instance's copy of the field is as it was (the root's is still
+    null until the design stage ends), so engine and rows agree and nothing is recorded."""
     code = world.start("bd1", "store_launch", START).json()["code"]
     drive(world, code, until="design")
     act(world, "design2", "design_allocate", code)  # Asha
     recce = world.task("design1", "zm:design_recce", code)
     body = {"user_id": str(world.users["design2"])}
+
+    def fields() -> dict[str, Any]:
+        with op("pilot") as client:
+            found = client.post("process-instance", json={"businessKey": code}).json()
+            return {
+                i["id"]: client.get(f"process-instance/{i['id']}/variables/design_exec").json()[
+                    "value"
+                ]
+                for i in found
+            }
+
+    before = fields()
+    assert str(world.users["design1"]) in before.values()  # the design stage names Asha
 
     async def gone(self: OperatonClient, instance_id: str, values: Any) -> None:
         if values.get("design_exec") == body["user_id"]:  # the undo, which writes Asha, goes on
@@ -994,11 +1007,7 @@ def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
     assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
     moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
     assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
-    asha = str(world.users["design1"])
-    with op("pilot") as client:
-        for instance in client.post("process-instance", json={"businessKey": code}).json():
-            found = client.get(f"process-instance/{instance['id']}/variables/design_exec").json()
-            assert found["value"] == asha, instance["definitionId"]
+    assert fields() == before
 
 
 def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_left: None) -> None:

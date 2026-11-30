@@ -282,6 +282,15 @@ class OperatonClient:
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
 
+    async def variable(self, instance_id: str, name: str) -> Any:
+        """`GET /process-instance/{id}/variables/{name}`: its value, or None if it isn't set."""
+        path = f"process-instance/{_id(instance_id)}/variables/{_id(name)}"
+        try:
+            found = await self._call("variable", "GET", path, params={"deserializeValue": "false"})
+        except NotFound:
+            return None
+        return found.get("value")
+
     async def set_variables(self, instance_id: str, values: Mapping[str, Any]) -> None:
         """`POST /process-instance/{id}/variables` with `modifications`: set (or replace) variables
         on a running instance."""
