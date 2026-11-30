@@ -746,6 +746,27 @@ def test_a_failed_signing_drops_its_pending_row_so_the_user_isnt_locked_out() ->
     assert db.statements[3] == "delete from app.files where id = :id and status = 'pending'"
 
 
+def test_a_failed_cleanup_never_hides_the_signings_own_error() -> None:
+    """The delete after a failed signing is best effort: if the database fails too, the user
+    still gets Storage's 502 `storage_failed`, not a 500."""
+
+    class Flaky(FakeDb):
+        async def execute(self, statement: Any, params: Any = None) -> FakeResult:
+            if str(statement).startswith("delete"):
+                raise OSError("connection reset")
+            return await super().execute(statement, params)
+
+    db, fake = Flaky(FakeResult(), FakeResult(0), FakeResult(uuid.uuid4())), FakeStorage()
+    fake.fail = True
+    with pytest.raises(StorageError) as e:
+        asyncio.run(
+            files.upload(
+                SimpleNamespace(db=db), fake.client(), uuid.uuid4(), DD_SLOT, "dd.pdf", 2048
+            )
+        )  # type: ignore[arg-type]
+    assert e.value.code == "storage_failed"
+
+
 def test_the_cap_says_why_in_its_code() -> None:
     db = FakeDb(FakeResult(), FakeResult(files.MAX_PENDING))
     with pytest.raises(Conflict) as e:

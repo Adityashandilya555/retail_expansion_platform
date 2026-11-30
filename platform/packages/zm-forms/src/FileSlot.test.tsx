@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { FileApiError, FileSlot, storedType, type FileApi, type FileSlotProps, type FileVersion } from "./FileSlot";
@@ -291,6 +292,18 @@ test("an optional field's file can be removed: the value clears, and it says so 
   await user.click(screen.getByRole("button", { name: "Remove dd.pdf" }));
   expect(onChange).toHaveBeenCalledWith(null);
   expect(screen.getByRole("status").textContent).toBe("Removed dd.pdf");
+});
+
+test("after Remove, keyboard focus moves to the picker instead of the page (S3-11)", async () => {
+  // the form passes the cleared value back, as ZmForm does
+  function Controlled() {
+    const [value, setValue] = useState<unknown>(VALUE);
+    return <FileSlot name="dd_report" label="DD report" rule={NOC} value={value} onChange={setValue} files={api()} />;
+  }
+  renderWithZm(<Controlled />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Remove dd.pdf" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose file" })));
 });
 
 test("a required field, a read-only one or one that can't upload offers no Remove", async () => {

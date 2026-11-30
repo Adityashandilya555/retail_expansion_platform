@@ -461,7 +461,7 @@ def test_a_second_put_to_the_same_signed_url_is_refused_and_the_first_file_stays
     kind = {"Content-Type": "application/pdf"}
     assert httpx.put(url, content=first, headers=kind).status_code == 200
     again = httpx.put(url, content=second, headers=kind)
-    assert again.status_code >= 400, again.text  # 400/409 "The resource already exists"
+    assert again.status_code in (400, 409), again.text  # "The resource already exists"
     confirmed = world.http.post(f"/app/files/{file_id}/confirm", headers=world.auth("bd1"))
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["sha256"] == hashlib.sha256(first).hexdigest()

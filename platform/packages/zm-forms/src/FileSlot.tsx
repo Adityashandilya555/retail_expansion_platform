@@ -233,6 +233,14 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
   const [problem, setProblem] = useState<string | null>(null);
   const [uploads, setUploads] = useState(0); // each confirmed upload lists the versions again
   const busy = useRef(false); // set at once: two files dropped together start one upload
+  const picker = useRef<HTMLButtonElement>(null); // after Remove, keyboard focus lands here
+  const removed = useRef(false);
+  const attached = isDocument(value);
+  useEffect(() => {
+    if (!removed.current || attached) return;
+    removed.current = false;
+    picker.current?.focus(); // the Remove button is gone once the form clears the value: "Choose file" takes its place
+  }, [attached]);
 
   async function pick(file: File | null) {
     if (!file || !files || busy.current) return;
@@ -296,6 +304,7 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
                 setProblem(null);
                 onChange(null);
                 setStatus(`Removed ${current.name}`);
+                removed.current = true;
               }}
             >
               Remove
@@ -313,7 +322,7 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
             <Group gap="sm">
               <FileButton onChange={(f) => void pick(f)} accept={types.map((a) => `.${a}`).join(",")} disabled={progress !== null}>
                 {(props) => (
-                  <Button variant="default" size="xs" {...props} disabled={progress !== null}>
+                  <Button ref={picker} variant="default" size="xs" {...props} disabled={progress !== null}>
                     {current ? "Replace file" : "Choose file"}
                   </Button>
                 )}

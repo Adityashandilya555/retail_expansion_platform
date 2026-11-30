@@ -25,6 +25,7 @@ URLs. A workspace without Storage (qsr-local, D11) answers 503; another client's
 """
 
 import hashlib
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -48,6 +49,7 @@ from zm_api.errors import (
 )
 from zm_api.storage import OCTET, STORED_TYPES, Storage
 
+_log = logging.getLogger("zm_api.files")
 MB = 1024 * 1024
 START = "start"  # the task_def_key of a start form's uploads
 MAX_PENDING = 20
@@ -206,7 +208,7 @@ async def start_slot(ctx: ClientContext, user_id: UUID, flow_key: str, field: st
     if flow is None or flow_key not in release.process_keys:
         raise NotFound("No such flow")
     if not tasks.starter_groups(release.workflow, flow) & me.groups:
-        raise Forbidden("You can't start this flow", code="forbidden")
+        raise Forbidden("You can't start this flow")
     form = tasks.visible_form(release.forms[f"start:{flow_key}"], me.levels)
     prefix = f"start/{flow_key}/{user_id}/{field}"
     return Slot(flow_key, START, field, _rule(form, field), None, prefix)
@@ -269,14 +271,18 @@ async def upload(
         ).scalar_one()
     try:
         url, expires = await storage.signed_upload(key)
-    except BaseException:
+    except Exception:
         # no URL went out, so nothing can arrive: the row mustn't count against MAX_PENDING for
-        # PENDING_HOURS (#185); the next upload gets a new key anyway
-        async with ctx.db.begin() as conn:
-            await conn.execute(
-                text("delete from app.files where id = :id and status = 'pending'"),
-                {"id": file_id},
-            )
+        # PENDING_HOURS (#185); the next upload gets a new key anyway. Best effort: a failed
+        # delete leaves the row as before this cleanup, and never hides the signing's own error.
+        try:
+            async with ctx.db.begin() as conn:
+                await conn.execute(
+                    text("delete from app.files where id = :id and status = 'pending'"),
+                    {"id": file_id},
+                )
+        except Exception:
+            _log.warning("pending upload kept after a failed signing")  # client: from the request
         raise
     return Upload(file_id, url, key, expires)
 
