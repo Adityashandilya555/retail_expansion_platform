@@ -730,7 +730,9 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
-    form = visible_form(release.forms[key], me.levels, newly)
+    # the active release's rules hide a field from readers; whoever must do the step still fills
+    # what its own release asks of them, or it could be submitted without a required value
+    form = visible_form(release.forms[key], me.levels, () if editable else newly)
     return TaskView(item, task, case, release, me, editable, key, form)
 
 
