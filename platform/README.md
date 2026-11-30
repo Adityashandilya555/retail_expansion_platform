@@ -29,6 +29,25 @@ docker compose down && supabase --workdir infra stop   # data volumes are kept; 
 
 A port already taken on your machine? Move it with `API_PORT`, `OPERATON_PILOT_PORT`, `OPERATON_ISO_PORT`, `PG_PLATFORM_PORT` or `PG_ISO_PORT` (for example `OPERATON_PILOT_PORT=8090 scripts/dev-up.sh`); the integration tests read the same variables.
 
+## Local run for testers (#187)
+Try the client app and the owner console in a browser, on this machine:
+```bash
+scripts/dev-up.sh              # vaults and engines (once per boot)
+scripts/local-run.sh           # first run sets up pilot-local, then runs the API, app and console
+scripts/reset-local.sh         # no cases left; the next code is MX-0001 again (asks first)
+```
+- **Ports:** `API_PORT`, `WEB_PORT`, `CONSOLE_PORT` (defaults 8000, 5173, 5174). The API's CORS and both apps' `VITE_*` URLs follow them. An engine moved with `OPERATON_PILOT_PORT` is followed too; pass the same value to both scripts.
+- **Setup** (first run, or `--setup`; safe to repeat):
+  - fills `JWT_SECRET` and `SECRETS_ENCRYPTION_KEY` in `.env` when they are empty;
+  - migrates the control plane and syncs templates;
+  - registers pilot-local with the Supabase CLI's Storage;
+  - publishes its draft if it has no release yet (`zm-api drafts publish --if-none`);
+  - creates the owner `owner@local.demo` (`LOCAL_OWNER_EMAIL`) and seeds `demo-users.json`. That file holds L1 and L2 of every department, plus a second L1 wherever there are two levels.
+- **Sign-ins:** new passwords go to `.local-credentials` (gitignored, mode 600), never to the terminal, each the moment it exists, so a setup that fails halfway keeps them; it ends with `# setup complete`, and a run without that line sets up again. The workspace code is `PILOT-LOCAL`.
+- **The API runs on the host.** `provision-local` seals `localhost` URLs that compose's `api` container can't reach, so the script stops that container. Use `localhost` (not `127.0.0.1`) in the browser: the refresh cookie is `SameSite=Strict` and `Secure`. Chrome and Firefox keep it on `http://localhost`; Safari doesn't, so sign-in there doesn't survive a reload.
+- **Reset** finds the engine as `local-run.sh` does (`OPERATON_PILOT_PORT`, then `.env`'s `OPERATON_URL`), checks the vault answers before touching anything, names the engine in its prompt, and deletes every process instance in the client's engine, running and finished, and the vault's cases, `app.files` rows and case-code counters. Releases, users and the draft stay. `scripts/reset-local.sh qsr-local` resets the isolation client. It refuses any host but this machine.
+- **Scripts without a terminal:** `zm-api owners create --email … --password-stdin` reads the password from stdin's first line.
+
 ## Checks (what CI runs)
 ```bash
 uv sync --all-packages

@@ -63,6 +63,12 @@ def test_an_invalid_draft_is_422() -> None:
         publish._compile("pilot-local", broken)
 
 
+@pytest.mark.parametrize("draft", [[], "workflow", None])
+def test_a_non_object_draft_is_422_not_500(draft: Any) -> None:
+    with pytest.raises(UnprocessableContent, match="JSON object"):
+        publish._compile("pilot-local", draft)
+
+
 def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_problems() -> None:
     """Publish and preview (#42) both compile through `_compile`; like /validate, it lists every
     problem at once."""
@@ -157,6 +163,50 @@ def test_cli_drafts_seed_reports_an_unknown_client(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(cli, "PlatformRegistry", lambda: None)
     assert cli.main(["drafts", "seed", "--client", "nobody", "--template", "qsr"]) == 1
     assert "no client nobody" in capsys.readouterr().err
+    assert cli.main(["drafts", "publish", "--client", "nobody"]) == 1
+    assert "no client nobody" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("active", [None, 3])
+def test_cli_drafts_publish_if_none_skips_a_client_with_a_release(
+    monkeypatch: pytest.MonkeyPatch, capsys, active: int | None
+) -> None:
+    """#187: local setup publishes the seeded draft once, never a second release on a rerun."""
+    from types import SimpleNamespace
+
+    from zm_api import cli
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self):  # type: ignore[no-untyped-def]
+            yield None
+
+    class One:
+        async def resolve(self, slug: str) -> Any:
+            return SimpleNamespace(db=Db())
+
+        async def aclose(self) -> None:
+            return None
+
+    published: list[Any] = []
+
+    async def active_release(_conn: Any) -> Any:
+        return None if active is None else SimpleNamespace(version=active)
+
+    async def fake_publish(ctx: Any, engine: Any, by: Any) -> Any:
+        published.append(by)
+        return SimpleNamespace(version=1)
+
+    monkeypatch.setattr(cli, "Resolver", lambda *_: One())
+    monkeypatch.setattr(cli, "PlatformRegistry", lambda: SimpleNamespace(engine=lambda: None))
+    monkeypatch.setattr(cli.releases, "active_release", active_release)
+    monkeypatch.setattr(cli.publish, "publish", fake_publish)
+    assert cli.main(["drafts", "publish", "--client", "pilot-local", "--if-none"]) == 0
+    out = capsys.readouterr().out
+    if active is None:
+        assert published == [None] and "published v1" in out
+    else:
+        assert published == [] and "v3 is active" in out
 
 
 def test_sign_in_look_falls_back_when_the_vault_is_unreachable(rows: dict[str, Client]) -> None:

@@ -18,6 +18,8 @@ class SchemaVersionError(ValueError):
 
 
 def check_version(doc: dict[str, Any]) -> int:
+    if not isinstance(doc, dict):  # a draft is any JSON value: a list or string isn't a workflow
+        raise SchemaVersionError(f"a workflow is a JSON object, not {type(doc).__name__}")
     version = doc.get("schema_version")
     if type(version) is not int:
         raise SchemaVersionError(

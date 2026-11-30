@@ -1,10 +1,119 @@
 {
-  "note": "Demo users for the Matrix Retail pilot (#18). Emails only: passwords are generated at seed time and never committed.",
+  "note": "Demo users for the Matrix Retail pilot (#18, #187): L1 and L2 of every department, and a second L1 where there are two levels, to pick or reassign to. Emails only: passwords are generated at seed time and never committed.",
   "users": [
-    {"email": "bd.l1@matrix-retail.demo", "name": "BD Executive", "department": "bd", "level": 1},
-    {"email": "bd.l2@matrix-retail.demo", "name": "BD Supervisor", "department": "bd", "level": 2},
-    {"email": "legal.l1@matrix-retail.demo", "name": "Legal Executive", "department": "legal", "level": 1},
-    {"email": "legal.l2@matrix-retail.demo", "name": "Legal Supervisor", "department": "legal", "level": 2},
-    {"email": "management.l1@matrix-retail.demo", "name": "Business Admin", "department": "management", "level": 1}
+    {
+      "email": "bd.l1@matrix-retail.demo",
+      "name": "BD Executive",
+      "department": "bd",
+      "level": 1
+    },
+    {
+      "email": "bd.l1b@matrix-retail.demo",
+      "name": "Business development Executive 2",
+      "department": "bd",
+      "level": 1
+    },
+    {
+      "email": "bd.l2@matrix-retail.demo",
+      "name": "BD Supervisor",
+      "department": "bd",
+      "level": 2
+    },
+    {
+      "email": "legal.l1@matrix-retail.demo",
+      "name": "Legal Executive",
+      "department": "legal",
+      "level": 1
+    },
+    {
+      "email": "legal.l1b@matrix-retail.demo",
+      "name": "Legal Executive 2",
+      "department": "legal",
+      "level": 1
+    },
+    {
+      "email": "legal.l2@matrix-retail.demo",
+      "name": "Legal Supervisor",
+      "department": "legal",
+      "level": 2
+    },
+    {
+      "email": "design.l1@matrix-retail.demo",
+      "name": "Design Executive",
+      "department": "design",
+      "level": 1
+    },
+    {
+      "email": "design.l1b@matrix-retail.demo",
+      "name": "Design Executive 2",
+      "department": "design",
+      "level": 1
+    },
+    {
+      "email": "design.l2@matrix-retail.demo",
+      "name": "Design Supervisor",
+      "department": "design",
+      "level": 2
+    },
+    {
+      "email": "pe.l1@matrix-retail.demo",
+      "name": "Project estimation Executive",
+      "department": "pe",
+      "level": 1
+    },
+    {
+      "email": "pe.l1b@matrix-retail.demo",
+      "name": "Project estimation Executive 2",
+      "department": "pe",
+      "level": 1
+    },
+    {
+      "email": "pe.l2@matrix-retail.demo",
+      "name": "Project estimation Supervisor",
+      "department": "pe",
+      "level": 2
+    },
+    {
+      "email": "project.l1@matrix-retail.demo",
+      "name": "Projects Executive",
+      "department": "project",
+      "level": 1
+    },
+    {
+      "email": "project.l1b@matrix-retail.demo",
+      "name": "Projects Executive 2",
+      "department": "project",
+      "level": 1
+    },
+    {
+      "email": "project.l2@matrix-retail.demo",
+      "name": "Projects Supervisor",
+      "department": "project",
+      "level": 2
+    },
+    {
+      "email": "nso.l1@matrix-retail.demo",
+      "name": "New store opening Executive",
+      "department": "nso",
+      "level": 1
+    },
+    {
+      "email": "nso.l1b@matrix-retail.demo",
+      "name": "New store opening Executive 2",
+      "department": "nso",
+      "level": 1
+    },
+    {
+      "email": "nso.l2@matrix-retail.demo",
+      "name": "New store opening Supervisor",
+      "department": "nso",
+      "level": 2
+    },
+    {
+      "email": "management.l1@matrix-retail.demo",
+      "name": "Business Admin",
+      "department": "management",
+      "level": 1
+    }
   ]
 }
