@@ -52,11 +52,13 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 export default function DevUi() {
   // `?preset=warm` opens on another preset (the design QA suite, #59, walks them all)
   const [preset, setPreset] = useState(() => new URLSearchParams(window.location.search).get("preset") ?? "quartz");
+  // `?accent=teal`: the client's default accent (a user's own pick in the appearance menu still wins)
+  const [accent] = useState(() => new URLSearchParams(window.location.search).get("accent"));
   const [tableState, setTableState] = useState("rows");
   const [submitted, setSubmitted] = useState("nothing yet");
   const onSubmit = async (values: Record<string, unknown>) => setSubmitted(JSON.stringify(values));
   return (
-    <ZmProvider client={{ theme: preset }}>
+    <ZmProvider client={{ theme: preset, accent }}>
       <AppFrame clientName="Matrix Retail (preview)" nav={nav} activeKey="sites" user={{ name: "Priya Rao", email: "priya@example.com" }}>
         <PageHeader
           title="/dev/ui"

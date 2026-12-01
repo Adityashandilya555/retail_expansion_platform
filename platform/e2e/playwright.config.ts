@@ -9,8 +9,8 @@ const consolePort = Number(process.env.E2E_CONSOLE_PORT ?? 5191);
 // one host name for both: the refresh cookie is SameSite=Strict (scripts/local-run.sh)
 const web = `http://localhost:${webPort}`;
 const api = `http://localhost:${apiPort}`;
-/** The owner console (the design pass's agent dock and preview, #59). */
-export const consoleUrl = `http://localhost:${consolePort}`;
+/** The owner console (the design pass's agent dock and preview, #59; look.spec.ts reads the same port). */
+const consoleUrl = `http://localhost:${consolePort}`;
 const pnpm = process.env.PNPM ?? "pnpm";
 
 export default defineConfig({

@@ -37,4 +37,4 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   expect(screen.getByRole("list", { name: "Stages of MX-0001" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Site name" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Invite link" })).toBeDefined();
-});
+}, 20_000); // the whole preview page draws: slower than one component under a full parallel run

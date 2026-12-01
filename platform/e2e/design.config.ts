@@ -10,6 +10,7 @@ const pnpm = process.env.PNPM ?? "pnpm";
 
 export default defineConfig({
   testDir: "./design",
+  globalSetup: "./design/warm.ts",
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,

@@ -44,20 +44,26 @@ def test_every_role_a_spec_names_is_seeded(client: str) -> None:
 
 
 class FakeConn:
-    def __init__(self, updates: list[dict[str, Any]]) -> None:
-        self.updates = updates
+    def __init__(self, updates: list[dict[str, Any]], table: str) -> None:
+        self.updates, self.table = updates, table
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> None:
-        self.updates.append({"sql": str(statement).split(" ")[0], **params})
+        sql = str(statement)
+        assert self.table in sql, f"wrote outside {self.table}: {sql}"
+        self.updates.append({"sql": sql.split(" ")[0], **params})
 
 
 class FakeDb:
-    def __init__(self) -> None:
+    """A database that takes writes to `table` only: a client's `app.users`, or the control
+    plane's `platform.owners`."""
+
+    def __init__(self, table: str = "app.users") -> None:
         self.updates: list[dict[str, Any]] = []
+        self.table = table
 
     @asynccontextmanager
     async def begin(self):  # noqa: ANN202 - an async context manager, as AsyncEngine.begin
-        yield FakeConn(self.updates)
+        yield FakeConn(self.updates, self.table)
 
 
 def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
@@ -89,7 +95,7 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
     )
     monkeypatch.delenv("LOCAL_CLIENT_SLUG", raising=False)
     monkeypatch.delenv("LOCAL_ISO_CLIENT_SLUG", raising=False)
-    platform = FakeDb()
+    platform = FakeDb("platform.owners")
     monkeypatch.setattr(
         module, "PlatformRegistry", lambda: SimpleNamespace(engine=lambda: platform)
     )
