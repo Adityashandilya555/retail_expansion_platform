@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import zm_worker.__main__ as worker_main
+from zm_api import tasks
 from zm_worker import reconcile, storage_cleanup
 
 NOW = datetime(2026, 11, 30, 3, 0, tzinfo=UTC)
@@ -57,6 +58,9 @@ class Vault:
     async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(statement)
         self.statements.append(sql)
+        if sql.startswith("select pg_advisory_xact_lock("):
+            assert params == {"k": tasks.FILES_LOCK}
+            return Result([])
         if sql.startswith("delete from app.files"):
             assert params is not None
             gone = [r for r in self.rows if r.version is None and r.created_at < params["cutoff"]]
@@ -67,10 +71,17 @@ class Vault:
 
 
 class Bucket:
-    """The Storage calls the pass makes, from memory: object name → created at."""
+    """The Storage calls the pass makes, from memory: object name → created at; `url` and `key`
+    say which Storage it is (the real one's base URL and `apikey` header)."""
 
-    def __init__(self, objects: dict[str, datetime]) -> None:
-        self.objects = objects
+    def __init__(
+        self,
+        objects: dict[str, datetime],
+        url: str = "https://pilot.supabase.co/storage/v1/",
+        key: str = "pilot-service-key",
+    ) -> None:
+        self.objects, self.bucket = objects, "files"
+        self.http = SimpleNamespace(base_url=url, headers={"apikey": key})
 
     async def list_objects(self, prefix: str) -> list[tuple[str, datetime]]:
         return [(k, t) for k, t in sorted(self.objects.items()) if k.startswith(prefix)]
@@ -160,9 +171,21 @@ def test_rows_go_before_any_object_and_a_second_pass_deletes_nothing() -> None:
     bucket.delete_many = deleting  # type: ignore[method-assign]
     ctx = SimpleNamespace(db=vault, storage=bucket)
     assert asyncio.run(storage_cleanup.clean(ctx, NOW)) == counts(pending=1, objects=1, orphans=1)
-    assert order[0] == "objects after 1 statement(s)"
-    assert vault.statements[0].startswith("delete from app.files f where f.version is null")
+    assert order[0] == "objects after 2 statement(s)"
+    # exclusively, against submits recording a submission (tasks._hold holds it shared)
+    assert vault.statements[0] == "select pg_advisory_xact_lock(hashtext(:k))"
+    assert vault.statements[1].startswith("delete from app.files f where f.version is null")
     assert asyncio.run(storage_cleanup.clean(ctx, NOW)) == counts()
+
+
+def test_without_the_sweep_only_rows_and_their_objects_go() -> None:
+    key, orphan = "cases/MX-0001/t/f/1-stale.pdf", "cases/MX-0002/t/f/2-other-clients.pdf"
+    ctx = SimpleNamespace(
+        db=Vault([row(key, "pending", OLD)]), storage=Bucket({key: OLD, orphan: OLD})
+    )
+    done = asyncio.run(storage_cleanup.clean(ctx, NOW, sweep=False))
+    assert done == counts(pending=1, objects=1) and list(ctx.storage.objects) == [orphan]
+    assert "select key from app.files" not in ctx.db.statements
 
 
 # --- every client ----------------------------------------------------------------------------
@@ -179,65 +202,137 @@ class FakeEngine:
         return None
 
 
-@pytest.fixture
-def clients(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """pilot with a stale upload, qsr-local without Storage (D11), and broken (vault down)."""
-    key = "cases/MX-0001/t/f/1-secret-name.pdf"
-    contexts: dict[str, Any] = {
-        "pilot": SimpleNamespace(
-            db=Vault([row(key, "pending", OLD)]), storage=Bucket({key: OLD}), closed=False
-        ),
-        "qsr-local": SimpleNamespace(db=None, storage=None, closed=False),
-    }
+def install(monkeypatch: pytest.MonkeyPatch, contexts: dict[str, Any]) -> dict[str, Any]:
+    """The registry's ready clients, in order: slug → its context, or None for one whose
+    context fails to open (vault down)."""
 
     async def ready(conn: object) -> list[SimpleNamespace]:
-        return [SimpleNamespace(slug=s) for s in ("broken", "pilot", "qsr-local")]
+        return [SimpleNamespace(slug=s) for s in contexts]
 
     def open_context(r: SimpleNamespace) -> SimpleNamespace:
-        if r.slug == "broken":
-            raise OSError("vault down")
         ctx = contexts[r.slug]
+        if ctx is None:
+            raise OSError("vault down")
 
         async def aclose() -> None:
             ctx.closed = True
 
-        ctx.aclose = aclose
+        ctx.aclose, ctx.closed = aclose, False
         return ctx
 
     async def aclose() -> None:
-        contexts["registry closed"] = True
+        closed.append("registry")
 
+    closed: list[str] = []
     registry = SimpleNamespace(engine=FakeEngine, aclose=aclose)
     monkeypatch.setattr(storage_cleanup, "PlatformRegistry", lambda: registry)
     monkeypatch.setattr(storage_cleanup, "ready_clients", ready)
     monkeypatch.setattr(storage_cleanup, "open_context", open_context)
-    return contexts
+    return {"registry closed": closed, **contexts}
 
 
-def test_each_client_with_storage_is_cleaned_and_one_failing_doesnt_stop_the_others(
+def client(rows: list[SimpleNamespace], objects: dict[str, datetime], **bucket: str) -> Any:
+    return SimpleNamespace(db=Vault(rows), storage=Bucket(objects, **bucket))
+
+
+SECRET = "cases/MX-0001/t/f/1-secret-name.pdf"
+STRAY = "cases/MX-0009/t/f/9-stray.pdf"
+
+
+@pytest.fixture
+def clients(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """pilot with a stale upload and an orphan, and qsr-local without Storage (D11)."""
+    pilot = client([row(SECRET, "pending", OLD)], {SECRET: OLD, STRAY: OLD})
+    return install(monkeypatch, {"pilot": pilot, "qsr-local": SimpleNamespace(storage=None)})
+
+
+def test_each_client_with_storage_is_cleaned(
     clients: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="zm_worker")
     out = asyncio.run(storage_cleanup.clean_all(now=NOW))
     assert out == {
-        "broken": Counter(error=1),
-        "pilot": counts(pending=1, objects=1),
-        "qsr-local": Counter(),  # no Storage: skipped, its vault never opened
+        "pilot": counts(pending=1, objects=1, orphans=1),
+        "qsr-local": Counter(),  # no Storage: skipped, its vault never opened (it has none)
     }
     assert clients["pilot"].closed and clients["qsr-local"].closed
-    assert clients["registry closed"]
+    assert clients["registry closed"] == ["registry"]
     lines = [r for r in caplog.records if r.name == "zm_worker.storage_cleanup"]
     pilot = [(r.__dict__["op"], r.__dict__["deleted"]) for r in lines if r.client == "pilot"]
-    assert pilot == [(op, int(op in {"pending", "objects"})) for op in OPS]
+    assert pilot == [(op, int(op in {"pending", "objects", "orphans"})) for op in OPS]
     assert "storage cleanup pending: 1 deleted" in [r.getMessage() for r in lines]
     everything = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     assert "secret-name" not in everything and "cases/" not in everything
+    assert "pilot-service-key" not in everything
 
 
 def test_one_client_only(clients: dict[str, Any]) -> None:
     assert asyncio.run(storage_cleanup.clean_all("pilot", NOW)) == {
-        "pilot": counts(pending=1, objects=1)
+        "pilot": counts(pending=1, objects=1, orphans=1)
     }
+
+
+def test_one_client_failing_doesnt_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pilot = client([row(SECRET, "pending", OLD)], {SECRET: OLD, STRAY: OLD})
+    install(monkeypatch, {"broken": None, "pilot": pilot})
+    caplog.set_level(logging.ERROR, logger="zm_worker")
+    out = asyncio.run(storage_cleanup.clean_all(now=NOW))
+    assert out == {"broken": Counter(error=1), "pilot": counts(pending=1, objects=1, orphans=1)}
+    assert [(r.getMessage(), r.client) for r in caplog.records] == [
+        ("storage cleanup failed", "broken")
+    ]
+    # with --client, another client's failure isn't this run's error
+    assert asyncio.run(storage_cleanup.clean_all("pilot", NOW)) == {"pilot": counts()}
+
+
+def test_a_bucket_two_clients_share_gets_no_orphan_sweep(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """provision-local gives every local client but qsr-local the Supabase CLI's Storage and its
+    bucket `files`: one's committed versions have no row in the other's vault (S3-D1). Found by
+    URL, or by service key when the same Storage has two URLs (from the host and from a
+    container). A client with a bucket of its own still sweeps."""
+    shared = {"key": "cli-service-key"}
+    mine, theirs, its_own = (
+        "cases/MX-0001/t/f/1-pilot-v1.pdf",
+        "cases/MX-0001/t/f/2-demo-v1.pdf",
+        "cases/MX-0003/t/f/3-orphan.pdf",
+    )
+    stale = "cases/MX-0002/t/f/4-stale.pdf"
+    objects = {mine: OLD, theirs: OLD, stale: OLD}  # one bucket, seen by both
+    contexts = {
+        "pilot-local": client(
+            [row(mine, "confirmed", OLD, 1), row(stale, "pending", OLD)],
+            objects,
+            url="http://127.0.0.1:54321/storage/v1/",
+            **shared,
+        ),
+        "demo-local": client(
+            [row(theirs, "confirmed", OLD, 1)],
+            objects,
+            url="http://host.docker.internal:54321/storage/v1/",
+            **shared,
+        ),
+        "cloud": client([], {its_own: OLD}),
+    }
+    install(monkeypatch, contexts)
+    caplog.set_level(logging.INFO, logger="zm_worker")
+    out = asyncio.run(storage_cleanup.clean_all(now=NOW))
+    assert out == {
+        "pilot-local": counts(pending=1, objects=1),  # its own rows still go
+        "demo-local": counts(),
+        "cloud": counts(orphans=1),
+    }
+    assert sorted(contexts["pilot-local"].storage.objects) == sorted([mine, theirs])
+    skipped = [r.client for r in caplog.records if "orphan sweep skipped" in r.getMessage()]
+    assert skipped == ["pilot-local", "demo-local"]
+    # the same by URL alone (two keys, one URL)
+    contexts["demo-local"].storage.http.headers["apikey"] = "another-key"
+    contexts["demo-local"].storage.http.base_url = "http://127.0.0.1:54321/storage/v1/"
+    assert asyncio.run(storage_cleanup.clean_all("pilot-local", NOW)) == {"pilot-local": counts()}
+    assert sorted(contexts["pilot-local"].storage.objects) == sorted([mine, theirs])
 
 
 # --- schedule and command ----------------------------------------------------------------------
@@ -249,8 +344,9 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
     calls: list[str | None] = []
     monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
-    monkeypatch.setattr(worker_main, "_last_cleanup", None)
-    monkeypatch.setattr(reconcile, "run_once", lambda older_than=120.0: None)
+    monkeypatch.setattr(worker_main, "_next_cleanup", None)
+    monkeypatch.setattr(worker_main, "_last_reconcile", None)
+    monkeypatch.setattr(reconcile, "run_once", lambda older_than=120.0: calls.append("reconcile"))
 
     def run_once(only: str | None = None) -> dict[str, Counter[str]]:
         calls.append(only)
@@ -260,31 +356,49 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
     return calls
 
 
-def test_the_tick_cleans_at_start_then_once_a_day(
+def test_the_tick_cleans_after_the_reconciler_at_start_then_once_a_day(
     passes: list[str | None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = [1000.0]
     monkeypatch.setattr(worker_main.time, "monotonic", lambda: now[0])
     worker_main.tick()
+    assert passes == ["reconcile", None]  # stuck submissions first
     now[0] += 23 * 3600
     worker_main.tick()
-    assert passes == [None]
+    assert passes == ["reconcile", None, "reconcile"]
     now[0] += 3600
     worker_main.tick()
-    assert passes == [None, None]
+    assert passes == ["reconcile", None, "reconcile", "reconcile", None]
 
 
-@pytest.mark.usefixtures("passes")
-def test_a_failing_cleanup_is_logged_and_the_loop_goes_on(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("failure", ["raises", "a client failed"])
+def test_a_failed_cleanup_is_logged_and_tried_again_with_the_next_reconciler_pass(
+    passes: list[str | None],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
 ) -> None:
-    def boom(only: str | None = None) -> None:
-        raise OSError("registry down")
+    outcomes = [OSError("registry down") if failure == "raises" else {"pilot": Counter(error=1)}]
 
-    monkeypatch.setattr(storage_cleanup, "run_once", boom)
+    def flaky(only: str | None = None) -> dict[str, Counter[str]]:
+        passes.append("cleanup")
+        outcome = outcomes.pop(0) if outcomes else {"pilot": Counter()}
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(storage_cleanup, "run_once", flaky)
+    now = [1000.0]
+    monkeypatch.setattr(worker_main.time, "monotonic", lambda: now[0])
     with caplog.at_level(logging.ERROR, logger="zm_worker"):
         worker_main.tick()
-    assert [r.getMessage() for r in caplog.records] == ["storage cleanup pass failed"]
+    if failure == "raises":
+        assert [r.getMessage() for r in caplog.records] == ["storage cleanup pass failed"]
+    now[0] += worker_main.RECONCILE_EVERY
+    worker_main.tick()  # a minute later, not a day
+    now[0] += worker_main.RECONCILE_EVERY
+    worker_main.tick()  # that one worked: the next is a day away
+    assert passes == ["reconcile", "cleanup"] * 2 + ["reconcile"]
 
 
 def test_the_command_runs_one_pass_for_every_client_or_one(passes: list[str | None]) -> None:

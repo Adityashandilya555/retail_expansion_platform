@@ -17,7 +17,7 @@ PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_P
 _last_reconcile: float | None = None
 _warned = False
 CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); the first at start
-_last_cleanup: float | None = None
+_next_cleanup: float | None = None
 
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
@@ -49,7 +49,7 @@ def start_provisioner(stop: threading.Event, interval: float) -> threading.Threa
 def tick() -> None:
     """One pass of the worker loop: the submission reconciler (#26) at most every minute, once
     PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning has its own thread.
-    The storage cleanup (#178) needs the same and runs from here too, once a day."""
+    The storage cleanup (#178) needs the same and runs after the reconciler, once a day."""
     global _last_reconcile, _warned
     log.info("tick")
     now = time.monotonic()
@@ -59,7 +59,6 @@ def tick() -> None:
             log.warning("reconciler off: set %s", " and ".join(missing))
             _warned = True
         return
-    clean_storage(now)
     if _last_reconcile is not None and now - _last_reconcile < RECONCILE_EVERY:
         return
     _last_reconcile = now
@@ -71,21 +70,24 @@ def tick() -> None:
         reconcile.run_once()
     except Exception:  # the registry is down: try again next minute, keep the loop alive
         log.exception("reconcile pass failed")
+    clean_storage(now)  # after the reconciler: listing buckets must not hold up stuck submissions
 
 
 def clean_storage(now: float) -> None:
-    """The storage cleanup (#178) at most once a day, from the tick: right after the worker
-    starts, then every CLEANUP_EVERY seconds. A failing pass is logged and tried again then."""
-    global _last_cleanup
-    if _last_cleanup is not None and now - _last_cleanup < CLEANUP_EVERY:
+    """The storage cleanup (#178) from the tick: right after the worker starts, then
+    CLEANUP_EVERY seconds after a pass that worked. A pass that failed (the registry or a
+    client's vault down) is tried again with the next reconciler pass."""
+    global _next_cleanup
+    if _next_cleanup is not None and now < _next_cleanup:
         return
-    _last_cleanup = now
     try:
         from zm_worker import storage_cleanup  # imports zm_api, like the reconciler
 
-        storage_cleanup.run_once()
+        failed = any(done["error"] for done in storage_cleanup.run_once().values())
     except Exception:
         log.exception("storage cleanup pass failed")
+        failed = True
+    _next_cleanup = now + (RECONCILE_EVERY if failed else CLEANUP_EVERY)
 
 
 def run(stop: threading.Event, interval: float) -> None:

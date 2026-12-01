@@ -10,11 +10,14 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
    its commit, maybe the reconciler's, versions it.
 2. objects under `cases/` and `start/` older than GRACE that match no `app.files.key`
    (`orphans`): a deleted case's (its rows go with it, `on delete cascade`), an object whose
-   delete above failed, anything written outside the API.
+   delete above failed, anything written outside the API. Skipped while another ready client
+   uses the same bucket (local clients share the Supabase CLI's): its objects have no row here.
 A row with a version is committed and never touched (S3-D1). Rows go first, in the one statement
 that skips versioned ones, so a start claiming an upload at that moment either keeps it or
-fails, and never versions a deleted object; an object whose delete then fails is an orphan the
-next pass removes. Safe to run again. Logs counts per client and op, never keys or URLs.
+fails, and never versions a deleted object. That statement runs under `tasks.FILES_LOCK`, so a
+submit recording its submission either finishes first (and the statement sees it) or finds its
+upload gone (409). An object whose delete then fails is an orphan the next pass removes. Safe to
+run again. Logs counts per client and op, never keys or URLs.
 """
 
 import argparse
@@ -28,7 +31,9 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 
 from zm_api.context import ClientContext, PlatformRegistry, open_context
-from zm_api.registry import Client, ready_clients
+from zm_api.registry import ready_clients
+from zm_api.storage import Storage
+from zm_api.tasks import FILES_LOCK
 
 log = logging.getLogger("zm_worker.storage_cleanup")
 
@@ -39,11 +44,14 @@ OPS = {"pending": "pending", "rejected": "rejected", "confirmed": "unclaimed"}
 """A deleted row's status → the op it counts under."""
 
 
-async def clean(ctx: ClientContext, now: datetime) -> Counter[str]:
-    """One client's pass: how many rows of each kind, their `objects` and `orphans` it deleted."""
+async def clean(ctx: ClientContext, now: datetime, sweep: bool = True) -> Counter[str]:
+    """One client's pass: how many rows of each kind, their `objects` and `orphans` it deleted;
+    without `sweep`, no orphans."""
     assert ctx.storage is not None
     cutoff = now - GRACE
     async with ctx.db.begin() as conn:
+        # waits for submits recording their submission; the delete below then sees them
+        await conn.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": FILES_LOCK})
         dropped = (
             await conn.execute(
                 text(
@@ -59,6 +67,8 @@ async def clean(ctx: ClientContext, now: datetime) -> Counter[str]:
     done = Counter(dict.fromkeys([*OPS.values(), "objects", "orphans"], 0))  # every op logs
     done.update(OPS[r.status] for r in dropped)
     done["objects"] = await ctx.storage.delete_many([r.key for r in dropped])
+    if not sweep:
+        return done
     async with ctx.db.connect() as conn:
         known = set((await conn.execute(text("select key from app.files"))).scalars())
     stray = [
@@ -71,43 +81,62 @@ async def clean(ctx: ClientContext, now: datetime) -> Counter[str]:
     return done
 
 
-async def _client(row: Client, now: datetime) -> Counter[str] | None:
-    ctx = open_context(row)
-    try:
-        return None if ctx.storage is None else await clean(ctx, now)
-    finally:
-        await ctx.aclose()
+def _places(storage: Storage) -> list[tuple[str, str]]:
+    """The bucket by URL and by service key: the same Storage can have two URLs (the CLI's from
+    the host and from a container), but a service key belongs to one project."""
+    http = storage.http
+    return [(str(http.base_url), storage.bucket), (http.headers["apikey"], storage.bucket)]
 
 
 async def clean_all(only: str | None = None, now: datetime | None = None) -> dict[str, Counter]:
     """Client slug → what its pass deleted: every ready client, or only the one with slug
     `only`. A client without Storage is skipped (nothing deleted); one that fails (vault or
-    Storage down) is logged as `error` and doesn't stop the others."""
+    Storage down) is logged as `error` and doesn't stop the others. Every ready client is
+    opened, even with `only`, to find a bucket two of them share."""
     registry = PlatformRegistry()
     out: dict[str, Counter] = {}
+    opened: dict[str, ClientContext] = {}
     try:
         async with registry.engine().connect() as conn:
-            rows = [r for r in await ready_clients(conn) if only is None or r.slug == only]
+            rows = await ready_clients(conn)
         for row in rows:
             try:
-                done = await _client(row, now or datetime.now(UTC))
+                opened[row.slug] = open_context(row)
             except Exception:
-                log.exception("storage cleanup failed", extra={"client": row.slug})
-                out[row.slug] = Counter(error=1)
+                if only in (None, row.slug):
+                    log.exception("storage cleanup failed", extra={"client": row.slug})
+                    out[row.slug] = Counter(error=1)
+        users = Counter(p for c in opened.values() if c.storage for p in _places(c.storage))
+        for slug, ctx in opened.items():
+            if only not in (None, slug):
                 continue
-            if done is None:
-                log.info("storage cleanup skipped: no Storage", extra={"client": row.slug})
-                out[row.slug] = Counter()
+            if ctx.storage is None:
+                log.info("storage cleanup skipped: no Storage", extra={"client": slug})
+                out[slug] = Counter()
                 continue
-            out[row.slug] = done
+            sweep = all(users[p] == 1 for p in _places(ctx.storage))
+            if not sweep:
+                log.info(
+                    "storage cleanup: orphan sweep skipped, another client may use this bucket",
+                    extra={"client": slug},
+                )
+            try:
+                done = await clean(ctx, now or datetime.now(UTC), sweep)
+            except Exception:
+                log.exception("storage cleanup failed", extra={"client": slug})
+                out[slug] = Counter(error=1)
+                continue
+            out[slug] = done
             for op, n in done.items():
                 log.info(
                     "storage cleanup %s: %d deleted",
                     op,
                     n,
-                    extra={"client": row.slug, "op": op, "deleted": n},
+                    extra={"client": slug, "op": op, "deleted": n},
                 )
     finally:
+        for ctx in opened.values():
+            await ctx.aclose()
         await registry.aclose()
     return out
 
