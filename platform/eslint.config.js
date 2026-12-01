@@ -4,7 +4,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/coverage/**", "**/node_modules/**", ".venv/**", "prototype/**"] },
+  { ignores: ["**/dist/**", "e2e/test-results/**", "e2e/playwright-report/**", "**/coverage/**", "**/node_modules/**", ".venv/**", "prototype/**"] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {
@@ -20,5 +20,11 @@ export default tseslint.config(
     // Node build/check scripts (e.g. apps/web/scripts/check-build.mjs).
     files: ["**/scripts/**/*.mjs"],
     languageOptions: { globals: globals.node },
+  },
+  {
+    // the browser end-to-end suite (#57) runs in Node; react-hooks reads Playwright's `use` as React's
+    files: ["e2e/**/*.ts"],
+    languageOptions: { globals: globals.node },
+    rules: { "react-hooks/rules-of-hooks": "off" },
   },
 );

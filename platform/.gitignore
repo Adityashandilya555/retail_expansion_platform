@@ -26,3 +26,8 @@ impeccable.json
 # local sign-ins written by scripts/local-run.sh (#187): never committed
 .local-credentials
 .local-credentials.*
+
+# browser end-to-end suite (#57): the seeded users' passwords and Playwright's output
+e2e/.auth/
+e2e/test-results/
+e2e/playwright-report/

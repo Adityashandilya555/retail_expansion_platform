@@ -1,0 +1,167 @@
+// What every e2e spec does in the client app (#57): sign people in, start a case, open one of its
+// tasks, fill it and decide, and read a person's inbox. Everything goes through the browser, as a
+// user would; the only shortcut is the workspace a later sign-in starts from (see `People`).
+import { expect, type Browser, type Locator, type Page, type Response } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+export type User = { email: string; password: string; name: string };
+export type Client = { code: string; users: Record<string, User> };
+/** A field's label → its answer: text for inputs, the option's label for a select, person
+ * picker or radio group (`Yes`). */
+export type Answers = Record<string, string>;
+
+/** scripts/e2e.sh seeds the users and writes their passwords here (gitignored, mode 600). */
+const USERS = new URL("../.auth/users.json", import.meta.url);
+/** apps/web/src/session.ts keeps the workspace a sign-in starts from under this key. */
+const WORKSPACE_KEY = "zm:workspace";
+
+export function client(name: "pilot" | "qsr"): Client {
+  let raw: string;
+  try {
+    raw = readFileSync(USERS, "utf8");
+  } catch {
+    throw new Error("no e2e/.auth/users.json: run scripts/e2e.sh, which seeds the users first");
+  }
+  const found = (JSON.parse(raw) as { clients: Record<string, Client> }).clients[name];
+  if (!found) throw new Error(`e2e/.auth/users.json has no client ${name}: run scripts/e2e.sh again`);
+  return found;
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A field's label as drawn: a required field's ends in Mantine's asterisk. */
+const labelled = (label: string) => new RegExp(`^${escape(label)}( \\*)?$`);
+
+/** One signed-in browser per role, each in a context of its own (its own refresh cookie). */
+export class People {
+  private readonly pages = new Map<string, Page>();
+  private workspace: string | null = null;
+
+  constructor(
+    private readonly browser: Browser,
+    readonly client: Client,
+  ) {}
+
+  user(role: string): User {
+    const found = this.client.users[role];
+    if (!found) throw new Error(`no e2e user for role ${role}`);
+    return found;
+  }
+
+  /** `role`'s page, signed in on first use. */
+  async as(role: string): Promise<Page> {
+    const open = this.pages.get(role);
+    if (open) return open;
+    const page = await this.signIn(role);
+    this.pages.set(role, page);
+    return page;
+  }
+
+  /** The first person comes in by the workspace code, as anyone does. POST /auth/workspace allows
+   * 10 lookups a minute per IP, so the others start from the workspace it found, as a second
+   * sign-in in the same tab would. */
+  private async signIn(role: string): Promise<Page> {
+    const user = this.user(role);
+    const context = await this.browser.newContext();
+    const page = await context.newPage();
+    if (this.workspace === null) {
+      await page.goto("/");
+      await page.getByLabel(labelled("Workspace code")).fill(this.client.code);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL("**/login");
+      this.workspace = await page.evaluate((key) => sessionStorage.getItem(key), WORKSPACE_KEY);
+      expect(this.workspace, "the landing page kept the workspace").not.toBeNull();
+    } else {
+      await context.addInitScript(([key, value]) => sessionStorage.setItem(key, value), [WORKSPACE_KEY, this.workspace] as const);
+      await page.goto("/login");
+    }
+    await page.getByLabel(labelled("Email")).fill(user.email);
+    await page.getByLabel(labelled("Password")).fill(user.password);
+    await page.getByRole("button", { name: /sign in/i }).click();
+    await page.waitForURL("**/app");
+    await expect(page.getByRole("button", { name: new RegExp(escape(user.name)) })).toBeVisible();
+    return page;
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([...this.pages.values()].map((p) => p.context().close()));
+    this.pages.clear();
+  }
+}
+
+/** Fills each field by its label, whatever input draws it. */
+export async function fill(scope: Locator, answers: Answers): Promise<void> {
+  for (const [label, answer] of Object.entries(answers)) {
+    const group = scope.getByRole("radiogroup", { name: label, exact: true });
+    if ((await group.count()) > 0) {
+      await group.getByRole("radio", { name: answer, exact: true }).check();
+      continue;
+    }
+    const input = scope.getByLabel(labelled(label));
+    if ((await input.getAttribute("aria-haspopup")) === "listbox") {
+      await input.click();
+      // a person picker's option reads "<name> <email>"
+      await scope.page().getByRole("option", { name: new RegExp(`^${escape(answer)}(\\s|$)`) }).click();
+    } else {
+      await input.fill(answer);
+    }
+  }
+}
+
+/** `New <case label>` on `list`'s page: fills the start form and returns the new case's code. */
+export async function startCase(page: Page, list: string, caseLabel: string, answers: Answers): Promise<string> {
+  await page.goto(`/app/${list}`);
+  await page.getByRole("button", { name: `New ${caseLabel}` }).click();
+  const dialog = page.getByRole("dialog", { name: `New ${caseLabel}` });
+  await fill(dialog, answers);
+  await dialog.getByRole("button", { name: "Submit", exact: true }).click();
+  await page.waitForURL(/\/app\/cases\/[^/?]+/);
+  const code = decodeURIComponent(new URL(page.url()).pathname.split("/").pop() ?? "");
+  expect(code).not.toBe("");
+  return code;
+}
+
+/** Opens `task` on the case's Tasks tab and returns its panel, with the form loaded. */
+export async function openTask(page: Page, code: string, task: string): Promise<Locator> {
+  await page.goto(`/app/cases/${encodeURIComponent(code)}?tab=tasks`);
+  const control = page.getByRole("button", { name: new RegExp(`^${escape(task)}`) });
+  await control.click();
+  const panel = page.getByRole("region", { name: new RegExp(`^${escape(task)}`) });
+  await expect(panel.getByRole("button").last()).toBeEnabled();
+  return panel;
+}
+
+/** Fills `task`'s form, presses `button` (Submit, or an outcome) and waits for it to be done. */
+export async function complete(page: Page, code: string, task: string, button: string, answers: Answers = {}): Promise<void> {
+  const panel = await openTask(page, code, task);
+  await fill(panel, answers);
+  await panel.getByRole("button", { name: button, exact: true }).click();
+  await expect(page.getByText(`${task} is done.`)).toBeVisible();
+}
+
+type TaskRow = { case_code: string; name: string };
+
+/** The rows of the person's own inbox (`My work`, GET /app/tasks), as its page loaded them. */
+async function myWork(page: Page): Promise<TaskRow[]> {
+  // leave the last page first: a refetch it started mustn't be taken for this page's request
+  await page.goto("about:blank");
+  const loaded = page.waitForResponse((r: Response) => new URL(r.url()).pathname === "/app/tasks" && r.request().method() === "GET");
+  await page.goto("/app");
+  const response = await loaded;
+  expect(response.ok()).toBe(true);
+  return (await response.json()) as TaskRow[];
+}
+
+/** The person's inbox lists `task` of the case, and shows it. */
+export async function expectWaiting(page: Page, code: string, task: string): Promise<void> {
+  const rows = await myWork(page);
+  expect(rows.filter((r) => r.case_code === code).map((r) => r.name)).toContain(task);
+  const table = page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code });
+  await expect(table.getByRole("row").filter({ hasText: task })).toHaveCount(1);
+}
+
+/** The person's inbox has nothing of the case: the step isn't theirs to see. */
+export async function expectNothingFor(page: Page, code: string): Promise<void> {
+  const rows = await myWork(page);
+  expect(rows.filter((r) => r.case_code === code)).toEqual([]);
+  await expect(page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code })).toHaveCount(0);
+}

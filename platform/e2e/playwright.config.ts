@@ -1,0 +1,55 @@
+// The browser end-to-end suite (S2-16, #57). scripts/e2e.sh sets up the two local clients, seeds
+// their e2e users (e2e/.auth/users.json) and runs this; Playwright starts the API on this host and
+// the client app's dev server, on ports of their own so a running local-run.sh is left alone.
+import { defineConfig, devices } from "@playwright/test";
+
+const apiPort = Number(process.env.E2E_API_PORT ?? 8010);
+const webPort = Number(process.env.E2E_WEB_PORT ?? 5190);
+// one host name for both: the refresh cookie is SameSite=Strict (scripts/local-run.sh)
+const web = `http://localhost:${webPort}`;
+const api = `http://localhost:${apiPort}`;
+const pnpm = process.env.PNPM ?? "pnpm";
+
+export default defineConfig({
+  testDir: "./tests",
+  // each spec walks one case step by step, its tests in order; the clients run one after the other,
+  // since one API process on a CI runner slows to seconds a request with both at once
+  fullyParallel: false,
+  workers: 1,
+  forbidOnly: Boolean(process.env.CI),
+  retries: 0,
+  timeout: 8 * 60_000,
+  expect: { timeout: 30_000 },
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
+  use: {
+    baseURL: web,
+    actionTimeout: 30_000,
+    navigationTimeout: 30_000,
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+    ...devices["Desktop Chrome"],
+  },
+  projects: [
+    { name: "pilot", testMatch: "pilot.spec.ts" },
+    { name: "qsr", testMatch: "qsr.spec.ts" },
+  ],
+  webServer: [
+    {
+      command: `uv run --no-build uvicorn zm_api.main:app --host 127.0.0.1 --port ${apiPort} --no-access-log`,
+      cwd: "..",
+      url: `http://127.0.0.1:${apiPort}/healthz`,
+      env: { CORS_ALLOWED_ORIGINS: web, CLIENT_APP_BASE_URL: web, API_BASE_URL: api },
+      reuseExistingServer: false,
+      timeout: 120_000,
+      stdout: "pipe",
+    },
+    {
+      command: `${pnpm} exec vite --port ${webPort} --strictPort`,
+      cwd: "../apps/web",
+      url: web,
+      env: { VITE_API_BASE_URL: api },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+  ],
+});
