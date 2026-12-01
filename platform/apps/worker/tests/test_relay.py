@@ -67,6 +67,53 @@ def test_the_upsert_writes_only_changed_rows_of_allowed_columns() -> None:
     assert "is distinct from" in sql and "case_id = excluded.case_id" not in sql
 
 
+def test_relay_all_goes_on_past_a_failing_client_and_closes_everything(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from collections import Counter
+    from types import SimpleNamespace
+
+    class Conn:
+        async def __aenter__(self) -> "Conn":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    engine = SimpleNamespace(connect=Conn)
+    closed: list[bool] = []
+
+    class Resolver:
+        def __init__(self, _registry: object) -> None:
+            pass
+
+        async def context(self, row: SimpleNamespace) -> SimpleNamespace:
+            if row.slug == "broken":
+                raise OSError("vault down")
+            return SimpleNamespace(slug=row.slug)
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    async def ready(_conn: object) -> list[SimpleNamespace]:
+        return [SimpleNamespace(slug=s) for s in ("broken", "pilot", "qsr")]
+
+    async def copy(platform: object, ctx: SimpleNamespace) -> Counter[str]:
+        assert platform is engine
+        return Counter(wh_v1_tasks=3) if ctx.slug == "pilot" else Counter()
+
+    monkeypatch.setattr(relay, "PlatformRegistry", lambda: SimpleNamespace(engine=lambda: engine))
+    monkeypatch.setattr(relay, "Resolver", Resolver)
+    monkeypatch.setattr(relay, "ready_clients", ready)
+    monkeypatch.setattr(relay, "relay_client", copy)
+    with caplog.at_level(logging.INFO, logger="zm_worker.relay"):
+        out = asyncio.run(relay.relay_all())
+    assert out == {"broken": Counter(error=1), "pilot": Counter(wh_v1_tasks=3), "qsr": Counter()}
+    assert closed == [True]
+    said = [r.getMessage() for r in caplog.records]
+    assert "relay failed" in said and "relayed nothing new" in said
+
+
 # --- integration: the pilot vault and the platform database --------------------------------------
 
 VAULT = "postgresql://postgres:postgres@localhost:54322/postgres"  # superuser: history as Operaton
