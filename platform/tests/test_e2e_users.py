@@ -85,6 +85,9 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
         seeded[ctx.client.workspace_code] = people
         return []
 
+    monkeypatch.setenv(
+        "PLATFORM_DATABASE_URL", "postgresql+asyncpg://postgres@localhost:5433/postgres"
+    )
     monkeypatch.delenv("LOCAL_CLIENT_SLUG", raising=False)
     monkeypatch.delenv("LOCAL_ISO_CLIENT_SLUG", raising=False)
     monkeypatch.setattr(module, "PlatformRegistry", lambda: None)
@@ -137,6 +140,7 @@ def test_an_unregistered_client_stops_the_seed(
     monkeypatch.setattr(module, "PlatformRegistry", lambda: None)
     monkeypatch.setattr(module, "Resolver", NoClients)
     monkeypatch.setattr(module, "USERS", tmp_path / "users.json")
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://postgres@127.0.0.1:5433/postgres")
     with pytest.raises(SystemExit, match="isn't registered"):
         module.main([])
     assert not (tmp_path / "users.json").exists()
@@ -146,3 +150,23 @@ def test_the_sign_ins_go_only_to_their_own_place() -> None:
     module = e2e_users()
     assert module.USERS == ROOT / "e2e/.auth/users.json"
     assert module.main(["/elsewhere/users.json"]) == 2  # no path from the command line
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "postgresql://u@db.example.supabase.co:5432/postgres",
+        "postgresql://u@10.0.0.5/postgres",
+        "::",
+    ],
+)
+def test_it_refuses_any_control_plane_but_this_machines(
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = e2e_users()
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", url)
+    monkeypatch.setattr(module, "USERS", tmp_path / "users.json")
+    monkeypatch.setattr(module, "seed", lambda: pytest.fail("seeded a non-local control plane"))
+    assert module.main([]) == 1
+    assert not (tmp_path / "users.json").exists()

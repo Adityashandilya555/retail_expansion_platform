@@ -25,7 +25,9 @@ export default defineConfig({
     baseURL: web,
     actionTimeout: 30_000,
     navigationTimeout: 30_000,
-    trace: "retain-on-failure",
+    // a trace records what was typed, the passwords too: kept locally (gitignored), never in CI's
+    // uploaded report, which keeps the screenshots
+    trace: process.env.CI ? "off" : "retain-on-failure",
     screenshot: "only-on-failure",
     ...devices["Desktop Chrome"],
   },
@@ -44,12 +46,14 @@ export default defineConfig({
       stdout: "pipe",
     },
     {
-      command: `${pnpm} exec vite --port ${webPort} --strictPort`,
+      // the production build, served: no on-demand compiling or dependency re-optimising mid-step,
+      // and what users get (its own outDir, so the app's dist/ is left alone)
+      command: `${pnpm} exec vite build --outDir dist/e2e && ${pnpm} exec vite preview --outDir dist/e2e --port ${webPort} --strictPort`,
       cwd: "../apps/web",
       url: web,
       env: { VITE_API_BASE_URL: api },
       reuseExistingServer: false,
-      timeout: 120_000,
+      timeout: 240_000,
     },
   ],
 });

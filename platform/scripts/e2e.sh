@@ -45,11 +45,9 @@ PILOT="${LOCAL_CLIENT_SLUG:-pilot-local}"
 QSR="${LOCAL_ISO_CLIENT_SLUG:-qsr-local}"
 export LOCAL_ISO_CLIENT_SLUG="$QSR"
 uv run --no-build python scripts/local_env.py check || exit 1
-# the isolation engine is this machine's too
-case "$OPERATON_ISO_URL" in
-  http://localhost:*|http://127.0.0.1:*) ;;
-  *) die "OPERATON_ISO_URL isn't on this machine" ;;
-esac
+# the isolation engine is this machine's too: the same check, its URL parsed (not globbed)
+OPERATON_URL="$OPERATON_ISO_URL" uv run --no-build python scripts/local_env.py check \
+  || die "OPERATON_ISO_URL isn't on this machine"
 
 # ── setup ───────────────────────────────────────────────────────────────────────────────────
 uv run --no-build alembic -c apps/api/alembic.ini -x db=platform upgrade head

@@ -34,16 +34,16 @@ test("BD: L1 starts a site and fills it in, L2 shortlists, approves and sends it
     "Store model": "Kiosk",
   });
   expect(code).toMatch(/^MX-\d{4,}$/);
-  await step("bd2", "Review site draft", "Shortlist", ["legal1", "design2", "admin1"]);
+  await step("bd2", "Review site draft", "Shortlist", ["bd1", "legal1", "design2", "admin1"]);
   await step("bd1", "Submit site details", "Submit", ["legal2", "design1"], {
     "Carpet area (sq ft)": "850",
     "Frontage (ft)": "24",
     "Monthly rent (INR)": "160000",
     "Nearest competitor (m)": "350",
   });
-  await step("bd2", "Approve site details", "Approve", ["legal1", "admin1"]);
+  await step("bd2", "Approve site details", "Approve", ["bd1", "legal1", "admin1"]);
   await step("bd1", "Upload LOI", "Submit", ["legal2", "design2"], { "LOI signed on": "2026-11-20" });
-  await step("bd2", "Send to Legal and Finance", "Send to Legal + Finance", ["legal1", "design1"]);
+  await step("bd2", "Send to Legal and Finance", "Send to Legal + Finance", ["bd1", "legal1", "design1"]);
 });
 
 test("Legal: L1 fills the due diligence checklist, L2 decides and finishes the agreement and licences", async () => {

@@ -338,7 +338,7 @@ A broken resolver must trip check 1 (the negative control).
 - `qsr-local` (`e2e/tests/qsr.spec.ts`): a store from start to finish. BD L1 starts it and fills the brief, BD L2 approves the site, then Legal and Design run in parallel. Legal L1 fills the licences and Legal L2 then L3 approve; Design L1 submits the layout and L2 approves. Last, Budget L1 estimates capex and L2 approves.
 - `pilot-local` (`e2e/tests/pilot.spec.ts`): a site through BD (L1, L2), Legal (L1, L2, including a licence left pending, which sends the step back), Finance (BD L1, BD L2, Management L1) and into Design. There, L2 allocates an executive by name, the executive uploads the recce, and L2 approves it.
 
-Every step is done by the person whose role it is, signed in through the landing page and login form. Before each step, that person's **My work** lists the task, and people of the other departments (or another level, where the step is one level's) see nothing of the case: both in the inbox and in `GET /app/tasks`.
+Every step is done by the person whose role it is, signed in through the landing page and login form. Before each step, that person's **My work** lists the task, and the inbox of people of the other departments (or another level, where the step is one level's) has nothing of the case: both the table and `GET /app/tasks?scope=mine`. Who may open a case page is #56's, checked in its own tests.
 
 `scripts/e2e.sh` refuses any stack but this machine's. Its setup is idempotent and resets nothing:
 1. migrates the control plane;
