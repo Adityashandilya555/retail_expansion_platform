@@ -2,6 +2,7 @@
 `zm-api openapi [--check]`: write (or compare) packages/api-client/openapi.json (#21).
 `zm-api owners create --email … --name … [--password-stdin]`: the first platform owner; asks for
 the password, or reads one line from stdin (#22, #187: scripts and testers).
+`zm-api owners token --email … [--name …]`: a personal access token for `/mcp` (#179), shown once.
 `zm-api users seed --client <slug> <file>`: demo users, mirrored to the client's Operaton (#22).
 `zm-api drafts seed --client <slug> --template <key>`: copy a starter template into a client's
 draft, ready to publish (#23; provisioning does this from S2-02b on).
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import openapi, publish, releases, templates, users
+from zm_api import openapi, owner_tokens, publish, releases, templates, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.errors import ApiError, NotFound
 
@@ -72,6 +73,23 @@ def _create_owner(email: str, name: str, from_stdin: bool = False) -> int:
         print(f"an owner with email {email} already exists", file=sys.stderr)
         return 1
     print(f"created owner {email} ({owner_id})")
+    return 0
+
+
+def _owner_token(email: str, name: str) -> int:
+    async def go() -> str | None:
+        platform = PlatformRegistry()
+        try:
+            async with platform.engine().begin() as conn:
+                return await owner_tokens.create(conn, email, name)
+        finally:
+            await platform.aclose()
+
+    raw = asyncio.run(go())
+    if raw is None:
+        print(f"no active owner {email}", file=sys.stderr)
+        return 1
+    print(raw)  # shown once: only its sha256 is stored
     return 0
 
 
@@ -195,6 +213,9 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument(
         "--password-stdin", action="store_true", help="read the password from stdin's first line"
     )
+    pat = owners.add_parser("token", help="a personal access token for /mcp (shown once)")
+    pat.add_argument("--email", required=True)
+    pat.add_argument("--name", default="MCP", help="what the token is for, e.g. Claude Code")
     people = sub.add_parser("users", help="client users").add_subparsers(
         dest="action", required=True
     )
@@ -215,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "openapi":
         return openapi.export(args.check)
+    if args.cmd == "owners" and args.action == "token":
+        return _owner_token(args.email, args.name)
     if args.cmd == "owners":
         return _create_owner(args.email, args.name, args.password_stdin)
     if args.cmd == "users":
