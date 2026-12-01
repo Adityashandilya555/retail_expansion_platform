@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { ZmForm } from "@zm/forms";
-import { sampleAllocate, sampleApproval, sampleDdChecklist, sampleLicences, samplePeople } from "@zm/forms/samples";
+import { sampleAllocate, sampleApproval, sampleDdChecklist, sampleFitOut, sampleLicences, samplePeople } from "@zm/forms/samples";
 import {
   AppFrame,
   DataTable,
@@ -135,7 +135,7 @@ export default function DevUi() {
             </Group>
           </Section>
 
-          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker">
+          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)">
             <Stack gap="xl">
               <ZmForm
                 schema={sampleDdChecklist}
@@ -166,6 +166,7 @@ export default function DevUi() {
                 onSubmit={onSubmit}
                 loadPeople={samplePeople}
               />
+              <ZmForm schema={sampleFitOut} layout={sampleFitOut["x-zm-layout"] ?? []} caseLabel="Store" onSubmit={onSubmit} />
               <Code block>Submitted: {submitted}</Code>
             </Stack>
           </Section>
