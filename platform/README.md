@@ -215,6 +215,13 @@ A failed publish keeps the dialog open with the API's error, and the active rele
 
 Every client is probed at once, the vault and then the engine each within 3 s, with its own short-lived vault connection and Operaton client, so the resolver's cached ones are never evicted under other requests. Any error while opening or probing, a client that is down, or a ready client without its secrets or Operaton URL turns only its own card red and is logged as a warning under `zm_api.clients`. The answer is kept 60 s per API process, so the probes cost about one extra connection per client a minute, and the console's cards on the clients list refetch it every 15 s.
 
+## Warehouse relay (#50)
+Facts for reporting and cross-client benchmarks (blueprint §12), copied out of each client's vault without names, emails, free text, field values or file keys.
+- **The contract, per client** (`infra/supabase/client/migrations/0016_warehouse_facts.sql`): `app.wh_v1_cases(since)` (case, flow, release, started, ended, end state `completed`/`closed`, the open stages) and `app.wh_v1_tasks(since)` (task, step, stage, the stage's department, the level from its candidate group, created, ended, duration, the committed outcome, and `send_back_count`: earlier runs of the same step in the case). Each returns the rows changed after `since`. They are functions, not views, because a view on `operaton.act_hi_*` can't be created before Operaton first starts, and provisioning migrates the vault before that. Only `zm_api` may call them. A column change is a new `wh_v2_*`.
+- **The warehouse** (platform project, Alembic `0003_warehouse`): `wh.cases`, `wh.tasks` (the same columns plus `client_id`) and `wh.watermarks`. `platform.clients.share_benchmarks` (default false) gates `wh.v_benchmarks_cases` and `wh.v_benchmarks_tasks`.
+- **The relay** (`zm_worker.relay`, from the worker's tick at most once an hour): for each ready client and function, it reads the rows changed since the watermark (less 10 minutes, so a late commit isn't skipped) in a read-only transaction as `zm_api`. It upserts only rows whose values changed and moves the watermark in the same platform transaction. One client failing is logged and the others go on.
+- **Tests:** `uv run pytest -m integration apps/worker/tests/test_relay.py` writes two cases' Operaton history into the pilot vault, as the engine would. It checks the copy, that a second run copies nothing, the watermark, a column allowlist, and the benchmark opt-in.
+
 ## Cases and tasks (#26)
 The client app works cases and tasks through `/app` (a client user's token; `zm_api.tasks`):
 

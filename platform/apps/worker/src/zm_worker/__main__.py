@@ -11,10 +11,12 @@ from zm_worker import logs, vault_migrate
 log = logging.getLogger("zm_worker")
 
 RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
+RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
 RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 # all set (and PLATFORM_DATABASE_URL, SECRETS_ENCRYPTION_KEY), or no provisioning, e.g. in compose
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
 _last_reconcile: float | None = None
+_last_relay: float | None = None
 _warned = False
 
 
@@ -45,8 +47,9 @@ def start_provisioner(stop: threading.Event, interval: float) -> threading.Threa
 
 
 def tick() -> None:
-    """One pass of the worker loop: the submission reconciler (#26) at most every minute, once
-    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning has its own thread."""
+    """One pass of the worker loop: the submission reconciler (#26) at most every minute and the
+    warehouse relay (#50) at most every hour, once PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY
+    are set. Provisioning has its own thread."""
     global _last_reconcile, _warned
     log.info("tick")
     now = time.monotonic()
@@ -67,6 +70,21 @@ def tick() -> None:
         reconcile.run_once()
     except Exception:  # the registry is down: try again next minute, keep the loop alive
         log.exception("reconcile pass failed")
+    relay_tick(now)
+
+
+def relay_tick(now: float) -> None:
+    """The warehouse relay (#50), at most every hour; a failed pass waits for the next hour."""
+    global _last_relay
+    if _last_relay is not None and now - _last_relay < RELAY_EVERY:
+        return
+    _last_relay = now
+    try:
+        from zm_worker import relay as warehouse
+
+        warehouse.run_once()
+    except Exception:
+        log.exception("relay pass failed")
 
 
 def run(stop: threading.Event, interval: float) -> None:

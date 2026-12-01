@@ -37,6 +37,7 @@ class Client:
     created_by: UUID | None
     created_at: datetime
     updated_at: datetime
+    share_benchmarks: bool = False  # in the warehouse's benchmarks (#50)
 
 
 async def get_client(

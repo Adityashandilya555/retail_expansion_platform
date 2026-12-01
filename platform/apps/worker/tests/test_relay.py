@@ -1,0 +1,317 @@
+"""The warehouse relay (#50).
+
+Unit: the tick runs it at most once an hour and survives it failing. Integration (`-m
+integration`, the local stack): two cases on the pilot vault with Operaton history written as
+the engine would, two registered clients (one sharing benchmarks), then relay passes.
+"""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from alembic import command
+from alembic.config import Config
+from cryptography.fernet import Fernet
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+import zm_worker.__main__ as worker_main
+from zm_worker import relay
+
+# --- unit ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def passes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+    monkeypatch.setattr(worker_main, "_last_relay", None)
+    monkeypatch.setattr(relay, "run_once", lambda: calls.append(1))
+    return calls
+
+
+def test_the_relay_runs_at_most_once_an_hour(passes: list[int]) -> None:
+    worker_main.relay_tick(1000.0)
+    worker_main.relay_tick(1000.0 + 3599)
+    assert len(passes) == 1
+    worker_main.relay_tick(1000.0 + 3600)
+    assert len(passes) == 2
+
+
+def test_a_failing_relay_is_logged_and_the_loop_goes_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(worker_main, "_last_relay", None)
+
+    def boom() -> None:
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(relay, "run_once", boom)
+    with caplog.at_level(logging.ERROR, logger="zm_worker"):
+        worker_main.relay_tick(1000.0)
+    assert caplog.records[-1].getMessage() == "relay pass failed"
+
+
+def test_the_upsert_writes_only_changed_rows_of_allowed_columns() -> None:
+    sql = relay._upsert("wh.cases", "case_id", relay.FACTS["wh_v1_cases"][2])
+    assert "on conflict (client_id, case_id) do update" in sql
+    assert "is distinct from" in sql and "case_id = excluded.case_id" not in sql
+
+
+# --- integration: the pilot vault and the platform database --------------------------------------
+
+VAULT = "postgresql://postgres:postgres@localhost:54322/postgres"  # superuser: history as Operaton
+ZM_API_PASSWORD = os.environ.get("ZM_API_DB_PASSWORD", "zm-api-local")
+PLATFORM_URL = (
+    f"postgresql+asyncpg://postgres:postgres@localhost:{os.environ.get('PG_PLATFORM_PORT', 5433)}"
+    "/postgres"
+)
+INI = Path(__file__).resolve().parents[2] / "api" / "alembic.ini"
+ALLOWED = {
+    "client_id",
+    *relay.FACTS["wh_v1_cases"][2],
+    *relay.FACTS["wh_v1_tasks"][2],
+}
+"""Every column the warehouse may hold: ids, keys, times, outcomes and counts. A new column is a
+deliberate change here, after checking it carries no name, email, free text, value or file key."""
+
+MAIN = "zm_pilot__site"  # the main process key; stages are `<main>__<stage>`
+WORKFLOW = {
+    "flows": [
+        {
+            "key": "site",
+            "stages": [{"key": "bd", "department": "bd"}, {"key": "legal", "department": "legal"}],
+        }
+    ]
+}
+
+
+@dataclass
+class World:
+    sharing: Any  # client rows: (id, slug)
+    private: Any
+    cases: list[uuid.UUID]
+    tasks: dict[str, str]  # name → Operaton task id
+    release: int
+
+
+def utc(minutes_ago: float) -> datetime:
+    """Operaton's `timestamp`: UTC without a zone."""
+    return (datetime.now(UTC) - timedelta(minutes=minutes_ago)).replace(tzinfo=None)
+
+
+def vault(statement: str, *params: Any) -> list[tuple]:
+    with psycopg.connect(VAULT, autocommit=True) as conn:
+        cur = conn.execute(statement, params)
+        return cur.fetchall() if cur.description else []
+
+
+async def platform_sql(statement: str, **params: Any) -> list[dict]:
+    engine = create_async_engine(PLATFORM_URL)
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(text(statement), params)
+            return [dict(r) for r in result.mappings()] if result.returns_rows else []
+    finally:
+        await engine.dispose()
+
+
+def history(case: uuid.UUID, pid: str, release: int, tasks: dict[str, str], done: bool) -> None:
+    """One case as Operaton leaves it: the main process, a finished `bd` stage with one task done
+    twice (sent back once), and an open `legal` stage whose task waits for Legal L2."""
+    vault(
+        "insert into app.cases (id, flow_key, code, release_version, process_instance_id,"
+        " created_by) values (%s, 'site', %s, %s, %s, %s)",
+        case, f"WH-{pid}", release, pid, uuid.uuid4(),
+    )  # fmt: skip
+    procs = [
+        (pid, MAIN, utc(60), utc(1) if done else None, "COMPLETED" if done else "ACTIVE"),
+        (f"{pid}-bd", f"{MAIN}__bd", utc(59), utc(30), "COMPLETED"),
+        (f"{pid}-legal", f"{MAIN}__legal", utc(29), utc(1) if done else None, "ACTIVE"),
+    ]
+    for id_, key, start, end, state in procs:
+        vault(
+            "insert into operaton.act_hi_procinst (id_, proc_inst_id_, proc_def_id_,"
+            " proc_def_key_, start_time_, end_time_, state_, root_proc_inst_id_)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+            id_, id_, f"{key}:1", key, start, end, state, pid,
+        )  # fmt: skip
+    rows = [
+        ("bd1", "bd_details", f"{pid}-bd", f"{MAIN}__bd", utc(58), utc(50), "bd__L1"),
+        ("bd2", "bd_details", f"{pid}-bd", f"{MAIN}__bd", utc(40), utc(31), "bd__L1"),
+        ("legal", "legal_review", f"{pid}-legal", f"{MAIN}__legal", utc(28), None, "legal__L2"),
+    ]
+    for name, key, proc, def_key, start, end, group in rows:
+        task = tasks[name] = f"{pid}-{name}"
+        ms = int((end - start).total_seconds() * 1000) if end else None
+        vault(
+            "insert into operaton.act_hi_taskinst (id_, task_def_key_, proc_def_key_,"
+            " proc_inst_id_, root_proc_inst_id_, start_time_, end_time_, duration_, name_,"
+            " assignee_) values (%s, %s, %s, %s, %s, %s, %s, %s, 'Some name', 'a-person')",
+            task, key, def_key, proc, pid, start, end, ms,
+        )  # fmt: skip
+        vault(
+            "insert into operaton.act_hi_identitylink (id_, timestamp_, type_, group_id_, task_id_,"
+            " root_proc_inst_id_, operation_type_) values (%s, %s, 'candidate', %s, %s, %s, 'add')",
+            f"{task}-g", start, group, task, pid,
+        )  # fmt: skip
+        if end:
+            vault(
+                "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+                " release_version, values, outcome, comment, status, submitted_by,"
+                " idempotency_key) values (%s, %s, %s, %s, %s, %s, %s, 'a private comment',"
+                " 'committed', %s, %s)",
+                case, key, task, key, release, json.dumps({"site_name": "Indiranagar"}),
+                "send_back" if name == "bd1" else "approve", uuid.uuid4(), uuid.uuid4().hex,
+            )  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def world() -> Iterator[World]:
+    saved = dict(os.environ)
+    os.environ["PLATFORM_DATABASE_URL"] = PLATFORM_URL
+    os.environ["SECRETS_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
+    cfg = Config(str(INI))
+    cfg.cmd_opts = argparse.Namespace(x=["db=platform"])
+    command.upgrade(cfg, "head")
+    from zm_api import secrets
+
+    dsn = f"postgresql://zm_api:{ZM_API_PASSWORD}@localhost:54322/postgres"
+    sealed = secrets.seal({"zm_api_dsn": dsn, "service_account_password": "unused"})
+    run = uuid.uuid4().hex[:8]
+
+    async def register(name: str, share: bool) -> dict:
+        [row] = await platform_sql(
+            "insert into platform.clients (slug, name, workspace_code, template_key, status,"
+            " operaton_url, bucket, secrets, share_benchmarks) values (:slug, :name, :code,"
+            " 'matrix-retail', 'ready', 'http://unused:8080/engine-rest', 'files', :sealed,"
+            " :share) returning id, slug",
+            slug=f"wh-{name}-{run}", code=f"WH-{name}-{run}", name=name, sealed=sealed, share=share,
+        )  # fmt: skip
+        return row
+
+    sharing, private = (
+        asyncio.run(register("sharing", True)),
+        asyncio.run(register("private", False)),
+    )
+    [(release,)] = vault("select coalesce(max(version), 0) + 100 from app.releases")
+    vault(
+        "insert into app.releases (version, deployment_id, workflow, forms, ui, routing_vars,"
+        " process_keys, sha256) values (%s, %s, %s, '{}', '{}', '{}', '{}', 'x')",
+        release, f"wh-{run}", json.dumps(WORKFLOW),
+    )  # fmt: skip
+    cases, tasks = [uuid.uuid4(), uuid.uuid4()], {}
+    for i, case in enumerate(cases):
+        history(case, f"wh-{run}-{i}", release, tasks, done=i == 0)
+    yield World(sharing, private, cases, tasks, release)
+    pids = [f"wh-{run}-{i}" for i in range(2)]
+    for table in ("act_hi_identitylink", "act_hi_taskinst", "act_hi_procinst"):
+        vault(f"delete from operaton.{table} where root_proc_inst_id_ = any(%s)", pids)
+    vault("delete from app.cases where id = any(%s)", cases)
+    vault("delete from app.releases where version = %s", release)
+    asyncio.run(platform_sql("delete from platform.clients where slug like :p", p=f"wh-%-{run}"))
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+def relay_once(client: dict) -> dict[str, int]:
+    async def go() -> dict[str, int]:
+        from zm_api.context import PlatformRegistry, Resolver
+        from zm_api.registry import get_client
+
+        registry = PlatformRegistry()
+        resolver = Resolver(registry)
+        try:
+            async with registry.engine().connect() as conn:
+                row = await get_client(conn, "id", client["id"])
+            return dict(await relay.relay_client(registry.engine(), await resolver.context(row)))
+        finally:
+            await resolver.aclose()
+
+    return asyncio.run(go())
+
+
+def facts(client: dict, table: str) -> list[dict]:
+    return asyncio.run(
+        platform_sql(f"select * from wh.{table} where client_id = :c", c=client["id"])
+    )
+
+
+@pytest.mark.integration
+def test_two_cases_are_copied_with_their_client_then_a_second_run_copies_nothing(
+    world: World,
+) -> None:
+    first = relay_once(world.sharing)
+    assert first["wh_v1_cases"] >= 2 and first["wh_v1_tasks"] >= 6
+    cases = {c["case_id"]: c for c in facts(world.sharing, "cases") if c["case_id"] in world.cases}
+    done, running = cases[world.cases[0]], cases[world.cases[1]]
+    assert (done["end_state"], done["current_stage"]) == ("completed", None)
+    assert (running["end_state"], running["current_stage"], running["ended_at"]) == (
+        None,
+        "legal",
+        None,
+    )
+    tasks = {t["task_id"]: t for t in facts(world.sharing, "tasks")}
+    bd2 = tasks[world.tasks["bd2"]]
+    assert (bd2["stage"], bd2["department"], bd2["level"]) == ("bd", "bd", 1)
+    assert (bd2["outcome"], bd2["send_back_count"]) == ("approve", 1)
+    assert tasks[world.tasks["bd1"]]["outcome"] == "send_back"
+    legal = tasks[world.tasks["legal"]]
+    assert (legal["level"], legal["ended_at"], legal["outcome"]) == (2, None, None)
+    assert relay_once(world.sharing) == {}  # nothing changed, nothing copied
+
+
+@pytest.mark.integration
+def test_a_task_completed_after_a_run_is_the_only_row_copied_next(world: World) -> None:
+    relay_once(world.sharing)
+    vault(
+        "update operaton.act_hi_taskinst set end_time_ = %s, duration_ = 1000 where id_ = %s",
+        utc(0), world.tasks["legal"],
+    )  # fmt: skip
+    assert relay_once(world.sharing) == {"wh_v1_tasks": 1}
+    [legal] = [t for t in facts(world.sharing, "tasks") if t["task_id"] == world.tasks["legal"]]
+    assert legal["duration_ms"] == 1000 and legal["ended_at"] is not None
+
+
+@pytest.mark.integration
+def test_no_column_holds_names_emails_free_text_values_or_file_keys(world: World) -> None:
+    columns = asyncio.run(
+        platform_sql(
+            "select table_name, column_name from information_schema.columns"
+            " where table_schema = 'wh'"
+        )
+    )
+    assert {c["column_name"] for c in columns} - {"view", "last_at"} <= ALLOWED
+    results = vault(
+        "select pg_get_function_result(p.oid) from pg_proc p join pg_namespace n"
+        " on n.oid = p.pronamespace where n.nspname = 'app' and p.proname like 'wh\\_v1\\_%%'"
+    )
+    for (result,) in results:
+        names = {
+            part.strip().split(" ")[0] for part in result.removeprefix("TABLE(")[:-1].split(",")
+        }
+        assert names <= ALLOWED, result
+    copied = json.dumps(facts(world.sharing, "tasks") + facts(world.sharing, "cases"), default=str)
+    for private in ("Some name", "a-person", "Indiranagar", "a private comment"):
+        assert private not in copied
+
+
+@pytest.mark.integration
+def test_a_client_that_doesnt_share_never_appears_in_the_benchmarks(world: World) -> None:
+    relay_once(world.sharing)
+    relay_once(world.private)
+    assert facts(world.private, "cases")  # its own facts are in the warehouse
+    for view in ("v_benchmarks_cases", "v_benchmarks_tasks"):
+        seen = {
+            r["client_id"] for r in asyncio.run(platform_sql(f"select client_id from wh.{view}"))
+        }
+        assert world.sharing["id"] in seen and world.private["id"] not in seen
