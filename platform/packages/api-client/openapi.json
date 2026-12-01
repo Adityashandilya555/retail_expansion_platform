@@ -198,6 +198,55 @@
         "title": "BlockRef",
         "type": "object"
       },
+      "CandidatesOut": {
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "title": "Department"
+          },
+          "holder_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who holds the step now, whatever their status; null if nobody does.",
+            "title": "Holder Name"
+          },
+          "moves_field": {
+            "description": "True: the field changes for the whole case, so its later steps (and the holder's other\nopen ones) follow. False: only this step moves.",
+            "title": "Moves Field",
+            "type": "boolean"
+          },
+          "people": {
+            "description": "By name.",
+            "items": {
+              "$ref": "#/components/schemas/PersonOut"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "department",
+          "people",
+          "holder_name",
+          "moves_field"
+        ],
+        "title": "CandidatesOut",
+        "type": "object"
+      },
       "CaseDetail": {
         "properties": {
           "code": {
@@ -1366,7 +1415,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who started the case or submitted the task.",
+            "description": "Who started the case, submitted the task or reassigned it.",
             "title": "By"
           },
           "by_name": {
@@ -1380,6 +1429,18 @@
             ],
             "title": "By Name"
           },
+          "from_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`reassigned` (S3-12): who held the step before; null if nobody did.",
+            "title": "From Name"
+          },
           "kind": {
             "description": "`stage_closed`: the case was closed in the stage, or the close cut it short.",
             "enum": [
@@ -1387,7 +1448,8 @@
               "stage_started",
               "stage_done",
               "stage_closed",
-              "submitted"
+              "submitted",
+              "reassigned"
             ],
             "title": "Kind",
             "type": "string"
@@ -1425,6 +1487,18 @@
               }
             ],
             "title": "Task Name"
+          },
+          "to_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`reassigned`: who holds it now.",
+            "title": "To Name"
           }
         },
         "required": [
@@ -1827,6 +1901,17 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "scope": {
+            "default": "all",
+            "description": "Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open\ntask of theirs), `department` (own, plus every case that has reached a stage of the\ndepartment) or `all`. Someone in several departments gets the widest of their levels.",
+            "enum": [
+              "own",
+              "department",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
           }
         },
         "required": [
@@ -1973,7 +2058,7 @@
             "type": "string"
           },
           "visible_to": {
-            "description": "Department keys, or `\"*\"` for everyone.",
+            "description": "`\"<dept>\"` (any level), `\"<dept>:<n>\"` (level n or above), or `\"*\"` for everyone (#56).",
             "items": {
               "type": "string"
             },
@@ -2059,6 +2144,12 @@
           "can_act": {
             "description": "The user may submit it (else they see it as their department's lead).",
             "title": "Can Act",
+            "type": "boolean"
+          },
+          "can_reassign": {
+            "default": false,
+            "description": "The user may hand it to someone else (S3-12): it is assigned from a person field, and they\nare level 2 in its stage's department. `POST /app/tasks/{id}/assignee`.",
+            "title": "Can Reassign",
             "type": "boolean"
           },
           "id": {
@@ -2183,6 +2274,22 @@
             "default": {},
             "title": "Regions",
             "type": "object"
+          },
+          "visible_to": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.",
+            "title": "Visible To"
           }
         },
         "required": [
@@ -2376,6 +2483,18 @@
       "Problem": {
         "description": "Problem details (RFC 9457), the body of every error response.",
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's\n`preview` or a 503's `storage_not_configured`; null when the status says it all.",
+            "title": "Code"
+          },
           "detail": {
             "anyOf": [
               {
@@ -2433,7 +2552,8 @@
           "status",
           "detail",
           "request_id",
-          "errors"
+          "errors",
+          "code"
         ],
         "title": "Problem",
         "type": "object"
@@ -2465,6 +2585,45 @@
           "sha256"
         ],
         "title": "PublishOut",
+        "type": "object"
+      },
+      "ReassignIn": {
+        "properties": {
+          "user_id": {
+            "description": "Who takes the step: someone its person field could pick.",
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "ReassignIn",
+        "type": "object"
+      },
+      "ReassignOut": {
+        "properties": {
+          "assignee": {
+            "format": "uuid",
+            "title": "Assignee",
+            "type": "string"
+          },
+          "assignee_name": {
+            "title": "Assignee Name",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "assignee",
+          "assignee_name"
+        ],
+        "title": "ReassignOut",
         "type": "object"
       },
       "Refused": {
@@ -4320,8 +4479,28 @@
         ]
       },
       "post": {
-        "description": "Start a case of one of the workflow's flows, with its start form's values.",
+        "description": "Start a case of one of the workflow's flows, with its start form's values. With an\n`Idempotency-Key` (one per opened form, kept across retries), sending it again returns the\ncase the first request started, 200 instead of 201; the same key for another flow is 409.",
         "operationId": "start_case_app_cases_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4333,6 +4512,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseOut"
+                }
+              }
+            },
+            "description": "A repeat: the case its key started"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -4877,6 +5066,102 @@
           }
         },
         "summary": "Get Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/assignee": {
+      "post": {
+        "description": "Hand an open step assigned from a person field to someone else (S3-12): it leaves the\ncurrent person's inbox and enters theirs, the field now names them (so the later steps it\nassigns follow), and the case's activity records who did it. Someone the field couldn't\npick is 422; access as for the candidates.",
+        "operationId": "reassign_task_app_tasks__task_id__assignee_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReassignOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Reassign Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/assignee/candidates": {
+      "get": {
+        "description": "Who an open step assigned from a person field may be handed to (S3-12): the people that\nfield could pick. Only a level-2 member of the step's stage department (403); a step not\nassigned from a field is 409; one the user can't see is 404.",
+        "operationId": "reassign_candidates_app_tasks__task_id__assignee_candidates_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidatesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Reassign Candidates",
         "tags": [
           "app"
         ]

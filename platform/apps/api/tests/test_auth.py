@@ -270,6 +270,45 @@ def test_seeding_again_keeps_passwords_and_memberships(world: dict, tmp_path: Pa
     assert {s.id for s in again} == set(world["ids"].values())
 
 
+def test_a_failed_mirror_still_hands_out_the_new_passwords(
+    world: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seeding with the engine down: the password of a new user comes back (a second run would
+    only say "unchanged"), and the reconciler is left to mirror them."""
+    email = f"nomirror+{RUN}@pilot.demo"
+
+    async def down(*_a: object, **_k: object) -> None:
+        raise httpx.ConnectError("engine down")
+
+    monkeypatch.setattr("zm_api.users.mirror", down)
+
+    async def go():
+        resolver = Resolver(PlatformRegistry())
+        try:
+            ctx = await resolver.resolve(f"pilot-{RUN}")
+            assert ctx is not None
+            person = {"email": email, "name": "No Mirror", "department": "bd", "level": 1}
+            [seeded] = await seed_users(ctx, [person])
+            async with ctx.db.begin() as conn:
+                behind = await conn.execute(
+                    text("select unsynced_since is not null from app.users where email = :e"),
+                    {"e": email},
+                )
+                found = behind.scalar_one()
+                # the vault is shared with other modules' clients: leave nobody for their
+                # reconciler tests to mirror
+                await conn.execute(
+                    text("update app.users set unsynced_since = null where email = :e"),
+                    {"e": email},
+                )
+                return seeded, found
+        finally:
+            await resolver.aclose()
+
+    seeded, behind = asyncio.run(go())
+    assert seeded.password and behind
+
+
 def test_cli_seeds_users_and_creates_owners(
     world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:

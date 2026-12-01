@@ -86,10 +86,18 @@ class RenameDepartment(_Edit):
     name: str
 
 
+class LevelIn(_Args):
+    name: str
+    scope: Literal["own", "department", "all"] | None
+    """Which cases people at this level see (#56): `own` (they started, submitted in or have an
+    open task in), `department` (own, plus every case that reached their department's stage) or
+    `all`. Null keeps the level's scope as it is (a new level: `all`); set it only when asked."""
+
+
 class Levels(_Edit):
     department: str
-    levels: list[str]
-    """Every level's name, L1 (most junior) first; replaces the ladder."""
+    levels: list[LevelIn]
+    """Every level, L1 (most junior) first; replaces the ladder."""
 
 
 class LevelPerformer(_Args):
@@ -256,6 +264,10 @@ class SectionIn(_Args):
     """Rows of cells; a row's spans add up to 12 at most."""
     hidden_below_level: DeptLevel | None
     """Hide the section from levels below this one; null = shown to all."""
+    visible_to: list[str] | None
+    """Who sees the section: `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`; null = all
+    (sending null removes a rule the section had). Its fields drop out of the form and the case's
+    values for anyone else. Never empty."""
 
 
 class FormLayout(_Edit):
@@ -283,6 +295,10 @@ class PageIn(_Edit):
     """The department the page is for; null = none."""
     flow: str | None
     """Flow key, from get_overview; a `case` page needs one. Null = none."""
+    visible_to: list[str] | None
+    """Who may open the page, as a nav item's `visible_to`; null = whoever its menu items show
+    to, and sending null removes a rule the page had: send its current one (get_page) to keep
+    it. Never empty. Not on a `case` page (cases follow scope)."""
 
 
 class NewBlock(_Edit):
@@ -314,7 +330,8 @@ class NavItem(_Args):
     """Page key, from get_overview."""
     label: str
     visible_to: list[str]
-    """Department keys, or `["*"]` for everyone."""
+    """Who sees the item: `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `["*"]`
+    for everyone."""
 
 
 class Nav(_Edit):
@@ -459,7 +476,30 @@ def update_department(doc: Doc, a: RenameDepartment) -> Patch:
 
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
-    return [{"op": "replace", "path": f"{at}/levels", "value": _levels(a.levels)}]
+    dept = next(d for d in doc["org"]["departments"] if d["key"] == a.department)
+    # a null scope keeps the level's own, found by its name (a level inserted or removed shifts
+    # the numbers), by its number only when it is renamed in place. Memberships hold a number, so
+    # an implicit scope is never wider than the one that number had: inserting a level below
+    # `own` must not hand its members `all`. Only a scope the owner gave widens anything.
+    by_name = {lv["name"]: lv.get("scope", "all") for lv in dept["levels"]}
+    by_n = {lv["n"]: lv.get("scope", "all") for lv in dept["levels"]}
+    renamed_in_place = len(a.levels) == len(dept["levels"])
+    width = {"own": 0, "department": 1, "all": 2}
+    levels = []
+    for n, lv in enumerate(a.levels, 1):
+        if lv.scope is not None:
+            scope = lv.scope
+        else:
+            if lv.name in by_name:
+                scope = by_name[lv.name]
+            elif renamed_in_place:
+                scope = by_n.get(n, "all")
+            else:
+                scope = "all"  # a new level
+            if n in by_n and width[by_n[n]] < width[scope]:
+                scope = by_n[n]
+        levels.append({"n": n, "name": lv.name, **({} if scope == "all" else {"scope": scope})})
+    return [{"op": "replace", "path": f"{at}/levels", "value": levels}]
 
 
 def add_stage(doc: Doc, a: NewStage) -> Patch:
@@ -535,13 +575,22 @@ def remove_field(doc: Doc, a: FieldRef) -> Patch:
 
 
 def arrange_form(doc: Doc, a: FormLayout) -> Patch:
+    for section in a.sections:
+        _no_empty_audience(section.visible_to, f"Section {section.key}")
     value = a.model_dump(include={"sections"}, exclude_none=True)
     return [{"op": "add", "path": _ptr("forms", a.form), "value": value}]
 
 
 # ponytail: these take a draft's `apps.pages`/`nav` and a page's `regions` as there (every
 # template has them); without them a change is refused as "the patch doesn't apply".
+def _no_empty_audience(visible_to: list[str] | None, what: str) -> None:
+    # an empty list would be dropped as "no rule" (everyone): refuse it rather than widen access
+    if visible_to == []:
+        raise UnprocessableContent(f"{what}: visible_to can't be empty; null shows it to everyone")
+
+
 def set_page(doc: Doc, a: PageIn) -> Patch:
+    _no_empty_audience(a.visible_to, f"Page {a.key}")
     if a.key not in [p["key"] for p in doc.get("apps", {}).get("pages", [])]:
         page = {**a.model_dump(exclude_none=True), "regions": {}}
         return [{"op": "add", "path": "/apps/pages/-", "value": page}]
@@ -780,10 +829,10 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Renamed department {a.department}: {a.name}",
     ),
     "set_levels": Tool(
-        "Replace a department's level ladder.",
+        "Replace a department's level ladder: each level's name and which cases it sees.",
         Levels,
         edit=set_levels,
-        summary=lambda a: f"Levels of {a.department}: {', '.join(a.levels)}",
+        summary=lambda a: f"Levels of {a.department}: {', '.join(lv.name for lv in a.levels)}",
     ),
     # flow
     "add_stage": Tool(

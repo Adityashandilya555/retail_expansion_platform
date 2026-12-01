@@ -27,7 +27,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import auth, cases, publish, releases, tasks
+from zm_api import auth, cases, publish, releases, scope, tasks
 from zm_api.context import ClientContext, OwnerCtx, Preview, owner_router
 from zm_api.drafts import NO_DRAFT, OwnedClient
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
@@ -208,7 +208,26 @@ def _fixtures(
                 if how
             ]
             out.append((row, open_tasks, n))
-    return out
+    return _scoped(workflow, who, out)
+
+
+def _scoped(
+    workflow: Mapping[str, Any],
+    who: Preview,
+    found: list[tuple[cases.CaseRow, list[cases.OpenTask], int]],
+) -> list[tuple[cases.CaseRow, list[cases.OpenTask], int]]:
+    """The fixture cases the role's scope admits (#56), as live: `own` are those with a task the
+    role can do (they stand in for the ones it started or submitted in); `department` adds those
+    that reached the role's department."""
+    sc = scope.scope_of(workflow, _levels(who), admin=False)
+    if sc == "all":
+        return found
+    wide = sc == "department"
+    return [
+        f
+        for f in found
+        if any(t.can_act for t in f[1]) or (wide and who.department in scope.reached(f[0].stages))
+    ]
 
 
 def list_cases(release: ReleaseRow, who: Preview, flow: str | None, status: str | None) -> list:

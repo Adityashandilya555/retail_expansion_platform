@@ -67,6 +67,7 @@ DEMO_2: list[tuple[str, Doc]] = [
                     "key": "details",
                     "title": "Submit site details",
                     "hidden_below_level": None,
+                    "visible_to": None,
                     "rows": [[{"field": k, "span": 12}] for k in [*DETAILS_FORM, "landlord_pan"]],
                 }
             ],
@@ -81,6 +82,7 @@ DEMO_2: list[tuple[str, Doc]] = [
                     "key": "site",
                     "title": "Site",
                     "hidden_below_level": None,
+                    "visible_to": None,
                     "rows": [
                         *([{"field": k, "span": 12}] for k in SITE),
                         [{"field": "state", "span": 6}, {"field": "district", "span": 6}],

@@ -94,9 +94,20 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "set_levels",
-        {"department": "legal", "levels": ["Legal Executive", "Legal Supervisor", "Legal Head"]},
-        lambda d: dept(d, "legal")["levels"][2],
-        {"n": 3, "name": "Legal Head"},
+        {
+            "department": "legal",
+            "levels": [
+                {"name": "Legal Executive", "scope": "own"},
+                {"name": "Legal Supervisor", "scope": "department"},
+                {"name": "Legal Head", "scope": None},  # a new level: all
+            ],
+        },
+        lambda d: dept(d, "legal")["levels"],
+        [
+            {"n": 1, "name": "Legal Executive", "scope": "own"},
+            {"n": 2, "name": "Legal Supervisor", "scope": "department"},
+            {"n": 3, "name": "Legal Head"},  # `all` is the default: left out
+        ],
     ),
     (
         "add_stage",
@@ -244,6 +255,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                         [{"field": "loi_signed_on", "span": 6}, {"field": "loi_file", "span": 6}]
                     ],
                     "hidden_below_level": None,
+                    "visible_to": None,
                 }
             ],
         },
@@ -253,7 +265,13 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     # pages, blocks and the menu (#39)
     (
         "set_page",
-        {"key": "openings", "layout": "standard", "department": "nso", "flow": "store_launch"},
+        {
+            "key": "openings",
+            "layout": "standard",
+            "department": "nso",
+            "flow": "store_launch",
+            "visible_to": None,
+        },
         lambda d: page(d, "openings"),
         {
             "key": "openings",
@@ -422,6 +440,7 @@ BAD: Doc = {
                     "title": "X",
                     "rows": [[{"field": "nope", "span": 12}]],
                     "hidden_below_level": None,
+                    "visible_to": None,
                 }
             ],
         },
@@ -884,4 +903,52 @@ def test_load_template_replaces_the_seeded_draft_but_not_one_with_work_in_it(
     assert vault_sql("pilot", "select tool from app.draft_changes order by id") == [
         ("load_template",),
         ("add_field",),
+    ]
+
+
+def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
+    """#56: a rename sends `scope: null`, which must not drop Legal L1's `own`."""
+    doc = matrix_retail()
+    patch = tools.set_levels(
+        doc,
+        tools.Levels.model_validate(
+            {
+                "draft_sha256": "x",
+                "department": "legal",
+                "levels": [
+                    {"name": "Counsel", "scope": None},
+                    {"name": "Senior counsel", "scope": "all"},
+                ],
+            }
+        ),
+    )
+    assert patch[0]["value"] == [
+        {"n": 1, "name": "Counsel", "scope": "own"},
+        {"n": 2, "name": "Senior counsel"},
+    ]
+
+
+def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
+    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names, but never wider
+    than the number had, since memberships hold numbers: today's Legal L1 people (`own`) are the
+    Trainees now, and must not see every case."""
+    doc = matrix_retail()
+    patch = tools.set_levels(
+        doc,
+        tools.Levels.model_validate(
+            {
+                "draft_sha256": "x",
+                "department": "legal",
+                "levels": [
+                    {"name": "Legal Trainee", "scope": None},
+                    {"name": "Legal Executive", "scope": None},
+                    {"name": "Legal Supervisor", "scope": None},
+                ],
+            }
+        ),
+    )
+    assert patch[0]["value"] == [
+        {"n": 1, "name": "Legal Trainee", "scope": "own"},  # new, but L1 was `own`
+        {"n": 2, "name": "Legal Executive", "scope": "own"},
+        {"n": 3, "name": "Legal Supervisor", "scope": "department"},
     ]

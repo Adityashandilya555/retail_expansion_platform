@@ -52,6 +52,7 @@ def test_errors_are_documented_as_problem_json_not_fastapis_422() -> None:
         "detail",
         "request_id",
         "errors",
+        "code",
     ]
 
 

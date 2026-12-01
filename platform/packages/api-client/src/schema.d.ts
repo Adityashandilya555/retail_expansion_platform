@@ -148,7 +148,9 @@ export interface paths {
         put?: never;
         /**
          * Start Case
-         * @description Start a case of one of the workflow's flows, with its start form's values.
+         * @description Start a case of one of the workflow's flows, with its start form's values. With an
+         *     `Idempotency-Key` (one per opened form, kept across retries), sending it again returns the
+         *     case the first request started, 200 instead of 201; the same key for another flow is 409.
          */
         post: operations["start_case_app_cases_post"];
         delete?: never;
@@ -361,6 +363,51 @@ export interface paths {
          * @description One task with its case, its form as this user sees it, and the values it shows.
          */
         get: operations["get_task_app_tasks__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/assignee": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reassign Task
+         * @description Hand an open step assigned from a person field to someone else (S3-12): it leaves the
+         *     current person's inbox and enters theirs, the field now names them (so the later steps it
+         *     assigns follow), and the case's activity records who did it. Someone the field couldn't
+         *     pick is 422; access as for the candidates.
+         */
+        post: operations["reassign_task_app_tasks__task_id__assignee_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/assignee/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reassign Candidates
+         * @description Who an open step assigned from a person field may be handed to (S3-12): the people that
+         *     field could pick. Only a level-2 member of the step's stage department (403); a step not
+         *     assigned from a field is 409; one the user can't see is 404.
+         */
+        get: operations["reassign_candidates_app_tasks__task_id__assignee_candidates_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1118,6 +1165,31 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** CandidatesOut */
+        CandidatesOut: {
+            /**
+             * Department
+             * @description The name of the department whose active members may be picked; null when anyone active
+             *     may. With `people` empty, nobody there can be picked yet.
+             */
+            department: string | null;
+            /**
+             * Holder Name
+             * @description Who holds the step now, whatever their status; null if nobody does.
+             */
+            holder_name: string | null;
+            /**
+             * Moves Field
+             * @description True: the field changes for the whole case, so its later steps (and the holder's other
+             *     open ones) follow. False: only this step moves.
+             */
+            moves_field: boolean;
+            /**
+             * People
+             * @description By name.
+             */
+            people: components["schemas"]["PersonOut"][];
+        };
         /** CaseDetail */
         CaseDetail: {
             /** Code */
@@ -1621,17 +1693,22 @@ export interface components {
             at: string;
             /**
              * By
-             * @description Who started the case or submitted the task.
+             * @description Who started the case, submitted the task or reassigned it.
              */
             by?: string | null;
             /** By Name */
             by_name?: string | null;
             /**
+             * From Name
+             * @description `reassigned` (S3-12): who held the step before; null if nobody did.
+             */
+            from_name?: string | null;
+            /**
              * Kind
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned";
             /** Stage */
             stage?: string | null;
             /**
@@ -1641,6 +1718,11 @@ export interface components {
             task?: string | null;
             /** Task Name */
             task_name?: string | null;
+            /**
+             * To Name
+             * @description `reassigned`: who holds it now.
+             */
+            to_name?: string | null;
         };
         /** FieldError */
         FieldError: {
@@ -1814,6 +1896,15 @@ export interface components {
             n: number;
             /** Name */
             name: string;
+            /**
+             * Scope
+             * @description Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open
+             *     task of theirs), `department` (own, plus every case that has reached a stage of the
+             *     department) or `all`. Someone in several departments gets the widest of their levels.
+             * @default all
+             * @enum {string}
+             */
+            scope: "own" | "department" | "all";
         };
         /** LoginIn */
         LoginIn: {
@@ -1872,7 +1963,7 @@ export interface components {
             page: string;
             /**
              * Visible To
-             * @description Department keys, or `"*"` for everyone.
+             * @description `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
              */
             visible_to: string[];
         };
@@ -1901,6 +1992,13 @@ export interface components {
              * @description The user may submit it (else they see it as their department's lead).
              */
             can_act: boolean;
+            /**
+             * Can Reassign
+             * @description The user may hand it to someone else (S3-12): it is assigned from a person field, and they
+             *     are level 2 in its stage's department. `POST /app/tasks/{id}/assignee`.
+             * @default false
+             */
+            can_reassign: boolean;
             /** Id */
             id: string;
             /** Name */
@@ -1947,6 +2045,11 @@ export interface components {
             regions: {
                 [key: string]: components["schemas"]["BlockRef"][];
             };
+            /**
+             * Visible To
+             * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
+             */
+            visible_to?: string[] | null;
         };
         /** PeopleOut */
         PeopleOut: {
@@ -2022,6 +2125,12 @@ export interface components {
          * @description Problem details (RFC 9457), the body of every error response.
          */
         Problem: {
+            /**
+             * Code
+             * @description Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
+             *     `preview` or a 503's `storage_not_configured`; null when the status says it all.
+             */
+            code: string | null;
             /** Detail */
             detail: string | null;
             /**
@@ -2054,6 +2163,27 @@ export interface components {
             sha256: string;
             /** Version */
             version: number;
+        };
+        /** ReassignIn */
+        ReassignIn: {
+            /**
+             * User Id
+             * Format: uuid
+             * @description Who takes the step: someone its person field could pick.
+             */
+            user_id: string;
+        };
+        /** ReassignOut */
+        ReassignOut: {
+            /**
+             * Assignee
+             * Format: uuid
+             */
+            assignee: string;
+            /** Assignee Name */
+            assignee_name: string;
+            /** Task Id */
+            task_id: string;
         };
         /** Refused */
         Refused: {
@@ -2914,7 +3044,9 @@ export interface operations {
     start_case_app_cases_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2924,6 +3056,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description A repeat: the case its key started */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseOut"];
+                };
+            };
             /** @description Successful Response */
             201: {
                 headers: {
@@ -3252,6 +3393,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reassign_task_app_tasks__task_id__assignee_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReassignIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReassignOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reassign_candidates_app_tasks__task_id__assignee_candidates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidatesOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
