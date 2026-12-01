@@ -145,7 +145,11 @@ export async function openTask(page: Page, code: string, task: string): Promise<
 export async function complete(page: Page, code: string, task: string, button: string, answers: Answers = {}): Promise<void> {
   const panel = await openTask(page, code, task);
   await fill(panel, answers);
+  // the API's answer to this submit, then the app's word that it's done
+  const sent = page.waitForResponse((r: Response) => /^\/app\/tasks\/[^/]+\/submit$/.test(new URL(r.url()).pathname) && r.request().method() === "POST");
   await panel.getByRole("button", { name: button, exact: true }).click();
+  const answer = await sent;
+  expect(answer.ok(), `${task}: ${answer.status()} ${await answer.text()}`).toBe(true);
   await expect(page.getByText(`${task} is done.`)).toBeVisible();
 }
 
