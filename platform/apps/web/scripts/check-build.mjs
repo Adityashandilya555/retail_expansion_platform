@@ -40,6 +40,10 @@ for (const file of files) {
   }
 }
 if (initial.size === 0) problems.push("index.html loads no JS: can't measure the initial JS");
+// never pass by counting nothing: every script index.html names must be a built file (a `base` or asset layout
+// change would otherwise leave them all unmatched)
+for (const file of initial) if (!files.includes(file)) problems.push(`index.html loads ${relative(dist, file)}, which isn't in the build`);
+if (initial.size > 0 && jsGzip === 0) problems.push("the initial JS measured 0 bytes");
 if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${(jsGzip / 1024).toFixed(1)} kB gzip (budget 300 kB)`);
 
 if (problems.length) {

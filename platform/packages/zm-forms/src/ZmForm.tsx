@@ -248,7 +248,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const laidOut = new Set(layout.flatMap((s) => s.rows.flat().map((c) => c.field)));
   const rendered = new Set([...laidOut, ...(commentKey ? [commentKey] : [])]);
   const show = schema["x-zm-show"] ?? [];
-  // computed fields over the form as it stands, after those they read (S2-12)
+  // computed fields over the form as it stands, after those they read (S2-12). Only the fields this user's form has:
+  // one reading a computed field hidden from them shows blank here, while the API stores its value (nothing hidden shows)
   const derived = withComputed(props, form.getValues());
 
   function showErrors(errors: FieldError[]) {

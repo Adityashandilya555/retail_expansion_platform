@@ -132,7 +132,8 @@ export function ComputedField({ value, label, withAsterisk, error }: Common & { 
 }
 
 /** Drops the rows of an optional line items field that are still its untouched template rows (a label from the
- * template, no amount), so leaving the field alone doesn't fail the form; nothing left drops the field. */
+ * template, no amount), so leaving the field alone doesn't fail the form; nothing left drops the field. A template
+ * row left blank beside rows the user filled is dropped too: an optional list keeps only what was answered. */
 export function untouchedRowsDropped(field: FieldSchema, rows: unknown): LineItem[] | undefined {
   if (!Array.isArray(rows)) return undefined;
   const template = new Set((startingRows(field) ?? []).map((r) => r.label));
