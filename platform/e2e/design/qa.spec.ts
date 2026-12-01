@@ -12,7 +12,8 @@ const SCHEMES = ["light", "dark"] as const;
 /** ZmProvider's keys with nobody signed in (accentStorageKey / schemeStorageKey). */
 const ACCENT_KEY = "zm:accent:anon";
 
-type View = { name: string; path: string; open?: (page: Page) => Promise<void> };
+/** `tabs`: the page has tabs (the `case` layout), each audited in turn: a hidden panel isn't. */
+type View = { name: string; path: string; open?: (page: Page) => Promise<void>; tabs?: boolean };
 const VIEWS: View[] = [
   { name: "ui", path: "/dev/ui" },
   { name: "layout-standard", path: "/dev/layouts" },
@@ -23,8 +24,23 @@ const VIEWS: View[] = [
       await page.getByRole("button", { name: "MX-0001" }).click();
       await expect(page.getByRole("region", { name: /^Fill DD checklist/ })).toBeVisible();
     },
+    tabs: true,
   },
 ];
+
+/** Each tab of the page, opened in turn (just the page when it has none): `check` runs on each. */
+async function eachTab(page: Page, view: View, check: (tab: string) => Promise<void>): Promise<void> {
+  if (!view.tabs) return check("");
+  const names = await page.getByRole("tab").allTextContents();
+  expect(names.length).toBeGreaterThan(0);
+  for (const name of names) {
+    await page.getByRole("tab", { name, exact: true }).click();
+    await expect(page.getByRole("tabpanel", { name, exact: true })).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await page.waitForTimeout(300);
+    await check(name.toLowerCase());
+  }
+}
 
 async function show(page: Page, view: View, preset: string): Promise<void> {
   await page.goto(`${view.path}?preset=${preset}`);
@@ -45,15 +61,21 @@ for (const view of VIEWS) {
         for (const accent of ACCENTS) {
           await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [ACCENT_KEY, accent] as const);
           await show(page, view, preset);
-          const findings = await audit(page);
-          found.push(...describe(findings.filter(blocking)).map((f) => `${accent}: ${f}`));
-          const minor = describe(findings.filter((f) => !blocking(f)));
-          if (minor.length > 0) info.annotations.push({ type: "minor", description: `${accent}: ${minor.join("; ")}` });
+          await eachTab(page, view, async (tab) => {
+            const findings = await audit(page);
+            const where = tab ? `${accent} ${tab}` : accent;
+            found.push(...describe(findings.filter(blocking)).map((f) => `${where}: ${f}`));
+            const minor = describe(findings.filter((f) => !blocking(f)));
+            if (minor.length > 0) info.annotations.push({ type: "minor", description: `${where}: ${minor.join("; ")}` });
+          });
         }
-        // the sign-off's screenshot: the preset's own default accent
+        // the sign-off's screenshots: the preset's own default accent
         await page.addInitScript((key) => localStorage.removeItem(key), ACCENT_KEY);
         await show(page, view, preset);
-        await page.screenshot({ path: info.outputPath(`${view.name}-${preset}-${scheme}.png`), fullPage: true });
+        await eachTab(page, view, async (tab) => {
+          const name = [view.name, tab, preset, scheme].filter(Boolean).join("-");
+          await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
+        });
         expect(found).toEqual([]);
       });
     }

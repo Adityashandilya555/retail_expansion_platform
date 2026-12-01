@@ -63,7 +63,7 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
 test("a select's value reads as its option's label, here and in the case's fields (design QA, S2-19)", async () => {
   const kiosk = sampleCase();
   const fields = { ...kiosk.fields, store_model: "kiosk" };
-  const sections = [{ ...kiosk.sections[0]!, fields: [{ key: "store_model", label: "Store model", type: "select", value: "kiosk", since: null }] }];
+  const sections = [{ key: "site", title: "Site", fields: [{ key: "store_model", label: "Store model", type: "select", value: "kiosk", since: null }] }];
   drawPage(
     casePage({ header: [{ block: "case_header", props: { fields: ["store_model"] } }], overview: [{ block: "case_fields", props: {} }] }),
     { path: `${PATH}?tab=overview`, ui: startableUi, routes: { "GET /app/cases/MX-0001": () => sampleCase({ fields, sections }) } },

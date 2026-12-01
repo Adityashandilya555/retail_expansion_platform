@@ -347,7 +347,11 @@ Every step is done by the person whose role it is, signed in through the landing
 4. publishes a client only when it has no release;
 5. gives the suite's own users (`<client>.<role>@e2e.test`, `scripts/e2e_users.py`) fresh passwords in `e2e/.auth/users.json` (gitignored, mode 600).
 
-Each run starts new cases. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010) and the client app's dev server (`E2E_WEB_PORT`, default 5190), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
+A third project, `look`, is the live half of the design QA (#59). In light and dark it checks My work, a list, a case with its task open, the owner console's agent dock (as the suite's own owner, `owner@e2e.test`) and the preview the dock opens. It uses axe in the browser and fails on any serious finding.
+
+**Design QA of the dev previews** (`pnpm --filter @zm/e2e design`, CI web job) needs no stack. It runs `/dev/ui` and `/dev/layouts` in every preset × light/dark × accent: axe's WCAG AA rules, colour contrast included, and no sideways scroll on a phone. The sign-off and its findings are in `docs/design-qa.md`.
+
+Each run starts new cases. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010), the client app's dev server (`E2E_WEB_PORT`, default 5190) and the owner console's (`E2E_CONSOLE_PORT`, default 5191), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
 
 ## Layout
 ```
