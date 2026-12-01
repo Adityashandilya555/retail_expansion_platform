@@ -556,6 +556,11 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         elif a.send_back_to:
             value["send_back_to"] = a.send_back_to
         if a.reject_reasons:
+            for x in a.reject_reasons:  # as zm_schema's Option (the strict schema can't say it)
+                if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
+                    raise UnprocessableContent(
+                        "A reason needs an id of 1-80 and a label of 1-200 characters"
+                    )
             value["reject_reasons"] = [x.model_dump() for x in a.reject_reasons]
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []

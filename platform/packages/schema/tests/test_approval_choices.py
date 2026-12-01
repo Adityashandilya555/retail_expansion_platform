@@ -51,3 +51,13 @@ def test_reasons_need_reject_and_unique_ids() -> None:
     t["approval"]["allow_reject"] = False
     errors = {e.path: e.message for e in validate(wf)}
     assert errors[f"{at}.reject_reasons"] == "reasons need allow_reject"
+
+
+def test_a_target_too_long_for_its_outcome_id_is_refused() -> None:
+    """`send_back__<task>` is an outcome id: 64 characters at most, so a target of 54+ can't be
+    one of several (the compiler would fail on it)."""
+    wf, t, at = qsr()
+    t["id"] = "t" * 54
+    t["approval"]["send_back_to"] = [t["id"]]
+    errors = {e.path: e.message for e in validate(wf)}
+    assert errors[f"{at}.send_back_to[0]"].endswith("53 characters at most")

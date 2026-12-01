@@ -59,6 +59,16 @@ test("Reject ▾ asks for a reason, then sends it with the comment", async () =>
   await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ [OUTCOME]: "reject", [COMMENT]: "Title is disputed" }, { reason: "title" }));
 });
 
+test("a rejection with a reason but no comment is refused by the form, the comment focused", async () => {
+  const { user, onSubmit } = render({ approval: { reasons: REASONS } });
+  await user.click(screen.getByRole("button", { name: "Reject ▾" }));
+  const dialog = await screen.findByRole("group", { name: "Why reject it?" });
+  await user.click(within(dialog).getByRole("radio", { name: "Zoning doesn't allow it" }));
+  await user.click(within(dialog).getByRole("button", { name: "Reject" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/Comment/)));
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
 test("several send-back targets: Send back ▾ lists each, and the one picked is the outcome", async () => {
   const { user, onSubmit } = render({ schema: withTargets() });
   await user.type(screen.getByLabelText(/Comment/), "Wrong survey number");

@@ -1043,13 +1043,17 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
 
 
 async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
-    """The case's committed submissions, oldest first, as approval progress reads them (#52)."""
+    """The case's submissions the engine took or may have taken, oldest first, as approval
+    progress reads them (#52); a failed one never happened."""
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
                 "select s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
                 " from app.submissions s left join app.users u on u.id = s.submitted_by"
-                " where s.case_id = :c and s.status = 'committed' order by s.created_at, s.id"
+                # a submission the engine took but not committed yet still starts a round, so a
+                # resubmission awaiting the reconciler never shows the old round's decisions
+                " where s.case_id = :c and s.status in ('pending', 'completed', 'committed')"
+                " order by s.created_at, s.id"
             ),
             {"c": case_id},
         )

@@ -1,4 +1,4 @@
-import { Button, Chip, Group, Menu, Popover, Stack, Text } from "@mantine/core";
+import { Button, Group, Menu, Popover, Radio, Stack, Text } from "@mantine/core";
 import { useId, useState } from "react";
 
 /** What an approval step offers besides its outcomes (task detail's `approval`, S2-11). */
@@ -75,7 +75,7 @@ export function ApprovalBar({ outcomes, choices, pending, disabled = false, onDe
             {reject.label}
           </Button>
         ) : (
-          <Popover opened={rejecting} onChange={setRejecting} position="bottom-start" trapFocus withArrow>
+          <Popover opened={rejecting} onChange={setRejecting} position="bottom-start" trapFocus returnFocus withArrow>
             <Popover.Target>
               <Button variant="light" color="red" loading={pending === reject.id} disabled={off} onClick={() => setRejecting((o) => !o)} aria-haspopup="dialog">
                 {reject.label} ▾
@@ -86,21 +86,21 @@ export function ApprovalBar({ outcomes, choices, pending, disabled = false, onDe
                 <Text size="sm" fw={500} id={`${id}-reason`}>
                   Why reject it?
                 </Text>
-                <Chip.Group
+                {/* one radio group: arrow keys move between the reasons, read as "2 of 3" */}
+                <Radio.Group
+                  aria-labelledby={`${id}-reason`}
                   value={reason}
                   onChange={(v) => {
-                    setReason(typeof v === "string" ? v : null);
+                    setReason(v);
                     setMissing(false);
                   }}
                 >
-                  <Group gap="xs">
+                  <Stack gap={6}>
                     {choices.reasons.map((r) => (
-                      <Chip key={r.id} value={r.id} size="sm">
-                        {r.label}
-                      </Chip>
+                      <Radio key={r.id} value={r.id} label={r.label} />
                     ))}
-                  </Group>
-                </Chip.Group>
+                  </Stack>
+                </Radio.Group>
                 {missing && (
                   <Text size="xs" c="red" role="alert">
                     Pick a reason
@@ -110,7 +110,7 @@ export function ApprovalBar({ outcomes, choices, pending, disabled = false, onDe
                   The comment above is required too.
                 </Text>
                 <Group justify="flex-end">
-                  <Button size="xs" color="red" onClick={confirmReject}>
+                  <Button size="xs" color="red" onClick={confirmReject} disabled={off}>
                     {reject.label}
                   </Button>
                 </Group>

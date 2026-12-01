@@ -230,9 +230,16 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                         if not back:
                             err(join(tp, "approval.send_back_to"), "list at least one task")
                         for bi, b in enumerate(back):
+                            at_b = join(tp, "approval.send_back_to", bi)
                             if back.index(b) != bi:
-                                err(join(tp, "approval.send_back_to", bi), f"'{b}' is listed twice")
-                            targets.append((b, join(tp, "approval.send_back_to", bi)))
+                                err(at_b, f"'{b}' is listed twice")
+                            # each becomes the outcome id `send_back__<task>`, an Id (64 at most)
+                            if len(b) > 64 - len("send_back__"):
+                                err(
+                                    at_b,
+                                    f"'{b}' is too long to send back to: 53 characters at most",
+                                )
+                            targets.append((b, at_b))
                 if t.approval and t.approval.reject_reasons:
                     reasons = t.approval.reject_reasons
                     if not t.approval.allow_reject:
