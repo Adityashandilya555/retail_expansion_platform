@@ -61,7 +61,7 @@ uv run --no-build zm-worker provision-local "$QSR" \
   --operaton-url "$OPERATON_ISO_URL" --template qsr
 uv run --no-build zm-api drafts publish --client "$PILOT" --if-none
 uv run --no-build zm-api drafts publish --client "$QSR" --if-none
-uv run --no-build python scripts/e2e_users.py e2e/.auth/users.json
+uv run --no-build python scripts/e2e_users.py
 
 # ── run ─────────────────────────────────────────────────────────────────────────────────────
 $PNPM --filter @zm/e2e exec playwright test "$@"

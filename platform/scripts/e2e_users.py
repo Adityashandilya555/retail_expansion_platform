@@ -1,13 +1,13 @@
 """The browser e2e suite's people (#57): one user per role it drives, in each local client.
 
-    uv run python scripts/e2e_users.py e2e/.auth/users.json
+    uv run python scripts/e2e_users.py
 
 scripts/e2e.sh runs it after both clients are registered and published. The users are the
 suite's own (`<client>.<role>@e2e.test`), so nobody else's sign-in changes: they are created when
 missing, their levels set, and each gets a fresh random password every run, written with the
-workspace codes to the file given (gitignored, mode 600) for the specs to read. So does the
-suite's platform owner (`owner@e2e.test`), who opens the owner console's agent dock and preview
-in the design pass (#59). Needs
+workspace codes to e2e/.auth/users.json (gitignored, mode 600), where the specs read them. So
+does the suite's platform owner (`owner@e2e.test`), who opens the owner console's agent dock and
+preview in the design pass (#59). Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, as the API does.
 """
 
@@ -26,6 +26,8 @@ from zm_api.users import seed_users
 
 DOMAIN = "e2e.test"
 OWNER = (f"owner@{DOMAIN}", "E2E Owner")
+USERS = Path(__file__).resolve().parents[1] / "e2e/.auth/users.json"
+"""Where e2e/tests/support.ts reads the sign-ins: fixed, never a path from outside."""
 # client → (slug env var, default slug, role → (department, level, display name))
 CLIENTS: dict[str, tuple[str, str, dict[str, tuple[str, int, str]]]] = {
     "pilot": (
@@ -79,7 +81,9 @@ async def seed_owner(registry: PlatformRegistry) -> dict[str, str]:
     return {"email": email_, "password": password, "name": name}
 
 
-async def seed(out: Path) -> None:
+async def seed() -> dict[str, dict]:
+    """Each client's workspace code and its users' sign-ins, the users created or updated; and
+    the owner's."""
     registry = PlatformRegistry()
     resolver = Resolver(registry)
     found: dict[str, dict] = {}
@@ -114,20 +118,26 @@ async def seed(out: Path) -> None:
         owner = await seed_owner(registry)
     finally:
         await resolver.aclose()
-    out.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    return {"clients": found, "owner": owner}
+
+
+def write(seeded: dict[str, dict]) -> None:
+    """The sign-ins to USERS, readable by this user only (created 0600, never wider)."""
+    USERS.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(USERS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"clients": found, "owner": owner}, f, indent=2)
-    os.chmod(out, 0o600)
-    roles = sum(len(c["users"]) for c in found.values())
-    print(f"e2e_users: {roles} users in {len(found)} clients, sign-ins in {out}")
+        json.dump(seeded, f, indent=2)
+    os.chmod(USERS, 0o600)
+    clients = seeded["clients"]
+    roles = sum(len(c["users"]) for c in clients.values())
+    print(f"e2e_users: {roles} users in {len(clients)} clients, sign-ins in {USERS}")
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
+    if argv:
         print(__doc__, file=sys.stderr)
         return 2
-    asyncio.run(seed(Path(argv[0])))
+    write(asyncio.run(seed()))
     return 0
 
 

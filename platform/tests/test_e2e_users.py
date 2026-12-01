@@ -1,7 +1,6 @@
 """The browser e2e suite's users (#57): scripts/e2e_users.py, in the unit run. The suite itself runs
 against the local stack (scripts/e2e.sh, CI job zm-e2e)."""
 
-import asyncio
 import importlib.util
 import json
 import re
@@ -95,8 +94,9 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
     monkeypatch.setattr(module, "seed_users", fake_seed)
     monkeypatch.setattr(module.auth, "hash_password", lambda p: f"hashed:{p}")
     out = tmp_path / ".auth/users.json"
+    monkeypatch.setattr(module, "USERS", out)
 
-    assert module.main([str(out)]) == 0
+    assert module.main([]) == 0
 
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     written = json.loads(out.read_text())["clients"]
@@ -151,10 +151,13 @@ def test_an_unregistered_client_stops_the_seed(
 
     monkeypatch.setattr(module, "PlatformRegistry", lambda: None)
     monkeypatch.setattr(module, "Resolver", NoClients)
+    monkeypatch.setattr(module, "USERS", tmp_path / "users.json")
     with pytest.raises(SystemExit, match="isn't registered"):
-        asyncio.run(module.seed(tmp_path / "users.json"))
+        module.main([])
     assert not (tmp_path / "users.json").exists()
 
 
-def test_usage_without_a_path() -> None:
-    assert e2e_users().main([]) == 2
+def test_the_sign_ins_go_only_to_their_own_place() -> None:
+    module = e2e_users()
+    assert module.USERS == ROOT / "e2e/.auth/users.json"
+    assert module.main(["/elsewhere/users.json"]) == 2  # no path from the command line
