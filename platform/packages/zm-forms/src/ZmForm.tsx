@@ -1,6 +1,7 @@
 import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
+import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type FileApi } from "./FileSlot";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
@@ -16,8 +17,11 @@ export type ZmFormProps = {
   caseLabel?: string;
   /** The `x-zm-show` values with their labels, keyed by field. */
   caseData?: Record<string, { label: string; value: unknown }>;
-  /** Gets values that passed the schema (unanswered fields left out); resolves with the API's 422 errors, if any. */
-  onSubmit: (values: Values) => Promise<FieldError[] | undefined> | Promise<void>;
+  /** Gets values that passed the schema (unanswered fields left out), and a rejection's reason on an approval step;
+   * resolves with the API's 422 errors, if any. */
+  onSubmit: (values: Values, extra?: { reason?: string }) => Promise<FieldError[] | undefined> | Promise<void>;
+  /** On an approval step (task detail's `approval`, S2-11): its outcomes draw as the ApprovalBar, with these reasons. */
+  approval?: ApprovalChoices;
   /** How `document` fields upload and list their files (#51); without it they say uploads aren't available. */
   files?: FileApi;
   /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
@@ -201,7 +205,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   const form = useForm<Values>({ initialValues: values });
@@ -239,7 +243,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
   }
 
-  async function submit(outcome?: string) {
+  async function submit(outcome?: string, reason?: string) {
     if (uploading > 0 || busy.current) return;
     busy.current = true;
     try {
@@ -251,7 +255,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       const errors = formErrors(schema, data);
       if (errors.length) return showErrors(errors);
       setPending(outcome ?? "submit");
-      const server = await onSubmit(data);
+      const server = await (reason === undefined ? onSubmit(data) : onSubmit(data, { reason }));
       if (Array.isArray(server) && server.length) showErrors(server);
     } catch {
       setFormLevel(["Something went wrong. Check your connection and try again."]);
@@ -336,7 +340,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
 
         {!readOnly && (
           <Group>
-            {outcomeKey ? (
+            {outcomeKey && approval ? (
+              <ApprovalBar outcomes={outcomes} choices={approval} pending={pending} disabled={uploading > 0} onDecide={(o, reason) => void submit(o, reason)} />
+            ) : outcomeKey ? (
               outcomes.map((o, i) => (
                 <Button
                   key={o.id}

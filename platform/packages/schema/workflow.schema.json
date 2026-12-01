@@ -17,14 +17,29 @@
               "type": "string"
             },
             {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Where Send back goes: a task of the stage (default: the approved task itself), or several\n(#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."
         },
         "allow_reject": {
           "default": true,
           "type": "boolean"
+        },
+        "reject_reasons": {
+          "default": [],
+          "description": "Reasons an approver picks one of when rejecting (with a comment); none: just the comment.",
+          "items": {
+            "$ref": "#/$defs/Option"
+          },
+          "type": "array"
         }
       },
       "required": [

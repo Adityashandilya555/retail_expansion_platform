@@ -80,6 +80,11 @@ class DecisionOut(_Model):
     outcome: str | None
     comment: str | None
     at: datetime
+    outcome_label: str | None = None
+    """The outcome as the step names it, e.g. "Send back to Due diligence" (#52)."""
+    reason: str | None = None
+    """A rejection's reason id (#52)."""
+    reason_label: str | None = None
 
 
 class EventOut(_Model):

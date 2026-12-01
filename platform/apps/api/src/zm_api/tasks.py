@@ -29,7 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import approvals, releases
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -1042,6 +1042,20 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     return prior
 
 
+async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
+    """The case's committed submissions, oldest first, as approval progress reads them (#52)."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
+                " from app.submissions s left join app.users u on u.id = s.submitted_by"
+                " where s.case_id = :c and s.status = 'committed' order by s.created_at, s.id"
+            ),
+            {"c": case_id},
+        )
+        return [dict(r) for r in rows.mappings()]
+
+
 async def submit(
     ctx: ClientContext,
     user_id: UUID,
@@ -1050,6 +1064,7 @@ async def submit(
     *,
     outcome: str | None = None,
     comment: str | None = None,
+    reason: str | None = None,
     idempotency_key: str,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
@@ -1085,6 +1100,10 @@ async def submit(
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
+    # a rejection with reasons needs one of them (#52); nothing else takes one
+    approvals.check_reason(
+        approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
+    )
 
     try:
         async with ctx.db.begin() as conn:
@@ -1093,9 +1112,9 @@ async def submit(
                     await conn.execute(
                         text(
                             "insert into app.submissions (case_id, task_def_key, operaton_task_id,"
-                            " form_key, release_version, values, outcome, comment, submitted_by,"
-                            " idempotency_key) values (:case, :tdk, :tid, :fk, :rv, :vals, :o, :c,"
-                            f" :by, :key) returning {_SUB_COLUMNS}"
+                            " form_key, release_version, values, outcome, comment, reason,"
+                            " submitted_by, idempotency_key) values (:case, :tdk, :tid, :fk, :rv,"
+                            f" :vals, :o, :c, :reason, :by, :key) returning {_SUB_COLUMNS}"
                         ).bindparams(bindparam("vals", type_=JSONB)),
                         {
                             "case": view.case.id,
@@ -1106,6 +1125,7 @@ async def submit(
                             "vals": merged,
                             "o": outcome,
                             "c": comment,
+                            "reason": reason,
                             "by": user_id,
                             "key": idempotency_key,
                         },

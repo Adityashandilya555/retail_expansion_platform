@@ -197,8 +197,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {
             "task_id": "fc_send",
             "chain": [{"department": "management", "level": 1}],
-            "send_back_to": None,
+            "send_back_to": [],
             "allow_reject": False,
+            "reject_reasons": [],
         },
         lambda d: task(d, "fc_send")["approval"],
         {"chain": [{"department": "management", "level": 1}], "allow_reject": False},
@@ -952,3 +953,24 @@ def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
         {"n": 2, "name": "Legal Executive", "scope": "own"},
         {"n": 3, "name": "Legal Supervisor", "scope": "department"},
     ]
+
+
+def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None:
+    """#52: one target stays a string (plain Send back); several are the approver's choice."""
+    doc = matrix_retail()
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "allow_reject": True,
+        "reject_reasons": [{"id": "budget", "label": "Over budget"}],
+    }
+    one = tools.set_approval_chain(
+        doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send"]})
+    )
+    assert one[0]["value"]["send_back_to"] == "fc_send"
+    assert one[0]["value"]["reject_reasons"] == [{"id": "budget", "label": "Over budget"}]
+    several = tools.set_approval_chain(
+        doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
+    )
+    assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]

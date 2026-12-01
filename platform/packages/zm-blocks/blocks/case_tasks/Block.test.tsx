@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { sampleAllocate } from "@zm/forms/samples";
+import { sampleAllocate, sampleApproval } from "@zm/forms/samples";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { problem, sampleCase, sampleTask } from "../../src/test";
@@ -303,4 +303,65 @@ test("a step the user can't reassign shows no Reassign", async () => {
   await screen.findByText("Fill DD checklist");
   expect(screen.queryByRole("button", { name: /^Reassign/ })).toBeNull();
   expect(screen.queryByText("Assigned steps you can reassign")).toBeNull();
+});
+
+
+test("S2-11: an approval step shows the chain's progress and sends a rejection's reason; the history names it", async () => {
+  const appr = {
+    ...sampleTask,
+    task: { ...sampleTask.task, id: "t-ap", name: "Statutory licences: Legal L3 approval", form_key: "zm:qsr_licences__appr_legal_L3" },
+    form: { schema: sampleApproval, layout: [] },
+    show: {},
+    show_labels: {},
+    approval: {
+      chain: [
+        { department: "legal", department_name: "Legal", level: 2, status: "approved" as const, by: "u-l2", by_name: "Legal Supervisor", at: "2026-10-21T10:00:00Z" },
+        { department: "legal", department_name: "Legal", level: 3, status: "pending" as const, by: null, by_name: null, at: null },
+      ],
+      reasons: [{ id: "title", label: "Title not clear" }],
+      send_back_targets: [{ task_id: "qsr_licences", name: "Statutory licences" }],
+    },
+  };
+  const tasks = [{ id: "t-ap", name: appr.task.name, stage: "legal", assignee: null, can_act: true, can_reassign: false }];
+  let sent: unknown;
+  const rejected = {
+    ...done,
+    task: "qsr_licences__appr_legal_L3",
+    task_name: "Statutory licences: Legal L3 approval",
+    outcome: "reject",
+    outcome_label: "Reject",
+    reason: "title",
+    reason_label: "Title not clear",
+    comment: "Title is disputed",
+  };
+  let state = sampleCase({ tasks });
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-ap`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-ap": () => appr,
+      "POST /app/tasks/t-ap/submit": async (r) => {
+        sent = await r.json();
+        state = sampleCase({ tasks: [], history: [rejected] });
+        return { ...committed, submission_id: "s9" };
+      },
+    },
+  });
+  const progress = await screen.findByRole("list", { name: "Approval progress" });
+  expect(progress.textContent).toContain("Legal L2 approved");
+  expect(progress.textContent).toContain("Legal L3 pending");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Comment/), "Title is disputed");
+  await user.click(screen.getByRole("button", { name: "Reject ▾" }));
+  const why = await screen.findByRole("group", { name: "Why reject it?" });
+  await user.click(within(why).getByRole("radio", { name: "Title not clear" }));
+  await user.click(within(why).getByRole("button", { name: "Reject" }));
+  await waitFor(() =>
+    expect(sent).toEqual({
+      values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
+      reason: "title",
+    }),
+  );
+  const table = await screen.findByRole("table", { name: "Decision history" });
+  await waitFor(() => expect(rows(table)).toContainEqual(expect.arrayContaining(["Reject", "Title not clear", "Title is disputed"])));
 });

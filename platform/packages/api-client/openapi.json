@@ -132,6 +132,109 @@
         "title": "AppUi",
         "type": "object"
       },
+      "ApprovalLinkOut": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "department_name": {
+            "title": "Department Name",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "status": {
+            "description": "This approver's decision in the current round (a send back starts a new one).",
+            "enum": [
+              "approved",
+              "pending",
+              "sent_back",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "department",
+          "department_name",
+          "level",
+          "status"
+        ],
+        "title": "ApprovalLinkOut",
+        "type": "object"
+      },
+      "ApprovalOut": {
+        "description": "On an approval step (#52): the chain's progress, the reject reasons and where Send back\ncan go. With one target the outcome is `send_back`; with several, `send_back__<task_id>`.",
+        "properties": {
+          "chain": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalLinkOut"
+            },
+            "title": "Chain",
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonOut"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "send_back_targets": {
+            "items": {
+              "$ref": "#/components/schemas/SendBackTargetOut"
+            },
+            "title": "Send Back Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "chain",
+          "reasons",
+          "send_back_targets"
+        ],
+        "title": "ApprovalOut",
+        "type": "object"
+      },
       "ApproveIn": {
         "additionalProperties": false,
         "properties": {
@@ -1204,6 +1307,41 @@
               }
             ],
             "title": "Outcome"
+          },
+          "outcome_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The outcome as the step names it, e.g. \"Send back to Due diligence\" (#52).",
+            "title": "Outcome Label"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A rejection's reason id (#52).",
+            "title": "Reason"
+          },
+          "reason_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Label"
           },
           "task": {
             "title": "Task",
@@ -2587,6 +2725,24 @@
         "title": "PublishOut",
         "type": "object"
       },
+      "ReasonOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ReasonOut",
+        "type": "object"
+      },
       "ReassignIn": {
         "properties": {
           "user_id": {
@@ -3025,6 +3181,24 @@
         "title": "SectionOut",
         "type": "object"
       },
+      "SendBackTargetOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "name"
+        ],
+        "title": "SendBackTargetOut",
+        "type": "object"
+      },
       "SetRequired": {
         "additionalProperties": false,
         "properties": {
@@ -3211,6 +3385,18 @@
             "description": "One of the task's outcome ids, when it has outcomes.",
             "title": "Outcome"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A rejection's reason id, when the approval lists reasons (#52): required then, and only\nwith `reject`.",
+            "title": "Reason"
+          },
           "values": {
             "additionalProperties": true,
             "default": {},
@@ -3286,6 +3472,17 @@
       },
       "TaskDetail": {
         "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only on an approval step (#52)."
+          },
           "case": {
             "$ref": "#/components/schemas/CaseOut"
           },

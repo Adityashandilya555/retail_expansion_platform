@@ -145,12 +145,24 @@ export interface Approval {
    * @minItems 1
    */
   chain: [DeptLevel, ...DeptLevel[]];
-  send_back_to?: string | null;
+  /**
+   * Where Send back goes: a task of the stage (default: the approved task itself), or several
+   * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
+   */
+  send_back_to?: string | string[] | null;
   allow_reject?: boolean;
+  /**
+   * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
+   */
+  reject_reasons?: Option[];
 }
 export interface DeptLevel {
   department: string;
   level: number;
+}
+export interface Option {
+  id: string;
+  label: string;
 }
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
@@ -203,10 +215,6 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
-}
-export interface Option {
-  id: string;
-  label: string;
 }
 export interface DocumentRule {
   /**

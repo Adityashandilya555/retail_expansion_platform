@@ -222,8 +222,27 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
                 ]
                 targets += [(r.to, join(tp, "route", ri, "to")) for ri, r in enumerate(t.route)]
-                if t.approval and t.approval.send_back_to:
-                    targets.append((t.approval.send_back_to, join(tp, "approval.send_back_to")))
+                if t.approval and t.approval.send_back_to is not None:
+                    back = t.approval.send_back_to
+                    if isinstance(back, str):
+                        targets.append((back, join(tp, "approval.send_back_to")))
+                    else:  # several targets, the approver's choice (#52)
+                        if not back:
+                            err(join(tp, "approval.send_back_to"), "list at least one task")
+                        for bi, b in enumerate(back):
+                            if back.index(b) != bi:
+                                err(join(tp, "approval.send_back_to", bi), f"'{b}' is listed twice")
+                            targets.append((b, join(tp, "approval.send_back_to", bi)))
+                if t.approval and t.approval.reject_reasons:
+                    reasons = t.approval.reject_reasons
+                    if not t.approval.allow_reject:
+                        err(join(tp, "approval.reject_reasons"), "reasons need allow_reject")
+                    for ri, r in enumerate(reasons):
+                        if [x.id for x in reasons].index(r.id) != ri:
+                            err(
+                                join(tp, "approval.reject_reasons", ri, "id"),
+                                f"duplicate reason id '{r.id}'",
+                            )
                 if par and (t.outcomes or t.route or t.approval):
                     err(tp, "tasks inside a parallel group cannot branch or approve")
                 for to, path in targets:

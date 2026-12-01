@@ -2,3 +2,4 @@
 export { ZmForm, type People, type Person, type ZmFormProps } from "./ZmForm";
 export { ajv, formErrors, type FieldError, type FieldSchema, type FormSchema } from "./validate";
 export { FileApiError, type FileApi } from "./FileSlot";
+export { ApprovalBar, type ApprovalBarProps, type ApprovalChoices } from "./ApprovalBar";
