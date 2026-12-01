@@ -1,6 +1,7 @@
-import { Box, Text, VisuallyHidden } from "@mantine/core";
-import { Background, ReactFlow, type Edge, type Node } from "@xyflow/react";
+import { Box, Text, VisuallyHidden, useComputedColorScheme } from "@mantine/core";
+import { Background, MarkerType, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import "./Block.css";
 import { useMemo } from "react";
 import { Failed, flowOf, Loading, useCase, useCases, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
@@ -84,6 +85,8 @@ function CaseFlowMap({ props, ui, page }: BlockProps) {
 
 function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => string; tint?: (key: string) => string | undefined }) {
   const positions = useMemo(() => layout(flow), [flow]);
+  // React Flow's own parts (edges, background, attribution) in the page's scheme (design QA, S2-19)
+  const scheme = useComputedColorScheme("light");
   const nodes: Node[] = flow.stages.map((s) => ({
     id: s.key,
     position: positions.get(s.key) ?? { x: 0, y: 0 },
@@ -100,12 +103,18 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       ),
     },
     style: { width: WIDTH, background: tint?.(s.key) ?? "var(--mantine-color-body)", color: "var(--mantine-color-text)", borderColor: "var(--mantine-color-default-border)" },
+    // columns run left to right: arrows leave a stage's right side and enter the next one's left
+    sourcePosition: Position.Right,
+    targetPosition: Position.Left,
     draggable: false,
     connectable: false,
     selectable: false,
     type: s.after.length ? (flow.stages.some((x) => x.after.includes(s.key)) ? "default" : "output") : "input",
   }));
-  const edges: Edge[] = flow.stages.flatMap((s) => s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key })));
+  // an arrowhead on each: which stage waits for which
+  const edges: Edge[] = flow.stages.flatMap((s) =>
+    s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed } })),
+  );
   const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + GAP_X) + 1;
   const height = Math.max(...[...positions.values()].map((p) => p.y)) + HEIGHT + 40;
   return (
@@ -113,6 +122,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       {/* inert: the drawing is for the eye; nothing in it takes focus (the list below says the same) */}
       <Box h={Math.min(Math.max(height, 160), 480)} aria-hidden inert data-zm-flow-map data-columns={columns}>
         <ReactFlow
+          colorMode={scheme}
           nodes={nodes}
           edges={edges}
           fitView
