@@ -904,3 +904,65 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)"
     )
     assert seen["params"]["u"] == me
+
+
+def test_a_submission_holds_its_uploads_under_the_cleanups_lock() -> None:
+    """#178: shared, so submits never wait for each other; the storage cleanup takes it
+    exclusively. Then each upload must still be there (read in a new snapshot, after the lock)."""
+    db = FakeDb(FakeResult(), FakeResult(1))
+    with pytest.raises(tasks.FileTaken):
+        asyncio.run(tasks._hold(db, ["k1", "k2"]))  # type: ignore[arg-type]
+    assert db.statements == [
+        "select pg_advisory_xact_lock_shared(hashtext(:k))",
+        "select count(*) from app.files where key = any(:k) and status = 'confirmed'",
+    ]
+    asyncio.run(tasks._hold(FakeDb(FakeResult(), FakeResult(2)), ["a", "b", "a"]))  # type: ignore[arg-type]
+    none = FakeDb()
+    asyncio.run(tasks._hold(none, []))  # type: ignore[arg-type]
+    assert none.statements == []
+
+
+def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interleaving #178's cleanup opens: validation read the upload, then the cleanup
+    deleted it before the submission was recorded. The submit stops before Operaton completes
+    the task (the context has no engine at all), so the case never points at a missing file."""
+
+    async def no_prior(*_: Any) -> None:
+        return None
+
+    async def open_task(*_: Any) -> Any:
+        return SimpleNamespace(
+            editable=True,
+            form_key="legal_dd_checklist",
+            form=dd_form(),
+            case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
+            task={"taskDefinitionKey": "legal_dd_checklist"},
+            release=SimpleNamespace(workflow=matrix_retail()),
+        )
+
+    async def documents(*_: Any) -> dict[str, list[dict[str, str]]]:
+        return {"dd_report": [VALUE]}  # there when validation looked
+
+    async def nobody(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "_submission", no_prior)
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(tasks, "_documents", documents)
+    monkeypatch.setattr(tasks, "people_for", nobody)
+    db = FakeDb(FakeResult(), FakeResult(0))  # the lock; then the upload is gone
+    with pytest.raises(Conflict) as e:
+        asyncio.run(
+            tasks.submit(
+                SimpleNamespace(db=db),  # type: ignore[arg-type]
+                uuid.uuid4(),
+                "t1",
+                {"dd_report": VALUE},
+                idempotency_key="k",
+            )
+        )
+    assert e.value.detail == tasks.FILE_GONE
+    assert db.statements[0] == "select pg_advisory_xact_lock_shared(hashtext(:k))"
+    assert not any(s.startswith("insert into app.submissions") for s in db.statements)

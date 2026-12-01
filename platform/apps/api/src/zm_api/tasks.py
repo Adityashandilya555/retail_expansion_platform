@@ -450,8 +450,33 @@ async def _insert_values(
     )
 
 
+FILES_LOCK = "zm_files_cleanup"
+"""The advisory lock between submits and the storage cleanup (#178). A submit holds it shared
+while it records the submission that holds its uploads. The cleanup holds it exclusively while it
+deletes uncommitted uploads, so it never deletes one that a submission has just taken."""
+FILE_GONE = "A file on this form is no longer available; upload it again"
+
+
 class FileTaken(Exception):
-    """A start upload another case claimed first: the same start form sent twice at once."""
+    """An upload on the form went away first: a start upload another case claimed (the same start
+    form sent twice at once), or an old one the storage cleanup (#178) removed."""
+
+
+async def _hold(conn: AsyncConnection, keys: list[str]) -> None:
+    """In the transaction that records a submission holding `keys`, before it does: wait for a
+    running storage cleanup to finish, then check each upload is still there. Validation read
+    them earlier, outside this transaction."""
+    if not keys:
+        return
+    await conn.execute(text("select pg_advisory_xact_lock_shared(hashtext(:k))"), {"k": FILES_LOCK})
+    found = (
+        await conn.execute(
+            text("select count(*) from app.files where key = any(:k) and status = 'confirmed'"),
+            {"k": keys},
+        )
+    ).scalar_one()
+    if found != len(set(keys)):
+        raise FileTaken
 
 
 async def _claim(conn: AsyncConnection, case_id: UUID, keys: list[str], user_id: UUID) -> None:
@@ -633,9 +658,7 @@ async def _start_case(
             if first is not None:
                 return _same_start(first, flow_key, values), False
         if isinstance(e, FileTaken):
-            raise Conflict(
-                "A file on this form went to another case just now; upload it again"
-            ) from e
+            raise Conflict(FILE_GONE) from e
         raise ServiceUnavailable("Couldn't record the case; start it again") from e
     return Case(**row), True
 
@@ -1069,9 +1092,10 @@ async def submit(
     if comment is not None:
         merged[f"{key}_comment"] = comment
     flow = _flow(view.release.workflow, view.case.flow)
+    uploads = _document_keys(view.form, merged)
     documents = await _documents(
         ctx,
-        _document_keys(view.form, merged),
+        uploads,
         # an upload no submission has committed yet (no version) is only its uploader's to submit
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
         {"c": view.case.id, "t": view.task["taskDefinitionKey"], "u": user_id},
@@ -1088,6 +1112,7 @@ async def submit(
 
     try:
         async with ctx.db.begin() as conn:
+            await _hold(conn, uploads)
             row = (
                 (
                     await conn.execute(
@@ -1121,6 +1146,8 @@ async def submit(
             return _same_request(prior, user_id, task_id)
         # one live submission per task (submissions_one_per_task)
         raise Conflict("This task already has a submission being processed") from None
+    except FileTaken:
+        raise Conflict(FILE_GONE) from None
     sub = Submission(**row)
 
     claimed = False
