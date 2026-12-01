@@ -140,7 +140,7 @@ Golden files live in `packages/compiler/tests/golden/`, and the shared form fixt
 ## Forms
 `@zm/forms` (#28) renders a compiled form: `<ZmForm schema layout values? readOnly? caseLabel? caseData? onSubmit files?>`.
 - Sections become fieldsets; each row is a Mantine `Grid` with `span={{ base: 12, sm: n }}`, so phones get one column.
-- Fields by `x-zm-type`: `text`, `textarea`, `number`, `currency` (₹, lakh grouping), `date` (native), `select`, `yes_no` (Yes/No radios). `user` is a picker (#171). `document` is a `FileSlot` that uploads through `files` (Files below). Any other type shows "Not available in the app yet", a read-only input showing any stored value, a required asterisk and errors (a failed submit focuses the first field with one); the API refuses a required one placed on a form (#172). Stored values show as text (a document's or user's name, an address, a date range, line items, lists), never raw JSON.
+- Fields by `x-zm-type`: `text`, `textarea`, `number`, `currency` (₹, lakh grouping), `date` (native), `select`, `yes_no` (Yes/No radios). `user` is a picker (#171). `document` is a `FileSlot` that uploads through `files` (Files below). #53: `checklist` (Yes / No / N/A per item, its value `{item: "yes"|"no"|"na"}`), `line_items` (rows of a label and an amount with their total; a new list starts from the field's `template_rows`, or from the case's value of its `seed_from` field, which task detail sends as `prefill`) and `computed` (read-only, its `formula` worked out live). Any other type shows "Not available in the app yet", a read-only input showing any stored value, a required asterisk and errors (a failed submit focuses the first field with one); the API refuses a required one placed on a form (#172). Stored values show as text (a document's or user's name, an address, a date range, line items, lists), never raw JSON.
 - The outcome becomes buttons (the first is primary, `reject` is red) with the comment field above them. `caseData` fills the read-only "<case_label> data" panel for `x-zm-show`.
 - Ajv 2020 (`ajv`, `formErrors`, both exported) checks the values first. `onSubmit` gets them without unanswered fields and can resolve with the API's 422 errors (`[{path, message}]`) to show them under their fields.
 
@@ -286,6 +286,22 @@ For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<s
   - The agent sets scope per level with `set_levels` (`{name, scope}` per level; a null scope keeps the level's own, so a rename never drops a restriction, and is never wider than the scope that level number had, since memberships hold numbers: only a scope sent explicitly widens anyone's).
   - Matrix Retail: Legal L1 is `own` and Legal L2 `department`, as the blueprint's Legal example; every other level is `all`.
   - Preview applies the role's scope to its made-up cases: `own` keeps those it has a task in, `department` those that reached its department.
+
+## Line items and computed fields (#53)
+- **Schema:** `FieldDef.template_rows` and `seed_from` (line_items only; `seed_from` names another line_items field), `formula` (computed only): numbers, number / currency / percent / computed fields, `sum(<line_items field>)`, `+ - * /` and parentheses. Nothing else is a formula: it's data the agent writes, never code. Validation parses it, checks every name it reads, that each is placed on every form the computed field is placed on, and that computed fields don't read each other in a loop. A computed field without a formula (as before) has no value.
+- **One grammar, twice:** `zm_schema.formula` (the API) and `@zm/forms` `formula.ts` (the form) are held to the same cases, `packages/schema/tests/fixtures/formula_cases.json`. Both use IEEE double arithmetic in the formula's order and neither rounds (the form shows 2 places), so the value shown is the value stored.
+- **The API's value is the stored one:** start and submit compute every computed field of the form (`tasks.with_computed`), after the fields they read, and ignore any value sent for one. One that can't be computed yet (an input empty, a division by zero) is left out.
+- **Compiled:** `x-zm-template-rows`, `x-zm-seed-from` and `x-zm-formula` on the field's JSON Schema; a computed field is `readOnly`.
+- **Agent:** `add_field` and `update_field` take `template_rows`, `seed_from` and `formula` (`""` = none).
+
+## Blocks batch 2 (#53)
+| Block | Regions | What |
+|---|---|---|
+| `stage_pipeline` | main, aside | A flow's stages in order, each with its open cases now, then the completed ones, from the request `case_table` makes. |
+| `flow_map` | main, overview | The flow's stages as boxes with arrows from the stages each waits for (`after`; parallel stages share a column), drawn with `@xyflow/react` 12.12.1. On a department page each box counts its open cases; on a case page it says the case's state there. A visually hidden list says the same for screen readers; the map itself is `aria-hidden`. |
+| `document_checklist` | documents | The case's document slots (`UiFlow.document_fields`: the document fields of the flow's start form and steps the user may see, in flow order; `fields` picks and orders them), each uploaded (latest file, version, who, when, Download) or missing. Without Storage every slot is missing, and it says why. |
+
+`GET /app/ui` stages carry `after`, and flows carry `document_fields`.
 
 ## Files (#51)
 A `document` field is a slot with its own rule (`x-zm-document`: `accept` extensions, `max_mb` ≤ 100, `keep_versions`). Files go straight from the browser into the client's private bucket `files`; `app.files` (vault migration `0012`) keeps each object's key, size and sha256, never a URL.

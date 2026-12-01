@@ -102,8 +102,37 @@ def workflow() -> dict[str, Any]:
             }
         ]
     }
+    # #53: the start form budgets items; the check starts from them, and computes their cost
+    doc["fields"]["audit_budget"] = {
+        "type": "line_items",
+        "label": "Budget",
+        "template_rows": ["Signage"],
+    }
+    doc["fields"]["audit_items"] = {
+        "type": "line_items",
+        "label": "Items found",
+        "seed_from": "audit_budget",
+    }
+    doc["fields"]["audit_gst"] = {"type": "number", "label": "GST %"}
+    doc["fields"]["audit_cost"] = {
+        "type": "computed",
+        "label": "Cost with GST",
+        "formula": "sum(audit_items) * (1 + audit_gst / 100)",
+    }
+    doc["forms"]["audit_start"]["sections"][0]["rows"].append([{"field": "audit_budget"}])
     doc["forms"]["audit_check"] = {
-        "sections": [{"key": "notes", "title": "Notes", "rows": [[{"field": "audit_notes"}]]}]
+        "sections": [
+            {
+                "key": "notes",
+                "title": "Notes",
+                "rows": [
+                    [{"field": "audit_notes"}],
+                    [{"field": "audit_items"}],
+                    [{"field": "audit_gst"}],
+                    [{"field": "audit_cost"}],
+                ],
+            }
+        ]
     }
     doc["flows"].append(
         {
@@ -796,6 +825,34 @@ def _running() -> int:
         return client.get("process-instance/count", params={"rootProcessInstances": "true"}).json()[
             "count"
         ]
+
+
+def test_line_items_seed_the_next_form_and_the_api_computes_the_formula(world: World) -> None:
+    """#53: the audit's check starts from the budget the start form recorded (`prefill`), and
+    its computed cost is the API's, whatever the browser sent."""
+    budget = [{"label": "Signage", "amount": 1000}, {"label": "Paint", "amount": 500}]
+    started = world.start("bd1", "audit", {"audit_store": "Hebbal", "audit_budget": budget})
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    check = world.task("bd1", "zm:audit_check", code)
+    detail = world.http.get(f"/app/tasks/{check['id']}", headers=world.auth("bd1")).json()
+    assert detail["prefill"] == {"audit_items": budget}
+    cost = detail["form"]["schema"]["properties"]["audit_cost"]
+    assert (cost["readOnly"], cost["x-zm-formula"]) == (
+        True,
+        "sum(audit_items) * (1 + audit_gst / 100)",
+    )
+
+    values = {"audit_items": budget[:1], "audit_gst": 18, "audit_cost": 1}  # 1: not the API's
+    done = world.submit("bd1", check["id"], values=values, outcome="pass")
+    assert done.status_code == 200, done.text
+    stored = vault_sql(
+        "pilot",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'audit_cost'",
+        code,
+    )
+    assert stored == [(1180.0,)]
 
 
 def test_a_case_starts_with_its_flows_routing_variables_null(world: World, mx1: dict) -> None:

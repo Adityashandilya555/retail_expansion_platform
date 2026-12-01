@@ -222,7 +222,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "add_field",
-        {"key": "gst_no", "type": "text", "label": "GST no", "required": False, "options": []},
+        {
+            "key": "gst_no",
+            "type": "text",
+            "label": "GST no",
+            "required": False,
+            "options": [],
+            "template_rows": [],
+            "seed_from": "",
+            "formula": "",
+        },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
     ),
@@ -233,6 +242,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "label": "Site name (as on the lease)",
             "options": [],
             "required": False,
+            "template_rows": [],
+            "seed_from": "",
+            "formula": "",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -667,7 +679,15 @@ def test_update_field_never_changes_a_key(held: SimpleNamespace) -> None:
 def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional_one_isnt(
     held: SimpleNamespace,
 ) -> None:
-    address = {"key": "shop_address", "type": "address", "label": "Shop address", "options": []}
+    address = {
+        "key": "shop_address",
+        "type": "address",
+        "label": "Shop address",
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+    }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
     placed = {**ARGS["arrange_form"], "sections": [{**section, "rows": rows}]}

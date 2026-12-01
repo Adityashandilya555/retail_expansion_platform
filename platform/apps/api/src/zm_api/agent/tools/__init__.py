@@ -236,6 +236,13 @@ class NewField(_Edit):
     required: bool
     options: list[OptionIn]
     """For select and multi_select; empty for the other types."""
+    template_rows: list[str]
+    """line_items: the labels a new list starts with; empty for any other type."""
+    seed_from: str
+    """line_items: an earlier line_items field whose rows a new list starts with; "" = none."""
+    formula: str
+    """computed: arithmetic over this form's number, currency, percent and computed fields, and
+    `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
 
 
 class FieldChanges(_Edit):
@@ -245,6 +252,14 @@ class FieldChanges(_Edit):
     options: list[OptionIn]
     """Empty = none."""
     required: bool
+    template_rows: list[str]
+    """line_items: the labels a new list starts with; empty for any other type."""
+    seed_from: str
+    """line_items: an earlier line_items field whose rows a new list starts with; "" = none
+    (sending "" removes it)."""
+    formula: str
+    """computed: arithmetic over this form's number, currency, percent and computed fields, and
+    `sum(<line_items field>)`; "" = none (sending "" removes it)."""
 
 
 class FieldRef(_Edit):
@@ -560,13 +575,17 @@ def add_document_slot(doc: Doc, a: DocumentSlot) -> Patch:
 
 def add_field(doc: Doc, a: NewField) -> Patch:
     field = a.model_dump(exclude={"key"})
-    if not a.options:
-        del field["options"]
+    for empty in ("options", "template_rows", "seed_from", "formula"):
+        if not field[empty]:
+            del field[empty]
     return _new_field(doc, a.key, field)
 
 
 def update_field(doc: Doc, a: FieldChanges) -> Patch:
-    return _set(_field(doc, a.key), doc["fields"][a.key], a.model_dump(exclude={"key"}))
+    values = a.model_dump(exclude={"key"})
+    for unset in ("seed_from", "formula"):  # "" = none: removed, never stored empty
+        values[unset] = values[unset] or None
+    return _set(_field(doc, a.key), doc["fields"][a.key], values)
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:

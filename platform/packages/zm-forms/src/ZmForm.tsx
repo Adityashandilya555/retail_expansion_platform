@@ -1,6 +1,7 @@
 import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
+import { ChecklistField, ComputedField, LineItemsField, startingRows } from "./FieldTypes";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type FileApi } from "./FileSlot";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
@@ -49,6 +50,12 @@ function display(v: unknown): string {
   if (typeof o.text === "string") return o.text;
   if (typeof o.label === "string") return `${o.label}: ${display(o.amount)}`;
   if (typeof o.from === "string" && typeof o.to === "string") return `${o.from} – ${o.to}`;
+  const answers = Object.values(o);
+  if (answers.length > 0 && answers.every((a) => a === "yes" || a === "no" || a === "na")) {
+    // a checklist: how many items got each answer
+    const count = (a: string) => answers.filter((x) => x === a).length;
+    return [`${count("yes")} yes`, `${count("no")} no`, ...(count("na") ? [`${count("na")} N/A`] : [])].join(" · ");
+  }
   return "Not shown in the app yet";
 }
 
@@ -180,6 +187,12 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
       );
     case "user":
       return <PersonPicker {...common} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
+    case "checklist":
+      return <ChecklistField {...common} field={field} value={value} onChange={onChange} />;
+    case "line_items":
+      return <LineItemsField {...common} value={value} onChange={onChange} />;
+    case "computed":
+      return <ComputedField {...common} field={field} values={form.getValues()} />;
     case "document":
       return (
         <FileSlot
@@ -204,7 +217,18 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
-  const form = useForm<Values>({ initialValues: values });
+  // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
+  const form = useForm<Values>({
+    initialValues: {
+      ...Object.fromEntries(
+        Object.entries(schema.properties).flatMap(([k, f]) => {
+          const rows = f["x-zm-type"] === "line_items" ? startingRows(f) : undefined;
+          return rows ? [[k, rows]] : [];
+        }),
+      ),
+      ...values,
+    },
+  });
   const [pending, setPending] = useState<string | null>(null);
   // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
   const busy = useRef(false);

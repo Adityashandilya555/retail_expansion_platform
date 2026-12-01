@@ -245,6 +245,14 @@ class FieldDef(_Model):
     required: bool = False
     options: list[Option] | None = None
     document: DocumentRule | None = None
+    template_rows: list[Text] = []
+    """line_items: the rows' labels a new list starts with (amounts left blank), #53."""
+    seed_from: str | None = None
+    """line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
+    with, when the case has it; else `template_rows`."""
+    formula: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
+    """computed: arithmetic over this form's number, currency, percent and computed fields and
+    `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."""
     since: Annotated[int, Field(ge=1)] | None = None
     """Release version that added the field (additive versioning, S2-25); publish sets it."""
     required_from_version: Annotated[int, Field(ge=1)] | None = None

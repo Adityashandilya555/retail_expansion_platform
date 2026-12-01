@@ -118,3 +118,25 @@ def test_field_types(ftype: str, value: Any, ok: bool) -> None:
 
 def test_info_fields_have_no_value() -> None:
     assert field_schema("x", FieldDef(type="info", label="Note")) is None
+
+
+def test_line_items_and_computed_carry_how_they_start_and_compute() -> None:
+    """#53: the renderer starts a list from x-zm-template-rows (or the case's x-zm-seed-from
+    value, which the API sends), and shows x-zm-formula's value; computed stays read-only."""
+    from zm_compiler.forms import field_schema
+    from zm_schema.models import FieldDef
+
+    rows = field_schema(
+        "capex",
+        FieldDef(type="line_items", label="Capex", template_rows=["Civil"], seed_from="budget"),
+    )
+    assert rows is not None
+    assert (rows["x-zm-template-rows"], rows["x-zm-seed-from"]) == (["Civil"], "budget")
+    total = field_schema("total", FieldDef(type="computed", label="Total", formula="sum(capex)"))
+    assert total == {
+        "type": "number",
+        "readOnly": True,
+        "title": "Total",
+        "x-zm-type": "computed",
+        "x-zm-formula": "sum(capex)",
+    }

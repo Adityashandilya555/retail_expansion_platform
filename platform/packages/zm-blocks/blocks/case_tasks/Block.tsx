@@ -144,6 +144,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
       schema={t.form.schema as FormSchema}
       layout={t.form.layout as ZmFormProps["layout"]}
       readOnly={!t.editable}
+      values={t.prefill} // a line items list seeded from the case's earlier one (S2-12)
       caseLabel={caseLabel}
       caseData={caseData}
       onSubmit={submit}

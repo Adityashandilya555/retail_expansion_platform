@@ -191,6 +191,20 @@ export interface FieldDef {
   options?: Option[] | null;
   document?: DocumentRule | null;
   /**
+   * line_items: the rows' labels a new list starts with (amounts left blank), #53.
+   */
+  template_rows?: string[];
+  /**
+   * line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
+   * with, when the case has it; else `template_rows`.
+   */
+  seed_from?: string | null;
+  /**
+   * computed: arithmetic over this form's number, currency, percent and computed fields and
+   * `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit.
+   */
+  formula?: string | null;
+  /**
    * Release version that added the field (additive versioning, S2-25); publish sets it.
    */
   since?: number | null;

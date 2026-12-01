@@ -1,0 +1,69 @@
+"""#53: line items' starting rows and computed formulas, as validation checks them."""
+
+from typing import Any
+
+from zm_schema import validate
+
+
+def add(doc: dict[str, Any], **fields: dict[str, Any]) -> dict[str, Any]:
+    """`fields` on the `qualify` form, one row each, after monthly_rent."""
+    doc["fields"].update(fields)
+    doc["forms"]["qualify"]["sections"][0]["rows"] += [[{"field": k}] for k in fields]
+    return doc
+
+
+def errors(doc: dict[str, Any]) -> dict[str, str]:
+    return {e.path: e.message for e in validate(doc)}
+
+
+def test_a_valid_line_items_and_computed(minimal: dict[str, Any]) -> None:
+    doc = add(
+        minimal,
+        capex={"type": "line_items", "label": "Capex", "template_rows": ["Civil", "MEP"]},
+        capex_again={"type": "line_items", "label": "Capex again", "seed_from": "capex"},
+        yearly={"type": "computed", "label": "Yearly", "formula": "monthly_rent * 12 + sum(capex)"},
+        total={"type": "computed", "label": "Total", "formula": "yearly * 2"},
+    )
+    assert validate(doc) == []
+
+
+def test_rows_and_seeds_only_on_line_items(minimal: dict[str, Any]) -> None:
+    doc = add(
+        minimal,
+        notes={"type": "text", "label": "Notes", "template_rows": ["x"]},
+        capex={"type": "line_items", "label": "Capex", "seed_from": "notes"},
+    )
+    found = errors(doc)
+    assert found["fields.notes"] == "template_rows and seed_from are for line_items fields"
+    assert found["fields.capex.seed_from"] == "'notes' is not another line_items field"
+
+
+def test_formulas_are_parsed_and_read_number_fields(minimal: dict[str, Any]) -> None:
+    doc = add(
+        minimal,
+        bad={"type": "computed", "label": "Bad", "formula": "monthly_rent *"},
+        texty={"type": "computed", "label": "Texty", "formula": "site_name + 1"},
+        summed={"type": "computed", "label": "Summed", "formula": "sum(monthly_rent)"},
+        stray={"type": "number", "label": "Stray", "formula": "1"},
+    )
+    found = errors(doc)
+    assert found["fields.bad.formula"] == "expected a field or a number, found the end"
+    assert found["fields.texty.formula"] == "'site_name' is not a number field"
+    assert found["fields.summed.formula"] == "sum() takes a line_items field, not 'monthly_rent'"
+    assert found["fields.stray.formula"] == "only a computed field has a formula"
+
+
+def test_a_computed_field_reads_its_own_form_and_no_loop(minimal: dict[str, Any]) -> None:
+    minimal["fields"]["far"] = {"type": "number", "label": "Far"}
+    minimal["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "far"}])
+    doc = add(
+        minimal,
+        uses_far={"type": "computed", "label": "Uses far", "formula": "far * 2"},
+        a={"type": "computed", "label": "A", "formula": "b + 1"},
+        b={"type": "computed", "label": "B", "formula": "a + 1"},
+    )
+    found = errors(doc)
+    assert (
+        found["forms.qualify"] == "computed 'uses_far' reads 'far', which this form doesn't place"
+    )
+    assert found["fields.a.formula"] == "the formula reads itself, through computed fields"

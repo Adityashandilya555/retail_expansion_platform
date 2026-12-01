@@ -12,8 +12,14 @@ import { CaseTable } from "../blocks/case_table/Block";
 import caseTableManifest from "../blocks/case_table/manifest.json";
 import { CaseTasks } from "../blocks/case_tasks/Block";
 import caseTasksManifest from "../blocks/case_tasks/manifest.json";
+import { DocumentChecklist } from "../blocks/document_checklist/Block";
+import documentChecklistManifest from "../blocks/document_checklist/manifest.json";
+import { FlowMap } from "../blocks/flow_map/Block";
+import flowMapManifest from "../blocks/flow_map/manifest.json";
 import { KpiStrip } from "../blocks/kpi_strip/Block";
 import kpiStripManifest from "../blocks/kpi_strip/manifest.json";
+import { StagePipeline } from "../blocks/stage_pipeline/Block";
+import stagePipelineManifest from "../blocks/stage_pipeline/manifest.json";
 import { TaskInbox } from "../blocks/task_inbox/Block";
 import taskInboxManifest from "../blocks/task_inbox/manifest.json";
 import { CaseLayout } from "../layouts/case/Layout";
@@ -56,7 +62,7 @@ export type LayoutManifest = {
 export type LayoutProps = { regions: Partial<Record<string, ReactNode>> };
 export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<LayoutProps> };
 
-/** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94). */
+/** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94; batch 2, S2-12). */
 export const blocks: BlockRegistry = {
   task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox } },
   case_table: { 1: { manifest: caseTableManifest, Block: CaseTable } },
@@ -65,6 +71,10 @@ export const blocks: BlockRegistry = {
   case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks } },
   case_activity: { 1: { manifest: caseActivityManifest, Block: CaseActivity } },
   kpi_strip: { 1: { manifest: kpiStripManifest, Block: KpiStrip } },
+  // batch 2 (S2-12)
+  stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
+  flow_map: { 1: { manifest: flowMapManifest, Block: FlowMap } },
+  document_checklist: { 1: { manifest: documentChecklistManifest, Block: DocumentChecklist } },
 };
 
 export const layouts: Record<string, LayoutEntry> = {

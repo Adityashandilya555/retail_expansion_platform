@@ -3297,6 +3297,13 @@
           "form": {
             "$ref": "#/components/schemas/FormOut"
           },
+          "prefill": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it.",
+            "title": "Prefill",
+            "type": "object"
+          },
           "show": {
             "additionalProperties": true,
             "description": "Read-only values from earlier steps, by field key.",
@@ -3576,6 +3583,14 @@
             "title": "Case Label",
             "type": "string"
           },
+          "document_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiField"
+            },
+            "title": "Document Fields",
+            "type": "array"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -3636,6 +3651,14 @@
       },
       "UiStage": {
         "properties": {
+          "after": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "After",
+            "type": "array"
+          },
           "department": {
             "title": "Department",
             "type": "string"

@@ -2476,6 +2476,15 @@ export interface components {
             editable: boolean;
             form: components["schemas"]["FormOut"];
             /**
+             * Prefill
+             * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
+             *     rows the case recorded for that field, when the user may see it.
+             * @default {}
+             */
+            prefill: {
+                [key: string]: unknown;
+            };
+            /**
              * Show
              * @description Read-only values from earlier steps, by field key.
              */
@@ -2591,6 +2600,11 @@ export interface components {
             case_code: string;
             /** Case Label */
             case_label: string;
+            /**
+             * Document Fields
+             * @default []
+             */
+            document_fields: components["schemas"]["UiField"][];
             /** Key */
             key: string;
             /** Name */
@@ -2608,6 +2622,11 @@ export interface components {
         };
         /** UiStage */
         UiStage: {
+            /**
+             * After
+             * @default []
+             */
+            after: string[];
             /** Department */
             department: string;
             /** Key */

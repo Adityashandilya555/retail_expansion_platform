@@ -10,7 +10,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from zm_schema import audience, catalogue
+from zm_schema import audience, catalogue, formula
 from zm_schema.errors import Error, join
 from zm_schema.models import (
     DeptLevel,
@@ -24,6 +24,8 @@ from zm_schema.models import (
 )
 
 FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
+NUMBER_TYPES = {"number", "currency", "percent", "computed"}
+"""What a computed field's formula may read as a number (#53)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@close", "@end"}
@@ -135,6 +137,53 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
+        # #53: line items' starting rows, computed formulas
+        if (f.template_rows or f.seed_from) and f.type != "line_items":
+            err(p, "template_rows and seed_from are for line_items fields")
+        if f.seed_from is not None:
+            src = doc.fields.get(f.seed_from)
+            if src is None or src.type != "line_items" or f.seed_from == key:
+                err(join(p, "seed_from"), f"'{f.seed_from}' is not another line_items field")
+        # a computed field without a formula (as before #53) shows no value
+        if f.formula is not None and f.type != "computed":
+            err(join(p, "formula"), "only a computed field has a formula")
+        elif f.formula is not None:
+            try:
+                reads, sums = formula.references(formula.parse(f.formula))
+            except formula.FormulaError as e:
+                err(join(p, "formula"), str(e))
+            else:
+                for name in sorted(reads):
+                    t = doc.fields[name].type if name in doc.fields else None
+                    if t not in NUMBER_TYPES:
+                        err(join(p, "formula"), f"'{name}' is not a number field")
+                for name in sorted(sums):
+                    if name not in doc.fields or doc.fields[name].type != "line_items":
+                        err(join(p, "formula"), f"sum() takes a line_items field, not '{name}'")
+
+    # computed fields that read each other in a loop could never be computed
+    reads_of: dict[str, set[str]] = {}
+    for key, f in doc.fields.items():
+        if f.type == "computed" and f.formula:
+            try:
+                reads_of[key] = formula.references(formula.parse(f.formula))[0] & {
+                    k for k, x in doc.fields.items() if x.type == "computed"
+                }
+            except formula.FormulaError:
+                pass
+    for start in sorted(reads_of):
+        seen, todo = set(), list(reads_of[start])
+        while todo:
+            k = todo.pop()
+            if k == start:
+                err(
+                    join("fields", start, "formula"),
+                    "the formula reads itself, through computed fields",
+                )
+                break
+            if k not in seen:
+                seen.add(k)
+                todo.extend(reads_of.get(k, ()))
 
     form_fields: dict[str, set[str]] = {}
     for fid, form in doc.forms.items():
@@ -152,6 +201,20 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                 if sum(c.span for c in row) > 12:
                     err(join(sp, "rows", ri), "a row spans more than 12 columns")
         form_fields[fid] = used
+        # a computed field is computed from the form it is placed on: what it reads is there too
+        for name in sorted(used):
+            fd = doc.fields.get(name)
+            if fd is None or fd.type != "computed" or not fd.formula:
+                continue
+            try:
+                reads, sums = formula.references(formula.parse(fd.formula))
+            except formula.FormulaError:
+                continue  # reported on the field
+            for missing in sorted((reads | sums) - used):
+                err(
+                    join("forms", fid),
+                    f"computed '{name}' reads '{missing}', which this form doesn't place",
+                )
 
     def check_form(form: str | None, path: str) -> set[str]:
         if form is None:

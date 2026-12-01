@@ -1,0 +1,34 @@
+{
+  "note": "#53: computed-field formulas both evaluators (zm_schema.formula, @zm/forms formula.ts) must agree on. `value` null: can't be computed yet; `error`: the formula is refused (the start of its message).",
+  "values": {
+    "rent": 100000,
+    "deposit": 250000,
+    "gst_rate": 18,
+    "empty": null,
+    "items": [{ "label": "Civil", "amount": 1200.5 }, { "label": "MEP", "amount": 799.5 }],
+    "none": []
+  },
+  "cases": [
+    { "formula": "rent * 12", "value": 1200000 },
+    { "formula": "rent + deposit", "value": 350000 },
+    { "formula": "rent * 12 + deposit", "value": 1450000 },
+    { "formula": "(rent + deposit) * 2", "value": 700000 },
+    { "formula": "sum(items)", "value": 2000 },
+    { "formula": "sum(items) * (1 + gst_rate / 100)", "value": 2360 },
+    { "formula": "sum(none)", "value": 0 },
+    { "formula": "-rent + 10", "value": -99990 },
+    { "formula": "rent / 3", "value": 33333.333333333336 },
+    { "formula": "0.1 + 0.2", "value": 0.30000000000000004 },
+    { "formula": "rent / 0", "value": null },
+    { "formula": "empty * 2", "value": null },
+    { "formula": "missing + 1", "value": null },
+    { "formula": "  rent*12  ", "value": 1200000 },
+    { "formula": "", "error": "the formula is empty" },
+    { "formula": "rent * ", "error": "expected a field or a number" },
+    { "formula": "rent ^ 2", "error": "'^' isn't allowed" },
+    { "formula": "(rent", "error": "expected )" },
+    { "formula": "rent rent", "error": "unexpected 'rent'" },
+    { "formula": "sum(rent", "error": "expected )" },
+    { "formula": "Rent", "error": "'R' isn't allowed" }
+  ]
+}

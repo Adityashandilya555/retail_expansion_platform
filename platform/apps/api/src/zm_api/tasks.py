@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, group_id, submission_errors
+from zm_schema import audience, formula, group_id, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -304,6 +304,25 @@ def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str
     return {f: known.get(f, {}).get("label") or f for f in fields}
 
 
+def with_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` with each computed field of `form` computed from its formula (#53), whatever was
+    sent for it; one that can't be computed yet (an input missing) is left out. Computed fields
+    that read others are computed after them (validation refuses loops)."""
+    props = form["schema"].get("properties", {})
+    computed = {k: p["x-zm-formula"] for k, p in props.items() if p.get("x-zm-formula")}
+    # read-only: a value sent for any computed field is never taken, formula or not
+    read_only = {k for k, p in props.items() if p.get("x-zm-type") == "computed"}
+    out = {k: v for k, v in values.items() if k not in read_only}
+    for _ in range(len(computed)):  # enough passes for any chain of computed fields
+        for k, expr in computed.items():
+            found = formula.compute(expr, out)
+            if found is None:
+                out.pop(k, None)
+            else:
+                out[k] = found
+    return out
+
+
 def _validate(
     form: Mapping[str, Any],
     values: Mapping[str, Any],
@@ -545,6 +564,7 @@ async def _start_case(
     flow = startable_flow(release, flow_key, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
+    values = with_computed(form, values)
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -1063,7 +1083,7 @@ async def submit(
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
-    merged = dict(values)
+    merged = with_computed(view.form, values)
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:

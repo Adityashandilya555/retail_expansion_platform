@@ -82,6 +82,13 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         s = {"type": "number", "readOnly": True}
     s["title"] = f.label
     s["x-zm-type"] = t
+    # #53: how a line_items list starts, and a computed field's formula (the API computes it)
+    if f.template_rows:
+        s["x-zm-template-rows"] = list(f.template_rows)
+    if f.seed_from:
+        s["x-zm-seed-from"] = f.seed_from
+    if f.formula:
+        s["x-zm-formula"] = f.formula
     if f.options:
         s["x-zm-options"] = [o.model_dump(mode="json") for o in f.options]
     return s
