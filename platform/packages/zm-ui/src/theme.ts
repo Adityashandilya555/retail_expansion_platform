@@ -133,7 +133,7 @@ export function mixHex(a: string, b: string, t: number): string {
   const channels = (hex: string) => {
     if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) throw new Error(`mixHex: not a #rgb or #rrggbb colour: "${hex}"`);
     const six = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join("") : hex.slice(1); // #fff → ffffff
-    return [0, 2, 4].map((i) => parseInt(six.slice(i, i + 2), 16));
+    return [0, 2, 4].map((i) => Number.parseInt(six.slice(i, i + 2), 16));
   };
   const [from, to] = [channels(a), channels(b)];
   const k = Math.min(1, Math.max(0, t));
