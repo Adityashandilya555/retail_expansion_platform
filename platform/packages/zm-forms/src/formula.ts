@@ -16,10 +16,13 @@ type Node =
 
 type Token = { kind: "num" | "name" | "op"; text: string };
 
-const TOKEN = /\s*(?:(\d+(?:\.\d+)?)|([a-z][a-z0-9_]*)|(.))/y;
+// ASCII only, as the API's: a formula reads the same on both sides
+const TOKEN = /[ \t\n\r]*(?:([0-9]+(?:\.[0-9]+)?)|([a-z][a-z0-9_]*)|([\s\S]))/y;
+/** Parentheses and minus signs nest at most this deep (the API's MAX_DEPTH). */
+export const MAX_DEPTH = 32;
 
 function tokens(source: string): Token[] {
-  const text = source.trimEnd();
+  const text = source.replace(/[ \t\n\r]+$/, "");
   const out: Token[] = [];
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < text.length) {
@@ -39,6 +42,7 @@ export function parse(source: string): Node {
   const toks = tokens(source);
   if (toks.length === 0) throw new FormulaError("the formula is empty");
   let pos = 0;
+  let depth = 0;
   const peek = () => toks[pos];
   const isOp = (t: Token | undefined, op: string) => t?.kind === "op" && t.text === op;
 
@@ -53,6 +57,16 @@ export function parse(source: string): Node {
   }
 
   function factor(): Node {
+    depth++;
+    if (depth > MAX_DEPTH) throw new FormulaError(`the formula nests deeper than ${MAX_DEPTH}`);
+    try {
+      return atom();
+    } finally {
+      depth--;
+    }
+  }
+
+  function atom(): Node {
     const t = peek();
     if (isOp(t, "-")) {
       pos++;
@@ -105,6 +119,11 @@ export function parse(source: string): Node {
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 function evaluate(node: Node, values: Record<string, unknown>): number | null {
+  const found = evaluateNode(node, values);
+  return found !== null && Number.isFinite(found) ? found : null;
+}
+
+function evaluateNode(node: Node, values: Record<string, unknown>): number | null {
   switch (node.kind) {
     case "num":
       return node.value;
@@ -113,7 +132,8 @@ function evaluate(node: Node, values: Record<string, unknown>): number | null {
       return isNumber(v) ? v : null;
     }
     case "sum": {
-      const rows = values[node.key] ?? [];
+      const value = values[node.key];
+      const rows = value === undefined || value === null ? [] : value;
       if (!Array.isArray(rows)) return null;
       let total = 0;
       for (const row of rows) {
@@ -121,15 +141,15 @@ function evaluate(node: Node, values: Record<string, unknown>): number | null {
         if (!isNumber(amount)) return null;
         total += amount;
       }
-      return total;
+      return Number.isFinite(total) ? total : null;
     }
     case "neg": {
-      const v = evaluate(node.operand, values);
+      const v = evaluateNode(node.operand, values);
       return v === null ? null : -v;
     }
     case "bin": {
-      const a = evaluate(node.left, values);
-      const b = evaluate(node.right, values);
+      const a = evaluateNode(node.left, values);
+      const b = evaluateNode(node.right, values);
       if (a === null || b === null) return null;
       if (node.op === "+") return a + b;
       if (node.op === "-") return a - b;
@@ -142,4 +162,27 @@ function evaluate(node: Node, values: Record<string, unknown>): number | null {
 /** The formula's value over `values`, or null while an input has no number or it divides by zero. */
 export function compute(formula: string, values: Record<string, unknown>): number | null {
   return evaluate(parse(formula), values);
+}
+
+/** `values` with every computed field of `properties` worked out, after those it reads (the API's `with_computed`):
+ * a computed field may read another. One that can't be computed yet is left out. */
+export function withComputed(properties: Record<string, { "x-zm-type"?: string; [k: string]: unknown }>, values: Record<string, unknown>): Record<string, unknown> {
+  const computed = Object.entries(properties).filter(([, p]) => p["x-zm-type"] === "computed");
+  const given = Object.entries(values).filter(([k]) => !computed.some(([c]) => c === k));
+  let worked: Record<string, number> = {};
+  for (let pass = 0; pass < computed.length; pass++) {
+    const next: Record<string, number> = {};
+    for (const [key, p] of computed) {
+      const formula = p["x-zm-formula"];
+      if (typeof formula !== "string") continue;
+      try {
+        const v = compute(formula, { ...Object.fromEntries(given), ...worked });
+        if (v !== null) next[key] = v;
+      } catch (e) {
+        if (!(e instanceof FormulaError)) throw e;
+      }
+    }
+    worked = next;
+  }
+  return { ...Object.fromEntries(given), ...worked };
 }

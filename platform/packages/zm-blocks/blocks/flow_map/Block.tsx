@@ -2,7 +2,7 @@ import { Box, Text, VisuallyHidden } from "@mantine/core";
 import { Background, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useMemo } from "react";
-import { flowOf, useCase, useCases, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, Loading, useCase, useCases, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 type Props = { flow?: string };
@@ -60,10 +60,11 @@ function CountsFlowMap({ props, ui, page }: BlockProps) {
   const flow = flowOf(ui, (props as Props).flow ?? page.flow);
   const cases = useCases(flow?.key);
   if (!flow) throw new Error("the release has no flow");
-  const rows = cases.data?.rows ?? [];
-  const plus = cases.data?.truncated ? "+" : "";
+  if (cases.isPending) return <Loading />;
+  if (cases.isError) return <Failed message="Couldn't load the counts." onRetry={() => void cases.refetch()} />;
+  const rows = cases.data.rows;
+  const plus = cases.data.truncated ? "+" : "";
   const note = (key: string) => {
-    if (!cases.data) return "";
     const n = rows.filter((c) => c.stages.some((s) => s.key === key && s.state === "open")).length;
     return `${n}${plus} open`;
   };
@@ -74,6 +75,8 @@ function CaseFlowMap({ props, ui, page }: BlockProps) {
   const flow = flowOf(ui, (props as Props).flow ?? page.flow);
   const found = useCase();
   if (!flow) throw new Error("the release has no flow");
+  if (found.isPending) return <Loading />;
+  if (found.isError) return <Failed message="Couldn't load this case." onRetry={() => void found.refetch()} />;
   const states = new Map((found.data as CaseDetail | undefined)?.stages.map((s) => [s.key, s.state as State]) ?? []);
   const state = (key: string) => states.get(key);
   return <StageMap flow={flow} note={(key) => (state(key) ? WORDS[state(key) as State] : "")} tint={(key) => (state(key) ? TINT[state(key) as State] : undefined)} />;
@@ -107,13 +110,16 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
   const height = Math.max(...[...positions.values()].map((p) => p.y)) + HEIGHT + 40;
   return (
     <Box>
-      <Box h={Math.min(Math.max(height, 160), 480)} aria-hidden data-zm-flow-map data-columns={columns}>
+      {/* inert: the drawing is for the eye; nothing in it takes focus (the list below says the same) */}
+      <Box h={Math.min(Math.max(height, 160), 480)} aria-hidden inert data-zm-flow-map data-columns={columns}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           fitView
           nodesDraggable={false}
           nodesConnectable={false}
+          nodesFocusable={false}
+          edgesFocusable={false}
           elementsSelectable={false}
           zoomOnScroll={false}
           panOnScroll={false}

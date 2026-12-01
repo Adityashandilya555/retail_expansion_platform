@@ -67,3 +67,8 @@ def test_a_computed_field_reads_its_own_form_and_no_loop(minimal: dict[str, Any]
         found["forms.qualify"] == "computed 'uses_far' reads 'far', which this form doesn't place"
     )
     assert found["fields.a.formula"] == "the formula reads itself, through computed fields"
+
+
+def test_sum_is_not_a_field_key(minimal: dict[str, Any]) -> None:
+    minimal["fields"]["sum"] = {"type": "number", "label": "Sum"}
+    assert errors(minimal)["fields.sum"] == "'sum' is reserved: formulas use it"

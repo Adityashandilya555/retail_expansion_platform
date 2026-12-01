@@ -140,3 +140,16 @@ def test_line_items_and_computed_carry_how_they_start_and_compute() -> None:
         "x-zm-type": "computed",
         "x-zm-formula": "sum(capex)",
     }
+
+
+def test_a_required_checklist_needs_every_item_answered() -> None:
+    from zm_compiler.forms import field_schema
+    from zm_schema.models import FieldDef, Option
+
+    opts = [Option(id="power", label="Power"), Option(id="water", label="Water")]
+    required = field_schema(
+        "ready", FieldDef(type="checklist", label="R", required=True, options=opts)
+    )
+    optional = field_schema("ready", FieldDef(type="checklist", label="R", options=opts))
+    assert required is not None and required["required"] == ["power", "water"]
+    assert optional is not None and "required" not in optional

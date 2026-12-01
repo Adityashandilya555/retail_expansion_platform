@@ -129,6 +129,8 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
         p = join("fields", key)
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
+        elif key == "sum":  # a formula's own word: no formula could read a field named so
+            err(p, "'sum' is reserved: formulas use it")
         if f.type in {"select", "multi_select"} and not f.options:
             err(join(p, "options"), f"a {f.type} field needs options")
         ids = [o.id for o in f.options or []]

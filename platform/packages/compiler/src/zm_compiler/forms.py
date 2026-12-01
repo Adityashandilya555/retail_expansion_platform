@@ -55,6 +55,8 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
             "properties": {o: {"enum": ["yes", "no", "na"]} for o in opts},
             "additionalProperties": False,
         }
+        if f.required:  # every item answered, not just the field present (#53)
+            s["required"] = list(opts)
     elif t == "line_items":
         s = {
             "type": "array",

@@ -2,7 +2,6 @@
 // it through `onChange`, like the other renderers in ZmForm.
 import { ActionIcon, Button, Group, Input, NumberInput, Radio, Stack, Table, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { useId, type ReactNode } from "react";
-import { compute, FormulaError } from "./formula";
 import type { FieldSchema } from "./validate";
 
 type Common = { label: string; withAsterisk: boolean; error?: ReactNode; readOnly: boolean };
@@ -110,18 +109,10 @@ export function LineItemsField({ value, onChange, label, withAsterisk, error, re
   );
 }
 
-/** A computed field: its formula's value over the form as it stands (the API computes the stored one the same way). */
-export function ComputedField({ field, values, label, withAsterisk, error }: Common & { field: FieldSchema; values: Record<string, unknown> }) {
-  const formula = typeof field["x-zm-formula"] === "string" ? field["x-zm-formula"] : null;
-  let shown = "";
-  if (formula) {
-    try {
-      const v = compute(formula, values);
-      if (v !== null) shown = money(v);
-    } catch (e) {
-      if (!(e instanceof FormulaError)) throw e; // a release validation let through: nothing to show
-    }
-  }
+/** A computed field: its value over the form as it stands (`withComputed`, after any computed field it reads; the API
+ * computes the stored one the same way). */
+export function ComputedField({ value, label, withAsterisk, error }: Common & { value: unknown }) {
+  const shown = typeof value === "number" ? money(value) : "";
   return (
     <TextInput
       label={label}
@@ -138,6 +129,15 @@ export function ComputedField({ field, values, label, withAsterisk, error }: Com
       }
     />
   );
+}
+
+/** Drops the rows of an optional line items field that are still its untouched template rows (a label from the
+ * template, no amount), so leaving the field alone doesn't fail the form; nothing left drops the field. */
+export function untouchedRowsDropped(field: FieldSchema, rows: unknown): LineItem[] | undefined {
+  if (!Array.isArray(rows)) return undefined;
+  const template = new Set((startingRows(field) ?? []).map((r) => r.label));
+  const kept = (rows as LineItem[]).filter((r) => typeof r.amount === "number" || !template.has(r.label));
+  return kept.length > 0 ? kept : undefined;
 }
 
 /** A line items field's starting rows: the case's seed value (task detail's `prefill`), else its template rows. */

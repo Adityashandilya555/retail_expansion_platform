@@ -1,7 +1,8 @@
 import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
-import { ChecklistField, ComputedField, LineItemsField, startingRows } from "./FieldTypes";
+import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
+import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type FileApi } from "./FileSlot";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
@@ -152,7 +153,7 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
   );
 }
 
-function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"] }) {
+function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
@@ -192,7 +193,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
     case "line_items":
       return <LineItemsField {...common} value={value} onChange={onChange} />;
     case "computed":
-      return <ComputedField {...common} field={field} values={form.getValues()} />;
+      return <ComputedField {...common} value={derived?.[name]} />;
     case "document":
       return (
         <FileSlot
@@ -247,6 +248,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const laidOut = new Set(layout.flatMap((s) => s.rows.flat().map((c) => c.field)));
   const rendered = new Set([...laidOut, ...(commentKey ? [commentKey] : [])]);
   const show = schema["x-zm-show"] ?? [];
+  // computed fields over the form as it stands, after those they read (S2-12)
+  const derived = withComputed(props, form.getValues());
 
   function showErrors(errors: FieldError[]) {
     const byField: Record<string, string> = {};
@@ -271,6 +274,11 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
       // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
       for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+      // an optional line items field left as its template rows is unanswered, not a list of blank amounts
+      for (const [k, f] of Object.entries(props)) {
+        if (f["x-zm-type"] === "line_items" && !required.has(k) && k in data) data[k] = untouchedRowsDropped(f, data[k]);
+      }
+      for (const [k, v] of Object.entries(data)) if (v === undefined) Reflect.deleteProperty(data, k);
       setFormLevel([]);
       const errors = formErrors(schema, data);
       if (errors.length) return showErrors(errors);
@@ -331,7 +339,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                     const field = props[cell.field]; // absent when the field is hidden
                     return field ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} />
+                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
                       </Grid.Col>
                     ) : null;
                   })}

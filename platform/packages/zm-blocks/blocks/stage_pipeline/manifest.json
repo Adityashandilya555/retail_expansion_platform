@@ -1,7 +1,7 @@
 {
   "name": "stage_pipeline",
   "version": 1,
-  "description": "A flow's stages in order, each with how many of its cases are in it now (open there), then how many are completed: where the work sits. `flow` names the flow (else the release's first, as case_table). Counted over the newest 500 cases, like case_table: past that a count shows as N+.",
+  "description": "A flow's stages in order, each with how many of its cases are in it now (open there), then how many are completed: where the work sits. `flow` names the flow (else the page's, else the release's first). Counted over the newest 500 cases, like case_table: past that a count shows as N+.",
   "regions": ["main", "aside"],
   "props": {
     "type": "object",

@@ -6,8 +6,8 @@ import type { BlockProps } from "../../src/registry";
 type Props = { flow?: string };
 
 /** stage_pipeline v1 (S2-12): a flow's stages in order with the cases open in each now, then the completed ones. */
-export function StagePipeline({ props, ui }: BlockProps) {
-  const flow = flowOf(ui, (props as Props).flow);
+export function StagePipeline({ props, ui, page }: BlockProps) {
+  const flow = flowOf(ui, (props as Props).flow ?? page.flow);
   // the request case_table and kpi_strip make anyway (shared by its query key)
   const cases = useCases(flow?.key);
   if (!flow) throw new Error("the release has no flow");

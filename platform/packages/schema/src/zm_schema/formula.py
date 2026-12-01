@@ -11,12 +11,17 @@ agent writes, never code. `@zm/forms` evaluates the same grammar in the browser 
 stored one: it computes on start and submit, whatever the browser sent.
 """
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-_TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|([a-z][a-z0-9_]*)|(.))")
+# ASCII only, as JavaScript's own classes are: a formula reads the same in the browser
+_TOKEN = re.compile(r"[ \t\n\r]*(?:([0-9]+(?:\.[0-9]+)?)|([a-z][a-z0-9_]*)|(.))", re.DOTALL)
+SPACE = " \t\n\r"
+MAX_DEPTH = 32
+"""Parentheses and minus signs nest at most this deep: a bound on the parser's recursion."""
 
 
 class FormulaError(ValueError):
@@ -56,7 +61,7 @@ Node = Num | Field | Sum | Neg | Bin
 def _tokens(text: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     pos = 0
-    text = text.rstrip()
+    text = text.rstrip(SPACE)
     while pos < len(text):
         m = _TOKEN.match(text, pos)
         if m is None:  # pragma: no cover - the pattern matches any character
@@ -80,6 +85,7 @@ def parse(text: str) -> Node:
     if not tokens:
         raise FormulaError("the formula is empty")
     pos = 0
+    depth = 0
 
     def peek() -> tuple[str, str] | None:
         return tokens[pos] if pos < len(tokens) else None
@@ -95,6 +101,16 @@ def parse(text: str) -> Node:
         return tok[1]
 
     def factor() -> Node:
+        nonlocal pos, depth
+        depth += 1
+        if depth > MAX_DEPTH:
+            raise FormulaError(f"the formula nests deeper than {MAX_DEPTH}")
+        try:
+            return atom()
+        finally:
+            depth -= 1
+
+    def atom() -> Node:
         nonlocal pos
         tok = peek()
         if tok == ("op", "-"):
@@ -152,29 +168,47 @@ def references(node: Node) -> tuple[set[str], set[str]]:
     return set(), set()
 
 
+def _number(v: Any) -> float | None:
+    """A finite float of a JSON number; None for anything else (a bool, a string, an int too
+    big for a float)."""
+    if not isinstance(v, int | float) or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
 def evaluate(node: Node, values: Mapping[str, Any]) -> float | None:
-    """The value, or None when a field it reads has no number yet or it divides by zero. A
-    line_items field with no rows sums to 0."""
+    """The value, or None when a field it reads has no number yet, it divides by zero, or the
+    result isn't a finite number. A line_items field with no value or no rows sums to 0."""
+    found = _evaluate(node, values)
+    return found if found is None or math.isfinite(found) else None
+
+
+def _evaluate(node: Node, values: Mapping[str, Any]) -> float | None:
     if isinstance(node, Num):
         return node.value
     if isinstance(node, Field):
-        v = values.get(node.key)
-        return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
+        return _number(values.get(node.key))
     if isinstance(node, Sum):
-        rows = values.get(node.key) or []
+        rows = values.get(node.key)
+        if rows is None:
+            rows = []
         if not isinstance(rows, list):
             return None
         total = 0.0
         for row in rows:
-            amount = row.get("amount") if isinstance(row, dict) else None
-            if not isinstance(amount, int | float) or isinstance(amount, bool):
+            amount = _number(row.get("amount")) if isinstance(row, dict) else None
+            if amount is None:
                 return None
             total += amount
-        return total
+        return total if math.isfinite(total) else None
     if isinstance(node, Neg):
-        v = evaluate(node.operand, values)
+        v = _evaluate(node.operand, values)
         return None if v is None else -v
-    a, b = evaluate(node.left, values), evaluate(node.right, values)
+    a, b = _evaluate(node.left, values), _evaluate(node.right, values)
     if a is None or b is None:
         return None
     if node.op == "+":

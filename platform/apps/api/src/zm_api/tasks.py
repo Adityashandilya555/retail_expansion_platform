@@ -304,6 +304,13 @@ def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str
     return {f: known.get(f, {}).get("label") or f for f in fields}
 
 
+def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` without any value sent for a computed field (read-only, #53): validation never
+    sees one, and `with_computed` adds the API's own after it."""
+    props = form["schema"].get("properties", {})
+    return {k: v for k, v in values.items() if props.get(k, {}).get("x-zm-type") != "computed"}
+
+
 def with_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
     """`values` with each computed field of `form` computed from its formula (#53), whatever was
     sent for it; one that can't be computed yet (an input missing) is left out. Computed fields
@@ -564,7 +571,7 @@ async def _start_case(
     flow = startable_flow(release, flow_key, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
-    values = with_computed(form, values)
+    values = without_computed(release.forms[key], values)
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -579,6 +586,9 @@ async def _start_case(
         documents=documents,
         people=await people_for(ctx, flow, form),
     )
+    # computed after validation, over the release's whole form: a computed field in a section
+    # hidden from this user is still the case's (its inputs are what they sent, #53)
+    values = with_computed(release.forms[key], values)
 
     pattern = flow["case_code"]["pattern"]
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
@@ -1083,7 +1093,7 @@ async def submit(
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
-    merged = with_computed(view.form, values)
+    merged = without_computed(view.release.forms[key], values)
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:
@@ -1105,6 +1115,7 @@ async def submit(
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
+    merged = with_computed(view.release.forms[key], merged)  # validated first, as on start
 
     try:
         async with ctx.db.begin() as conn:

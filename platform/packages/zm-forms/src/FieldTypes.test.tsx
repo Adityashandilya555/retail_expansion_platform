@@ -35,9 +35,13 @@ const FORM: FormSchema = {
     },
     gst_rate: { type: "number", title: "GST %", "x-zm-type": "number" },
     capex_total: { type: "number", readOnly: true, title: "Capex with GST", "x-zm-type": "computed", "x-zm-formula": "sum(capex) * (1 + gst_rate / 100)" },
+    // reads another computed field: worked out after it
+    capex_two_years: { type: "number", readOnly: true, title: "Two years", "x-zm-type": "computed", "x-zm-formula": "capex_total * 2" },
   },
 };
-const LAYOUT = [{ key: "s", title: "Fit-out", rows: [[{ field: "readiness" }], [{ field: "capex" }], [{ field: "gst_rate" }], [{ field: "capex_total" }]] }];
+const LAYOUT = [
+  { key: "s", title: "Fit-out", rows: [[{ field: "readiness" }], [{ field: "capex" }], [{ field: "gst_rate" }], [{ field: "capex_total" }], [{ field: "capex_two_years" }]] },
+];
 
 function render(props: Partial<ZmFormProps> = {}, scheme?: "light" | "dark") {
   const onSubmit = vi.fn<ZmFormProps["onSubmit"]>(async () => undefined);
@@ -59,6 +63,7 @@ test("line items start from the template rows; amounts, a new row and a removed 
   // the computed field follows the form as it is typed
   await user.type(screen.getByLabelText("GST %"), "18");
   expect(screen.getByLabelText<HTMLInputElement>("Capex with GST").value).toBe("1,475");
+  expect(screen.getByLabelText<HTMLInputElement>("Two years").value).toBe("2,950");
 
   const power = screen.getByRole("radiogroup", { name: "Power connected" });
   await user.click(within(power).getByRole("radio", { name: "Yes" }));
@@ -77,12 +82,21 @@ test("line items start from the template rows; amounts, a new row and a removed 
   );
 });
 
-test("a template row left without an amount stops the submit; a seed in values replaces the template", async () => {
-  const { user, onSubmit, unmount } = render();
-  await user.click(within(screen.getByRole("radiogroup", { name: "Power connected" })).getByRole("radio", { name: "No" }));
-  await user.click(screen.getByRole("button", { name: "Submit" }));
-  expect(onSubmit).not.toHaveBeenCalled();
-  unmount();
+test("an optional list left as its template rows isn't sent; a required one stops the submit; a seed replaces the template", async () => {
+  const answer = async (user: ReturnType<typeof render>["user"]) => {
+    for (const item of ["Power connected", "Water connected"]) await user.click(within(screen.getByRole("radiogroup", { name: item })).getByRole("radio", { name: "No" }));
+  };
+  const optional = render();
+  await answer(optional.user);
+  await optional.user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(optional.onSubmit).toHaveBeenCalledWith({ readiness: { power: "no", water: "no" } }));
+  optional.unmount();
+
+  const required = render({ schema: { ...FORM, required: ["readiness", "capex"] } });
+  await answer(required.user);
+  await required.user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(required.onSubmit).not.toHaveBeenCalled();
+  required.unmount();
   render({ values: { capex: [{ label: "Budgeted civil", amount: 900 }] } });
   expect(screen.getByLabelText<HTMLInputElement>("Item 1").value).toBe("Budgeted civil");
   expect(screen.queryByLabelText("Item 2")).toBeNull();
