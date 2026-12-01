@@ -41,6 +41,7 @@ function demoApi() {
     "GET /app/cases": () => sampleCases,
     "GET /app/tasks": () => (mx1.tasks.length > 0 ? [sampleTask.task] : []),
     "GET /app/cases/MX-0001": () => mx1,
+    "GET /app/cases/MX-0001/files": () => [], // no versions yet: a 404 here drew as an error under each file slot
     ...others,
     "GET /app/tasks/t-dd": () => sampleTask,
     "POST /app/tasks/t-dd/submit": () => {
@@ -53,12 +54,15 @@ function demoApi() {
   }).api;
 }
 
+/** `?preset=warm` draws the page in another preset (the design QA suite, #59, walks them all). */
+const preset = new URLSearchParams(window.location.search).get("preset");
+
 export default function DevLayouts() {
   const [view, setView] = useState<keyof typeof VIEWS>("sites");
   const [api] = useState(demoApi);
   const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
-    <ZmProvider client={sampleUi.client}>
+    <ZmProvider client={preset ? { ...sampleUi.client, theme: preset } : sampleUi.client}>
       <QueryClientProvider client={queries}>
         <BlocksApi value={api}>
           <AppFrame

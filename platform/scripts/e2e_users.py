@@ -5,7 +5,9 @@
 scripts/e2e.sh runs it after both clients are registered and published. The users are the
 suite's own (`<client>.<role>@e2e.test`), so nobody else's sign-in changes: they are created when
 missing, their levels set, and each gets a fresh random password every run, written with the
-workspace codes to the file given (gitignored, mode 600) for the specs to read. Needs
+workspace codes to the file given (gitignored, mode 600) for the specs to read. So does the
+suite's platform owner (`owner@e2e.test`), who opens the owner console's agent dock and preview
+in the design pass (#59). Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, as the API does.
 """
 
@@ -23,6 +25,7 @@ from zm_api.context import PlatformRegistry, Resolver
 from zm_api.users import seed_users
 
 DOMAIN = "e2e.test"
+OWNER = (f"owner@{DOMAIN}", "E2E Owner")
 # client → (slug env var, default slug, role → (department, level, display name))
 CLIENTS: dict[str, tuple[str, str, dict[str, tuple[str, int, str]]]] = {
     "pilot": (
@@ -60,6 +63,22 @@ def email(client: str, role: str) -> str:
     return f"{client}.{role}@{DOMAIN}"
 
 
+async def seed_owner(registry: PlatformRegistry) -> dict[str, str]:
+    """The suite's platform owner, created when missing, with a fresh password."""
+    email_, name = OWNER
+    password = secrets.token_urlsafe(18)
+    async with registry.engine().begin() as conn:
+        await conn.execute(
+            text(
+                "insert into platform.owners (email, name, password_hash) values (:e, :n, :h)"
+                " on conflict (email) do update set password_hash = excluded.password_hash,"
+                " name = excluded.name, status = 'active'"
+            ),
+            {"e": email_, "n": name, "h": auth.hash_password(password)},
+        )
+    return {"email": email_, "password": password, "name": name}
+
+
 async def seed(out: Path) -> None:
     registry = PlatformRegistry()
     resolver = Resolver(registry)
@@ -92,12 +111,13 @@ async def seed(out: Path) -> None:
                         "name": display,
                     }
             found[name] = {"code": ctx.client.workspace_code, "users": users}
+        owner = await seed_owner(registry)
     finally:
         await resolver.aclose()
     out.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"clients": found}, f, indent=2)
+        json.dump({"clients": found, "owner": owner}, f, indent=2)
     os.chmod(out, 0o600)
     roles = sum(len(c["users"]) for c in found.values())
     print(f"e2e_users: {roles} users in {len(found)} clients, sign-ins in {out}")

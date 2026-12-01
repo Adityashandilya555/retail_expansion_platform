@@ -1,6 +1,6 @@
 // The signed-in client app (#27): one shell; the release from `GET /app/ui` decides the nav and
 // pages, already filtered to this user's departments by the API.
-import { Alert, Anchor, Button, Center, Loader, Menu, Stack, Text, Title } from "@mantine/core";
+import { Alert, Anchor, Box, Button, Center, Loader, Menu, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
@@ -124,9 +124,12 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         }
       >
         {me.data.preview && (
-          <Notice tone="warning" title={`Preview — draft of ${me.data.client.name} as ${me.data.name}`}>
-            <Text size="sm">Sample sites and tasks from the draft. Nothing here is live, and nothing can be changed.</Text>
-          </Notice>
+          // the page's own heading starts below the banner, not against it (design QA, S2-19)
+          <Box mb="lg">
+            <Notice tone="warning" title={`Preview — draft of ${me.data.client.name} as ${me.data.name}`}>
+              <Text size="sm">Sample sites and tasks from the draft. Nothing here is live, and nothing can be changed.</Text>
+            </Notice>
+          </Box>
         )}
         {admin && path === PEOPLE ? (
           <People selfId={me.data.id} />

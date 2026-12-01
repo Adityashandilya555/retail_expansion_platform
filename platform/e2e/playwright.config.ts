@@ -5,9 +5,12 @@ import { defineConfig, devices } from "@playwright/test";
 
 const apiPort = Number(process.env.E2E_API_PORT ?? 8010);
 const webPort = Number(process.env.E2E_WEB_PORT ?? 5190);
+const consolePort = Number(process.env.E2E_CONSOLE_PORT ?? 5191);
 // one host name for both: the refresh cookie is SameSite=Strict (scripts/local-run.sh)
 const web = `http://localhost:${webPort}`;
 const api = `http://localhost:${apiPort}`;
+/** The owner console (the design pass's agent dock and preview, #59). */
+export const consoleUrl = `http://localhost:${consolePort}`;
 const pnpm = process.env.PNPM ?? "pnpm";
 
 export default defineConfig({
@@ -32,13 +35,15 @@ export default defineConfig({
   projects: [
     { name: "pilot", testMatch: "pilot.spec.ts" },
     { name: "qsr", testMatch: "qsr.spec.ts" },
+    // the design pass on live pages, light and dark (#59): the client app and the owner console
+    { name: "look", testMatch: "look.spec.ts" },
   ],
   webServer: [
     {
       command: `uv run --no-build uvicorn zm_api.main:app --host 127.0.0.1 --port ${apiPort} --no-access-log`,
       cwd: "..",
       url: `http://127.0.0.1:${apiPort}/healthz`,
-      env: { CORS_ALLOWED_ORIGINS: web, CLIENT_APP_BASE_URL: web, API_BASE_URL: api },
+      env: { CORS_ALLOWED_ORIGINS: `${web},${consoleUrl}`, CLIENT_APP_BASE_URL: web, API_BASE_URL: api },
       reuseExistingServer: false,
       timeout: 120_000,
       stdout: "pipe",
@@ -48,6 +53,14 @@ export default defineConfig({
       cwd: "../apps/web",
       url: web,
       env: { VITE_API_BASE_URL: api },
+      reuseExistingServer: false,
+      timeout: 120_000,
+    },
+    {
+      command: `${pnpm} exec vite --port ${consolePort} --strictPort`,
+      cwd: "../apps/console",
+      url: consoleUrl,
+      env: { VITE_API_BASE_URL: api, VITE_WEB_URL: web },
       reuseExistingServer: false,
       timeout: 120_000,
     },

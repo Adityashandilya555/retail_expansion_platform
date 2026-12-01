@@ -41,6 +41,16 @@ export function display(value: unknown): string {
   return String(value);
 }
 
+type Options = { "x-zm-options"?: { id: string; label: string }[] };
+
+/** A start field's value as people read it: a select's option label (the start form's
+ * `x-zm-options`), not its id; anything else as `display` draws it (design QA, S2-19). */
+export function startFieldText(flow: Flow | undefined, key: string, value: unknown): string {
+  const properties = (flow?.start_form?.schema as { properties?: Record<string, Options> } | undefined)?.properties;
+  const option = typeof value === "string" ? properties?.[key]?.["x-zm-options"]?.find((o) => o.id === value) : undefined;
+  return option ? option.label : display(value);
+}
+
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.
  * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums. */
 export function useCases(flow: string | undefined) {

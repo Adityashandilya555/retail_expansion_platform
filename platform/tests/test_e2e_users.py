@@ -49,8 +49,7 @@ class FakeConn:
         self.updates = updates
 
     async def execute(self, statement: Any, params: dict[str, Any]) -> None:
-        assert "update app.users" in str(statement)
-        self.updates.append(params)
+        self.updates.append({"sql": str(statement).split(" ")[0], **params})
 
 
 class FakeDb:
@@ -88,7 +87,10 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
 
     monkeypatch.delenv("LOCAL_CLIENT_SLUG", raising=False)
     monkeypatch.delenv("LOCAL_ISO_CLIENT_SLUG", raising=False)
-    monkeypatch.setattr(module, "PlatformRegistry", lambda: None)
+    platform = FakeDb()
+    monkeypatch.setattr(
+        module, "PlatformRegistry", lambda: SimpleNamespace(engine=lambda: platform)
+    )
     monkeypatch.setattr(module, "Resolver", FakeResolver)
     monkeypatch.setattr(module, "seed_users", fake_seed)
     monkeypatch.setattr(module.auth, "hash_password", lambda p: f"hashed:{p}")
@@ -111,11 +113,24 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
     # the stored hash is of the password written out, and every user's differs
     updates = contexts["qsr-local"].db.updates
     assert {
+        "sql": "update",
         "h": f"hashed:{legal3['password']}",
         "n": "E2E Legal L3",
         "e": legal3["email"],
     } in updates
+    # the owner: upserted into the control plane with a fresh password of its own
+    owner = json.loads(out.read_text())["owner"]
+    assert owner["email"] == "owner@e2e.test"
+    assert platform.updates == [
+        {
+            "sql": "insert",
+            "e": "owner@e2e.test",
+            "n": "E2E Owner",
+            "h": f"hashed:{owner['password']}",
+        }
+    ]
     passwords = [u["password"] for c in written.values() for u in c["users"].values()]
+    passwords.append(owner["password"])
     assert len(set(passwords)) == len(passwords)
 
 

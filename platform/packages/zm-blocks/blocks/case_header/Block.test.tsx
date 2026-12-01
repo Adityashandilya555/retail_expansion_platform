@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { problem, sampleCase } from "../../src/test";
+import { problem, sampleCase, startableUi } from "../../src/test";
 import { casePage, drawPage } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001";
@@ -58,4 +58,18 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() }, scheme });
   await screen.findByRole("list", { name: "Site stages" });
   await expectNoAxeViolations();
+});
+
+test("a select's value reads as its option's label, here and in the case's fields (design QA, S2-19)", async () => {
+  const kiosk = sampleCase();
+  const fields = { ...kiosk.fields, store_model: "kiosk" };
+  const sections = [{ ...kiosk.sections[0]!, fields: [{ key: "store_model", label: "Store model", type: "select", value: "kiosk", since: null }] }];
+  drawPage(
+    casePage({ header: [{ block: "case_header", props: { fields: ["store_model"] } }], overview: [{ block: "case_fields", props: {} }] }),
+    { path: `${PATH}?tab=overview`, ui: startableUi, routes: { "GET /app/cases/MX-0001": () => sampleCase({ fields, sections }) } },
+  );
+  await screen.findByRole("heading", { level: 1 });
+  // the header (its field isn't one of start_fields here, so it's named by key) and the overview
+  expect(await screen.findAllByText("Kiosk")).toHaveLength(2);
+  expect(screen.queryByText("kiosk")).toBeNull();
 });
