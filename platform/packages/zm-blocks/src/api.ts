@@ -35,7 +35,7 @@ export function tasksQuery(api: ApiClient, scope: "mine" | "team", flow?: string
 /** How a form's document slots reach the API (#51): uploads for one task or one flow's start form, and the case's versions once
  * there is a case. Every failure rejects with the API's status and message. */
 export function fileApi(api: ApiClient, slot: { task_id: string } | { flow: string }, caseCode?: string): FileApi {
-  const fail = (response: Response, error?: Problem) => new FileApiError(response.status, error?.detail ?? "Something went wrong; try again");
+  const fail = (response: Response, error?: Problem) => new FileApiError(response.status, error?.detail ?? "Something went wrong; try again", error?.code ?? null);
   return {
     async upload(field, file) {
       const { data, error, response } = await api.POST("/app/files/upload", { body: { ...slot, field, name: file.name, size_bytes: file.size } });

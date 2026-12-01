@@ -232,6 +232,7 @@ def start_form_with(doc: Doc, *keys: str) -> list[Doc]:
                 [{"field": c["field"], "span": c.get("span", 12)} for c in r] for r in s["rows"]
             ],
             "hidden_below_level": s.get("hidden_below_level"),
+            "visible_to": s.get("visible_to"),
         }
         for s in doc["forms"]["start"]["sections"]
     ]

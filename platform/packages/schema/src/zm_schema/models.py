@@ -57,6 +57,10 @@ class _Model(BaseModel):
 class Level(_Model):
     n: LevelNo
     name: Text
+    scope: Literal["own", "department", "all"] = "all"
+    """Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open
+    task of theirs), `department` (own, plus every case that has reached a stage of the
+    department) or `all`. Someone in several departments gets the widest of their levels."""
 
 
 class Department(_Model):
@@ -259,6 +263,9 @@ class Section(_Model):
     key: Id
     title: Text
     hidden_below_level: DeptLevel | None = None
+    visible_to: list[str] | None = Field(default=None, min_length=1)
+    """Who sees the section (#56): `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`;
+    absent = everyone. Its fields drop out of the form and the case's values for anyone else."""
     rows: list[list[Cell]] = Field(min_length=1)
 
 
@@ -278,7 +285,7 @@ class NavItem(_Model):
     page: str
     label: Text
     visible_to: list[str] = Field(min_length=1)
-    """Department keys, or `"*"` for everyone."""
+    """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
 
 
 class Page(_Model):
@@ -287,6 +294,8 @@ class Page(_Model):
     department: str | None = None
     flow: str | None = None
     """Required for the `case` layout."""
+    visible_to: list[str] | None = Field(default=None, min_length=1)
+    """Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."""
     regions: dict[str, list[BlockRef]] = {}
 
 

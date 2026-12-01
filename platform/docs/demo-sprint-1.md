@@ -39,7 +39,7 @@ Talking point: each client has its own Operaton and its own database. `pytest -m
 ## Run it again
 No reset is needed. The driver always starts three new cases, and the case counter keeps counting, so a second run gives MX-0004 to MX-0006 next to the first three. Every new code is new to the engine, so tasks never mix between runs.
 
-**Don't reset `app.case_counters`.** The engine's earlier instances keep their business keys (MX-0001, …). A restarted counter would hand those codes out again, and the old instances' tasks would show up under the new cases.
+**Don't reset `app.case_counters` by hand.** The engine's earlier instances keep their business keys (MX-0001, …). A restarted counter would hand those codes out again, and the old instances' tasks would show up under the new cases. To start over locally, use `scripts/reset-local.sh`: it deletes the engine's instances first, then the cases and the counters (README → Local run for testers).
 
 ## Clean up (after the demo, demo-only client)
 > **Warning:** this deletes every case of the client. Use it only on a client that exists just for the demo, never on one with real work.

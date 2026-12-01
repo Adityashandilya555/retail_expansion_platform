@@ -235,7 +235,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     form.setErrors(byField);
     setFormLevel(other);
     const first = [...(root.current?.querySelectorAll<HTMLElement>("[data-zm-field]") ?? [])].find((el) => (el.dataset.zmField ?? "") in byField);
-    first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-zm-drop] button")?.focus();
+    // a document slot that can't upload (unavailable, read-only) has no button: its group takes focus (S3-11)
+    (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
   }
 
   async function submit(outcome?: string) {

@@ -22,3 +22,7 @@ coverage.xml
 # Impeccable (#32): the detector's local report, and its per-project hook config (/impeccable hooks)
 impeccable.json
 .impeccable/
+
+# local sign-ins written by scripts/local-run.sh (#187): never committed
+.local-credentials
+.local-credentials.*

@@ -13,8 +13,9 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import auth, drafts, preview, publish, ui
+from zm_api import auth, drafts, preview, publish, scope, ui
 from zm_api.context import PREVIEW_ROUTES, Preview, Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.registry import Client
@@ -24,7 +25,9 @@ from .conftest import JWT_SECRET, bearer, token
 from .test_publish_unit import FakePlatform, FakeRegistry, matrix_retail
 
 LEGAL_L1 = Preview("legal", 1, "Legal L1")
+BD_L1 = Preview("bd", 1, "BD L1")
 AS_LEGAL_L1 = {"as": {"department": "legal", "level": 1}, "label": "Legal L1"}
+AS_BD_L1 = {"as": {"department": "bd", "level": 1}, "label": "BD L1"}
 
 
 def with_field() -> dict[str, Any]:
@@ -239,7 +242,8 @@ def test_me_is_the_previewed_role(api: TestClient, state: dict[str, Any]) -> Non
 def test_sites_come_from_fixture_cases_one_per_stage(
     api: TestClient, state: dict[str, Any]
 ) -> None:
-    rows = api.get("/app/cases", headers=bearer(preview_token())).json()
+    """Legal L1 (`own`, #56) sees the fixture cases it has a task in: here the Legal one."""
+    rows = api.get("/app/cases", headers=bearer(preview_token(**AS_BD_L1))).json()
     stages = [s["key"] for s in state["draft"]["flows"][0]["stages"]]
     assert [r["code"] for r in rows] == [f"MX-{n:04d}" for n in range(1, len(stages) + 1)]
     legal = rows[stages.index("legal")]
@@ -248,7 +252,9 @@ def test_sites_come_from_fixture_cases_one_per_stage(
     assert states["bd_qualification"] == "done" and states["design"] == "queued"
     assert legal["status"] == "open" and legal["flow"] == "store_launch"
     assert legal["title"] == legal["fields"]["site_name"] != ""
-    assert legal["my_tasks"] == 1 and legal["open_tasks"] == 6
+    assert legal["my_tasks"] == 0 and legal["open_tasks"] == 6
+    mine = api.get("/app/cases", headers=bearer(preview_token())).json()
+    assert [(r["code"], r["my_tasks"]) for r in mine] == [(legal["code"], 1)]
     assert api.get("/app/cases?status=closed", headers=bearer(preview_token())).json() == []
     assert api.get("/app/cases?flow=nope", headers=bearer(preview_token())).json() == []
 
@@ -266,12 +272,31 @@ def test_flows_sharing_a_code_pattern_get_unique_fixture_codes() -> None:
     release = preview.build("pilot-local", matrix_retail())
     first = release.workflow["flows"][0]
     release.workflow["flows"].append({**copy.deepcopy(first), "key": "second"})
-    rows = preview.list_cases(release, LEGAL_L1, None, None)
+    rows = preview.list_cases(release, BD_L1, None, None)  # BD sets no scope: every case
     codes = [r.code for r in rows]
     assert len(set(codes)) == len(codes) == 2 * len(first["stages"])
     later = next(r for r in rows if r.flow == "second")
-    assert preview.get_case(release, LEGAL_L1, later.code).row.flow == "second"
-    assert preview.get_case(release, LEGAL_L1, "MX-0001").row.flow == first["key"]
+    assert preview.get_case(release, BD_L1, later.code).row.flow == "second"
+    assert preview.get_case(release, BD_L1, "MX-0001").row.flow == first["key"]
+
+
+def test_a_preview_role_sees_the_cases_its_scope_admits() -> None:
+    """#56 in preview, with the template's Legal scopes: L1 (`own`) the fixture cases it has a
+    task in, L2 (`department`) every one that reached Legal, BD (no scope set) all of them."""
+    release = preview.build("pilot-local", matrix_retail())
+    stages = [s["key"] for s in release.workflow["flows"][0]["stages"]]
+    at_legal = stages.index("legal")
+    every = preview.list_cases(release, BD_L1, None, None)
+    codes = [r.code for r in every]
+    assert len(codes) == len(stages)
+    own = [r.code for r in preview.list_cases(release, LEGAL_L1, None, None)]
+    assert own == [codes[at_legal]]
+    l2 = Preview("legal", 2, "Legal L2")
+    reached = [r.code for r in every if "legal" in scope.reached(r.stages)]
+    assert reached[0] == codes[at_legal] and codes[at_legal + 1] not in reached  # finance: parallel
+    assert [r.code for r in preview.list_cases(release, l2, None, None)] == reached
+    with pytest.raises(NotFound):
+        preview.get_case(release, LEGAL_L1, codes[0])  # outside the scope: 404, as live
 
 
 def test_a_fixture_task_shows_the_values_of_its_own_case(

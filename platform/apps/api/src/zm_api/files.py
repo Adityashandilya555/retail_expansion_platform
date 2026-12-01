@@ -25,6 +25,7 @@ URLs. A workspace without Storage (qsr-local, D11) answers 503; another client's
 """
 
 import hashlib
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -46,15 +47,17 @@ from zm_api.errors import (
     ServiceUnavailable,
     UnprocessableContent,
 )
-from zm_api.storage import OCTET, STORED_TYPES, Storage
+from zm_api.storage import OCTET, STORED_TYPES, UPLOAD_TTL, Storage
 
+_log = logging.getLogger("zm_api.files")
 MB = 1024 * 1024
 START = "start"  # the task_def_key of a start form's uploads
 MAX_PENDING = 20
 """Uploads one user may have started and not yet confirmed or had refused, at once."""
-PENDING_HOURS = 2
-"""How long a pending upload counts against MAX_PENDING: its signed URL works at most this long
-(hosted Storage's lifetime), so an older one can never arrive."""
+PENDING_SECONDS = UPLOAD_TTL
+"""How long a pending upload counts against MAX_PENDING: the time its signed URL surely works.
+A failed PUT (a bad network) frees its place a minute later, not hours later (#185). Hosted
+Storage keeps URLs working longer (2 h), so this caps uploads started per minute, not URLs alive."""
 # S3-D2: the types the API checks by their first bytes, each with the one Content-Type Storage may
 # keep for it (it serves what the uploader's PUT said). Only these are ever served inline, as a
 # preview; every other type only as a download. Other extensions are checked by name only.
@@ -153,7 +156,9 @@ def content_error(name: str, declared: int, found: Measured | None, stored_type:
 
 def storage_of(ctx: ClientContext) -> Storage:
     if ctx.storage is None:
-        raise ServiceUnavailable("Files aren't set up for this workspace")
+        raise ServiceUnavailable(
+            "Files aren't set up for this workspace", code="storage_not_configured"
+        )
     return ctx.storage
 
 
@@ -235,15 +240,16 @@ async def upload(
             await conn.execute(
                 text(
                     "select count(*) from app.files where uploaded_by = :u and status = 'pending'"
-                    f" and created_at > now() - interval '{PENDING_HOURS} hours'"
+                    " and created_at > now() - make_interval(secs => :ttl)"
                 ),
-                {"u": user_id},
+                {"u": user_id, "ttl": PENDING_SECONDS},
             )
         ).scalar_one()
         if waiting >= MAX_PENDING:
             raise Conflict(
                 f"You have {MAX_PENDING} uploads that haven't finished; finish them or try again"
-                " later"
+                " later",
+                code="too_many_pending",
             )
         file_id = (
             await conn.execute(
@@ -264,7 +270,21 @@ async def upload(
                 },
             )
         ).scalar_one()
-    url, expires = await storage.signed_upload(key)
+    try:
+        url, expires = await storage.signed_upload(key)
+    except Exception:
+        # no URL went out, so nothing can arrive: the row mustn't count against MAX_PENDING
+        # (#185); the next upload gets a new key anyway. Best effort: a failed
+        # delete leaves the row as before this cleanup, and never hides the signing's own error.
+        try:
+            async with ctx.db.begin() as conn:
+                await conn.execute(
+                    text("delete from app.files where id = :id and status = 'pending'"),
+                    {"id": file_id},
+                )
+        except Exception:
+            _log.warning("pending upload kept after a failed signing")  # client: from the request
+        raise
     return Upload(file_id, url, key, expires)
 
 
@@ -333,29 +353,35 @@ async def confirm(ctx: ClientContext, user_id: UUID, file_id: UUID) -> dict[str,
 async def download(
     ctx: ClientContext, user_id: UUID, file_id: UUID, attachment: bool
 ) -> tuple[str, datetime]:
-    """A signed URL for a confirmed file, if the user may see its case and its field: anyone in
-    the client sees every case (visibility v1), and a field every section of which is hidden
-    below the user's level is 404. A file nothing has committed yet (no version) is only its
-    uploader's. Only a pdf / png / jpg is served inline; anything else always downloads."""
+    """A signed URL for a confirmed file, if the user may see its case (its scope, #56) and its
+    field: a field every section of which is hidden from the user is 404. A file nothing has
+    committed yet (no version) is only its uploader's. Only a pdf / png / jpg is served inline;
+    anything else always downloads."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         row = (
             await conn.execute(
                 text(
                     "select f.key, f.name, f.field, f.case_id, f.version, f.uploaded_by,"
-                    " r.workflow from app.files f left join app.cases c on c.id = f.case_id"
+                    " c.code, r.workflow from app.files f left join app.cases c on c.id = f.case_id"
                     " left join app.releases r on r.version = c.release_version"
                     " where f.id = :id and f.status = 'confirmed'"
                 ),
                 {"id": file_id},
             )
         ).one_or_none()
+        hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
     if (
         row is None
         or (row.version is None and row.uploaded_by != user_id)
-        or (row.case_id is not None and row.field in tasks.hidden_fields(row.workflow, me.levels))
+        or (row.case_id is not None and row.field in hidden)
     ):
         raise NotFound("No such file")
+    if row.case_id is not None:  # a case outside the user's scope (#56) has no files for them
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [row.code])).get(row.code)
+        if case is None or not await cases.visible(ctx, user_id, case, me.levels):
+            raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE
     return await storage_of(ctx).signed_download(row.key, None if inline else row.name)
 

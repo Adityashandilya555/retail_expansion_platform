@@ -561,6 +561,7 @@ def stored(name: str, **changes: Any) -> SimpleNamespace:
         "name": name,
         "field": "dd_report",
         "case_id": uuid.uuid4(),
+        "code": "MX-0001",
         "version": 1,
         "uploaded_by": uuid.uuid4(),
         "workflow": matrix_retail(),
@@ -576,6 +577,21 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
         return tasks.Person(user_id, {"legal": 1})
 
     monkeypatch.setattr(tasks, "person", legal_l1)
+    in_scope: dict[str, bool] = {"MX-0001": True}
+
+    async def by_code(_: Any, codes: Any) -> dict[str, Any]:
+        return {c: SimpleNamespace(code=c) for c in codes}
+
+    async def visible(_ctx: Any, _user: Any, case: Any, _levels: Any) -> bool:
+        return in_scope.get(case.code, False)
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(files.cases, "visible", visible)
+
+    async def no_active(_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks.releases, "active_release", no_active)
 
     def run(row: SimpleNamespace, user: uuid.UUID, attachment: bool = False) -> dict[str, list]:
         ctx = SimpleNamespace(db=FakeDb(FakeResult(row)), storage=FakeStorage().client())
@@ -583,6 +599,12 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
         return parse_qs(urlsplit(url).query)
 
     return run
+
+
+def test_a_file_of_a_case_outside_the_users_scope_is_404(downloading: Any) -> None:
+    """#56: a case the user's scope doesn't reach has no files for them either."""
+    with pytest.raises(NotFound):
+        downloading(stored("noc.pdf", code="MX-0002"), uuid.uuid4())
 
 
 def test_only_a_pdf_png_or_jpg_is_served_inline(downloading: Any) -> None:
@@ -625,6 +647,7 @@ def test_a_workspace_without_storage_answers_503(rows: dict[str, Client]) -> Non
         ):
             assert response.status_code == 503
             assert response.json()["detail"] == "Files aren't set up for this workspace"
+            assert response.json()["code"] == "storage_not_configured"
 
 
 def test_an_upload_names_a_task_or_a_flow_and_fits_size_limits(rows: dict[str, Client]) -> None:
@@ -655,7 +678,9 @@ def test_file_routes_need_a_client_user_and_refuse_previews(rows: dict[str, Clie
             ("GET", "/app/cases/MX-0001/files"),
         ):
             assert http.request(method, path).status_code == 401
-            assert http.request(method, path, headers=preview).status_code == 403
+            refused = http.request(method, path, headers=preview)
+            assert refused.status_code == 403
+            assert refused.json()["code"] == "preview"  # #185: the slot tells it from other 403s
             owner = bearer(token("owner", client=None))
             assert http.request(method, path, headers=owner).status_code == 403
 
@@ -725,8 +750,61 @@ def test_a_user_with_20_unfinished_uploads_cant_start_another() -> None:
     lock, count = db.statements
     assert lock.startswith("select pg_advisory_xact_lock(")
     assert count.startswith("select count(*) from app.files where uploaded_by = :u")
-    assert "status = 'pending'" in count and "interval '2 hours'" in count
+    # only uploads whose signed URL may still work count: a failed PUT frees its place in 60 s
+    assert files.PENDING_SECONDS == 60
+    assert "status = 'pending'" in count and "make_interval(secs => :ttl)" in count
     assert fake.requests == []  # nothing recorded, nothing signed
+
+
+def test_a_failed_signing_drops_its_pending_row_so_the_user_isnt_locked_out() -> None:
+    """#185: no URL went out, so nothing can arrive; left pending, 20 such failures would hold
+    the user to the cap."""
+    file_id = uuid.uuid4()
+    db, fake = FakeDb(FakeResult(), FakeResult(0), FakeResult(file_id)), FakeStorage()
+    fake.fail = True
+    ctx = SimpleNamespace(db=db)
+    with pytest.raises(StorageError) as e:
+        asyncio.run(files.upload(ctx, fake.client(), uuid.uuid4(), DD_SLOT, "dd.pdf", 2048))  # type: ignore[arg-type]
+    assert e.value.code == "storage_failed"
+    assert db.statements[2].startswith("insert into app.files")
+    assert db.statements[3] == "delete from app.files where id = :id and status = 'pending'"
+
+
+def test_a_failed_cleanup_never_hides_the_signings_own_error() -> None:
+    """The delete after a failed signing is best effort: if the database fails too, the user
+    still gets Storage's 502 `storage_failed`, not a 500."""
+
+    class Flaky(FakeDb):
+        async def execute(self, statement: Any, params: Any = None) -> FakeResult:
+            if str(statement).startswith("delete"):
+                raise OSError("connection reset")
+            return await super().execute(statement, params)
+
+    db, fake = Flaky(FakeResult(), FakeResult(0), FakeResult(uuid.uuid4())), FakeStorage()
+    fake.fail = True
+    with pytest.raises(StorageError) as e:
+        asyncio.run(
+            files.upload(
+                SimpleNamespace(db=db), fake.client(), uuid.uuid4(), DD_SLOT, "dd.pdf", 2048
+            )
+        )  # type: ignore[arg-type]
+    assert e.value.code == "storage_failed"
+
+
+def test_the_cap_says_why_in_its_code() -> None:
+    db = FakeDb(FakeResult(), FakeResult(files.MAX_PENDING))
+    with pytest.raises(Conflict) as e:
+        asyncio.run(
+            files.upload(
+                SimpleNamespace(db=db),
+                FakeStorage().client(),
+                uuid.uuid4(),
+                DD_SLOT,
+                "dd.pdf",
+                2048,
+            )
+        )  # type: ignore[arg-type]
+    assert e.value.code == "too_many_pending"
 
 
 def test_a_user_below_the_cap_starts_an_upload() -> None:

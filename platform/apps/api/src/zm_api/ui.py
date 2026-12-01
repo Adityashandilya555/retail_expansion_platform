@@ -1,10 +1,11 @@
 """`GET /app/ui` (#27): the active release's screens for the signed-in user.
 
 The shell draws whatever this returns, so department filtering happens here, before the browser
-sees anything (§16). A nav item is sent when its `visible_to` holds `"*"` or one of the user's
-departments. Pages have no `visible_to` of their own: a page is sent when a nav item the user can
-see points at it, or when no nav item points at it at all (`case` pages, pages only linked to).
-Level-based rules come with #56.
+sees anything (§16). A nav item is sent when its `visible_to` admits the user
+(`zm_schema.audience`, #56): `"*"`, one of their departments, or `"<dept>:<n>"` at level n or
+above. A page is sent when a nav item the user can see points at it, or when no nav item points
+at it at all (`case` pages, pages only linked to), and, if it has a `visible_to` of its own, that
+admits them too; a nav item to a page they can't open isn't sent either.
 
 Each flow carries its start form (#170) when `tasks.start_case` would let the user start it (the
 same `tasks.startable_flow` rule), as it validates it; it is read from the release's forms, so a
@@ -20,7 +21,7 @@ from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
-from zm_schema import WorkflowV1, group_id
+from zm_schema import WorkflowV1, audience, group_id
 from zm_schema.models import Apps, NavItem, Page
 
 
@@ -98,7 +99,8 @@ def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int])
     """`levels`: department → the user's level in it (`tasks.person`)."""
     apps = Apps.model_validate(release.ui)
     wf = WorkflowV1.model_validate(release.workflow, context={"structural_only": True})
-    nav = [n for n in apps.nav if "*" in n.visible_to or levels.keys() & set(n.visible_to)]
+    opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels)}
+    nav = [n for n in apps.nav if audience.admits(n.visible_to, levels) and n.page in opens]
     shown, linked = {n.page for n in nav}, {n.page for n in apps.nav}
     flows = [
         UiFlow(
@@ -119,7 +121,7 @@ def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int])
         client=UiClient(name=client_name, theme=apps.theme, accent=apps.accent),
         release=UiRelease(version=release.version),
         nav=nav,
-        pages=[p for p in apps.pages if p.key in shown or p.key not in linked],
+        pages=[p for p in apps.pages if p.key in opens and (p.key in shown or p.key not in linked)],
         flows=flows,
     )
 
