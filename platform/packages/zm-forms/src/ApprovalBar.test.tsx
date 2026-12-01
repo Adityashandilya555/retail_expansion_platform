@@ -91,3 +91,8 @@ test.each(["light", "dark"] as const)("axe passes with the reasons open (%s)", a
   await screen.findByRole("radiogroup", { name: "Why reject it?" });
   await expectNoAxeViolations(container);
 });
+
+test("the comment's hint names a decision once, however many steps it can send back to", () => {
+  renderWithZm(<ZmForm schema={withTargets()} layout={[]} onSubmit={vi.fn()} approval={{ reasons: REASONS }} />);
+  expect(screen.getByText("Required to send back or reject")).toBeDefined();
+});

@@ -221,9 +221,14 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const outcomeKey = Object.keys(props).find((k) => props[k]?.["x-zm-type"] === "outcome");
   const commentKey = outcomeKey?.replace(/_outcome$/, "_comment");
   const outcomes = (outcomeKey && props[outcomeKey]?.["x-zm-options"]) || [];
-  const needsComment = ((schema.if as { properties?: Record<string, { enum?: string[] }> } | undefined)?.properties?.[outcomeKey ?? ""]?.enum ?? [])
-    .map((o) => outcomes.find((x) => x.id === o)?.label.toLowerCase())
-    .filter(Boolean);
+  // every "send back to <step>" (S2-11) reads as one "send back": the hint names the kinds of decision
+  const needsComment = [
+    ...new Set(
+      ((schema.if as { properties?: Record<string, { enum?: string[] }> } | undefined)?.properties?.[outcomeKey ?? ""]?.enum ?? [])
+        .map((o) => (o.startsWith("send_back__") ? "send back" : outcomes.find((x) => x.id === o)?.label.toLowerCase()))
+        .filter(Boolean),
+    ),
+  ];
   const laidOut = new Set(layout.flatMap((s) => s.rows.flat().map((c) => c.field)));
   const rendered = new Set([...laidOut, ...(commentKey ? [commentKey] : [])]);
   const show = schema["x-zm-show"] ?? [];
