@@ -21,8 +21,18 @@ const TOKEN = /[ \t\n\r]*(?:([0-9]+(?:\.[0-9]+)?)|([a-z][a-z0-9_]*)|([\s\S]))/y;
 /** Parentheses and minus signs nest at most this deep (the API's MAX_DEPTH). */
 export const MAX_DEPTH = 32;
 
+const SPACE = " \t\n\r";
+
+/** `source` without trailing ASCII space, as Python's `rstrip(SPACE)`: a loop, not a `+$` regex that
+ * backtracks on a long run of spaces. Unicode spaces stay, and the tokenizer refuses them. */
+function trimmed(source: string): string {
+  let end = source.length;
+  while (end > 0 && SPACE.includes(source.charAt(end - 1))) end--;
+  return source.slice(0, end);
+}
+
 function tokens(source: string): Token[] {
-  const text = source.replace(/[ \t\n\r]+$/, "");
+  const text = trimmed(source);
   const out: Token[] = [];
   TOKEN.lastIndex = 0;
   while (TOKEN.lastIndex < text.length) {
