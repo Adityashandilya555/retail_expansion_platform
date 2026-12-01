@@ -974,3 +974,19 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
         doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
     )
     assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
+
+
+def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
+    """The strict schema can't bound a reason's id: the edit does, before any patch."""
+    from zm_api.errors import UnprocessableContent
+
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [{"id": "", "label": "No id"}],
+    }
+    with pytest.raises(UnprocessableContent, match="id of 1-80"):
+        tools.set_approval_chain(matrix_retail(), tools.ApprovalChain.model_validate(args))

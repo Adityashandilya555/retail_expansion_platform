@@ -1,5 +1,5 @@
 import { Button, Group, Menu, Popover, Radio, Stack, Text } from "@mantine/core";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 /** What an approval step offers besides its outcomes (task detail's `approval`, S2-11). */
 export type ApprovalChoices = {
@@ -25,7 +25,6 @@ const SEND_BACK = "send_back";
  * Send back ▾ when there are several places to send it to. The comment is the form's own field (required to reject or
  * send back, as the form says). */
 export function ApprovalBar({ outcomes, choices, pending, disabled = false, onDecide }: ApprovalBarProps) {
-  const id = useId();
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -82,20 +81,17 @@ export function ApprovalBar({ outcomes, choices, pending, disabled = false, onDe
               </Button>
             </Popover.Target>
             <Popover.Dropdown>
-              <Stack gap="xs" role="group" aria-labelledby={`${id}-reason`}>
-                <Text size="sm" fw={500} id={`${id}-reason`}>
-                  Why reject it?
-                </Text>
-                {/* one radio group: arrow keys move between the reasons, read as "2 of 3" */}
+              <Stack gap="xs">
+                {/* one named radio group: arrow keys move between the reasons, read as "2 of 3" */}
                 <Radio.Group
-                  aria-labelledby={`${id}-reason`}
+                  label="Why reject it?"
                   value={reason}
                   onChange={(v) => {
                     setReason(v);
                     setMissing(false);
                   }}
                 >
-                  <Stack gap={6}>
+                  <Stack gap={6} mt={4}>
                     {choices.reasons.map((r) => (
                       <Radio key={r.id} value={r.id} label={r.label} />
                     ))}

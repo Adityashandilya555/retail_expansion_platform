@@ -48,23 +48,23 @@ test("Reject ▾ asks for a reason, then sends it with the comment", async () =>
   const { user, onSubmit } = render({ approval: { reasons: REASONS } });
   await user.type(screen.getByLabelText(/Comment/), "Title is disputed");
   await user.click(screen.getByRole("button", { name: "Reject ▾" }));
-  const dialog = await screen.findByRole("group", { name: "Why reject it?" });
-  await user.click(within(dialog).getByRole("button", { name: "Reject" }));
+  const dialog = await screen.findByRole("radiogroup", { name: "Why reject it?" });
+  await user.click(screen.getByRole("button", { name: "Reject" }));
   expect(await screen.findByText("Pick a reason")).toBeDefined();
   expect(onSubmit).not.toHaveBeenCalled();
 
   // still open: pick a reason and reject
   await user.click(within(dialog).getByRole("radio", { name: "Title not clear" }));
-  await user.click(within(dialog).getByRole("button", { name: "Reject" }));
+  await user.click(screen.getByRole("button", { name: "Reject" }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ [OUTCOME]: "reject", [COMMENT]: "Title is disputed" }, { reason: "title" }));
 });
 
 test("a rejection with a reason but no comment is refused by the form, the comment focused", async () => {
   const { user, onSubmit } = render({ approval: { reasons: REASONS } });
   await user.click(screen.getByRole("button", { name: "Reject ▾" }));
-  const dialog = await screen.findByRole("group", { name: "Why reject it?" });
+  const dialog = await screen.findByRole("radiogroup", { name: "Why reject it?" });
   await user.click(within(dialog).getByRole("radio", { name: "Zoning doesn't allow it" }));
-  await user.click(within(dialog).getByRole("button", { name: "Reject" }));
+  await user.click(screen.getByRole("button", { name: "Reject" }));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/Comment/)));
   expect(onSubmit).not.toHaveBeenCalled();
 });
@@ -88,6 +88,6 @@ test.each(["light", "dark"] as const)("axe passes with the reasons open (%s)", a
   const onSubmit = vi.fn<ZmFormProps["onSubmit"]>(async () => undefined);
   const { container } = renderWithZm(<ZmForm schema={withTargets()} layout={[]} onSubmit={onSubmit} approval={{ reasons: REASONS }} />, { scheme });
   await userEvent.setup().click(screen.getByRole("button", { name: "Reject ▾" }));
-  await screen.findByRole("group", { name: "Why reject it?" });
+  await screen.findByRole("radiogroup", { name: "Why reject it?" });
   await expectNoAxeViolations(container);
 });

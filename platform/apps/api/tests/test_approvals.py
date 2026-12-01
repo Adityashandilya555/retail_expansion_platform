@@ -65,6 +65,7 @@ def test_chain_progress_is_the_current_round() -> None:
     assert [x.status for x in chain] == ["approved", "pending"]
     assert chain[0].by_name == "by L2" and chain[0].at == datetime(2026, 11, 5, tzinfo=UTC)
     assert approvals.status_of("send_back__qsr_dd") == "sent_back"
+    assert approvals.status_of("reject") == "rejected"
     # sent back to another step (the due diligence), that step, then the task: a new round
     other = [*later, d(L3, "send_back__qsr_dd", 6), d("qsr_dd", None, 7)]
     assert [x.status for x in approvals.chain(step, other)] == ["approved", "sent_back"]
@@ -83,7 +84,6 @@ def test_a_repeated_approver_gets_its_own_step() -> None:
     assert step is not None and step.ids == [L2, L3, f"{L2}_2"]
     links = approvals.chain(step, [d("qsr_licences", None, 1), d(L2, "approve", 2)])
     assert [x.status for x in links] == ["approved", "pending", "pending"]
-    assert approvals.status_of("reject") == "rejected"
 
 
 @pytest.mark.parametrize(

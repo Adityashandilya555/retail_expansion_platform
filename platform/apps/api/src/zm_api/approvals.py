@@ -119,8 +119,8 @@ def chain(
 ) -> list[Link]:
     """Each approver's state in the current round: the decisions after the approved task's last
     submission (a send back, and the task again, starts a new round). `decisions`: the case's
-    committed submissions, oldest first, with `task_def_key`, `outcome`, `submitted_by`,
-    `name`, `created_at`."""
+    submissions the engine took or may have taken (not failed), oldest first, with
+    `task_def_key`, `outcome`, `submitted_by`, `name`, `created_at`."""
     seen = list(decisions)
     starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
     current = seen[starts[-1] + 1 :] if starts else seen

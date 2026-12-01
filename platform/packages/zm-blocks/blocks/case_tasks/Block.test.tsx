@@ -353,9 +353,9 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
   const user = userEvent.setup();
   await user.type(screen.getByLabelText(/Comment/), "Title is disputed");
   await user.click(screen.getByRole("button", { name: "Reject ▾" }));
-  const why = await screen.findByRole("group", { name: "Why reject it?" });
+  const why = await screen.findByRole("radiogroup", { name: "Why reject it?" });
   await user.click(within(why).getByRole("radio", { name: "Title not clear" }));
-  await user.click(within(why).getByRole("button", { name: "Reject" }));
+  await user.click(screen.getByRole("button", { name: "Reject" }));
   await waitFor(() =>
     expect(sent).toEqual({
       values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
