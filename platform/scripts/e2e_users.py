@@ -17,6 +17,7 @@ import os
 import secrets
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
@@ -124,7 +125,9 @@ async def seed() -> dict[str, dict]:
 def write(seeded: dict[str, dict]) -> None:
     """The sign-ins to USERS, readable by this user only (created 0600, never wider)."""
     USERS.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(USERS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # never through a link; an older, wider file is narrowed before a password is written
+    fd = os.open(USERS, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(seeded, f, indent=2)
     os.chmod(USERS, 0o600)
@@ -133,10 +136,30 @@ def write(seeded: dict[str, dict]) -> None:
     print(f"e2e_users: {roles} users in {len(clients)} clients, sign-ins in {USERS}")
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+"""As scripts/local_env.py's: the only control planes whose people this may create or change."""
+
+
+def refusal(env: dict[str, str] | os._Environ[str]) -> str | None:
+    """Why this must not run here, or None: it resets passwords, so only this machine's stack."""
+    url = env.get("PLATFORM_DATABASE_URL", "")
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        host = None
+    if host not in LOCAL_HOSTS:
+        return "PLATFORM_DATABASE_URL isn't on this machine: e2e users are seeded locally only"
+    return None
+
+
 def main(argv: list[str]) -> int:
     if argv:
         print(__doc__, file=sys.stderr)
         return 2
+    why = refusal(os.environ)
+    if why:
+        print(f"e2e_users: {why}", file=sys.stderr)
+        return 1
     write(asyncio.run(seed()))
     return 0
 

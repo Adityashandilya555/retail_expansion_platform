@@ -155,7 +155,10 @@ type TaskRow = { case_code: string; name: string };
 async function myWork(page: Page): Promise<TaskRow[]> {
   // leave the last page first: a refetch it started mustn't be taken for this page's request
   await page.goto("about:blank");
-  const loaded = page.waitForResponse((r: Response) => new URL(r.url()).pathname === "/app/tasks" && r.request().method() === "GET");
+  const loaded = page.waitForResponse((r: Response) => {
+    const url = new URL(r.url());
+    return url.pathname === "/app/tasks" && url.searchParams.get("scope") === "mine" && r.request().method() === "GET";
+  });
   await page.goto("/app");
   const response = await loaded;
   expect(response.ok()).toBe(true);

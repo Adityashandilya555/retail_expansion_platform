@@ -57,7 +57,9 @@ test("Budget, once Legal and Design are done: L1 estimates capex, L2 approves; t
 
   const bd1 = await people.as("bd1");
   await bd1.goto(`/app/cases/${code}?tab=tasks`);
+  await expect(bd1.getByText("Completed", { exact: true }).first()).toBeVisible(); // ended at its end, not cut short
+  const history = bd1.getByRole("table", { name: "Decision history" });
   for (const task of ["Site brief", "Approve site", "Statutory licences", "Review layout", "Capex estimate: Budget L2 approval"]) {
-    await expect(bd1.getByRole("table", { name: "Decision history" }).getByRole("row").filter({ hasText: task }).first()).toBeVisible();
+    await expect(history.getByRole("cell", { name: task, exact: true }).first()).toBeVisible();
   }
 });
