@@ -92,8 +92,8 @@ else:
         names = {n["name"] for n in data["repositories"]["nodes"]}
         for repo in ("github.com/operaton/operaton", f"github.com/{REPO}", "github.com/Shrey2149/outpost"):
             report("ok" if repo in names else "FAIL", f"indexed: {repo}" if repo in names else f"not indexed: {repo}")
-        n = count("repo:^github.com/operaton/operaton$ rev:v2.2.2 file:^pom.xml$ 2.2.2")
-        report("ok" if n else "FAIL", "rev:v2.2.2 search works" if n else "rev:v2.2.2 search found nothing")
+        n = count("repo:^github.com/operaton/operaton$ rev:v2.1.5 file:^pom.xml$ 2.1.5")
+        report("ok" if n else "FAIL", "rev:v2.1.5 search works" if n else "rev:v2.1.5 search found nothing")
         n = count(f"repo:^github.com/{REPO}$ fork:yes file:^platform/AGENTS.md$ Sourcegraph")
         report("ok" if n else "FAIL", "fork:yes search finds our fork" if n else "fork search found nothing")
         status, _ = post("/.api/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
