@@ -2,6 +2,8 @@ import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, 
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
+import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
+import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type FileApi } from "./FileSlot";
 import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
@@ -53,6 +55,12 @@ function display(v: unknown): string {
   if (typeof o.text === "string") return o.text;
   if (typeof o.label === "string") return `${o.label}: ${display(o.amount)}`;
   if (typeof o.from === "string" && typeof o.to === "string") return `${o.from} – ${o.to}`;
+  const answers = Object.values(o);
+  if (answers.length > 0 && answers.every((a) => a === "yes" || a === "no" || a === "na")) {
+    // a checklist: how many items got each answer
+    const count = (a: string) => answers.filter((x) => x === a).length;
+    return [`${count("yes")} yes`, `${count("no")} no`, ...(count("na") ? [`${count("na")} N/A`] : [])].join(" · ");
+  }
   return "Not shown in the app yet";
 }
 
@@ -149,7 +157,7 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
   );
 }
 
-function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"] }) {
+function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
@@ -184,6 +192,12 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
       );
     case "user":
       return <PersonPicker {...common} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
+    case "checklist":
+      return <ChecklistField {...common} field={field} value={value} onChange={onChange} />;
+    case "line_items":
+      return <LineItemsField {...common} value={value} onChange={onChange} />;
+    case "computed":
+      return <ComputedField {...common} value={derived?.[name]} />;
     case "document":
       return (
         <FileSlot
@@ -208,7 +222,18 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
-  const form = useForm<Values>({ initialValues: values });
+  // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
+  const form = useForm<Values>({
+    initialValues: {
+      ...Object.fromEntries(
+        Object.entries(schema.properties).flatMap(([k, f]) => {
+          const rows = f["x-zm-type"] === "line_items" ? startingRows(f) : undefined;
+          return rows ? [[k, rows]] : [];
+        }),
+      ),
+      ...values,
+    },
+  });
   const [pending, setPending] = useState<string | null>(null);
   // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
   const busy = useRef(false);
@@ -232,6 +257,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const laidOut = new Set(layout.flatMap((s) => s.rows.flat().map((c) => c.field)));
   const rendered = new Set([...laidOut, ...(commentKey ? [commentKey] : [])]);
   const show = schema["x-zm-show"] ?? [];
+  // computed fields over the form as it stands, after those they read (S2-12). Only the fields this user's form has:
+  // one reading a computed field hidden from them shows blank here, while the API stores its value (nothing hidden shows)
+  const derived = withComputed(props, form.getValues());
 
   function showErrors(errors: FieldError[]) {
     const byField: Record<string, string> = {};
@@ -256,6 +284,11 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
       // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
       for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+      // an optional line items field left as its template rows is unanswered, not a list of blank amounts
+      for (const [k, f] of Object.entries(props)) {
+        if (f["x-zm-type"] === "line_items" && !required.has(k) && k in data) data[k] = untouchedRowsDropped(f, data[k]);
+      }
+      for (const [k, v] of Object.entries(data)) if (v === undefined) Reflect.deleteProperty(data, k);
       setFormLevel([]);
       const errors = formErrors(schema, data);
       if (errors.length) return showErrors(errors);
@@ -316,7 +349,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                     const field = props[cell.field]; // absent when the field is hidden
                     return field ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} />
+                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
                       </Grid.Col>
                     ) : null;
                   })}

@@ -21,6 +21,49 @@ export const samplePeople = async (): Promise<People> => ({
   ],
 });
 
+/** Batch 2's field types (S2-12) as the compiler emits them: a checklist, line items with template
+ * rows, and two computed fields, one reading the other. /dev/ui draws it for the design QA (S2-19). */
+export const sampleFitOut = {
+  type: "object",
+  required: ["readiness"],
+  properties: {
+    readiness: {
+      type: "object",
+      title: "Site readiness",
+      "x-zm-type": "checklist",
+      "x-zm-options": [
+        { id: "power", label: "Power connected" },
+        { id: "water", label: "Water connected" },
+        { id: "signage", label: "Signage up" },
+      ],
+      properties: { power: { enum: ["yes", "no", "na"] }, water: { enum: ["yes", "no", "na"] }, signage: { enum: ["yes", "no", "na"] } },
+      additionalProperties: false,
+    },
+    capex: {
+      type: "array",
+      title: "Capex",
+      "x-zm-type": "line_items",
+      "x-zm-template-rows": ["Civil", "MEP", "Furniture"],
+      items: {
+        type: "object",
+        properties: { label: { type: "string" }, amount: { type: "number" } },
+        required: ["label", "amount"],
+        additionalProperties: false,
+      },
+    },
+    gst_rate: { type: "number", title: "GST %", "x-zm-type": "number" },
+    capex_total: { type: "number", readOnly: true, title: "Capex with GST", "x-zm-type": "computed", "x-zm-formula": "sum(capex) * (1 + gst_rate / 100)" },
+    capex_two_years: { type: "number", readOnly: true, title: "Two years", "x-zm-type": "computed", "x-zm-formula": "capex_total * 2" },
+  },
+  "x-zm-layout": [
+    {
+      key: "fit_out",
+      title: "Fit-out",
+      rows: [[{ field: "readiness" }], [{ field: "capex" }], [{ field: "gst_rate", span: 4 }, { field: "capex_total", span: 4 }, { field: "capex_two_years", span: 4 }]],
+    },
+  ],
+} as FormSchema;
+
 const APPROVAL_OUTCOME = "qsr_licences__appr_legal_L3_outcome";
 
 /** The Legal L3 approval with two steps to send back to and reject reasons (S2-11): /dev/ui draws its
