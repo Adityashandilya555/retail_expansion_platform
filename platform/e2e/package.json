@@ -1,0 +1,13 @@
+{
+  "name": "@zm/e2e",
+  "private": true,
+  "description": "Browser end-to-end suite (S2-16, #57): one case per local client, each step by its own role. Run with scripts/e2e.sh.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^22.0.0"
+  }
+}
