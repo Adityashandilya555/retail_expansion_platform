@@ -63,3 +63,29 @@ export const sampleFitOut = {
     },
   ],
 } as FormSchema;
+
+const APPROVAL_OUTCOME = "qsr_licences__appr_legal_L3_outcome";
+
+/** The Legal L3 approval with two steps to send back to and reject reasons (S2-11): /dev/ui draws its
+ * ApprovalBar for the design QA (S2-19). */
+export const sampleApprovalWithTargets = ((): FormSchema => {
+  const options = [
+    { id: "approve", label: "Approve" },
+    { id: "send_back__qsr_licences", label: "Send back to Statutory licences" },
+    { id: "send_back__qsr_dd", label: "Send back to Due diligence" },
+    { id: "reject", label: "Reject" },
+  ];
+  const ids = options.map((o) => o.id);
+  const outcome = sampleApproval.properties[APPROVAL_OUTCOME];
+  return {
+    ...sampleApproval,
+    properties: { ...sampleApproval.properties, [APPROVAL_OUTCOME]: { ...outcome, enum: ids, "x-zm-options": options } },
+    if: { properties: { [APPROVAL_OUTCOME]: { enum: ids.filter((i) => i !== "approve") } }, required: [APPROVAL_OUTCOME] },
+  } as FormSchema;
+})();
+
+/** Its reject reasons, as task detail's `approval.reasons` sends them. */
+export const sampleRejectReasons = [
+  { id: "title", label: "Title not clear" },
+  { id: "zoning", label: "Zoning doesn't allow it" },
+];

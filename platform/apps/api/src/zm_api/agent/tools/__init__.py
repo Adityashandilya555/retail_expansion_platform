@@ -198,14 +198,24 @@ class DeptLevel(_Args):
     level: int
 
 
+class ReasonIn(_Args):
+    id: str
+    """Short id, e.g. `title`; stored with each rejection."""
+    label: str
+
+
 class ApprovalChain(_Edit):
     task_id: str
     chain: list[DeptLevel]
     """Approvers in order; empty removes the task's approval."""
-    send_back_to: str | None
-    """A task of the same stage an approver can send it back to; null = none."""
+    send_back_to: list[str]
+    """Tasks of the same stage an approver can send it back to: [] = the task itself, one = that
+    task, several = the approver picks one (#52)."""
     allow_reject: bool
     """Usually true."""
+    reject_reasons: list[ReasonIn]
+    """Reasons an approver picks one of when rejecting (with a comment); [] = just the comment.
+    Needs allow_reject."""
 
 
 class DocumentSlot(_Edit):
@@ -555,7 +565,18 @@ def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
 def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
-        value = a.model_dump(exclude={"task_id"}, exclude_none=True)
+        value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons"})
+        if len(a.send_back_to) == 1:
+            value["send_back_to"] = a.send_back_to[0]
+        elif a.send_back_to:
+            value["send_back_to"] = a.send_back_to
+        if a.reject_reasons:
+            for x in a.reject_reasons:  # as zm_schema's Option (the strict schema can't say it)
+                if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
+                    raise UnprocessableContent(
+                        "A reason needs an id of 1-80 and a label of 1-200 characters"
+                    )
+            value["reject_reasons"] = [x.model_dump() for x in a.reject_reasons]
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
 

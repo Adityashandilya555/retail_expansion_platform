@@ -36,6 +36,46 @@ def test_approval_chain() -> None:
     assert 'targetRef="qsr_licences" name="Send back"' in text
 
 
+def qsr_with_send_back_choices() -> dict[str, Any]:
+    """QSR's Legal stage with a due-diligence step before the licences, and the licences'
+    approvers able to send back to either, with reject reasons (#52)."""
+    from .conftest import TEMPLATES
+
+    wf = json.loads((TEMPLATES / "qsr" / "workflow.json").read_text())
+    stage = next(s for f in wf["flows"] for s in f["stages"] if s["key"] == "statutory")
+    licences = stage["tasks"][0]
+    stage["tasks"].insert(
+        0,
+        {"id": "qsr_dd", "name": "Due diligence", "performer": {"department": "legal", "level": 1}},
+    )
+    licences["approval"]["send_back_to"] = ["qsr_licences", "qsr_dd"]
+    licences["approval"]["reject_reasons"] = [
+        {"id": "title", "label": "Title not clear"},
+        {"id": "zoning", "label": "Zoning doesn't allow it"},
+    ]
+    return wf
+
+
+def test_approval_chain_with_send_back_choices() -> None:
+    """Several send-back targets: one outcome and one gateway flow each, `send_back__<task>`;
+    no plain `send_back` (#52, S3-D6)."""
+    r = compile(doc(qsr_with_send_back_choices()), "qsr")
+    xml = r.bpmn["zm_qsr__store_launch__statutory.bpmn"]
+    check(GOLDEN / "approval_chain_send_back_choices.bpmn", xml)
+    text = xml.decode()
+    assert 'targetRef="qsr_dd" name="Send back to Due diligence"' in text
+    assert 'targetRef="qsr_licences" name="Send back to Statutory licences"' in text
+    assert "== &#x27;send_back&#x27;" not in text and "== 'send_back'" not in text
+    form = r.forms["qsr_licences__appr_legal_L2"]
+    outcome = form.schema["properties"]["qsr_licences__appr_legal_L2_outcome"]
+    assert [o["id"] for o in outcome["x-zm-options"]] == [
+        "approve",
+        "send_back__qsr_licences",
+        "send_back__qsr_dd",
+        "reject",
+    ]
+
+
 def test_case_status(two_stage: dict[str, Any]) -> None:
     r = compile(doc(two_stage), "t")
     xml = r.bpmn["zm_t__store_launch.bpmn"]

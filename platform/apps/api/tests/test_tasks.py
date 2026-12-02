@@ -165,6 +165,60 @@ def workflow() -> dict[str, Any]:
             ],
         }
     )
+    # #52: an approval chain (Legal L2, then Management L1) after a Legal step, which may send
+    # back to either step of its stage and rejects with a reason
+    doc["fields"]["permit_site"] = {"type": "text", "label": "Site", "required": True}
+    doc["fields"]["permit_notes"] = {"type": "textarea", "label": "Notes"}
+    doc["forms"]["permit_start"] = {
+        "sections": [{"key": "site", "title": "Site", "rows": [[{"field": "permit_site"}]]}]
+    }
+    doc["forms"]["permit_work"] = {
+        "sections": [{"key": "notes", "title": "Notes", "rows": [[{"field": "permit_notes"}]]}]
+    }
+    doc["flows"].append(
+        {
+            "key": "permit",
+            "name": "Permit",
+            "case_label": "Permit",
+            "case_code": {"pattern": "PM-{seq:3}"},
+            "start": {
+                "performers": [{"department": "legal", "level": 1, "or_above": True}],
+                "form": "permit_start",
+            },
+            "stages": [
+                {
+                    "key": "permit_legal",
+                    "name": "Permit",
+                    "department": "legal",
+                    "tasks": [
+                        {
+                            "id": "permit_draft",
+                            "name": "Draft the permit",
+                            "performer": {"department": "legal", "level": 1},
+                            "form": "permit_work",
+                        },
+                        {
+                            "id": "permit_file",
+                            "name": "File the permit",
+                            "performer": {"department": "legal", "level": 1},
+                            "form": "permit_work",
+                            "approval": {
+                                "chain": [
+                                    {"department": "legal", "level": 2},
+                                    {"department": "management", "level": 1},
+                                ],
+                                "send_back_to": ["permit_file", "permit_draft"],
+                                "reject_reasons": [
+                                    {"id": "title", "label": "Title not clear"},
+                                    {"id": "zoning", "label": "Zoning doesn't allow it"},
+                                ],
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+    )
     return doc
 
 
@@ -853,6 +907,70 @@ def test_line_items_seed_the_next_form_and_the_api_computes_the_formula(world: W
         code,
     )
     assert stored == [(1180.0,)]
+
+
+def test_an_approval_chain_with_send_back_choices_and_reject_reasons(world: World) -> None:
+    """#52 end to end: Legal L2 approves and the chain reads approved, pending; Management sends
+    back to the draft (a choice) with a comment; the next round starts pending; a rejection
+    needs a reason and closes the case, and the history names the target and the reason."""
+    started = world.start("legal1", "permit", {"permit_site": "Indiranagar"})
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    world.do("legal1", "permit_draft", code)
+    world.do("legal1", "permit_file", code)
+    l2 = world.task("legal2", "zm:permit_file__appr_legal_L2", code)
+    detail = world.http.get(f"/app/tasks/{l2['id']}", headers=world.auth("legal2")).json()
+    approval = detail["approval"]
+    assert [x["status"] for x in approval["chain"]] == ["pending", "pending"]
+    assert [x["task_id"] for x in approval["send_back_targets"]] == ["permit_file", "permit_draft"]
+    assert [r["id"] for r in approval["reasons"]] == ["title", "zoning"]
+    outcome = detail["form"]["schema"]["properties"]["permit_file__appr_legal_L2_outcome"]
+    assert "send_back__permit_draft" in [o["id"] for o in outcome["x-zm-options"]]
+
+    # an approval takes no reason
+    refused = world.submit("legal2", l2["id"], outcome="approve", reason="title")
+    assert refused.status_code == 422 and refused.json()["errors"][0]["path"] == "/reason"
+    world.do("legal2", "permit_file__appr_legal_L2", code, outcome="approve")
+    mgmt = world.task("management1", "zm:permit_file__appr_management_L1", code)
+    chain = world.http.get(f"/app/tasks/{mgmt['id']}", headers=world.auth("management1")).json()
+    links = chain["approval"]["chain"]
+    assert [(x["level"], x["status"]) for x in links] == [(2, "approved"), (1, "pending")]
+    assert links[0]["by_name"] == "Legal2"
+
+    world.do(
+        "management1",
+        "permit_file__appr_management_L1",
+        code,
+        outcome="send_back__permit_draft",
+        comment="Wrong survey number",
+    )
+    assert world.task("legal1", "zm:permit_draft", code)  # back at the draft
+    history = world.http.get(f"/app/cases/{code}", headers=world.auth("legal2")).json()["history"]
+    back = next(h for h in history if h["outcome"] == "send_back__permit_draft")
+    assert back["outcome_label"] == "Send back to Draft the permit"
+    assert back["comment"] == "Wrong survey number"
+
+    world.do("legal1", "permit_draft", code)
+    world.do("legal1", "permit_file", code)
+    l2 = world.task("legal2", "zm:permit_file__appr_legal_L2", code)
+    again = world.http.get(f"/app/tasks/{l2['id']}", headers=world.auth("legal2")).json()
+    assert [x["status"] for x in again["approval"]["chain"]] == ["pending", "pending"]  # new round
+
+    no_reason = world.submit("legal2", l2["id"], outcome="reject", comment="Title is disputed")
+    assert no_reason.status_code == 422, no_reason.text
+    assert no_reason.json()["errors"] == [{"path": "/reason", "message": "Pick a reason"}]
+    world.do(
+        "legal2",
+        "permit_file__appr_legal_L2",
+        code,
+        outcome="reject",
+        comment="Title is disputed",
+        reason="title",
+    )
+    case = world.http.get(f"/app/cases/{code}", headers=world.auth("legal2")).json()
+    assert case["status"] == "closed"
+    rejected = next(h for h in case["history"] if h["outcome"] == "reject")
+    assert (rejected["reason"], rejected["reason_label"]) == ("title", "Title not clear")
 
 
 def test_a_case_starts_with_its_flows_routing_variables_null(world: World, mx1: dict) -> None:
