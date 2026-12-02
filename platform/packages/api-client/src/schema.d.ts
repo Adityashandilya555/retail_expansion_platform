@@ -1131,6 +1131,40 @@ export interface components {
             pages: components["schemas"]["Page"][];
             release: components["schemas"]["UiRelease"];
         };
+        /** ApprovalLinkOut */
+        ApprovalLinkOut: {
+            /** At */
+            at?: string | null;
+            /** By */
+            by?: string | null;
+            /** By Name */
+            by_name?: string | null;
+            /** Department */
+            department: string;
+            /** Department Name */
+            department_name: string;
+            /** Level */
+            level: number;
+            /**
+             * Status
+             * @description This approver's decision in the current round (a send back starts a new one).
+             * @enum {string}
+             */
+            status: "approved" | "pending" | "sent_back" | "rejected";
+        };
+        /**
+         * ApprovalOut
+         * @description On an approval step (#52): the chain's progress, the reject reasons and where Send back
+         *     can go. With one target the outcome is `send_back`; with several, `send_back__<task_id>`.
+         */
+        ApprovalOut: {
+            /** Chain */
+            chain: components["schemas"]["ApprovalLinkOut"][];
+            /** Reasons */
+            reasons: components["schemas"]["ReasonOut"][];
+            /** Send Back Targets */
+            send_back_targets: components["schemas"]["SendBackTargetOut"][];
+        };
         /** ApproveIn */
         ApproveIn: {
             /** Note */
@@ -1613,6 +1647,18 @@ export interface components {
             comment: string | null;
             /** Outcome */
             outcome: string | null;
+            /**
+             * Outcome Label
+             * @description The outcome as the step names it, e.g. "Send back to Due diligence" (#52).
+             */
+            outcome_label?: string | null;
+            /**
+             * Reason
+             * @description A rejection's reason id (#52).
+             */
+            reason?: string | null;
+            /** Reason Label */
+            reason_label?: string | null;
             /** Task */
             task: string;
             /** Task Name */
@@ -2164,6 +2210,13 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ReasonOut */
+        ReasonOut: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
         /** ReassignIn */
         ReassignIn: {
             /**
@@ -2356,6 +2409,13 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** SendBackTargetOut */
+        SendBackTargetOut: {
+            /** Name */
+            name: string;
+            /** Task Id */
+            task_id: string;
+        };
         /** SetRequired */
         SetRequired: {
             /** Field */
@@ -2429,6 +2489,12 @@ export interface components {
              */
             outcome?: string | null;
             /**
+             * Reason
+             * @description A rejection's reason id, when the approval lists reasons (#52): required then, and only
+             *     with `reject`.
+             */
+            reason?: string | null;
+            /**
              * Values
              * @default {}
              */
@@ -2468,6 +2534,8 @@ export interface components {
         };
         /** TaskDetail */
         TaskDetail: {
+            /** @description Only on an approval step (#52). */
+            approval?: components["schemas"]["ApprovalOut"] | null;
             case: components["schemas"]["CaseOut"];
             /**
              * Editable

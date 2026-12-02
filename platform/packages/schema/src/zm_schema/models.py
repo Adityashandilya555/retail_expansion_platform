@@ -151,11 +151,20 @@ class Outcome(_Model):
     comment_required: bool = False
 
 
+class Option(_Model):
+    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    label: Text
+
+
 class Approval(_Model):
     chain: list[DeptLevel] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
-    send_back_to: str | None = None
+    send_back_to: str | list[str] | None = None
+    """Where Send back goes: a task of the stage (default: the approved task itself), or several
+    (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."""
     allow_reject: bool = True
+    reject_reasons: list[Option] = []
+    """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
 
 
 class Route(_Model):
@@ -225,11 +234,6 @@ class Flow(_Model):
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
-
-
-class Option(_Model):
-    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
-    label: Text
 
 
 class DocumentRule(_Model):
