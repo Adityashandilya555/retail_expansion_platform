@@ -2,7 +2,7 @@ import { Chip, Code, Group, Stack, Text, TextInput } from "@mantine/core";
 import { DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { ageStage, currentStage, daysSince, display, flowOf, inTableScope, inTile, overdueStage, STATUS, tileOf, trackerStages, useCases, type CaseRow } from "../../src/cases";
+import { ageStage, currentStage, daysSince, flowOf, inTableScope, inTile, overdueStage, startFieldText, STATUS, tileOf, trackerStages, useCases, type CaseRow } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
@@ -46,7 +46,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c.stages)?.key);
   const late = (c: CaseRow) => overdueStage(c, flow);
   const known: Record<string, Column<CaseRow>> = {
-    code: { key: "code", header: "Code", render: (c) => <Code>{c.code}</Code>, sortValue: (c) => c.code },
+    code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
     stage: {
       key: "stage",
@@ -80,8 +80,8 @@ export function CaseTable({ props, ui }: BlockProps) {
       known[key] ?? {
         key,
         header: flow.start_fields.find((f) => f.key === key)?.label ?? key,
-        render: (c) => display(c.fields[key]),
-        sortValue: (c) => display(c.fields[key]),
+        render: (c) => startFieldText(flow, key, c.fields[key]),
+        sortValue: (c) => startFieldText(flow, key, c.fields[key]),
       },
   );
 

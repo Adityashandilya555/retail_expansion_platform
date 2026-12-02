@@ -1,7 +1,7 @@
 // What every e2e spec does in the client app (#57): sign people in, start a case, open one of its
 // tasks, fill it and decide, and read a person's inbox. Everything goes through the browser, as a
 // user would; the only shortcut is the workspace a later sign-in starts from (see `People`).
-import { expect, type Browser, type Locator, type Page, type Response } from "@playwright/test";
+import { expect, type Browser, type BrowserContextOptions, type Locator, type Page, type Response } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 export type User = { email: string; password: string; name: string };
@@ -15,14 +15,23 @@ const USERS = new URL("../.auth/users.json", import.meta.url);
 /** apps/web/src/session.ts keeps the workspace a sign-in starts from under this key. */
 const WORKSPACE_KEY = "zm:workspace";
 
-export function client(name: "pilot" | "qsr"): Client {
-  let raw: string;
+type Seeded = { clients: Record<string, Client>; owner: User };
+
+function seeded(): Seeded {
   try {
-    raw = readFileSync(USERS, "utf8");
+    return JSON.parse(readFileSync(USERS, "utf8")) as Seeded;
   } catch {
     throw new Error("no e2e/.auth/users.json: run scripts/e2e.sh, which seeds the users first");
   }
-  const found = (JSON.parse(raw) as { clients: Record<string, Client> }).clients[name];
+}
+
+/** The suite's platform owner (the owner console's sign-in). */
+export function owner(): User {
+  return seeded().owner;
+}
+
+export function client(name: "pilot" | "qsr"): Client {
+  const found = seeded().clients[name];
   if (!found) throw new Error(`e2e/.auth/users.json has no client ${name}: run scripts/e2e.sh again`);
   return found;
 }
@@ -39,6 +48,8 @@ export class People {
   constructor(
     private readonly browser: Browser,
     readonly client: Client,
+    /** e.g. `{ colorScheme: "dark" }` for every person's browser */
+    private readonly options: BrowserContextOptions = {},
   ) {}
 
   user(role: string): User {
@@ -61,7 +72,7 @@ export class People {
    * sign-in in the same tab would. */
   private async signIn(role: string): Promise<Page> {
     const user = this.user(role);
-    const context = await this.browser.newContext();
+    const context = await this.browser.newContext(this.options);
     const page = await context.newPage();
     if (this.workspace === null) {
       await page.goto("/");

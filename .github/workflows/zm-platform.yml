@@ -86,6 +86,7 @@ jobs:
     needs: guard
     if: needs.guard.outputs.web == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: platform
@@ -116,6 +117,21 @@ jobs:
           path: |
             platform/**/coverage/lcov.info
             platform/sonar-project.properties
+          if-no-files-found: ignore
+      # #59 (S2-19): design QA of the dev previews in a real browser. Every preset, scheme and accent
+      # with axe's WCAG 2.x AA rules (colour contrast included, which jsdom can't compute), and no
+      # sideways scroll at 375 and 768 px. Its screenshots are the sign-off's (docs/design-qa.md).
+      - name: Playwright's Chromium
+        run: pnpm --filter @zm/e2e exec playwright install --with-deps chromium
+      - name: Design QA (dev previews)
+        run: pnpm --filter @zm/e2e design
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: design-qa
+          path: |
+            platform/e2e/test-results/design
+            platform/e2e/design-report
           if-no-files-found: ignore
       # #32: Impeccable's design detector (platform/AGENTS.md → "Design tooling"), installed from the
       # lockfile by `pnpm install` above. Findings (exit 2) are advisory: warnings on the PR and in
@@ -307,6 +323,13 @@ jobs:
         run: docker compose up -d --wait pg-platform pg-iso operaton-pilot operaton-iso
       - name: End-to-end suite
         run: scripts/e2e.sh
+      # the live design pass's screenshots (#59), light and dark: kept on success too
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: design-qa-live
+          path: platform/e2e/test-results/**/*.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

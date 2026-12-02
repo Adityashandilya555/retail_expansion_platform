@@ -67,12 +67,17 @@ function demoApi() {
   }).api;
 }
 
+/** `?preset=warm&accent=teal` draws the page in another preset and accent (the design QA suite, #59,
+ * walks them all). */
+const asked = new URLSearchParams(window.location.search);
+const look = { ...sampleUi.client, ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
+
 export default function DevLayouts() {
   const [view, setView] = useState<keyof typeof VIEWS>("sites");
   const [api] = useState(demoApi);
   const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
-    <ZmProvider client={sampleUi.client}>
+    <ZmProvider client={look}>
       <QueryClientProvider client={queries}>
         <BlocksApi value={api}>
           <AppFrame

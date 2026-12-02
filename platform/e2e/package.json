@@ -4,10 +4,12 @@
   "description": "Browser end-to-end suite (S2-16, #57): one case per local client, each step by its own role. Run with scripts/e2e.sh.",
   "type": "module",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "design": "playwright test -c design.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "axe-core": "^4.14.0"
   }
 }
