@@ -237,17 +237,13 @@ SLOT = {"accept": ["pdf"], "max_mb": 25, "required": False, "keep_versions": Tru
 
 
 async def _token(c: Clients) -> str:
-    [owner] = await platform_sql(
-        "select email::text from platform.owners where id = :id", id=c.owner
-    )
     engine = create_async_engine(PLATFORM_URL)
     try:
         async with engine.begin() as conn:
-            made = await owner_tokens.create(conn, owner["email"], "test")
+            made = await owner_tokens.create(conn, c.owner, "test")
     finally:
         await engine.dispose()
-    assert made is not None
-    return made
+    return made.token
 
 
 def _log() -> list[tuple]:
@@ -332,7 +328,7 @@ async def _owner_token(o: Owner, name: str = "test") -> str:
     engine = create_async_engine(PLATFORM_URL)
     try:
         async with engine.begin() as conn:
-            made = await owner_tokens.create(conn, o.email, name)
+            made = (await owner_tokens.create(conn, o.id, name)).token
     finally:
         await engine.dispose()
     assert made is not None
@@ -361,10 +357,10 @@ async def test_revoke_by_id_prefix_needs_exactly_one_match(owner: Owner) -> None
     engine = create_async_engine(PLATFORM_URL)
     try:
         async with engine.begin() as conn:
-            [mine] = await owner_tokens.listed(conn, owner.email)
-            assert await owner_tokens.revoke(conn, owner.email, "zzz") == []
-            assert await owner_tokens.revoke(conn, owner.email, str(mine.id)[:8]) == [mine.id]
-            assert await owner_tokens.listed(conn, owner.email) == []
+            [mine] = await owner_tokens.listed(conn, owner.id)
+            assert await owner_tokens.revoke(conn, owner.id, "zzz") == []
+            assert await owner_tokens.revoke(conn, owner.id, str(mine.id)[:8]) == [mine.id]
+            assert await owner_tokens.listed(conn, owner.id) == []
     finally:
         await engine.dispose()
     assert (await _post(create_app(), _mcp_headers(raw))).status_code == 401

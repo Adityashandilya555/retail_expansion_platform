@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tan
 import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
 import { useState } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from "react-router";
+import { AssistantsPage } from "./Assistants";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { currentOwner, signIn, signOut } from "./session";
@@ -33,6 +34,7 @@ function Login() {
 const NAV = [
   { key: "clients", label: "Clients", to: "/" },
   { key: "change-requests", label: "Change requests", to: "/change-requests" },
+  { key: "assistants", label: "AI assistants", to: "/assistants" },
 ];
 
 function SignedIn() {
@@ -52,7 +54,7 @@ function SignedIn() {
     <AppFrame
       clientName="Z-Matrix owner console"
       nav={NAV.map(({ key, label }) => ({ key, label }))}
-      activeKey={pathname.startsWith("/change-requests") ? "change-requests" : "clients"}
+      activeKey={NAV.find((n) => n.to !== "/" && pathname.startsWith(n.to))?.key ?? "clients"}
       onNavigate={(key) => navigate(NAV.find((n) => n.key === key)?.to ?? "/")}
       user={{ name: owner.data.name, email: owner.data.email }}
       userMenu={
@@ -86,6 +88,7 @@ export function ConsoleApp() {
             <Route path="/clients/:id" element={<ClientPage />} />
             <Route path="/change-requests" element={<ReviewQueue />} />
             <Route path="/change-requests/:id" element={<ReviewPage />} />
+            <Route path="/assistants" element={<AssistantsPage />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

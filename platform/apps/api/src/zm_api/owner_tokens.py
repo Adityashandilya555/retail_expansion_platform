@@ -1,21 +1,31 @@
 """Owner personal access tokens (S3-05, #179): `Authorization: Bearer zmpat_…` on `/mcp`.
 
 A token is `zmpat_` and 32 random bytes; `platform.owner_tokens` keeps only its sha256, so a
-leaked table can't be replayed. It works until revoked, for an active owner only. `zm-api owners
-token` makes, lists (`--list`) and revokes (`--revoke <id or id prefix>`) them; the console's AI
-assistants page (#181) will too.
+leaked table can't be replayed. It works until revoked, for an active owner only. An owner makes,
+lists and revokes their own on the console's AI assistants page (#181): `GET/POST/DELETE
+/owner/tokens`; `zm-api owners token` does the same from the command line (`--list`, `--revoke`).
 """
 
 import hashlib
+import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
+from fastapi import Request, Response
+from pydantic import BaseModel, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from zm_api.context import OwnerCtx, owner_router
+from zm_api.errors import Conflict, NotFound
+
 PREFIX = "zmpat_"
+MAX_LIVE = 20
+"""Live tokens an owner may hold at once; past it, revoke one first (409)."""
+_log = logging.getLogger("zm_api.owner_tokens")
 
 
 @dataclass(frozen=True)
@@ -25,31 +35,67 @@ class TokenOwner:
     token_id: UUID | None = None
 
 
-@dataclass(frozen=True)
-class Listed:
+class OwnerTokenIn(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    """What the token is for, e.g. "Claude Code"."""
+
+
+class OwnerTokenOut(BaseModel):
     id: UUID
     name: str
     created_at: datetime
     last_used_at: datetime | None
 
 
+class NewOwnerToken(OwnerTokenOut):
+    token: str
+    """Shown only in this answer: only its sha256 is kept."""
+
+
 def _sha(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-async def create(conn: AsyncConnection, email: str, name: str) -> str | None:
-    """A new token for the active owner with `email`, shown only now; None without one."""
+_COLUMNS = "id, name, created_at, last_used_at"
+
+
+async def create(conn: AsyncConnection, owner_id: UUID, name: str) -> NewOwnerToken:
+    """A new token for the owner; 409 once they hold MAX_LIVE live ones."""
+    live = (
+        await conn.execute(
+            text(
+                "select count(*) from platform.owner_tokens where owner_id = :owner"
+                " and revoked_at is null"
+            ),
+            {"owner": owner_id},
+        )
+    ).scalar_one()
+    if live >= MAX_LIVE:
+        raise Conflict(f"You have {MAX_LIVE} live tokens; revoke one you no longer use first")
     raw = PREFIX + secrets.token_urlsafe(32)
-    made = await conn.execute(
+    row = await conn.execute(
         text(
             "insert into platform.owner_tokens (owner_id, name, token_hash)"
-            " select id, :name, :hash from platform.owners"
-            " where email operator(extensions.=) cast(:email as extensions.citext)"
-            " and status = 'active' returning id"
+            f" values (:owner, :name, :hash) returning {_COLUMNS}"
         ),
-        {"name": name, "hash": _sha(raw), "email": email},
+        {"owner": owner_id, "name": name, "hash": _sha(raw)},
     )
-    return raw if made.one_or_none() else None
+    made = NewOwnerToken(**row.mappings().one(), token=raw)
+    _log.info("owner token created", extra={"owner": str(owner_id), "token_id": str(made.id)})
+    return made
+
+
+async def active_owner(conn: AsyncConnection, email: str) -> UUID | None:
+    """The active owner with `email` (the CLI names owners by email)."""
+    return (
+        await conn.execute(
+            text(
+                "select id from platform.owners where status = 'active'"
+                " and email operator(extensions.=) cast(:email as extensions.citext)"
+            ),
+            {"email": email},
+        )
+    ).scalar_one_or_none()
 
 
 async def verify(conn: AsyncConnection, raw: str) -> TokenOwner | None:
@@ -79,28 +125,57 @@ async def verify(conn: AsyncConnection, raw: str) -> TokenOwner | None:
     return TokenOwner(row[1], row[2], row[0])
 
 
-async def listed(conn: AsyncConnection, email: str) -> list[Listed]:
-    """The live tokens of the owner with `email`, newest first."""
+async def listed(conn: AsyncConnection, owner_id: UUID) -> list[OwnerTokenOut]:
+    """The owner's live tokens, newest first."""
     rows = await conn.execute(
         text(
-            "select t.id, t.name, t.created_at, t.last_used_at from platform.owner_tokens t"
-            " join platform.owners o on o.id = t.owner_id"
-            " where o.email operator(extensions.=) cast(:email as extensions.citext)"
-            " and t.revoked_at is null order by t.created_at desc"
+            f"select {_COLUMNS} from platform.owner_tokens where owner_id = :owner"
+            " and revoked_at is null order by created_at desc"
         ),
-        {"email": email},
+        {"owner": owner_id},
     )
-    return [Listed(*r) for r in rows]
+    return [OwnerTokenOut(**r) for r in rows.mappings()]
 
 
-async def revoke(conn: AsyncConnection, email: str, token: str) -> list[UUID]:
-    """Revoke the live token of the owner with `email` whose id is `token` or starts with it;
-    `/mcp` refuses it from the next request. Answers what matched: nothing is revoked unless
-    exactly one did."""
-    found = [t.id for t in await listed(conn, email) if str(t.id).startswith(token.lower())]
+async def revoke(conn: AsyncConnection, owner_id: UUID, token: str) -> list[UUID]:
+    """Revoke the owner's live token whose id is `token` or starts with it; `/mcp` refuses it from
+    the next request. Answers what matched: nothing is revoked unless exactly one did."""
+    found = [t.id for t in await listed(conn, owner_id) if str(t.id).startswith(token.lower())]
     if len(found) == 1:
         await conn.execute(
             text("update platform.owner_tokens set revoked_at = now() where id = :id"),
             {"id": found[0]},
         )
+        _log.info("owner token revoked", extra={"owner": str(owner_id), "token_id": str(found[0])})
     return found
+
+
+# --- API: /owner/tokens, each owner's own --------------------------------------------------------
+
+routes = owner_router()
+
+
+@routes.get("/tokens")
+async def list_tokens(request: Request, owner: OwnerCtx) -> list[OwnerTokenOut]:
+    """The calling owner's tokens that aren't revoked, newest first."""
+    async with request.app.state.platform.engine().connect() as conn:
+        return await listed(conn, owner.owner_id)
+
+
+@routes.post("/tokens", status_code=201)
+async def create_token(
+    body: OwnerTokenIn, request: Request, response: Response, owner: OwnerCtx
+) -> NewOwnerToken:
+    """A new token for `/mcp`; `token` is in this answer only. 409 once the owner holds 20."""
+    response.headers["Cache-Control"] = "no-store"
+    async with request.app.state.platform.engine().begin() as conn:
+        return await create(conn, owner.owner_id, body.name)
+
+
+@routes.delete("/tokens/{token_id}", status_code=204)
+async def revoke_token(token_id: UUID, request: Request, owner: OwnerCtx) -> None:
+    """Revoke one of the calling owner's tokens; `/mcp` refuses it from now on. 404 for another
+    owner's, or one already revoked."""
+    async with request.app.state.platform.engine().begin() as conn:
+        if await revoke(conn, owner.owner_id, str(token_id)) != [token_id]:
+            raise NotFound("No such token")

@@ -2128,6 +2128,49 @@
         "title": "NewField",
         "type": "object"
       },
+      "NewOwnerToken": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "last_used_at",
+          "token"
+        ],
+        "title": "NewOwnerToken",
+        "type": "object"
+      },
       "OpenTaskOut": {
         "properties": {
           "assignee": {
@@ -2226,6 +2269,59 @@
           "name"
         ],
         "title": "OwnerMe",
+        "type": "object"
+      },
+      "OwnerTokenIn": {
+        "properties": {
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "OwnerTokenIn",
+        "type": "object"
+      },
+      "OwnerTokenOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "OwnerTokenOut",
         "type": "object"
       },
       "Page": {
@@ -6781,6 +6877,119 @@
           }
         },
         "summary": "List Templates",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/tokens": {
+      "get": {
+        "description": "The calling owner's tokens that aren't revoked, newest first.",
+        "operationId": "list_tokens_owner_tokens_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OwnerTokenOut"
+                  },
+                  "title": "Response List Tokens Owner Tokens Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Tokens",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "A new token for `/mcp`; `token` is in this answer only. 409 once the owner holds 20.",
+        "operationId": "create_token_owner_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerTokenIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewOwnerToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Create Token",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/tokens/{token_id}": {
+      "delete": {
+        "description": "Revoke one of the calling owner's tokens; `/mcp` refuses it from now on. 404 for another\nowner's, or one already revoked.",
+        "operationId": "revoke_token_owner_tokens__token_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Token Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Revoke Token",
         "tags": [
           "owner"
         ]

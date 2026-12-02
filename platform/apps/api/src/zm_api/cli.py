@@ -84,29 +84,32 @@ def _owner_token(email: str, name: str, show: bool = False, revoke: str | None =
         platform = PlatformRegistry()
         try:
             async with platform.engine().begin() as conn:
+                owner_id = await owner_tokens.active_owner(conn, email)
+                if owner_id is None:
+                    return None
                 if show:
-                    return await owner_tokens.listed(conn, email)
+                    return await owner_tokens.listed(conn, owner_id)
                 if revoke is not None:
-                    return await owner_tokens.revoke(conn, email, revoke)
-                return await owner_tokens.create(conn, email, name)
+                    return await owner_tokens.revoke(conn, owner_id, revoke)
+                return (await owner_tokens.create(conn, owner_id, name)).token
         finally:
             await platform.aclose()
 
     found = asyncio.run(go())
+    if found is None:
+        print(f"no active owner {email}", file=sys.stderr)
+        return 1
     if show:
-        for t in found or []:
+        for t in found:
             used = t.last_used_at.isoformat(timespec="minutes") if t.last_used_at else "never"
             print(f"{t.id}\t{t.name}\tcreated {t.created_at:%Y-%m-%d}\tlast used {used}")
         return 0
     if revoke is not None:
-        if len(found or []) != 1:
-            print(f"{len(found or [])} live tokens of {email} match {revoke!r}", file=sys.stderr)
+        if len(found) != 1:
+            print(f"{len(found)} live tokens of {email} match {revoke!r}", file=sys.stderr)
             return 1
         print(f"revoked {found[0]}")
         return 0
-    if found is None:
-        print(f"no active owner {email}", file=sys.stderr)
-        return 1
     print(found)  # shown once: only its sha256 is stored
     return 0
 

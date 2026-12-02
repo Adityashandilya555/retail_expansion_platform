@@ -138,7 +138,7 @@ export function Dock({
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<number | null>(null); // the change whose patch is open
   const [confirming, setConfirming] = useState(false);
-  const ids = { invalid: useId(), turning: useId(), unchecked: useId() };
+  const ids = { invalid: useId(), turning: useId(), unchecked: useId(), assistant: useId() };
 
   const add = (entry: Entry) => setChat((c) => ({ ...c, open: false, entries: [...c.entries, entry] }));
   const refresh = () => Promise.all(["changes", "validate", "draft", "diff"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
@@ -252,6 +252,9 @@ export function Dock({
   const first = problems.data?.[0];
   const unchecked = problems.isError ? reason(problems.error, OFFLINE) : null;
   const diff = changes.data?.find((c) => c.id === shown);
+  // edits an outside assistant made over /mcp (#179, #181): logged as `mcp:<tool>`, undone like any other
+  const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20);
+  const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   const turning = running !== null;
   // an empty draft (#40): nothing published, nothing changed; a configure session opens with the template picker
   const untouched = next === 1 && mode === "configure" && current === null && changes.data?.length === 0;
@@ -345,6 +348,23 @@ export function Dock({
           ))}
         </Stack>
       </Paper>
+      {viaAssistant.length > 0 && (
+        <Stack gap={4}>
+          <Text size="sm" fw={600} id={ids.assistant}>
+            Via assistant
+          </Text>
+          <Group gap="xs" role="list" aria-labelledby={ids.assistant}>
+            {viaAssistant.map((c) => (
+              <Group key={c.id} gap={4} role="listitem">
+                {undone.has(c.id) && <StatusPill tone="queued">Undone</StatusPill>}
+                <Button variant="light" size="compact-sm" onClick={() => setShown(c.id)}>
+                  {c.summary}
+                </Button>
+              </Group>
+            ))}
+          </Group>
+        </Stack>
+      )}
       {turning && (
         <Group gap="xs" role="status">
           <Loader size="xs" aria-hidden />
@@ -379,7 +399,7 @@ export function Dock({
         </Stack>
       </form>
 
-      <Modal opened={shown !== null} onClose={() => setShown(null)} title={diff?.summary ?? "Change"}>
+      <Modal opened={shown !== null} onClose={() => setShown(null)} title={diff ? `${diff.tool.startsWith("mcp:") ? "Via assistant: " : ""}${diff.summary}` : "Change"}>
         {diff ? <Code block>{JSON.stringify(diff.patch, null, 2)}</Code> : <Text size="sm">This change isn't among the latest 500.</Text>}
       </Modal>
       <PublishDialog clientId={clientId} clientName={clientName} next={next} opened={confirming} onClose={() => setConfirming(false)} />
