@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, group_id, submission_errors
+from zm_schema import audience, formula, group_id, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -304,6 +304,39 @@ def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str
     return {f: known.get(f, {}).get("label") or f for f in fields}
 
 
+def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` without any value sent for a computed field (read-only, #53): validation never
+    sees one, and `with_computed` adds the API's own after it."""
+    props = form["schema"].get("properties", {})
+    return {k: v for k, v in values.items() if props.get(k, {}).get("x-zm-type") != "computed"}
+
+
+def with_computed(
+    form: Mapping[str, Any], values: Mapping[str, Any], shown: Iterable[str] | None = None
+) -> dict[str, Any]:
+    """`values` with each computed field of `form` computed from its formula (#53), whatever was
+    sent for it. `shown`: the fields the sender's form shows (all of `form`'s when None). A
+    computed field is the sender's to compute only when they could send everything it reads; one
+    that reads a field hidden from them keeps its stored value. One that is theirs but can't be
+    computed (an input blank or unknown) is null, so a rework that blanks an input doesn't leave
+    an older value standing as the latest. Computed fields that read others are computed after
+    them (validation refuses loops)."""
+    props = form["schema"].get("properties", {})
+    computed = {k: p["x-zm-formula"] for k, p in props.items() if p.get("x-zm-formula")}
+    # read-only: a value sent for any computed field is never taken, formula or not
+    read_only = {k for k, p in props.items() if p.get("x-zm-type") == "computed"}
+    out = {k: v for k, v in values.items() if k not in read_only}
+    sendable = set(props if shown is None else shown) - read_only
+    reads = {k: set().union(*formula.references(formula.parse(e))) for k, e in computed.items()}
+    theirs: set[str] = set()
+    for _ in range(len(computed)):  # a computed field reading another follows it
+        theirs |= {k for k in computed if reads[k] <= sendable | theirs}
+    for _ in range(len(computed)):  # enough passes for any chain of computed fields
+        for k in sorted(theirs):
+            out[k] = formula.compute(computed[k], out)
+    return out
+
+
 def _validate(
     form: Mapping[str, Any],
     values: Mapping[str, Any],
@@ -545,6 +578,7 @@ async def _start_case(
     flow = startable_flow(release, flow_key, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
+    values = without_computed(release.forms[key], values)
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -559,6 +593,9 @@ async def _start_case(
         documents=documents,
         people=await people_for(ctx, flow, form),
     )
+    # computed after validation, over the release's whole form: a computed field in a section
+    # hidden from this user is still the case's when its inputs are what they sent (#53)
+    values = with_computed(release.forms[key], values, form["schema"].get("properties", {}))
 
     pattern = flow["case_code"]["pattern"]
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
@@ -1082,7 +1119,7 @@ async def submit(
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
-    merged = dict(values)
+    merged = without_computed(view.release.forms[key], values)
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:
@@ -1107,6 +1144,10 @@ async def submit(
     # a rejection with reasons needs one of them (#52); nothing else takes one
     approvals.check_reason(
         approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
+    )
+    # validated first, as on start; only what this sender could fill is theirs to compute
+    merged = with_computed(
+        view.release.forms[key], merged, view.form["schema"].get("properties", {})
     )
 
     try:

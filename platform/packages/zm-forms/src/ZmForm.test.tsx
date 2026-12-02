@@ -199,7 +199,7 @@ describe("legal_dd_checklist", () => {
     renderForm({ schema: { type: "object", properties: {}, "x-zm-show": Object.keys(shapes) }, layout: [], caseLabel: "Site", caseData });
     const panel = screen.getByRole("region", { name: "Site data" });
     const shown = [...panel.querySelectorAll("dd")].map((dd) => dd.textContent);
-    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "Not shown in the app yet"]);
+    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "1 yes · 0 no · 1 N/A"]);
   });
 });
 
@@ -448,7 +448,7 @@ describe("field types", () => {
       rent: { type: "number", title: "Rent", "x-zm-type": "currency" },
       opened: { type: "string", format: "date", title: "Opened", "x-zm-type": "date" },
       model: { type: "string", enum: ["kiosk", "cafe"], title: "Model", "x-zm-type": "select", "x-zm-options": [{ id: "kiosk", label: "Kiosk" }, { id: "cafe", label: "Café" }] },
-      checks: { type: "object", title: "Checks", "x-zm-type": "checklist" },
+      checks: { type: "object", title: "Checks", "x-zm-type": "address" },
     },
   };
   const layout = [
@@ -461,7 +461,7 @@ describe("field types", () => {
     expect((screen.getByLabelText(/Rent/) as HTMLInputElement).value).toBe("₹ 2,50,000");
     expect(screen.getByLabelText(/Opened/).getAttribute("type")).toBe("date");
     expect(screen.getByLabelText("Checks").getAttribute("placeholder")).toBe("Not available in the app yet");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("checklist"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("address"));
     expect(columnCss("Name")).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("50%") });
     expect(columnCss("Rent").sm).toContain("33.3");
 
@@ -494,7 +494,7 @@ describe("field types", () => {
       required: ["where", "rooms"],
       properties: {
         where: { type: "object", title: "Shop address", "x-zm-type": "address" },
-        rooms: { type: "array", title: "Room list", "x-zm-type": "line_items" },
+        rooms: { type: "object", title: "Room list", "x-zm-type": "date_range" },
       },
     };
     const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "rooms" }]] }];

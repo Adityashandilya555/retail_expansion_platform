@@ -1,7 +1,7 @@
 # Design QA sign-off (S2-19, S1-19, #59)
 
 What the agent can place, and what people see, reviewed in every theme preset, light and dark. The Z-Matrix kit is a visual reference only (D19).
-**Signed off on 2026-12-01 for batch 1: no open P1.** Batch 2 is pending its own CI run (below).
+**Signed off on 2026-12-01 for batch 1, and on 2026-12-02 for batch 2 once #199 and #200 were on `main`: no open P1.**
 
 ## How it was reviewed
 
@@ -26,7 +26,7 @@ Batch 2 is covered from its own PRs, which add it to the dev previews:
 - the checklist, line items and computed fields, plus the `stage_pipeline`, `flow_map` and `document_checklist` blocks (#53, PR #200);
 - the ApprovalBar (#52, PR #199).
 
-This PR's own CI runs the gate on batch 1 only: those screens aren't on its base. Batch 2 is **pending**, signed off once the `design` step passes on it in CI: for the ApprovalBar, `main`'s run once this PR lands (#199 merged first); for #200's screens, #200's run once it has this PR merged in. The batch-2 fixes below (findings 6, 7 and 9) are in those PRs' code.
+Both merged before this PR, which then took `main` in, so its own CI runs the gate on batch 1 and batch 2 together (18 checks). The batch-2 fixes below (findings 6, 7 and 9) are in those PRs' code; finding 14 was caught by the gate once they were here.
 
 ## Severity
 
@@ -53,6 +53,7 @@ This PR's own CI runs the gate on batch 1 only: those screens aren't on its base
 | 11 | `/dev/ui` show panels | all | Raw keys (`fssai_no`) as labels; the API always sends labels, so the sample data was at fault | P3 (preview only) | **Fixed**: the samples carry labels as the API does. |
 | 12 | `case_table` with 7 columns beside an `aside` column (the `/dev/layouts` Sites page) | all · 1280 px | The table scrolls sideways by about 15 px; the "Days in stage" header wraps to three lines | P3 | **Open.** The table scrolls inside its own box, so the page doesn't. It's a configuration choice: fewer columns, or no aside. |
 | 13 | `flow_map` on a `standard` page with many stages | all | `fitView` zooms out, so stage names get small | P3 | **Open.** The text list beside it says the same for screen readers. |
+| 14 | `flow_map` (#200) on a phone | all · 375 px | The last stages ran off the screen: `fitView` stopped at React Flow's default zoom floor (0.5), and the map, which doesn't pan, clipped them | P2 | **Fixed**: the map may zoom out to 0.1, so the whole flow fits its box at any width; this is finding 13's small names, at its smallest. |
 
 ## Signed-off list
 
@@ -64,10 +65,10 @@ Every item below was reviewed in **quartz** and **warm**, each in **light** and 
 | Accents | slate, blue, indigo, teal, green, copper, plum, pink | ✓ | ✓ |
 | `@zm/ui` | AppFrame (nav, badges, collapse, account menu), AppearanceMenu, AuthCard + SignInForm, DataTable (rows, loading, empty, error), InviteLink, Notice, Num, PageHeader, PresetPicker, StageTracker (full, compact), StatusPill (all tones) | ✓ | ✓ |
 | `@zm/forms`, batch 1 | text, textarea, date, number, currency, select, yes/no, person picker, document slot, show panel, outcome buttons, comment rule | ✓ | ✓ |
-| `@zm/forms`, batch 2 (PRs #199, #200) | checklist, line items, computed; ApprovalBar (send back to a chosen step, reject with reasons) | pending #199/#200 | pending #199/#200 |
+| `@zm/forms`, batch 2 (PRs #199, #200) | checklist, line items, computed; ApprovalBar (send back to a chosen step, reject with reasons) | ✓ | ✓ |
 | Blocks, batch 1 | kpi_strip, case_table, task_inbox, case_header, case_fields, case_tasks, case_activity | ✓ | ✓ |
-| Blocks, batch 2 (PR #200) | stage_pipeline, flow_map, document_checklist | pending #200 | pending #200 |
-| Layouts | `standard` (hero, main, aside), `case` (header plus the Overview, Tasks and Activity tabs; the Documents tab is pending #200) | ✓ | ✓ |
+| Blocks, batch 2 (PR #200) | stage_pipeline, flow_map, document_checklist | ✓ | ✓ |
+| Layouts | `standard` (hero, main, aside), `case` (header plus the Overview, Tasks, Activity and Documents tabs) | ✓ | ✓ |
 | Client app (live) | landing and login, My work, a list page, a case with its task form open | ✓ | ✓ |
 | Agent dock (live) | the owner console's clients list, a client's Configure tab as it opens: the empty conversation, mode, Undo, Publish, Preview as | ✓ | ✓ |
 | Preview (live) | the client app as a role, with the preview banner | ✓ | ✓ |

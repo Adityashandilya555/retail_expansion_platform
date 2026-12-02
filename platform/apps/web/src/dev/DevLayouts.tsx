@@ -1,6 +1,6 @@
 // /dev/layouts (dev server only, never in production builds): each layout with each block it takes
-// (#37), drawn by the real blocks from the Sprint 1 demo's fixtures: the Sites list (`standard`) and
-// MX-0001's case page (`case`). No API: requests are answered from fixtures, and submitting the DD
+// (#37), drawn by the real blocks from the Sprint 1 demo's fixtures: the Sites list (`standard`, with
+// batch 2's stage pipeline and flow map) and MX-0001's case page (`case`, its documents too). No API: requests are answered from fixtures, and submitting the DD
 // checklist moves MX-0001 on (its tasks, history and activity), as the API would.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, type UiPage } from "@zm/blocks";
@@ -14,7 +14,11 @@ const sites: UiPage = {
   layout: "standard",
   regions: {
     hero: [{ block: "kpi_strip", props: { tiles: [{ kind: "open_cases" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }] } }],
-    main: [{ block: "case_table", props: { flow: "store_launch", columns: ["code", "site_name", "city", "stage", "status", "age", "open_tasks"] } }],
+    main: [
+      { block: "stage_pipeline", props: {} },
+      { block: "case_table", props: { flow: "store_launch", columns: ["code", "site_name", "city", "stage", "status", "age", "open_tasks"] } },
+      { block: "flow_map", props: {} },
+    ],
     aside: [{ block: "task_inbox", props: { scope: "mine" } }],
   },
 };
@@ -24,11 +28,15 @@ const site: UiPage = {
   flow: "store_launch",
   regions: {
     header: [{ block: "case_header", props: { title_field: "site_name", fields: ["city"] } }],
-    overview: [{ block: "case_fields", props: {} }],
+    overview: [{ block: "case_fields", props: {} }, { block: "flow_map", props: {} }],
     tasks: [{ block: "case_tasks", props: {} }],
     activity: [{ block: "case_activity", props: {} }],
+    documents: [{ block: "document_checklist", props: {} }],
   },
 };
+const SAMPLE_FILES = [
+  { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z" },
+];
 const VIEWS = { sites: "/app/sites", site: "/app/cases/MX-0001?tab=tasks&task=t-dd" };
 
 /** The fixture API; a submitted DD checklist leaves MX-0001's tasks and joins its history. */
@@ -41,7 +49,12 @@ function demoApi() {
     "GET /app/cases": () => sampleCases,
     "GET /app/tasks": () => (mx1.tasks.length > 0 ? [sampleTask.task] : []),
     "GET /app/cases/MX-0001": () => mx1,
-    "GET /app/cases/MX-0001/files": () => [], // no versions yet: a 404 here drew as an error under each file slot
+    // the signed LOI, for document_checklist (the DD report is still missing); a file slot asks
+    // for its own field's versions only (unanswered, it drew an error under each slot)
+    "GET /app/cases/MX-0001/files": (r: Request) => {
+      const field = new URL(r.url).searchParams.get("field");
+      return SAMPLE_FILES.filter((f) => !field || f.field === field);
+    },
     ...others,
     "GET /app/tasks/t-dd": () => sampleTask,
     "POST /app/tasks/t-dd/submit": () => {
