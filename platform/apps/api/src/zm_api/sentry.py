@@ -20,7 +20,8 @@ DROPPED_HEADERS = {"authorization", "cookie"}
 # ponytail: own patterns until #58's zm_api.secrets.scrub is on main; then reuse it here
 SECRETS = (
     (re.compile(r"(://[^:/?#@\s]*:)[^@\s]+@"), r"\1***@"),  # postgresql://user:<password>@host
-    (re.compile(r"(?i)\b(password=|bearer\s+)\S+"), r"\1***"),  # libpq keywords, auth headers
+    # libpq keywords and auth headers; a pattern to mask, not a credential
+    (re.compile(r"(?i)\b(password=|bearer\s+)\S+"), r"\1***"),  # NOSONAR python:S2068
     # Fernet boxes, JWTs, Supabase / Anthropic / Resend keys
     (
         re.compile(r"gAAAAA[\w-]{20,}=*|eyJ[\w-]+\.[\w-]+\.[\w-]*|\b(?:sbp_|sk-ant-|re_)[\w-]{8,}"),
