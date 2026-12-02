@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { ZmForm } from "@zm/forms";
-import { sampleAllocate, sampleApproval, sampleDdChecklist, sampleLicences, samplePeople } from "@zm/forms/samples";
+import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
 import {
   AppFrame,
   DataTable,
@@ -152,7 +152,8 @@ export default function DevUi() {
                 onSubmit={onSubmit}
               />
               <ZmForm
-                schema={sampleApproval}
+                schema={sampleApprovalWithTargets}
+                approval={{ reasons: sampleRejectReasons }}
                 layout={[]}
                 caseLabel="Store"
                 caseData={{ store_name: { label: "Store name", value: "Indiranagar" } }}

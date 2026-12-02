@@ -37,4 +37,6 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   expect(screen.getByRole("list", { name: "Stages of MX-0001" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Site name" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Invite link" })).toBeDefined();
-});
+  // the ApprovalBar (S2-11): send back to a chosen step, reject with a reason
+  expect(screen.getAllByRole("button", { name: /^Send back/ }).some((b) => b.getAttribute("aria-haspopup") === "menu")).toBe(true);
+}, 20_000); // the whole preview page draws: slower than one component under a full parallel run
