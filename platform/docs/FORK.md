@@ -24,7 +24,7 @@
 | `pr-build.yml` | PRs to `main` touching Operaton | Maven build + unit tests; integration, Spring Boot starter, Quarkus and webapps-neo tests when relevant |
 | `build.yml` | push to `main` | full build + tests, uploads Operaton Run/Tomcat distro artifacts (used for our engine image when we change the engine) |
 | `migration-test.yml` | PRs touching `**/*.sql` outside `platform/`, weekly, manual | DB rolling-update/migration safety (we run Operaton on Postgres/Supabase). GitHub had it as `disabled_fork`; enabled in S1-01 |
-| `unit-tests-with-databases.yaml` | manual | engine tests against **PostgreSQL** etc. — run before pinning a new engine version |
+| `unit-tests-with-databases.yaml` | manual | engine tests against **PostgreSQL** etc. on this fork's source — run before shipping an image built from the fork; an unmodified official release is pinned on the evidence in `platform/AGENTS.md` → CI instead (#67) |
 | `zizmor-check.yml` | workflow changes | security lint of all workflows incl. ours |
 | `lint.yml` | PRs touching ADR markdown | markdown lint (non-blocking) |
 | `experimental.yml`, `maintenance.yml` | manual only | harmless; available if needed |

@@ -114,7 +114,7 @@ Sourcegraph is the first stop for any question about Operaton, the prototype or 
 
 **Query rules**
 1. **Scope the repo with an anchored regex.** Upstream: `repo:^github.com/operaton/operaton$`. This fork: `repo:^github.com/Adityashandilya555/retail_expansion_platform$ fork:yes`. Without `fork:yes` Sourcegraph silently returns nothing for the fork.
-2. **Choose the revision deliberately.** The default branch is `main`, but we **run 2.2.2** (#67; plan decision D1 pinned 2.1.5 before). For runtime behaviour add `rev:v2.2.2`; `rev:` always needs a `repo:` filter. Line numbers differ between revisions (`generalResourceWhitelistPattern` was line 323 at `v2.1.5` and is 331 at `v2.2.2`), so give every line number with its revision.
+2. **Choose the revision deliberately.** The default branch is `main`, but we **run 2.2.2** (#67; plan decision D1 pinned 2.1.5 before). For runtime behaviour add `rev:v2.2.2`; `rev:` always needs a `repo:` filter. **During the roll-out** (local engines run 2.2.2 while cloud clients move from 2.1.5 one at a time), check runtime behaviour at both `rev:v2.1.5` and `rev:v2.2.2` and flag any difference, until `OPERATON_IMAGE` in `.railway/railway.ts` names a 2.2.2 tag. Line numbers differ between revisions (`generalResourceWhitelistPattern` was line 323 at `v2.1.5` and is 331 at `v2.2.2`), so give every line number with its revision.
 3. **Narrow by path:**
    - `file:^engine/src/main/` for the engine, `file:^engine-rest/` for REST, `file:^distro/run/` for Operaton Run, `file:^spring-boot-starter/` for the starter properties;
    - `file:^platform/` for our code;
@@ -158,7 +158,7 @@ Impeccable (impeccable.style, `github.com/pbakaus/impeccable`, Apache-2.0) is a 
 
 ### Validating an issue: `/refine-issue`
 Run `/refine-issue <n>` before `/implement-issue <n>`, and again when a dependency merges with a different shape than its spec described.
-- It checks labels and size, product and convention fit, dependency drift, every Operaton reference (at `main` and `rev:v2.2.2`), repo facts and env vars, testable acceptance criteria, overlap with other issues, and time-sensitive vendor facts.
+- It checks labels and size, product and convention fit, dependency drift, every Operaton reference (at `main` and the running releases: `rev:v2.2.2`, plus `rev:v2.1.5` during the roll-out), repo facts and env vars, testable acceptance criteria, overlap with other issues, and time-sensitive vendor facts.
 - It reports a verdict (Ready / Needs refinement / Invalid) with evidence and a proposed rewrite.
 - It edits the issue only with `--apply` and your confirmation.
 
@@ -166,7 +166,7 @@ Run `/refine-issue <n>` before `/implement-issue <n>`, and again when a dependen
 Canonical list: `platform/.env.example` (each var tagged with the platform that holds it). Local: copy to `platform/.env` (gitignored). New var → add to `.env.example`, set it via MCP, name it in the PR.
 
 ## CI
-Operaton is the base project, so its build and test workflows stay on: `pr-build.yml` (build, unit, integration, Spring Boot, Quarkus, webapps-neo tests), `build.yml`, `migration-test.yml`, `unit-tests-with-databases.yaml` (manual, run against PostgreSQL before pinning an engine version), `zizmor-check.yml`, `lint.yml`. They skip `platform/**`-only changes. Upstream-maintenance workflows are disabled on the fork. Full list, reasons and every fork delta: `platform/docs/FORK.md` — update it whenever you change anything outside `platform/`.
+Operaton is the base project, so its build and test workflows stay on: `pr-build.yml` (build, unit, integration, Spring Boot, Quarkus, webapps-neo tests), `build.yml`, `migration-test.yml`, `unit-tests-with-databases.yaml` (manual; it tests this fork's source tree, so run it against PostgreSQL before shipping an image built from the fork). An official release we ship unmodified is pinned on other evidence instead (#67): upstream's release CI for that tag, our integration and isolation suites on the new image, and a local upgrade test on throwaway containers (old engine → new engine → restart → rollback to the old engine, with a release and a running case), recorded in the PR, `zizmor-check.yml`, `lint.yml`. They skip `platform/**`-only changes. Upstream-maintenance workflows are disabled on the fork. Full list, reasons and every fork delta: `platform/docs/FORK.md` — update it whenever you change anything outside `platform/`.
 Our CI: `.github/workflows/zm-platform.yml` (ruff + pytest, tsc + eslint + vitest; Playwright joins when e2e exists), triggered only by `platform/**`. An engine change must pass `pr-build.yml`; run `./mvnw -pl <module> test` locally first (root `AGENTS.md`).
 
 ## Issues are specs
