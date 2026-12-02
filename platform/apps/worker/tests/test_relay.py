@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -26,39 +27,64 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import zm_worker.__main__ as worker_main
-from zm_worker import relay
+from zm_worker import relay, vault_migrate
 
 # --- unit ----------------------------------------------------------------------------------------
 
 
-@pytest.fixture
-def passes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    calls: list[int] = []
-    monkeypatch.setattr(worker_main, "_last_relay", None)
-    monkeypatch.setattr(relay, "run_once", lambda: calls.append(1))
-    return calls
+class Stop:
+    """A stop event that ends the relay loop after `passes` passes, without waiting."""
+
+    def __init__(self, passes: int) -> None:
+        self.left = passes
+
+    def is_set(self) -> bool:
+        return self.left <= 0
+
+    def wait(self, _seconds: float) -> None:
+        self.left -= 1
 
 
-def test_the_relay_runs_at_most_once_an_hour(passes: list[int]) -> None:
-    worker_main.relay_tick(1000.0)
-    worker_main.relay_tick(1000.0 + 3599)
-    assert len(passes) == 1
-    worker_main.relay_tick(1000.0 + 3600)
-    assert len(passes) == 2
+def test_the_relay_loop_runs_a_full_pass_first_and_then_every_24th(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fulls: list[bool] = []
+    monkeypatch.setattr(relay, "run_once", lambda full=False: fulls.append(full))
+    worker_main.relay_loop(Stop(26))  # type: ignore[arg-type]
+    assert [i for i, full in enumerate(fulls) if full] == [0, 24]
+    assert len(fulls) == 26
 
 
-def test_a_failing_relay_is_logged_and_the_loop_goes_on(
+def test_a_failing_relay_pass_is_logged_and_the_loop_goes_on(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(worker_main, "_last_relay", None)
+    calls: list[bool] = []
 
-    def boom() -> None:
+    def boom(full: bool = False) -> None:
+        calls.append(full)
         raise RuntimeError("registry down")
 
     monkeypatch.setattr(relay, "run_once", boom)
     with caplog.at_level(logging.ERROR, logger="zm_worker"):
-        worker_main.relay_tick(1000.0)
+        worker_main.relay_loop(Stop(2))  # type: ignore[arg-type]
+    assert len(calls) == 2
     assert caplog.records[-1].getMessage() == "relay pass failed"
+
+
+@pytest.mark.parametrize("missing", ["PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY"])
+def test_the_relay_thread_waits_until_configured(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
+    monkeypatch.delenv(missing)
+    assert worker_main.start_relay(threading.Event()) is None
+
+
+def test_client_migration_numbers_are_unique() -> None:
+    names = [p.name for p in vault_migrate.MIGRATIONS_DIR.glob("*.sql")]
+    numbers = [n.split("_", 1)[0] for n in names]
+    assert len(numbers) == len(set(numbers)), sorted(names)
 
 
 def test_the_upsert_writes_only_changed_rows_of_allowed_columns() -> None:
@@ -98,7 +124,7 @@ def test_relay_all_goes_on_past_a_failing_client_and_closes_everything(
     async def ready(_conn: object) -> list[SimpleNamespace]:
         return [SimpleNamespace(slug=s) for s in ("broken", "pilot", "qsr")]
 
-    async def copy(platform: object, ctx: SimpleNamespace) -> Counter[str]:
+    async def copy(platform: object, ctx: SimpleNamespace, full: bool) -> Counter[str]:
         assert platform is engine
         return Counter(wh_v1_tasks=3) if ctx.slug == "pilot" else Counter()
 
@@ -239,11 +265,14 @@ def world() -> Iterator[World]:
     async def register(name: str, share: bool) -> dict:
         [row] = await platform_sql(
             "insert into platform.clients (slug, name, workspace_code, template_key, status,"
-            " operaton_url, bucket, secrets, share_benchmarks) values (:slug, :name, :code,"
-            " 'matrix-retail', 'ready', 'http://unused:8080/engine-rest', 'files', :sealed,"
-            " :share) returning id, slug",
-            slug=f"wh-{name}-{run}", code=f"WH-{name}-{run}", name=name, sealed=sealed, share=share,
+            " operaton_url, bucket, secrets) values (:slug, :name, :code, 'matrix-retail',"
+            " 'ready', 'http://unused:8080/engine-rest', 'files', :sealed) returning id, slug",
+            slug=f"wh-{name}-{run}", code=f"WH-{name}-{run}", name=name, sealed=sealed,
         )  # fmt: skip
+        if share:
+            await platform_sql(
+                "insert into wh.benchmark_consent (client_id) values (:c)", c=row["id"]
+            )
         return row
 
     sharing, private = (
@@ -270,7 +299,7 @@ def world() -> Iterator[World]:
     os.environ.update(saved)
 
 
-def relay_once(client: dict) -> dict[str, int]:
+def relay_once(client: dict, full: bool = False) -> dict[str, int]:
     async def go() -> dict[str, int]:
         from zm_api.context import PlatformRegistry, Resolver
         from zm_api.registry import get_client
@@ -280,7 +309,8 @@ def relay_once(client: dict) -> dict[str, int]:
         try:
             async with registry.engine().connect() as conn:
                 row = await get_client(conn, "id", client["id"])
-            return dict(await relay.relay_client(registry.engine(), await resolver.context(row)))
+            ctx = await resolver.context(row)
+            return dict(await relay.relay_client(registry.engine(), ctx, full))
         finally:
             await resolver.aclose()
 
@@ -337,7 +367,11 @@ def test_no_column_holds_names_emails_free_text_values_or_file_keys(world: World
             " where table_schema = 'wh'"
         )
     )
-    assert {c["column_name"] for c in columns} - {"view", "last_at"} <= ALLOWED
+    assert {c["column_name"] for c in columns} - {
+        "view",
+        "last_at",
+        "agreed_at",
+    }  # bookkeeping: watermarks, consent <= ALLOWED
     results = vault(
         "select pg_get_function_result(p.oid) from pg_proc p join pg_namespace n"
         " on n.oid = p.pronamespace where n.nspname = 'app' and p.proname like 'wh\\_v1\\_%%'"
@@ -350,6 +384,23 @@ def test_no_column_holds_names_emails_free_text_values_or_file_keys(world: World
     copied = json.dumps(facts(world.sharing, "tasks") + facts(world.sharing, "cases"), default=str)
     for private in ("Some name", "a-person", "Indiranagar", "a private comment"):
         assert private not in copied
+
+
+@pytest.mark.integration
+def test_a_full_pass_copies_a_row_a_lagging_clock_put_behind_the_watermark(world: World) -> None:
+    relay_once(world.sharing)
+    # a watermark ahead of the task's own times, as a database clock running ahead of the JVM's
+    asyncio.run(
+        platform_sql(
+            "update wh.watermarks set last_at = now() + interval '1 day' where client_id = :c",
+            c=world.sharing["id"],
+        )
+    )
+    vault("update operaton.act_hi_taskinst set duration_ = 4242 where id_ = %s", world.tasks["bd1"])
+    assert relay_once(world.sharing) == {}
+    assert relay_once(world.sharing, full=True) == {"wh_v1_tasks": 1}
+    [bd1] = [t for t in facts(world.sharing, "tasks") if t["task_id"] == world.tasks["bd1"]]
+    assert bd1["duration_ms"] == 4242
 
 
 @pytest.mark.integration

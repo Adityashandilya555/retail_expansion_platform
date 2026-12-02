@@ -1,6 +1,6 @@
 """Warehouse (S2-27, #50): every client's facts, copied by the worker's relay from `app.wh_v1_*`.
 
-Revision ID: 0003_wh
+Revision ID: 0003
 Revises: 0002
 Create Date: 2026-12-01
 """
@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0003_wh"
+revision: str = "0003"
 down_revision: str | None = "0002"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -19,8 +19,13 @@ depends_on: str | Sequence[str] | None = None
 UPGRADE = [
     "create schema if not exists wh",
     """
-        -- whether a client's facts may appear in the cross-client benchmarks (off until it agrees)
-        alter table platform.clients add column share_benchmarks boolean not null default false
+        -- which clients agreed to appear in the cross-client benchmarks; no row = no. Its own
+        -- table, not a column on platform.clients: the running API reads that table with
+        -- `select *` while preDeploy migrates, and a new column would break it mid-deploy
+        create table wh.benchmark_consent (
+            client_id  uuid primary key references platform.clients (id) on delete cascade,
+            agreed_at  timestamptz not null default now()
+        )
     """,
     """
         -- the columns of app.wh_v1_cases plus the client; one row per case
@@ -67,22 +72,18 @@ UPGRADE = [
         )
     """,
     """
-        -- cross-client benchmarks: only clients that opted in
-        create view wh.v_benchmarks_cases as
-        select c.* from wh.cases c join platform.clients k on k.id = c.client_id
-        where k.share_benchmarks
+        -- cross-client benchmarks: only clients that opted in. No read role yet: owners query
+        -- `wh` through the platform connection; a benchmarks-only role comes with its first reader
+        create view wh.v_benchmarks_cases with (security_invoker = true) as
+        select c.* from wh.cases c join wh.benchmark_consent k using (client_id)
     """,
     """
-        create view wh.v_benchmarks_tasks as
-        select t.* from wh.tasks t join platform.clients k on k.id = t.client_id
-        where k.share_benchmarks
+        create view wh.v_benchmarks_tasks with (security_invoker = true) as
+        select t.* from wh.tasks t join wh.benchmark_consent k using (client_id)
     """,
 ]
 
-DOWNGRADE = [
-    "drop schema wh cascade",
-    "alter table platform.clients drop column share_benchmarks",
-]
+DOWNGRADE = ["drop schema wh cascade"]
 
 
 def upgrade() -> None:

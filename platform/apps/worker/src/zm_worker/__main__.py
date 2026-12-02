@@ -12,11 +12,11 @@ log = logging.getLogger("zm_worker")
 
 RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
 RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
+RELAY_FULL_EVERY = 24  # every 24th pass (and the first) reads every row, not only the changed
 RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 # all set (and PLATFORM_DATABASE_URL, SECRETS_ENCRYPTION_KEY), or no provisioning, e.g. in compose
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
 _last_reconcile: float | None = None
-_last_relay: float | None = None
 _warned = False
 
 
@@ -47,9 +47,9 @@ def start_provisioner(stop: threading.Event, interval: float) -> threading.Threa
 
 
 def tick() -> None:
-    """One pass of the worker loop: the submission reconciler (#26) at most every minute and the
-    warehouse relay (#50) at most every hour, once PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY
-    are set. Provisioning has its own thread."""
+    """One pass of the worker loop: the submission reconciler (#26) at most every minute, once
+    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning and the warehouse relay
+    (#50) have their own threads."""
     global _last_reconcile, _warned
     log.info("tick")
     now = time.monotonic()
@@ -70,31 +70,46 @@ def tick() -> None:
         reconcile.run_once()
     except Exception:  # the registry is down: try again next minute, keep the loop alive
         log.exception("reconcile pass failed")
-    relay_tick(now)
 
 
-def relay_tick(now: float) -> None:
-    """The warehouse relay (#50), at most every hour; a failed pass waits for the next hour."""
-    global _last_relay
-    if _last_relay is not None and now - _last_relay < RELAY_EVERY:
-        return
-    _last_relay = now
+def relay_pass(full: bool) -> None:
+    """One warehouse relay pass (#50); a failure is logged and waits for the next one."""
     try:
         from zm_worker import relay as warehouse
 
-        warehouse.run_once()
+        warehouse.run_once(full)
     except Exception:
         log.exception("relay pass failed")
+
+
+def relay_loop(stop: threading.Event, every: float = RELAY_EVERY) -> None:
+    """The relay in its own thread, so a long pass never holds up the reconciler (#26)."""
+    passes = 0
+    while not stop.is_set():
+        relay_pass(full=passes % RELAY_FULL_EVERY == 0)
+        passes += 1
+        stop.wait(every)
+
+
+def start_relay(stop: threading.Event) -> threading.Thread | None:
+    """None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
+        return None
+    thread = threading.Thread(target=relay_loop, args=(stop,), name="relay", daemon=True)
+    thread.start()
+    return thread
 
 
 def run(stop: threading.Event, interval: float) -> None:
     log.info("worker started")
     provisioner = start_provisioner(stop, interval)
+    relay = start_relay(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
-    if provisioner is not None:  # its step hands itself back at the next wait or HTTP call
-        provisioner.join(timeout=30)
+    for thread in (provisioner, relay):  # each hands itself back at its next wait or call
+        if thread is not None:
+            thread.join(timeout=30)
     log.info("worker stopped")
 
 

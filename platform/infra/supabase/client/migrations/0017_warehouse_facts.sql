@@ -1,4 +1,4 @@
--- 0016: the warehouse relay's fact contract (S2-27, #50). The worker reads these, as zm_api, and
+-- 0017: the warehouse relay's fact contract (S2-27, #50). The worker reads these, as zm_api, and
 -- copies the rows into `wh` on the platform project. Versioned names: a change that drops or
 -- retypes a column is a new `wh_v2_*`, never an edit of v1.
 --
@@ -8,7 +8,8 @@
 --
 -- Only ids, keys, times, the outcome and counts: no names, emails, free text, field values or
 -- file keys. Operaton's own tables stay behind this: an upgrade that changes them changes these
--- bodies, not their columns.
+-- bodies, not their columns. A case changes `changed_at` through its Operaton history only, and a
+-- deleted case stays in `wh` (nothing deletes cases yet).
 -- shortcut: Operaton writes `timestamp` without a zone, read here as UTC (the engine's JVM runs
 -- in UTC on Railway and in compose); set the JVM's zone explicitly if that ever changes.
 
@@ -67,7 +68,7 @@ returns table (
   ended_at        timestamptz,
   duration_ms     bigint,
   outcome         text,          -- the committed submission's outcome key, if any
-  send_back_count int,           -- earlier runs of the same step in the case (each one sent back)
+  send_back_count int,           -- earlier runs of the same step, in the same stage, in the case
   changed_at      timestamptz
 )
 language plpgsql stable set search_path = '' as $$
@@ -90,7 +91,9 @@ begin
       (
         select substring(l.group_id_ from '__L([1-9][0-9]*)$')::int
         from operaton.act_hi_identitylink l
-        where l.task_id_ = t.id_ and l.type_ = 'candidate' and l.operation_type_ = 'add'
+        -- root_proc_inst_id_ first: Operaton indexes it (ACT_IDX_HI_IDENT_LNK_ROOT_PI), not task_id_
+        where l.root_proc_inst_id_ = t.root_proc_inst_id_ and l.task_id_ = t.id_
+          and l.type_ = 'candidate' and l.operation_type_ = 'add'
           and l.group_id_ ~ '__L[1-9][0-9]*$'
         order by l.timestamp_
         limit 1
@@ -101,8 +104,9 @@ begin
       sub.outcome,
       (
         select count(*)::int from operaton.act_hi_taskinst e
-        where e.root_proc_inst_id_ = t.root_proc_inst_id_ and e.task_def_key_ = t.task_def_key_
-          and e.start_time_ < t.start_time_
+        where e.root_proc_inst_id_ = t.root_proc_inst_id_ and e.proc_def_key_ = t.proc_def_key_
+          and e.task_def_key_ = t.task_def_key_
+          and (e.start_time_, e.id_) < (t.start_time_, t.id_)
       ),
       greatest(t.start_time_ at time zone 'UTC', t.end_time_ at time zone 'UTC', sub.updated_at)
         as changed

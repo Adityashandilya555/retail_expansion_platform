@@ -1,8 +1,9 @@
 """Client registry (S1-04): one row per client in platform.clients."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import text
@@ -37,7 +38,12 @@ class Client:
     created_by: UUID | None
     created_at: datetime
     updated_at: datetime
-    share_benchmarks: bool = False  # in the warehouse's benchmarks (#50)
+
+
+def from_row(row: Mapping[str, Any]) -> "Client":
+    """A Client from a `select *` row, ignoring columns it doesn't know: a migration that adds one
+    runs while the previous release still serves (Railway preDeploy)."""
+    return Client(**{f.name: row[f.name] for f in fields(Client)})
 
 
 async def get_client(
@@ -47,7 +53,7 @@ async def get_client(
 ) -> Client | None:
     """workspace_code matches case-insensitively (citext)."""
     row = (await conn.execute(_QUERIES[by], {"value": value})).mappings().one_or_none()
-    return Client(**row) if row else None
+    return from_row(row) if row else None
 
 
 async def ready_clients(conn: AsyncConnection) -> list[Client]:
@@ -55,4 +61,4 @@ async def ready_clients(conn: AsyncConnection) -> list[Client]:
     rows = await conn.execute(
         text("select * from platform.clients where status = 'ready' order by slug")
     )
-    return [Client(**r) for r in rows.mappings()]
+    return [from_row(r) for r in rows.mappings()]

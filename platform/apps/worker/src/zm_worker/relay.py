@@ -3,7 +3,8 @@
 For each client and fact function (`app.wh_v1_cases`, `app.wh_v1_tasks`, migration 0016) it reads
 the rows changed since the client's watermark, read-only as zm_api, upserts them into `wh.cases`
 or `wh.tasks`, and moves the watermark, in one platform transaction: a pass that fails part-way
-copies nothing for that function and the next pass reads the same rows again. A row is written
+copies nothing for that function and the next pass reads the same rows again. The worker runs it
+in its own thread (`zm_worker.__main__`), hourly, and once a day as a full pass. A row is written
 only when a value differs, so what a pass reports as copied is what changed. One client failing
 is logged and doesn't stop the others. Needs PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY.
 """
@@ -25,6 +26,8 @@ log = logging.getLogger("zm_worker.relay")
 OVERLAP = timedelta(minutes=10)
 """Rows changed this long before the watermark are read again: a transaction that commits late
 can't be skipped. The upsert writes nothing for rows that didn't change."""
+VAULT_TIMEOUT = 120
+"""Seconds one fact read may take in a client's vault, so a slow one can't hold the pass."""
 
 # fact function → (wh table, key column, its columns and their SQL types); the column allowlist
 FACTS: dict[str, tuple[str, str, dict[str, str]]] = {
@@ -78,33 +81,39 @@ def _upsert(table: str, key: str, columns: dict[str, str]) -> str:
     )
 
 
-async def relay_client(platform: AsyncEngine, ctx: ClientContext) -> Counter[str]:
-    """One client: `{<fact function>: rows copied}`."""
+async def relay_client(
+    platform: AsyncEngine, ctx: ClientContext, full: bool = False
+) -> Counter[str]:
+    """One client: `{<fact function>: rows copied}`. `full` reads every row, not only those
+    changed since the watermark: it catches a row whose `changed_at` came from a clock that lags
+    the other (Operaton's JVM vs the database), and costs little since unchanged rows aren't
+    written."""
     copied: Counter[str] = Counter()
     for fn, (table, key, columns) in FACTS.items():
-        async with platform.begin() as pconn:
+        async with platform.connect() as pconn:
             last = (
                 await pconn.execute(
-                    text(
-                        "select last_at from wh.watermarks where client_id = :client"
-                        " and view = :view for update"
-                    ),
-                    {"client": ctx.client.id, "view": fn},
+                    text("select last_at from wh.watermarks where client_id = :c and view = :v"),
+                    {"c": ctx.client.id, "v": fn},
                 )
             ).scalar_one_or_none()
-            async with ctx.db.connect() as vconn:
-                await vconn.execute(text("set transaction read only"))
-                found = await vconn.execute(
-                    text(
-                        f"select {', '.join(columns)} from app.{fn}("
-                        "coalesce(cast(:since as timestamptz), '-infinity'))"
-                    ),
-                    {"since": None if last is None else last - OVERLAP},
-                )
-                rows = [dict(r) for r in found.mappings()]
-                await vconn.rollback()
-            if not rows:
-                continue
+        async with ctx.db.connect() as vconn:
+            await vconn.execute(text("set transaction read only"))
+            await vconn.execute(text(f"set local statement_timeout = '{VAULT_TIMEOUT}s'"))
+            found = await vconn.execute(
+                text(
+                    f"select {', '.join(columns)} from app.{fn}("
+                    "coalesce(cast(:since as timestamptz), '-infinity'))"
+                ),
+                {"since": None if full or last is None else last - OVERLAP},
+            )
+            rows = [dict(r) for r in found.mappings()]
+            await vconn.rollback()
+        if not rows:
+            continue
+        # the copy and the watermark in one short transaction; `greatest` keeps the watermark
+        # from moving back if another pass wrote meanwhile
+        async with platform.begin() as pconn:
             # shortcut: one statement per pass and function; batch it once a client has 100k+ rows
             written = await pconn.execute(
                 text(_upsert(table, key, columns)),
@@ -112,19 +121,18 @@ async def relay_client(platform: AsyncEngine, ctx: ClientContext) -> Counter[str
             )
             if n := len(written.all()):
                 copied[fn] = n
-            newest = max(r["changed_at"] for r in rows)
             await pconn.execute(
                 text(
                     "insert into wh.watermarks (client_id, view, last_at) values (:client, :view,"
                     " :at) on conflict (client_id, view) do update set last_at ="
                     " greatest(wh.watermarks.last_at, excluded.last_at)"
                 ),
-                {"client": ctx.client.id, "view": fn, "at": newest},
+                {"client": ctx.client.id, "view": fn, "at": max(r["changed_at"] for r in rows)},
             )
     return copied
 
 
-async def relay_all() -> dict[str, Counter[str]]:
+async def relay_all(full: bool = False) -> dict[str, Counter[str]]:
     """Client slug → rows copied per fact function (`error` when that client failed)."""
     registry = PlatformRegistry()
     resolver = Resolver(registry)
@@ -135,7 +143,7 @@ async def relay_all() -> dict[str, Counter[str]]:
         for row in rows:
             try:
                 ctx = await resolver.context(row)
-                out[row.slug] = await relay_client(registry.engine(), ctx)
+                out[row.slug] = await relay_client(registry.engine(), ctx, full)
             except Exception:
                 log.exception("relay failed", extra={"client": row.slug})
                 out[row.slug] = Counter(error=1)
@@ -146,5 +154,5 @@ async def relay_all() -> dict[str, Counter[str]]:
     return out
 
 
-def run_once() -> dict[str, Counter[str]]:
-    return asyncio.run(relay_all())
+def run_once(full: bool = False) -> dict[str, Counter[str]]:
+    return asyncio.run(relay_all(full))
