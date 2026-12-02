@@ -2,7 +2,7 @@
 // run matrix.py `check` made (S1-17), in the browser. Each step is done by the role it belongs to;
 // before it, that person's inbox lists it and people of other departments see nothing of the case.
 import { expect, test } from "@playwright/test";
-import { client, complete, expectNothingFor, expectWaiting, People, startCase } from "./support";
+import { client, complete, expectMenu, expectNoAccess, expectNothingFor, expectWaiting, People, startCase } from "./support";
 
 test.describe.configure({ mode: "serial" });
 
@@ -25,6 +25,17 @@ async function step(role: string, task: string, button: string, others: string[]
   await complete(page, code, task, button, answers);
 }
 
+test("Each department's menu holds its own pages, and another department's page doesn't open by URL", async () => {
+  const shared = ["Home", "Sites"];
+  await expectMenu(await people.as("bd1"), [...shared, "Business development"], ["Legal", "Design", "Management"]);
+  await expectMenu(await people.as("legal1"), [...shared, "Legal"], ["Business development", "Design", "Management"]);
+  await expectMenu(await people.as("design2"), [...shared, "Design"], ["Business development", "Legal", "Management"]);
+  await expectMenu(await people.as("admin1"), [...shared, "Business development", "Legal", "Design", "Management"], []);
+  const legal1 = await people.as("legal1");
+  await legal1.goto("/app/bd");
+  await expect(legal1.getByRole("heading", { name: "Page not found" })).toBeVisible();
+});
+
 test("BD: L1 starts a site and fills it in, L2 shortlists, approves and sends it on", async () => {
   const bd1 = await people.as("bd1");
   code = await startCase(bd1, "sites", "Site", {
@@ -34,6 +45,10 @@ test("BD: L1 starts a site and fills it in, L2 shortlists, approves and sends it
     "Store model": "Kiosk",
   });
   expect(code).toMatch(/^MX-\d{4,}$/);
+  // before the case reaches Legal it doesn't exist there, even by a pasted link: L1's scope is
+  // their own cases, L2's their department's
+  const review = await expectWaiting(await people.as("bd2"), code, "Review site draft");
+  for (const outsider of ["legal1", "legal2"]) await expectNoAccess(await people.as(outsider), code, "Site", review);
   await step("bd2", "Review site draft", "Shortlist", ["bd1", "legal1", "design2", "admin1"]);
   await step("bd1", "Submit site details", "Submit", ["legal2", "design1"], {
     "Carpet area (sq ft)": "850",
