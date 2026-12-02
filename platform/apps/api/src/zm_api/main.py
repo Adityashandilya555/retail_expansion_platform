@@ -62,9 +62,10 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         loop.routes,
     ):
         app.include_router(router)
-    # a Route, not a Mount: a Mount answers `/mcp` with a redirect to `/mcp/`
+    # a Route, not a Mount: a Mount answers `/mcp` with a redirect to `/mcp/`. POST only: stateless
+    # JSON needs no GET stream or DELETE of a session, so their SDK paths stay closed (405)
     mcp = mcp_endpoint.Endpoint()
-    app.router.routes.append(Route(mcp_endpoint.PATH, mcp, methods=["GET", "POST", "DELETE"]))
+    app.router.routes.append(Route(mcp_endpoint.PATH, mcp, methods=["POST"]))
     # Outermost last: CORS → RequestLog → CrashGuard → routes. CORS headers reach every response,
     # a crash's 500 too, so the browser can read it. CORS answers preflights itself, so those
     # aren't logged; every request that reaches the app gets one log line and an X-Request-Id.

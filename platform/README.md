@@ -187,16 +187,18 @@ Owner endpoints under `/owner/clients/{id}/draft`: `GET` (the draft), `GET /chan
 
 ## MCP (#179)
 `/mcp` gives an outside assistant (Claude Code, Claude Desktop, the MCP Inspector) the agent's draft tools: MCP Streamable HTTP (official `mcp` SDK, stateless, JSON answers), `zm_api.mcp_endpoint`. Platform owners only, with a personal access token: `Authorization: Bearer zmpat_…`. Only its sha256 is stored (`platform.owner_tokens`, Alembic 0003); a revoked token, an inactive owner and any other bearer (a client or owner sign-in JWT) are 401 before any tool runs.
-- **Tools:** `list_clients`, then every tool in `agent.tools` (see "Agent tools") with one more required argument, `client_id`, then `preview_link` (the client's owner-console page, `CONSOLE_BASE_URL`, where a person previews and publishes). There is no publish tool. A call runs through `tools.call` as the dock's do, with the same validation, refusals (`is_error`, with the same problems) and undo; its change log row's `tool` is `mcp:<tool>`, its author the owner. A client that isn't ready or doesn't exist is a tool error.
+- **Tools:** `list_clients`, then every tool in `agent.tools` (see "Agent tools") with one more required argument, `client_id`, then `preview_link` (the client's owner-console page, `CONSOLE_BASE_URL`, where a person previews and publishes). There is no publish tool. A call runs through `tools.call` as the dock's do, with the same validation, refusals (`is_error`, with the same problems) and undo; each token may send 120 requests a minute (then 429), `/mcp` answers POST only, and a token's last use is recorded at most once a minute; its change log row's `tool` is `mcp:<tool>`, its author the owner. A client that isn't ready or doesn't exist is a tool error.
 - **Resources** (read-only): `zm://field-types`, `zm://layouts`, `zm://blocks`, `zm://templates/<key>`.
 - **Instructions:** `prompts/configure.md` from "Read before you edit." on (its method and limits: read first, confirm removals, never publish), after a line on `client_id`.
 
 Connect locally (API on `API_PORT`, default 8000):
 ```bash
 uv run zm-api owners token --email you@example.com --name "Claude Code"   # prints zmpat_… once
+uv run zm-api owners token --email you@example.com --list                 # id, name, last used
+uv run zm-api owners token --email you@example.com --revoke 3f2a       # by id or id prefix
 claude mcp add --transport http zmatrix http://localhost:8000/mcp --header "Authorization: Bearer zmpat_…"
 ```
-Claude Desktop: a server running `npx mcp-remote http://localhost:8000/mcp --header "Authorization: Bearer zmpat_…"`. Inspector: `npx @modelcontextprotocol/inspector`, transport Streamable HTTP, URL `http://localhost:8000/mcp`, the same header. claude.ai and ChatGPT connectors need OAuth (#180).
+Claude Desktop: a server with `"command": "npx", "args": ["mcp-remote", "http://localhost:8000/mcp", "--header", "Authorization:${ZM_TOKEN}"], "env": {"ZM_TOKEN": "Bearer zmpat_…"}`. That keeps the token out of process arguments, where `ps` would show it. Inspector: `npx @modelcontextprotocol/inspector`, transport Streamable HTTP, URL `http://localhost:8000/mcp`, the same header. claude.ai and ChatGPT connectors need OAuth (#180).
 
 ## Publish
 A client's draft `workflow.json` (`app.drafts` in its vault) becomes a release on its own Operaton (#23):

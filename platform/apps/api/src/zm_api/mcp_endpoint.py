@@ -25,8 +25,9 @@ from starlette.types import Receive, Scope, Send
 
 from zm_api import drafts, owner_tokens, settings, templates
 from zm_api.agent import tools
+from zm_api.auth import RateLimit
 from zm_api.context import ClientContext
-from zm_api.errors import ApiError, NotFound, Unauthorized
+from zm_api.errors import ApiError, NotFound, TooManyRequests, Unauthorized
 from zm_api.owner_tokens import TokenOwner
 from zm_api.registry import get_client
 from zm_schema import catalogue
@@ -43,13 +44,15 @@ _METHOD = "Read before you edit."
 
 
 def instructions() -> str:
+    """The server's instructions; the whole prompt if its method's first line was reworded, so a
+    prompt edit can never stop the API from starting."""
     prompt = _PROMPT.read_text()
     return (
         "Z-Matrix: configure a client's draft workflow.json for a platform owner. Call"
         " list_clients first; every other tool takes the client's `client_id`, and one change"
         " never mixes clients. Nothing you do is live until a person publishes it in the owner"
         " console; preview_link gives the console page where they preview and publish.\n\n"
-        + prompt[prompt.index(_METHOD) :].strip()
+        + prompt[max(prompt.find(_METHOD), 0) :].strip()
     )
 
 
@@ -142,7 +145,10 @@ async def call_tool(request: Request, name: str, args: dict[str, Any]) -> types.
     except ApiError as e:
         return _refused(e.detail or "Refused")
     if name == "preview_link":
-        url = f"{settings.console_base_url().rstrip('/')}/clients/{ctx.client.id}"
+        base = settings.console_base_url()
+        if base is None:  # never a localhost link in a deployed environment
+            return _refused("The console's address isn't set (CONSOLE_BASE_URL); open it yourself")
+        url = f"{base.rstrip('/')}/clients/{ctx.client.id}"
         return _result(
             {"ok": True, "summary": "Open it, pick Preview as, then Preview", "url": url}
         )
@@ -217,13 +223,20 @@ def server() -> Server:
     )
 
 
+RATE = (120, 60.0)
+"""Requests a token may send per that many seconds; past it a 429, so a looping assistant can't
+churn every client's vault pool."""
+
+
 class Endpoint:
-    """The ASGI app at `/mcp`: the owner's token first (401 without a live one), then MCP."""
+    """The ASGI app at `/mcp`: the owner's token first (401 without a live one), its rate (429),
+    then MCP."""
 
     def __init__(self) -> None:
         self.manager = StreamableHTTPSessionManager(
             app=server(), stateless=True, json_response=True
         )
+        self.limit = RateLimit(*RATE)
 
     @asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
@@ -238,6 +251,8 @@ class Endpoint:
         owner = await owner_for_token(request, raw.strip())
         if owner is None:
             raise Unauthorized("This token isn't valid, or was revoked")
+        if not self.limit.allow(str(owner.token_id)):
+            raise TooManyRequests(retry_after=60)
         scope.setdefault("state", {})[_OWNER] = owner
         await self.manager.handle_request(scope, receive, send)
 

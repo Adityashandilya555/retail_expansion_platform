@@ -76,6 +76,7 @@ export OPERATON_URL="${OPERATON_URL:-http://localhost:8080/engine-rest}"
 export CORS_ALLOWED_ORIGINS="http://localhost:${WEB_PORT},http://localhost:${CONSOLE_PORT}"
 export API_BASE_URL="http://localhost:${API_PORT}"
 export CLIENT_APP_BASE_URL="http://localhost:${WEB_PORT}"
+export CONSOLE_BASE_URL="http://localhost:${CONSOLE_PORT}"  # /mcp preview_link (#179)
 # before anything touches a database, an engine or a container: this machine's stack only
 uv run --no-build python scripts/local_env.py check || exit 1
 

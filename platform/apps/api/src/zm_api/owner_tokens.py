@@ -2,12 +2,14 @@
 
 A token is `zmpat_` and 32 random bytes; `platform.owner_tokens` keeps only its sha256, so a
 leaked table can't be replayed. It works until revoked, for an active owner only. `zm-api owners
-token` makes one; the console's AI assistants page (#181) will list and revoke them.
+token` makes, lists (`--list`) and revokes (`--revoke <id or id prefix>`) them; the console's AI
+assistants page (#181) will too.
 """
 
 import hashlib
 import secrets
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import text
@@ -20,6 +22,15 @@ PREFIX = "zmpat_"
 class TokenOwner:
     owner_id: UUID
     email: str
+    token_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class Listed:
+    id: UUID
+    name: str
+    created_at: datetime
+    last_used_at: datetime | None
 
 
 def _sha(raw: str) -> str:
@@ -42,18 +53,54 @@ async def create(conn: AsyncConnection, email: str, name: str) -> str | None:
 
 
 async def verify(conn: AsyncConnection, raw: str) -> TokenOwner | None:
-    """The owner a live token belongs to, noting its use; None for anything else."""
+    """The owner a live token belongs to; None for anything else. Its use is noted at most once a
+    minute, so a busy assistant doesn't write (and queue on the row) on every request."""
     if not raw.startswith(PREFIX):
         return None
     row = (
         await conn.execute(
             text(
-                "update platform.owner_tokens t set last_used_at = now()"
-                " from platform.owners o where t.token_hash = :hash and t.revoked_at is null"
-                " and o.id = t.owner_id and o.status = 'active'"
-                " returning o.id, o.email::text"
+                "select t.id, o.id, o.email::text from platform.owner_tokens t"
+                " join platform.owners o on o.id = t.owner_id"
+                " where t.token_hash = :hash and t.revoked_at is null and o.status = 'active'"
             ),
             {"hash": _sha(raw)},
         )
     ).one_or_none()
-    return TokenOwner(row[0], row[1]) if row else None
+    if row is None:
+        return None
+    await conn.execute(
+        text(
+            "update platform.owner_tokens set last_used_at = now() where id = :id"
+            " and (last_used_at is null or last_used_at < now() - interval '1 minute')"
+        ),
+        {"id": row[0]},
+    )
+    return TokenOwner(row[1], row[2], row[0])
+
+
+async def listed(conn: AsyncConnection, email: str) -> list[Listed]:
+    """The live tokens of the owner with `email`, newest first."""
+    rows = await conn.execute(
+        text(
+            "select t.id, t.name, t.created_at, t.last_used_at from platform.owner_tokens t"
+            " join platform.owners o on o.id = t.owner_id"
+            " where o.email operator(extensions.=) cast(:email as extensions.citext)"
+            " and t.revoked_at is null order by t.created_at desc"
+        ),
+        {"email": email},
+    )
+    return [Listed(*r) for r in rows]
+
+
+async def revoke(conn: AsyncConnection, email: str, token: str) -> list[UUID]:
+    """Revoke the live token of the owner with `email` whose id is `token` or starts with it;
+    `/mcp` refuses it from the next request. Answers what matched: nothing is revoked unless
+    exactly one did."""
+    found = [t.id for t in await listed(conn, email) if str(t.id).startswith(token.lower())]
+    if len(found) == 1:
+        await conn.execute(
+            text("update platform.owner_tokens set revoked_at = now() where id = :id"),
+            {"id": found[0]},
+        )
+    return found

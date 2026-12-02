@@ -4,23 +4,31 @@ Unit tests fake the token check, the client lookup and the agent's tools; the `i
 make real draft edits on the pilot vault (`pytest -m integration` after dev-up.sh).
 """
 
+import argparse
+import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from alembic import command
+from alembic.config import Config
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import mcp_endpoint, owner_tokens
 from zm_api.agent import tools
+from zm_api.context import PlatformRegistry
 from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.owner_tokens import TokenOwner
+from zm_api.users import create_owner
 
 from .conftest import token
 from .test_draft import owner_api, pilot  # noqa: F401
@@ -30,6 +38,8 @@ OWNER = TokenOwner(uuid.uuid4(), "adi@example.com")
 GOOD = "zmpat_good"
 CLIENT = str(uuid.uuid4())
 pytestmark = pytest.mark.anyio  # anyio's own pytest plugin (asyncio backend)
+REAL_CALL = tools.call  # before the `app` fixture fakes it
+TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
 
 
 @asynccontextmanager
@@ -146,6 +156,65 @@ def test_the_instructions_keep_the_method_and_say_never_publish() -> None:
     assert "You never publish" in said and "list_clients" in said
 
 
+async def _post(app: Any, headers: dict[str, str], method: str = "POST") -> Any:
+    async with app.router.lifespan_context(app):
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://api.test"
+        ) as http:
+            return await http.request(method, "/mcp", json=TOOLS_LIST, headers=headers)
+
+
+async def test_a_token_past_its_rate_gets_429_and_runs_nothing(app) -> None:
+    from zm_api.auth import RateLimit
+
+    [route] = [r for r in app.router.routes if getattr(r, "path", None) == mcp_endpoint.PATH]
+    route.endpoint.limit = RateLimit(2, 60.0)
+    headers = {"Authorization": f"Bearer {GOOD}", "Accept": "application/json, text/event-stream"}
+    codes = []
+    async with app.router.lifespan_context(app):
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://api.test"
+        ) as http:
+            for _ in range(3):
+                codes.append(
+                    (await http.post("/mcp", json=TOOLS_LIST, headers=headers)).status_code
+                )
+    assert codes == [200, 200, 429]
+
+
+async def test_only_post_reaches_mcp(app) -> None:
+    async with app.router.lifespan_context(app):
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://api.test"
+        ) as http:
+            for method in ("GET", "DELETE"):
+                answer = await http.request(
+                    method, "/mcp", headers={"Authorization": f"Bearer {GOOD}"}
+                )
+                assert answer.status_code == 405, method
+
+
+async def test_an_extra_argument_is_refused_before_the_draft_is_read(app, monkeypatch) -> None:
+    monkeypatch.setattr(tools, "call", REAL_CALL)  # client_context stays faked: "ctx", no vault
+    async with mcp_client(app, GOOD) as client:
+        result = await client.call_tool("get_overview", {"client_id": CLIENT, "sql": "drop"})
+    assert result.is_error
+    assert _found(result)["summary"] == "The arguments don't fit the tool"
+
+
+async def test_preview_link_says_so_while_the_console_address_isnt_set(app, monkeypatch) -> None:
+    monkeypatch.delenv("CONSOLE_BASE_URL", raising=False)
+    async with mcp_client(app, GOOD) as client:
+        result = await client.call_tool("preview_link", {"client_id": CLIENT})
+    assert result.is_error and "CONSOLE_BASE_URL" in _found(result)["summary"]
+
+
+def test_a_reworded_prompt_falls_back_to_the_whole_prompt(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_endpoint, "_METHOD", "A sentence the prompt doesn't have.")
+    said = mcp_endpoint.instructions()
+    assert "## Role" in said and "You never publish" in said
+
+
 @pytest.mark.parametrize(
     "auth", [None, "zmpat_revoked", "not-a-pat", token("client"), token("owner", client=None)]
 )
@@ -230,3 +299,72 @@ async def test_a_revoked_token_is_401(pilot: Clients) -> None:  # noqa: F811
                 "/mcp", json=body, headers={"Authorization": f"Bearer {raw}"}
             )
     assert response.status_code == 401
+
+
+@dataclass
+class Owner:
+    id: uuid.UUID
+    email: str
+
+
+@pytest.fixture
+def owner(monkeypatch: pytest.MonkeyPatch) -> Iterator[Owner]:
+    """An owner on the migrated platform database alone (no vault or engine needed)."""
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", PLATFORM_URL)
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.cmd_opts = argparse.Namespace(x=["db=platform"])
+    command.upgrade(cfg, "head")
+    email = f"mcp+{uuid.uuid4().hex[:8]}@zm.demo"
+
+    async def make() -> uuid.UUID:
+        registry = PlatformRegistry()
+        try:
+            return await create_owner(registry, email, "MCP", "x" * 16)
+        finally:
+            await registry.aclose()
+
+    found = Owner(asyncio.run(make()), email)
+    yield found
+    asyncio.run(platform_sql("delete from platform.owners where id = :o", o=found.id))
+
+
+async def _owner_token(o: Owner, name: str = "test") -> str:
+    engine = create_async_engine(PLATFORM_URL)
+    try:
+        async with engine.begin() as conn:
+            made = await owner_tokens.create(conn, o.email, name)
+    finally:
+        await engine.dispose()
+    assert made is not None
+    return made
+
+
+def _mcp_headers(raw: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {raw}", "Accept": "application/json, text/event-stream"}
+
+
+@pytest.mark.integration
+async def test_a_tokens_use_is_noted_and_a_suspended_owner_is_401(owner: Owner) -> None:
+    raw = await _owner_token(owner)
+    assert (await _post(create_app(), _mcp_headers(raw))).status_code == 200
+    [used] = await platform_sql(
+        "select last_used_at from platform.owner_tokens where owner_id = :o", o=owner.id
+    )
+    assert used["last_used_at"] is not None
+    await platform_sql("update platform.owners set status = 'suspended' where id = :o", o=owner.id)
+    assert (await _post(create_app(), _mcp_headers(raw))).status_code == 401
+
+
+@pytest.mark.integration
+async def test_revoke_by_id_prefix_needs_exactly_one_match(owner: Owner) -> None:
+    raw = await _owner_token(owner)
+    engine = create_async_engine(PLATFORM_URL)
+    try:
+        async with engine.begin() as conn:
+            [mine] = await owner_tokens.listed(conn, owner.email)
+            assert await owner_tokens.revoke(conn, owner.email, "zzz") == []
+            assert await owner_tokens.revoke(conn, owner.email, str(mine.id)[:8]) == [mine.id]
+            assert await owner_tokens.listed(conn, owner.email) == []
+    finally:
+        await engine.dispose()
+    assert (await _post(create_app(), _mcp_headers(raw))).status_code == 401
