@@ -1,7 +1,7 @@
 # Design QA sign-off (S2-19, S1-19, #59)
 
 What the agent can place, and what people see, reviewed in every theme preset, light and dark. The Z-Matrix kit is a visual reference only (D19).
-**Signed off on 2026-12-01: no open P1.**
+**Signed off on 2026-12-01 for batch 1: no open P1.** Batch 2 is pending its own CI run (below).
 
 ## How it was reviewed
 
@@ -26,7 +26,7 @@ Batch 2 is covered from its own PRs, which add it to the dev previews:
 - the checklist, line items and computed fields, plus the `stage_pipeline`, `flow_map` and `document_checklist` blocks (#53, PR #200);
 - the ApprovalBar (#52, PR #199).
 
-Each was run through the gate together with this PR before sign-off.
+This PR's own CI runs the gate on batch 1 only: those screens aren't on its base. Batch 2 is **pending**, signed off once the `design` step passes on it in CI: for the ApprovalBar, `main`'s run once this PR lands (#199 merged first); for #200's screens, #200's run once it has this PR merged in. The batch-2 fixes below (findings 6, 7 and 9) are in those PRs' code.
 
 ## Severity
 
@@ -44,7 +44,7 @@ Each was run through the gate together with this PR before sign-off.
 | 2 | Warning tone: `StatusPill tone="warning"`, `Notice tone="warning"` titles, the preview banner | all · light | Orange 9 on its light fill: 3.6:1 | P1 | **Fixed**: the light-variant text is orange 9 taken 30% toward the darkest neutral, 5.5:1. Pinned by theme.test.ts. |
 | 3 | `AppFrame` account button | all | Its visible text (the avatar's initials) wasn't in its name, `aria-label="Account: …"` (WCAG 2.5.3 label in name) | P1 | **Fixed**: the initials are `aria-hidden` (decoration), and the name is the button's own visually hidden text, "Account: <name>". A voice-control user says "click Account". |
 | 4 | `case_table`, `task_inbox` | all | Case codes wrapped mid-code ("MX-" / "0001") | P2 | **Fixed**: codes don't wrap. |
-| 5 | `case_header` (fields and title), `case_table`, `case_fields` | all | A start-form select's stored id showed ("btc_cafe") instead of its label ("BTC Cafe") | P2 | **Fixed**: `startFieldText` reads the label from the flow's start form. A select filled in a later task's form (none in the templates' start-field sections today) would still show its id; the API sending labels with the case's sections would cover it. |
+| 5 | `case_header` (fields and title), `case_table`, `case_fields` | all | A start-form select's stored id showed ("btc_cafe") instead of its label ("BTC Cafe") | P2 | **Fixed**: `startFieldText` reads the label from the flow's start form. A multi-select shows its labels joined. A select filled in a later task's form (none in the templates' start-field sections today) would still show its id; the API sending labels with the case's sections would cover it. |
 | 6 | `flow_map` (#200) | all | Arrows looped from each stage's bottom into the next one's top, though the columns run left to right; edit handles showed on a read-only map; no arrowheads | P2 | **Fixed in PR #200**: arrows leave a stage's right side and enter the next one's left, with arrowheads; handles hidden. |
 | 7 | `flow_map` (#200) | all · dark | React Flow's edges, background and attribution stayed light | P2 | **Fixed in PR #200**: `colorMode` follows Mantine's computed scheme. |
 | 8 | Client app, preview banner | all | The banner sat flush against the page heading | P3 | **Fixed**: space below it. |
@@ -64,15 +64,15 @@ Every item below was reviewed in **quartz** and **warm**, each in **light** and 
 | Accents | slate, blue, indigo, teal, green, copper, plum, pink | ✓ | ✓ |
 | `@zm/ui` | AppFrame (nav, badges, collapse, account menu), AppearanceMenu, AuthCard + SignInForm, DataTable (rows, loading, empty, error), InviteLink, Notice, Num, PageHeader, PresetPicker, StageTracker (full, compact), StatusPill (all tones) | ✓ | ✓ |
 | `@zm/forms`, batch 1 | text, textarea, date, number, currency, select, yes/no, person picker, document slot, show panel, outcome buttons, comment rule | ✓ | ✓ |
-| `@zm/forms`, batch 2 (PRs #199, #200) | checklist, line items, computed; ApprovalBar (send back to a chosen step, reject with reasons) | ✓ | ✓ |
+| `@zm/forms`, batch 2 (PRs #199, #200) | checklist, line items, computed; ApprovalBar (send back to a chosen step, reject with reasons) | pending #199/#200 | pending #199/#200 |
 | Blocks, batch 1 | kpi_strip, case_table, task_inbox, case_header, case_fields, case_tasks, case_activity | ✓ | ✓ |
-| Blocks, batch 2 (PR #200) | stage_pipeline, flow_map, document_checklist | ✓ | ✓ |
-| Layouts | `standard` (hero, main, aside), `case` (header plus the Overview, Tasks, Activity and Documents tabs) | ✓ | ✓ |
+| Blocks, batch 2 (PR #200) | stage_pipeline, flow_map, document_checklist | pending #200 | pending #200 |
+| Layouts | `standard` (hero, main, aside), `case` (header plus the Overview, Tasks and Activity tabs; the Documents tab is pending #200) | ✓ | ✓ |
 | Client app (live) | landing and login, My work, a list page, a case with its task form open | ✓ | ✓ |
-| Agent dock (live) | the owner console's clients list, a client's Configure tab: conversation, mode, Undo, Publish, Preview as | ✓ | ✓ |
+| Agent dock (live) | the owner console's clients list, a client's Configure tab as it opens: the empty conversation, mode, Undo, Publish, Preview as | ✓ | ✓ |
 | Preview (live) | the client app as a role, with the preview banner | ✓ | ✓ |
 
-**Not covered by the gate:** open menus and popovers (the Send back menu, the Reject reasons, the appearance menu). axe checks what is drawn, and these are drawn only when opened. They use Mantine's own Menu and Popover on the same tokens; the unit tests check their roles and names.
+**Not covered by the gate:** the dock's streamed replies, change chips and error states (the live pass sends no message: CI has no model key; the console's unit tests run axe on them in light and dark, without contrast). Open menus and popovers (the Send back menu, the Reject reasons, the appearance menu). axe checks what is drawn, and these are drawn only when opened. They use Mantine's own Menu and Popover on the same tokens; the unit tests check their roles and names.
 
 ## Keeping it signed off
 
