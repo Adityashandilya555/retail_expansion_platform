@@ -338,7 +338,7 @@ A broken resolver must trip check 1 (the negative control).
 - `qsr-local` (`e2e/tests/qsr.spec.ts`): a store from start to finish. BD L1 starts it and fills the brief, BD L2 approves the site, then Legal and Design run in parallel. Legal L1 fills the licences and Legal L2 then L3 approve; Design L1 submits the layout and L2 approves. Last, Budget L1 estimates capex and L2 approves.
 - `pilot-local` (`e2e/tests/pilot.spec.ts`): a site through BD (L1, L2), Legal (L1, L2, including a licence left pending, which sends the step back), Finance (BD L1, BD L2, Management L1) and into Design. There, L2 allocates an executive by name, the executive uploads the recce, and L2 approves it.
 
-Every step is done by the person whose role it is, signed in through the landing page and login form. Before each step, that person's **My work** lists the task, and the inbox of people of the other departments (or another level, where the step is one level's) has nothing of the case: both the table and `GET /app/tasks?scope=mine`. Who may open a case page is #56's, checked in its own tests.
+Every step is done by the person whose role it is, signed in through the landing page and login form. Before each step, that person's **My work** lists the task, and the inbox of people of the other departments (or another level, where the step is one level's) has nothing of the case: both the table and `GET /app/tasks?scope=mine`. On `pilot-local`, whose Legal levels restrict scope (#56), Legal L1 and L2 opening the new site's URL before it reaches Legal get the API's 404 and "Couldn't load this site", and `GET /app/tasks/{id}` of its BD task is 404 for them too. Each department's sidebar holds its own pages and not another's, whose URL shows "Page not found".
 
 `scripts/e2e.sh` refuses any stack but this machine's. Its setup is idempotent and resets nothing:
 1. migrates the control plane;
@@ -347,7 +347,7 @@ Every step is done by the person whose role it is, signed in through the landing
 4. publishes a client only when it has no release;
 5. gives the suite's own users (`<client>.<role>@e2e.test`, `scripts/e2e_users.py`) fresh passwords in `e2e/.auth/users.json` (gitignored, mode 600).
 
-Each run starts new cases. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010) and the client app's dev server (`E2E_WEB_PORT`, default 5190), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
+Each run starts new cases. The pilot's site stops in Design and stays open, so local databases collect one open `E2E Indiranagar` per run; they only show in the e2e users' and admins' lists. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010) and the client app's dev server (`E2E_WEB_PORT`, default 5190), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
 
 ## Layout
 ```

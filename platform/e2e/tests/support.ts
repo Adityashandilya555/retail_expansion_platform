@@ -120,11 +120,18 @@ export async function startCase(page: Page, list: string, caseLabel: string, ans
   return code;
 }
 
-/** Opens `task` on the case's Tasks tab and returns its panel, with the form loaded. */
+const taskPath = /^\/app\/tasks\/[^/]+$/;
+
+/** Opens `task` on the case's Tasks tab and returns its panel, with the form loaded: the API has
+ * answered the panel's GET /app/tasks/{id} and its buttons are enabled. */
 export async function openTask(page: Page, code: string, task: string): Promise<Locator> {
   await page.goto(`/app/cases/${encodeURIComponent(code)}?tab=tasks`);
   const control = page.getByRole("button", { name: new RegExp(`^${escape(task)}`) });
+  // a fresh page has no task cached: the panel asks for it once it opens
+  const loaded = page.waitForResponse((r: Response) => taskPath.test(new URL(r.url()).pathname) && r.request().method() === "GET");
   await control.click();
+  const answer = await loaded;
+  expect(answer.ok(), `${task}: GET ${new URL(answer.url()).pathname} answered ${answer.status()}`).toBe(true);
   const panel = page.getByRole("region", { name: new RegExp(`^${escape(task)}`) });
   await expect(panel.getByRole("button").last()).toBeEnabled();
   return panel;
@@ -142,7 +149,7 @@ export async function complete(page: Page, code: string, task: string, button: s
   await expect(page.getByText(`${task} is done.`)).toBeVisible();
 }
 
-type TaskRow = { case_code: string; name: string };
+type TaskRow = { id: string; case_code: string; name: string };
 
 /** The rows of the person's own inbox (`My work`, GET /app/tasks), as its page loaded them. */
 async function myWork(page: Page): Promise<TaskRow[]> {
@@ -158,12 +165,15 @@ async function myWork(page: Page): Promise<TaskRow[]> {
   return (await response.json()) as TaskRow[];
 }
 
-/** The person's inbox lists `task` of the case, and shows it. */
-export async function expectWaiting(page: Page, code: string, task: string): Promise<void> {
+/** The person's inbox lists `task` of the case, and shows it. Returns the task's id. */
+export async function expectWaiting(page: Page, code: string, task: string): Promise<string> {
   const rows = await myWork(page);
   expect(rows.filter((r) => r.case_code === code).map((r) => r.name)).toContain(task);
   const table = page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code });
   await expect(table.getByRole("row").filter({ hasText: task })).toHaveCount(1);
+  const row = rows.find((r) => r.case_code === code && r.name === task);
+  if (!row) throw new Error(`${task} of ${code} isn't in the inbox`);
+  return row.id;
 }
 
 /** The person's inbox has nothing of the case: the step isn't theirs to see. */
@@ -171,4 +181,33 @@ export async function expectNothingFor(page: Page, code: string): Promise<void> 
   const rows = await myWork(page);
   expect(rows.filter((r) => r.case_code === code)).toEqual([]);
   await expect(page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code })).toHaveCount(0);
+}
+
+/** The case doesn't exist for the person (#56): its URL gets the API's 404 and the page says it
+ * can't load it, and asking the API for one of its tasks by id is 404 too. */
+export async function expectNoAccess(page: Page, code: string, caseLabel: string, taskId: string): Promise<void> {
+  const path = `/app/cases/${encodeURIComponent(code)}`;
+  await page.goto("about:blank");
+  const asked = page.waitForResponse((r: Response) => new URL(r.url()).pathname === path && r.request().method() === "GET");
+  await page.goto(`${path}?tab=tasks`);
+  const answer = await asked;
+  expect(answer.status(), `${path} for someone outside its scope`).toBe(404);
+  await expect(page.getByText(`Couldn't load this ${caseLabel.toLowerCase()}.`).first()).toBeVisible();
+  // the same sign-in the page used, on the task's own URL
+  const headers = await answer.request().allHeaders();
+  const task = await page.request.get(new URL(`/app/tasks/${encodeURIComponent(taskId)}`, answer.url()).toString(), {
+    headers: { authorization: headers["authorization"] ?? "" },
+  });
+  expect(task.status(), `GET /app/tasks/{id} of ${code} for someone outside its scope`).toBe(404);
+}
+
+/** The person's sidebar has exactly the release's entries for their departments. */
+export async function expectMenu(page: Page, has: string[], hasNot: string[]): Promise<void> {
+  await page.goto("/app");
+  const menu = page.getByRole("navigation", { name: "Main" });
+  // an entry is a button; with open tasks its name ends in the badge's count (expanded) or reads
+  // "<label>, <n> open" (collapsed)
+  const entry = (label: string) => menu.getByRole("button", { name: new RegExp(`^${escape(label)}(,? \\d+( open)?)?$`) });
+  for (const label of has) await expect(entry(label), `${label} in the menu`).toHaveCount(1);
+  for (const label of hasNot) await expect(entry(label), `${label} not in the menu`).toHaveCount(0);
 }

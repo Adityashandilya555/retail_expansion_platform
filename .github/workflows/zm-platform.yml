@@ -278,8 +278,20 @@ jobs:
           version: 2.120.0
       - run: uv sync --all-packages --frozen
       - run: corepack enable && pnpm install --frozen-lockfile
+      # The browser download is cached by the e2e package (it pins @playwright/test, so the
+      # browser build): a hit only installs Chromium's system libraries (#57 review).
+      - name: Cache Playwright's Chromium
+        id: browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('platform/e2e/package.json') }}
       - name: Playwright's Chromium
+        if: steps.browsers.outputs.cache-hit != 'true'
         run: pnpm --filter @zm/e2e exec playwright install --with-deps chromium
+      - name: Chromium's system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm --filter @zm/e2e exec playwright install-deps chromium
       - name: Start the Supabase CLI vault (db only)
         run: >-
           supabase --workdir infra start
