@@ -95,15 +95,19 @@ export const sampleUi: AppUi = {
       case_label: "Site",
       case_code: "MX-{seq:4}",
       stages: [
-        { key: "bd_qualification", name: "BD qualification", department: "bd" },
-        { key: "legal", name: "Legal", department: "legal" },
-        { key: "design", name: "Design", department: "design" },
+        { key: "bd_qualification", name: "BD qualification", department: "bd", after: [] },
+        { key: "legal", name: "Legal", department: "legal", after: ["bd_qualification"] },
+        { key: "design", name: "Design", department: "design", after: ["legal"] },
       ],
       start_fields: [
         { key: "site_name", label: "Site name", type: "text" },
         { key: "city", label: "City", type: "text" },
       ],
       start_form: null,
+      document_fields: [
+        { key: "loi_file", label: "Signed LOI", type: "document" },
+        { key: "dd_report", label: "DD report", type: "document" },
+      ],
     },
   ],
 };
@@ -233,6 +237,7 @@ export const sampleTask: TaskDetail = {
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },
+  prefill: {},
 };
 
 // --- an API that answers from fixtures --------------------------------------------------------

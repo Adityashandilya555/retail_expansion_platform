@@ -95,6 +95,9 @@ class TaskDetail(_Model):
     """Read-only values from earlier steps, by field key."""
     show_labels: dict[str, str]
     """The label of each field `show` may hold, from the release."""
+    prefill: dict[str, Any] = {}
+    """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
+    rows the case recorded for that field, when the user may see it."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
 
@@ -218,6 +221,15 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is not None
         else await tasks.shown_values(ctx, view.case.id, fields, defs)
     )
+    seeds = {
+        k: p["x-zm-seed-from"]
+        for k, p in view.form["schema"].get("properties", {}).items()
+        if p.get("x-zm-seed-from") and p["x-zm-seed-from"] not in hidden
+    }
+    prefill: dict[str, Any] = {}
+    if seeds and made_up is None:
+        found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
+        prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -242,6 +254,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
+        prefill=prefill,
         approval=approval,
     )
 
