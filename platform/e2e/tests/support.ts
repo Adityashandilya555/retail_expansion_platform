@@ -188,7 +188,10 @@ export async function expectNothingFor(page: Page, code: string): Promise<void> 
 export async function expectNoAccess(page: Page, code: string, caseLabel: string, taskId: string): Promise<void> {
   const path = `/app/cases/${encodeURIComponent(code)}`;
   await page.goto("about:blank");
-  const asked = page.waitForResponse((r: Response) => new URL(r.url()).pathname === path && r.request().method() === "GET");
+  // the app's own call to the API, not the page navigation to the same path on the web server
+  const asked = page.waitForResponse(
+    (r: Response) => new URL(r.url()).pathname === path && r.request().method() === "GET" && r.request().resourceType() === "fetch",
+  );
   await page.goto(`${path}?tab=tasks`);
   const answer = await asked;
   expect(answer.status(), `${path} for someone outside its scope`).toBe(404);
