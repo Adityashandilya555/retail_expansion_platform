@@ -46,24 +46,29 @@ Changing `ZM_ADMIN_USER_PASSWORD` alone rotates nothing: Operaton creates the ad
 railway ssh --service worker --environment test
 python -m zm_worker rotate-service-account <slug>     # or --all: every ready client
 ```
-What it does, per client (`zm_worker/security.py`):
-1. Seals a new password as `service_account_password_next`, before anything else, so a retry after a crash finishes with it.
+What it does, per client (`zm_worker/security.py`). It only takes `ready` clients, a named slug included, and refuses one with a provisioning step running (a re-queued `operaton_service` would deploy the password it read before):
+1. Seals a new password as `service_account_password_next` before anything else, so a retry after a crash finishes with it.
 2. `PUT /engine-rest/user/zm-service/credentials {password, authenticatedUserPassword: <old>}` as `zm-service` (`UserResourceImpl.java:102-119` checks the old password against the caller).
-3. On success, seals the new password as `service_account_password` at once.
-4. Proves a task query gets 200 with the new password and 401 with the old one.
-5. Cloud clients: sets `ZM_ADMIN_USER_PASSWORD` on `operaton-<slug>` with `skipDeploys`, so no redeploy, and a rebuilt engine database recreates the user with the current password. Local clients (`provision-local`) have no Railway service and skip this.
+3. As soon as the engine has it: seals it as `service_account_password`, and for cloud clients sets `ZM_ADMIN_USER_PASSWORD` on `operaton-<slug>` with `skipDeploys` (no redeploy; a rebuilt engine database recreates the user with it). Local clients (`provision-local`) have no Railway service and skip that.
+4. Proves it: waits for a 200 with the new password, then checks right away that the old one gets 401. During a login delay every password gets 401, so only a 401 straight after a 200 means anything.
 
-**Expect up to about two minutes of failed engine calls** for that client: the API re-reads the registry every 60 s, and each sign-in with the old password meanwhile starts Operaton's login delay (3 s, doubling up to 60 s), during which even the new password is refused. The command waits the delay out. Run it at a quiet time. It exits 1 if any client failed. Run it again: a pending password is reused, and a PUT that already went through is detected (the old password is refused, the new one works).
+A PUT refused with 401 means nothing changed. On a first run that is final: the sealed password is wrong or `zm-service` is in a login delay, and the command fails at once instead of probing a password the engine never saw (each refused probe lengthens the lockout, for the API too). Only a run that finds a pending password from an earlier run waits up to 150 s for it, because that run's PUT may have gone through.
+
+Seals from different writers (a provisioning step, a rotation) merge into the client's row under a row lock, so neither reverts the other's keys (`runner.open_context`).
+
+**Expect up to about two minutes of failed engine calls** for that client: the API re-reads the registry every 60 s, and each sign-in with the old password meanwhile starts Operaton's login delay (3 s, doubling up to 60 s), during which even the new password is refused. The command waits delays and brief engine outages (5xx) out. Run it at a quiet time. It exits 1 if any client failed; run it again.
 
 Locally the stack's `.env` keeps the old password, so a later `provision-local` of that client fails its sign-in probe until the engine's database is recreated.
 
 ## Data API exposure check
-Provisioning turns each client project's Data API off and probes it once (`data_api_off`). `zm-worker check-exposure` repeats those probes for every **ready cloud client**: the PostgREST config must still expose no schema, and the anon key must read nothing (the root, a table in `app`, one in `operaton`). It reads only the plain `supabase_ref` column and the Management API, so it needs no sealing key. On a failure it logs the client, marks that client's `data_api_off` step `failed` with the click path (the owner console shows it), and exits 1. A check that can't run (Management API down) also exits 1, but marks nothing.
+Provisioning turns each client project's Data API off and probes it once (`data_api_off`). `zm-worker check-exposure` repeats those probes for every **ready cloud client**: the PostgREST config must still expose no schema, and the anon key must read nothing (the root, a table in `app`, one in `operaton`). It reads only the plain `supabase_ref` column and the Management API, so it needs no sealing key. It reads the anon key without `reveal=true` (only if that answer masks it does it ask again with it), so no secret key's value passes through it. On a failure it logs the client, marks that client's `data_api_off` step `failed` with the click path (the owner console shows it), and exits 1. A check that can't run (Management API down) also exits 1, but marks nothing.
+
+`--quiet` logs only the counts ("exposure check: 1 of 3 client(s) failed"), no slug, project ref or URL, and turns off httpx's request log lines. A database error is shown by its type only. The GitHub workflow uses it because this fork is **public**, so anyone can read its Actions logs. The details stay in each failed client's `data_api_off` step. Run it without `--quiet` (on Railway, or locally) to see them.
 
 **Fix an exposed client:** Supabase Dashboard → the client's project → Integrations → Data API → off. Then **Retry** in the owner console: it re-runs `data_api_off` (switch off, probe). The client stays `ready` throughout.
 
 ### Where it runs
-- **Test, daily and on demand:** `.github/workflows/zm-exposure-check.yml` (03:17 UTC; Actions → Z-Matrix exposure check → Run workflow). It skips with a notice until its secrets exist. HUMAN setup:
+- **Test, daily and on demand:** `.github/workflows/zm-exposure-check.yml` (03:17 UTC; Actions → Z-Matrix exposure check → Run workflow), with `--quiet`. It skips with a notice until its secrets exist. HUMAN setup:
   1. On the test control plane (`zm-platform-test`, SQL editor), a role that can read three columns and mark a step, and nothing else:
      ```sql
      create role zm_exposure_check login password '<generate>';
@@ -75,9 +80,9 @@ Provisioning turns each client project's Data API off and probes it once (`data_
      If row level security is on for those tables, add a `select`/`update` policy for the role too.
   2. GitHub → Settings → Environments → `zm-test` (created by the first run, or New environment) → Deployment branches: Selected → `main` → Environment secrets:
      - `PLATFORM_DATABASE_URL` = `postgresql://zm_exposure_check.<test platform ref>:<password>@<session pooler host>:5432/postgres`
-     - `SUPABASE_ACCESS_TOKEN` = a Management API token. Supabase has no project-scoped token, so this one reaches the whole org, production included (D16). Prefer a token of a separate org member with the narrowest role that can still read API keys and the PostgREST config (UNVERIFIED which role that is); if that isn't acceptable, leave the secret unset and the job stays a no-op.
+     - `SUPABASE_ACCESS_TOKEN` = a Management API token. Supabase has no project-scoped token, so this one reaches the whole org, production included (D16). Prefer a token of a separate org member with the narrowest role that can still read API keys and the PostgREST config (UNVERIFIED which role that is). It doesn't need "API Key Secrets: Read" unless the plain key list masks the anon key. If that isn't acceptable, leave the secret unset and the job stays a no-op.
 - **Production, daily: HUMAN, not done yet.** A Railway cron service from the worker image, with the worker's variables:
-  Railway → zm-platform → production → New → GitHub Repo → this repo, branch `release`, root `platform`, Dockerfile `apps/worker/Dockerfile` → Settings → Deploy → Custom Start Command `python -m zm_worker check-exposure`, Cron Schedule `17 3 * * *` → Variables: reference the worker's `PLATFORM_DATABASE_URL` and `SUPABASE_ACCESS_TOKEN`. Then move it into `.railway/railway.ts` once its cron setting is confirmed there. A failed run shows as a failed deployment in Railway and as `data_api_off` failed in the console.
+  Railway → zm-platform → production → New → GitHub Repo → this repo, branch `release`, root `platform`, Dockerfile `apps/worker/Dockerfile` → Settings → Deploy → Custom Start Command `python -m zm_worker check-exposure` (no `--quiet`: Railway's logs are private), Cron Schedule `17 3 * * *` → Variables: reference the worker's `PLATFORM_DATABASE_URL` and `SUPABASE_ACCESS_TOKEN`. Then move it into `.railway/railway.ts` once its cron setting is confirmed there. A failed run shows as a failed deployment in Railway and as `data_api_off` failed in the console.
 - **On demand, anywhere with the two variables:** `uv run zm-worker check-exposure`.
 
 ## Sealing key (`SECRETS_ENCRYPTION_KEY`)
