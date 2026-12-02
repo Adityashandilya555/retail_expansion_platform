@@ -6,6 +6,8 @@ Each test cleans up after itself, so it also passes on a kept data volume.
 """
 
 import os
+import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -16,6 +18,7 @@ import pytest
 pytestmark = pytest.mark.integration
 
 BASE = f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', '8080')}"
+ISO_BASE = f"http://localhost:{os.environ.get('OPERATON_ISO_PORT', '8081')}"
 REST = f"{BASE}/engine-rest"
 SERVICE_ACCOUNT = (
     os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
@@ -24,6 +27,9 @@ SERVICE_ACCOUNT = (
 SUPABASE_DB = 54322
 PG_ISO = int(os.environ.get("PG_ISO_PORT", "5434"))
 GROUP = {"id": "legal__L2", "name": "Legal L2", "type": "WORKFLOW"}
+# What the image runs on every start (default.yml's spring.sql.init, #67)
+UPGRADE = (Path(__file__).parents[1] / "upgrade.sql").read_text()
+SCHEMA_LOG = "select id_, version_ from operaton.act_ge_schema_log order by id_"
 
 BPMN_WITHOUT_TTL = """<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="zm-s1-02">
@@ -154,17 +160,49 @@ def test_engine_tables_live_only_in_operaton_schema(db_port):
     assert set(dict(rows)) == {"operaton"}, rows
 
 
-def test_upgrade_sql_brings_a_2_1_vault_to_2_2_once():
-    # What the image runs on every start (default.yml's spring.sql.init); rolled back afterwards.
-    upgrade = (Path(__file__).parents[1] / "upgrade.sql").read_text()
-    log = "select id_, version_ from operaton.act_ge_schema_log order by id_"
+@pytest.mark.parametrize(
+    ("created_at", "after"),
+    [
+        ("7.24.0", [("0", "7.24.0"), ("1400", "7.25.0")]),  # by 2.1: upgraded, once
+        ("7.25.0", [("0", "7.25.0")]),  # by 2.2: nothing to do
+        ("7.26.0", [("0", "7.26.0")]),  # by a newer engine: no older step runs again
+    ],
+)
+def test_upgrade_sql_runs_each_step_once_and_only_from_its_version(created_at, after):
     with connect(PG_ISO) as conn, conn.transaction(force_rollback=True):
-        conn.execute("delete from operaton.act_ge_schema_log")  # as Operaton 2.1.5 created it
-        conn.execute("insert into operaton.act_ge_schema_log values ('0', now(), '7.24.0')")
-        conn.execute(upgrade)
-        conn.execute(upgrade)
-        upgraded = conn.execute(log).fetchall()
-        # a vault the engine hasn't created yet is left alone
+        conn.execute("delete from operaton.act_ge_schema_log")
+        conn.execute(
+            "insert into operaton.act_ge_schema_log values ('0', now(), %s)", (created_at,)
+        )
+        conn.execute(UPGRADE)
+        conn.execute(UPGRADE)
+        assert conn.execute(SCHEMA_LOG).fetchall() == after
+
+
+def test_upgrade_sql_leaves_a_vault_the_engine_has_not_created_alone():
+    with connect(PG_ISO) as conn, conn.transaction(force_rollback=True):
         conn.execute("alter table operaton.act_ge_schema_log rename to act_ge_schema_log_later")
-        conn.execute(upgrade)
-    assert upgraded == [("0", "7.24.0"), ("1400", "7.25.0")]
+        conn.execute(UPGRADE)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CI"), reason="restarts operaton-iso: CI only, never a shared stack"
+)
+def test_the_engine_runs_upgrade_sql_when_it_starts():
+    # End to end through Spring's script runner, as zm_engine: a 2.1 schema log, then a restart.
+    with connect(PG_ISO) as conn:
+        conn.execute("delete from operaton.act_ge_schema_log")
+        conn.execute("insert into operaton.act_ge_schema_log values ('0', now(), '7.24.0')")
+    platform = Path(__file__).parents[3]
+    subprocess.run(["docker", "compose", "restart", "operaton-iso"], cwd=platform, check=True)
+    for _ in range(90):
+        try:
+            if httpx.get(f"{ISO_BASE}/health", timeout=5).status_code == 200:
+                break
+        except httpx.TransportError:
+            pass
+        time.sleep(2)
+    else:
+        pytest.fail("operaton-iso didn't come back after the restart")
+    with connect(PG_ISO) as conn:
+        assert conn.execute(SCHEMA_LOG).fetchall() == [("0", "7.24.0"), ("1400", "7.25.0")]
