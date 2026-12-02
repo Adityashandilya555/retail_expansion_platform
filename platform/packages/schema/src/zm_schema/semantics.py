@@ -18,6 +18,7 @@ from zm_schema.models import (
     InitiatorAtLeastRule,
     LevelPerformer,
     ParallelGroup,
+    Section,
     Stage,
     Task,
     WorkflowV1,
@@ -131,7 +132,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
             err(p, "'sum' is reserved: formulas use it")
-        if f.type in {"select", "multi_select"} and not f.options:
+        if f.type in {"select", "multi_select", "checklist"} and not f.options:
             err(join(p, "options"), f"a {f.type} field needs options")
         ids = [o.id for o in f.options or []]
         dupes = sorted({x for x in ids if ids.count(x) > 1})
@@ -190,6 +191,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
     form_fields: dict[str, set[str]] = {}
     for fid, form in doc.forms.items():
         used: set[str] = set()
+        sections_of: dict[str, list[Section]] = {}
         for si, s in enumerate(form.sections):
             sp = join("forms", fid, "sections", si)
             if s.hidden_below_level:
@@ -200,6 +202,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     if cell.field not in doc.fields:
                         err(join(sp, "rows", ri, ci, "field"), f"unknown field '{cell.field}'")
                     used.add(cell.field)
+                    sections_of.setdefault(cell.field, []).append(s)
                 if sum(c.span for c in row) > 12:
                     err(join(sp, "rows", ri), "a row spans more than 12 columns")
         form_fields[fid] = used
@@ -217,6 +220,17 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     join("forms", fid),
                     f"computed '{name}' reads '{missing}', which this form doesn't place",
                 )
+            # its value mustn't show a field to someone that field's section hides (#56): each
+            # section placing it is seen by no one an input's section here hides it from
+            for read in sorted((reads | sums) & used):
+                for placed in sections_of[name]:
+                    if not any(_no_wider(placed, there) for there in sections_of[read]):
+                        err(
+                            join("forms", fid),
+                            f"computed '{name}' in section '{placed.key}' reads '{read}', which"
+                            f" is hidden from some who see that section: place it with '{read}',"
+                            " or hide its section the same way",
+                        )
 
     def check_form(form: str | None, path: str) -> set[str]:
         if form is None:
@@ -517,3 +531,18 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                 err(join(kp, name), f"unknown stage '{value}'")
 
     return errs
+
+
+def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:
+    """Who a section hides its fields from (#56): its level floor and its audience (None: all)."""
+    audience_ = section.visible_to
+    seen = None if audience_ is None or "*" in audience_ else frozenset(audience_)
+    floor = section.hidden_below_level
+    return (None if floor is None else (floor.department, floor.level)), seen
+
+
+def _no_wider(placed: Section, there: Section) -> bool:
+    """Whether `placed` is seen by no one `there` hides its fields from: `there` hides nothing,
+    or both hide the same way."""
+    shown = _restriction(there)
+    return shown == (None, None) or _restriction(placed) == shown

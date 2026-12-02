@@ -80,7 +80,7 @@ test("line items start from the template rows; amounts, a new row and a removed 
       gst_rate: 18,
     }),
   );
-});
+}, 20_000); // many user-event steps: slow under a full parallel run
 
 test("an optional list left as its template rows isn't sent; a required one stops the submit; a seed replaces the template", async () => {
   const answer = async (user: ReturnType<typeof render>["user"]) => {

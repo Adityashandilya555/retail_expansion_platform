@@ -153,3 +153,11 @@ def test_a_required_checklist_needs_every_item_answered() -> None:
     optional = field_schema("ready", FieldDef(type="checklist", label="R", options=opts))
     assert required is not None and required["required"] == ["power", "water"]
     assert optional is not None and "required" not in optional
+
+
+def test_a_required_line_items_needs_a_row() -> None:
+    """#53 review: a required list was satisfied by `[]`."""
+    schema = field_schema("x", FieldDef(type="line_items", label="X", required=True))
+    assert schema is not None and schema["minItems"] == 1
+    optional = field_schema("x", FieldDef(type="line_items", label="X"))
+    assert optional is not None and "minItems" not in optional

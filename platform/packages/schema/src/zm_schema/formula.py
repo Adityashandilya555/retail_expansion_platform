@@ -182,7 +182,8 @@ def _number(v: Any) -> float | None:
 
 def evaluate(node: Node, values: Mapping[str, Any]) -> float | None:
     """The value, or None when a field it reads has no number yet, it divides by zero, or the
-    result isn't a finite number. A line_items field with no value or no rows sums to 0."""
+    result isn't a finite number. A line_items field sums to 0 only when it has no rows: with no
+    value it is unknown, like any other input."""
     found = _evaluate(node, values)
     return found if found is None or math.isfinite(found) else None
 
@@ -194,9 +195,7 @@ def _evaluate(node: Node, values: Mapping[str, Any]) -> float | None:
         return _number(values.get(node.key))
     if isinstance(node, Sum):
         rows = values.get(node.key)
-        if rows is None:
-            rows = []
-        if not isinstance(rows, list):
+        if not isinstance(rows, list):  # absent: unknown, not 0 (a list the sender can't see)
             return None
         total = 0.0
         for row in rows:

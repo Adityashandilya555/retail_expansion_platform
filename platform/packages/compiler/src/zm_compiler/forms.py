@@ -67,6 +67,8 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
                 "additionalProperties": False,
             },
         }
+        if f.required:  # a required list has a row, not just the field present (#53 review)
+            s["minItems"] = 1
     elif t == "document":
         s = {
             "type": "object",

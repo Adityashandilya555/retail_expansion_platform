@@ -311,22 +311,29 @@ def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict
     return {k: v for k, v in values.items() if props.get(k, {}).get("x-zm-type") != "computed"}
 
 
-def with_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+def with_computed(
+    form: Mapping[str, Any], values: Mapping[str, Any], shown: Iterable[str] | None = None
+) -> dict[str, Any]:
     """`values` with each computed field of `form` computed from its formula (#53), whatever was
-    sent for it; one that can't be computed yet (an input missing) is left out. Computed fields
-    that read others are computed after them (validation refuses loops)."""
+    sent for it. `shown`: the fields the sender's form shows (all of `form`'s when None). A
+    computed field is the sender's to compute only when they could send everything it reads; one
+    that reads a field hidden from them keeps its stored value. One that is theirs but can't be
+    computed (an input blank or unknown) is null, so a rework that blanks an input doesn't leave
+    an older value standing as the latest. Computed fields that read others are computed after
+    them (validation refuses loops)."""
     props = form["schema"].get("properties", {})
     computed = {k: p["x-zm-formula"] for k, p in props.items() if p.get("x-zm-formula")}
     # read-only: a value sent for any computed field is never taken, formula or not
     read_only = {k for k, p in props.items() if p.get("x-zm-type") == "computed"}
     out = {k: v for k, v in values.items() if k not in read_only}
+    sendable = set(props if shown is None else shown) - read_only
+    reads = {k: set().union(*formula.references(formula.parse(e))) for k, e in computed.items()}
+    theirs: set[str] = set()
+    for _ in range(len(computed)):  # a computed field reading another follows it
+        theirs |= {k for k in computed if reads[k] <= sendable | theirs}
     for _ in range(len(computed)):  # enough passes for any chain of computed fields
-        for k, expr in computed.items():
-            found = formula.compute(expr, out)
-            if found is None:
-                out.pop(k, None)
-            else:
-                out[k] = found
+        for k in sorted(theirs):
+            out[k] = formula.compute(computed[k], out)
     return out
 
 
@@ -587,8 +594,8 @@ async def _start_case(
         people=await people_for(ctx, flow, form),
     )
     # computed after validation, over the release's whole form: a computed field in a section
-    # hidden from this user is still the case's (its inputs are what they sent, #53)
-    values = with_computed(release.forms[key], values)
+    # hidden from this user is still the case's when its inputs are what they sent (#53)
+    values = with_computed(release.forms[key], values, form["schema"].get("properties", {}))
 
     pattern = flow["case_code"]["pattern"]
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
@@ -1115,7 +1122,10 @@ async def submit(
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
-    merged = with_computed(view.release.forms[key], merged)  # validated first, as on start
+    # validated first, as on start; only what this sender could fill is theirs to compute
+    merged = with_computed(
+        view.release.forms[key], merged, view.form["schema"].get("properties", {})
+    )
 
     try:
         async with ctx.db.begin() as conn:

@@ -72,3 +72,35 @@ def test_a_computed_field_reads_its_own_form_and_no_loop(minimal: dict[str, Any]
 def test_sum_is_not_a_field_key(minimal: dict[str, Any]) -> None:
     minimal["fields"]["sum"] = {"type": "number", "label": "Sum"}
     assert errors(minimal)["fields.sum"] == "'sum' is reserved: formulas use it"
+
+
+def test_a_computed_field_shows_no_more_than_what_it_reads(minimal: dict[str, Any]) -> None:
+    """#53 review: `formula: "secret * 1"` in a section everyone sees would show `secret`, hidden
+    from them by its own section (#56), through the computed copy."""
+    minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "Lead"})
+    minimal["fields"].update(
+        secret={"type": "number", "label": "Secret"},
+        leak={"type": "computed", "label": "Leak", "formula": "secret * 1"},
+        kept={"type": "computed", "label": "Kept", "formula": "secret * 2"},
+        fine={"type": "computed", "label": "Fine", "formula": "monthly_rent * 12"},
+    )
+    sections = minimal["forms"]["qualify"]["sections"]
+    sections[0]["rows"] += [[{"field": "leak"}], [{"field": "fine"}]]
+    sections.append(
+        {
+            "key": "leads",
+            "title": "Leads only",
+            "visible_to": ["bd:2"],
+            "rows": [[{"field": "secret"}], [{"field": "kept"}]],
+        }
+    )
+    found = [e.message for e in validate(minimal) if e.path == "forms.qualify"]
+    assert found == [
+        "computed 'leak' in section 'terms' reads 'secret', which is hidden from some who see"
+        " that section: place it with 'secret', or hide its section the same way"
+    ]
+
+
+def test_a_checklist_needs_options(minimal: dict[str, Any]) -> None:
+    doc = add(minimal, docs={"type": "checklist", "label": "Docs"})
+    assert errors(doc)["fields.docs.options"] == "a checklist field needs options"

@@ -27,8 +27,10 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
     },
   });
   if (!flow) throw new Error("a case page needs a flow");
+  // the case first: while it fails the files query never runs, so it would stay pending
+  if (found.isError) return <Failed message="Couldn't load the documents." onRetry={() => void found.refetch()} />;
   if (found.isPending || files.isPending) return <Loading />;
-  if (found.isError || files.isError) return <Failed message="Couldn't load the documents." onRetry={() => void files.refetch()} />;
+  if (files.isError) return <Failed message="Couldn't load the documents." onRetry={() => void files.refetch()} />;
 
   const wanted = (props as Props).fields;
   const slots = wanted ? wanted.flatMap((k) => flow.document_fields.filter((d) => d.key === k)) : flow.document_fields;

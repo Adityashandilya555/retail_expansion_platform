@@ -142,8 +142,8 @@ function evaluateNode(node: Node, values: Record<string, unknown>): number | nul
       return isNumber(v) ? v : null;
     }
     case "sum": {
-      const value = values[node.key];
-      const rows = value === undefined || value === null ? [] : value;
+      // absent: unknown, as the API reads it; only a list with no rows sums to 0
+      const rows = values[node.key];
       if (!Array.isArray(rows)) return null;
       let total = 0;
       for (const row of rows) {

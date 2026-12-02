@@ -46,6 +46,17 @@ test("a workspace without Storage lists every slot as missing and says why", asy
   expect((await items()).every((li) => li.textContent?.includes("Missing"))).toBe(true);
 });
 
+test("when the case fails to load, Retry asks for the case again, then lists the documents", async () => {
+  let tries = 0;
+  const failingCase = () => (++tries === 1 ? problem(500, null, "boom") : sampleCase());
+  drawPage(page(), { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001": failingCase } });
+  const alerts = await screen.findAllByRole("alert");
+  const mine = alerts.find((a) => a.textContent?.includes("Couldn't load the documents."));
+  expect(mine).toBeDefined();
+  await userEvent.setup().click(within(mine as HTMLElement).getByRole("button", { name: "Retry" }));
+  expect((await items()).length).toBe(2);
+});
+
 test.each(["light", "dark"] as const)("axe passes (%s)", async (scheme) => {
   drawPage(page(), { path: PATH, routes, scheme });
   await items();

@@ -118,7 +118,7 @@
     },
     {
       "formula": "sum(absent)",
-      "value": 0
+      "value": null
     },
     {
       "formula": "١٠ * rent",
