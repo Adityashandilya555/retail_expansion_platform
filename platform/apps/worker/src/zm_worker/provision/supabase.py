@@ -5,6 +5,7 @@ Every step is idempotent: it looks for its earlier work first, and seals a gener
 before the call that uses it, so a kill between the two can't lose it.
 """
 
+import re
 from collections.abc import Callable
 
 import httpx
@@ -32,6 +33,7 @@ GONE = {"REMOVED", "GOING_DOWN"}
 # (https://supabase.com/docs/guides/troubleshooting/schema-pg_pgrst_no_exposed_schemas-does-not-exist).
 NO_EXPOSED_SCHEMAS = "pg_pgrst_no_exposed_schemas"
 PROBE_TRIES = 3  # PostgREST reloads its config a little after the PATCH: probe again before asking
+KEY_CHARS = re.compile(r"[A-Za-z0-9._-]+")  # a JWT or sb_publishable_…; a masked key has others
 
 
 def _name(ctx: Context) -> str:
@@ -125,10 +127,24 @@ def _key(keys: list[dict], legacy_name: str, new_type: str) -> str:
     raise RuntimeError(f"project has no {legacy_name} or {new_type} API key")
 
 
-def _api_keys(mgmt: httpx.Client, ref: str) -> list[dict]:
-    keys = mgmt.get(f"/v1/projects/{ref}/api-keys", params={"reveal": "true"})
+def _api_keys(mgmt: httpx.Client, ref: str, reveal: bool = True) -> list[dict]:
+    keys = mgmt.get(f"/v1/projects/{ref}/api-keys", params={"reveal": "true"} if reveal else {})
     keys.raise_for_status()
     return keys.json()
+
+
+def _anon_key(mgmt: httpx.Client, ref: str) -> str:
+    """The anon (or publishable) key, asked for without `reveal=true` first: that flag returns
+    the secret keys' values too, and needs the token's "API Key Secrets: Read" scope
+    (supabase.com/docs/guides/api/api-keys). Revealed only if the plain answer masks it."""
+    for reveal in (False, True):
+        try:
+            anon = _key(_api_keys(mgmt, ref, reveal), "anon", "publishable")
+        except RuntimeError:
+            continue
+        if KEY_CHARS.fullmatch(anon):
+            return anon
+    raise RuntimeError("project has no anon or publishable API key")
 
 
 def exposure(
@@ -137,7 +153,7 @@ def exposure(
     """What project `ref`'s Data API still exposes, or None: its PostgREST config must read back
     as no schema, and its anon key must read nothing (a table in `app` and in `operaton`
     included). `data_api_off` runs it once; `zm-worker check-exposure` every day (#58)."""
-    anon = _key(_api_keys(mgmt, ref), "anon", "publishable")
+    anon = _anon_key(mgmt, ref)
     config = mgmt.get(f"/v1/projects/{ref}/postgrest")
     config.raise_for_status()
     if config.json().get("db_schema") != NO_EXPOSED_SCHEMAS:

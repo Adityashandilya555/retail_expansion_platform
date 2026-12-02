@@ -2,7 +2,7 @@
 cloud client's Data API, and move the sealed registry to a new key. Runbook: docs/SECURITY.md.
 
     zm-worker rotate-service-account <slug> | --all
-    zm-worker check-exposure
+    zm-worker check-exposure [--quiet]
     zm-worker reseal
 """
 
@@ -37,27 +37,31 @@ UNLOCK_TIMEOUT = 150.0  # the longest lock, twice, and the polls in between
 # --- rotate-service-account -------------------------------------------------------------------
 
 
-def _sign_in(ctx: Context, engine: str, secret: str) -> int:
-    """A real task query (/engine-rest/engine skips auth): its status."""
+def _sign_in(ctx: Context, engine: str, secret: str) -> int | None:
+    """A real task query (/engine-rest/engine skips auth): its status, None if unreachable."""
     auth = (SERVICE_ACCOUNT, secret)
-    return ctx.http.get(f"{engine}/task", params={"maxResults": 1}, auth=auth).status_code
+    try:
+        return ctx.http.get(f"{engine}/task", params={"maxResults": 1}, auth=auth).status_code
+    except httpx.TransportError:
+        return None
 
 
 def _until_signed_in(ctx: Context, engine: str, secret: str) -> None:
-    """Wait out a login delay (the API still signing in with the old password causes them)."""
+    """Wait for a 200 with `secret`, through login delays (the API, still signing in with the old
+    password, starts them) and an engine that is briefly down (5xx, unreachable)."""
     deadline = ctx.clock() + UNLOCK_TIMEOUT
     while (status := _sign_in(ctx, engine, secret)) != 200:
-        if status != 401 or ctx.clock() >= deadline:
+        if (status is not None and status != 401 and status < 500) or ctx.clock() >= deadline:
+            if NEXT in ctx.secrets:  # the resume path: nothing proves the earlier PUT went through
+                raise RuntimeError(
+                    f"neither the current nor the pending password signs in ({status}); both stay"
+                    " sealed: wait a minute and run the rotation again"
+                )
             raise RuntimeError(
-                f"{SERVICE_ACCOUNT} can't sign in with the new password ({status}); the new "
-                "password stays sealed as pending: wait a minute and run the rotation again"
+                f"the engine took the new password and the registry holds it, but a task query"
+                f" with it still answers {status}: check {SERVICE_ACCOUNT} on the engine"
             )
         ctx.sleep(LOGIN_DELAY)
-
-
-def _promote(ctx: Context, new: str) -> None:
-    ctx.secrets.pop(NEXT, None)
-    ctx.seal(service_account_password=new)
 
 
 def rotate(ctx: Context, engine: str) -> None:
@@ -66,13 +70,15 @@ def rotate(ctx: Context, engine: str) -> None:
     Changing ZM_ADMIN_USER_PASSWORD alone does nothing: Operaton creates the admin user only when
     it is missing (CreateAdminUserConfiguration.java:65), so the user changes its own password
     (PUT /user/{id}/credentials, checked against the caller's password: UserResourceImpl.java:
-    102-119). The new password is sealed as pending before the PUT, and as the password the
-    moment the PUT succeeds, so the API (which re-reads the registry within a minute) stops
-    signing in with the old one as soon as possible. A cloud client's Railway variable gets it
-    last, without a redeploy, so a rebuilt engine database recreates the user with it."""
+    102-119). The new password is sealed as pending (NEXT) before the PUT. Once the engine has
+    it, it is sealed as the password and, for a cloud client, set as the Railway variable
+    (without a redeploy), at once: the API re-reads the registry within a minute, and a rebuilt
+    engine database recreates the user with it. Then it proves the new one signs in and the old
+    one is refused."""
     cloud = "supabase_ref" in ctx.secrets  # provision-local clients have no Railway service
     if cloud:
         railway._railway(ctx.settings)  # unset Railway settings fail before anything changes
+    resuming = NEXT in ctx.secrets  # sealed by an earlier run, whose PUT may have gone through
     old = ctx.secrets["service_account_password"]
     new = ctx.secrets.get(NEXT) or password()
     ctx.seal(**{NEXT: new})
@@ -81,18 +87,25 @@ def rotate(ctx: Context, engine: str) -> None:
         json={"password": new, "authenticatedUserPassword": old},
         auth=(SERVICE_ACCOUNT, old),
     )
-    if put.status_code == 204:
-        _promote(ctx, new)
-    elif put.status_code != 401:  # 401: a crashed run's PUT went through, or a login delay
+    if put.status_code == 401 and resuming:
+        # the old password is refused: the earlier PUT went through, if the pending one works
+        _until_signed_in(ctx, engine, new)
+    elif put.status_code != 204:
+        if put.status_code < 500:  # refused, so nothing changed (a 5xx may have half-happened)
+            ctx.seal(**{NEXT: None})
+        if put.status_code == 401:
+            raise RuntimeError(
+                f"the engine refused the current password (401): it is wrong, or {SERVICE_ACCOUNT}"
+                " is in a login delay. Nothing changed; try again in a minute"
+            )
         raise RuntimeError(f"PUT /user/{SERVICE_ACCOUNT}/credentials answered {put.status_code}")
-    _until_signed_in(ctx, engine, new)
-    if NEXT in ctx.secrets:
-        _promote(ctx, new)
+    ctx.seal(service_account_password=new, **{NEXT: None})
+    if cloud:
+        railway.set_variables(ctx, {"ZM_ADMIN_USER_PASSWORD": new})
+    _until_signed_in(ctx, engine, new)  # a 200 first: during a login delay a 401 proves nothing
     if (status := _sign_in(ctx, engine, old)) != 401:
         raise RuntimeError(f"the old password still answers {status}, not 401")
     _until_signed_in(ctx, engine, new)  # ends the login delay that refusal started
-    if cloud:
-        railway.set_variables(ctx, {"ZM_ADMIN_USER_PASSWORD": new})
 
 
 def rotate_service_accounts(
@@ -105,25 +118,28 @@ def rotate_service_accounts(
         psycopg.connect(libpq(platform_dsn), autocommit=True) as conn,
         httpx.Client(timeout=30) as http,
     ):
-        if slugs is None:
-            rows = conn.execute(
-                "select id, slug, operaton_url from platform.clients"
-                " where status = 'ready' order by slug"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "select id, slug, operaton_url from platform.clients"
-                " where slug = any(%s) order by slug",
-                (slugs,),
-            ).fetchall()
-            for slug in sorted(set(slugs) - {row[1] for row in rows}):
-                log.error("no such client", extra={"client": slug})
-                failed.append(slug)
+        rows = conn.execute(
+            "select id, slug, operaton_url from platform.clients where status = 'ready'"
+            " and (%(all)s or slug = any(%(slugs)s::text[])) order by slug",
+            {"all": slugs is None, "slugs": slugs or []},
+        ).fetchall()
+        for slug in sorted(set(slugs or []) - {row[1] for row in rows}):
+            log.error("no ready client with this slug", extra={"client": slug})
+            failed.append(slug)
         for client_id, slug, engine in rows:
             secrets: dict[str, Any] = {}
             try:
                 if not engine:
                     raise RuntimeError("the registry has no Operaton URL for it")
+                # a running step (e.g. operaton_service, re-queued by a console Retry) would seal or
+                # deploy the password it read before this rotation
+                running = conn.execute(
+                    "select step from platform.provisioning_steps"
+                    " where client_id = %s and status = 'running'",
+                    (client_id,),
+                ).fetchone()
+                if running:
+                    raise RuntimeError(f"step {running[0]} is running: rotate once it is done")
                 ctx = open_context(conn, client_id, settings, http, http)
                 secrets = ctx.secrets  # the same dict rotate() seals into: redacts old and new
                 rotate(ctx, engine.rstrip("/"))
@@ -144,11 +160,15 @@ def check_exposure(
     mgmt: httpx.Client,
     http: httpx.Client,
     sleep: Callable[[float], None] = time.sleep,
+    quiet: bool = False,
 ) -> list[str]:
     """`data_api_off`'s probes again for every ready cloud client; the slugs that failed. An
     exposed client's `data_api_off` step is marked failed, so the owner console shows it, and its
     Retry runs the step (switch off, probe) again. Needs no sealed secret: only the plain
-    supabase_ref column and the Management API."""
+    supabase_ref column and the Management API. `quiet` (public CI logs: the fork is public)
+    logs only the counts; the details stay in provisioning_steps."""
+    if quiet:  # httpx logs each request's URL at INFO: a project ref, the probe that answered
+        logging.getLogger("httpx").setLevel(logging.WARNING)
     rows = conn.execute(
         "select id, slug, supabase_ref from platform.clients"
         " where status = 'ready' and supabase_ref is not null order by slug"
@@ -158,14 +178,17 @@ def check_exposure(
         try:
             problem = supabase.exposure(mgmt, http, ref, sleep)
         except Exception as exc:  # unknown isn't exposed: logged and failed, the step untouched
-            log.error("exposure check couldn't run: %s", exc, extra={"client": slug})
+            if not quiet:
+                log.error("exposure check couldn't run: %s", exc, extra={"client": slug})
             failed.append(slug)
             continue
         if problem is None:
-            log.info("data API off", extra={"client": slug})
+            if not quiet:
+                log.info("data API off", extra={"client": slug})
             continue
         error = f"{problem}. Dashboard → project {ref} → Integrations → Data API → off, then Retry"
-        log.error("data API exposed: %s", error, extra={"client": slug})
+        if not quiet:
+            log.error("data API exposed: %s", error, extra={"client": slug})
         conn.execute(
             "update platform.provisioning_steps set status = 'failed', last_error = %s,"
             " updated_at = now() where client_id = %s and step = 'data_api_off'",
@@ -220,23 +243,35 @@ def cli(command: str, argv: list[str]) -> None:
         target.add_argument("--all", action="store_true", help="every ready client")
         args = parser.parse_args(argv)
         _need(parser, "PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
-        # Railway settings come with the worker's; a local client needs none
-        settings = Settings.from_env() or Settings("", "", "", "", "")
         failed = rotate_service_accounts(
-            os.environ["PLATFORM_DATABASE_URL"], None if args.all else [args.slug], settings
+            os.environ["PLATFORM_DATABASE_URL"],
+            None if args.all else [args.slug],
+            Settings.railway_from_env(),  # a local client needs none of them
         )
     elif command == "check-exposure":
-        parser.parse_args(argv)
+        parser.add_argument(
+            "--quiet", action="store_true", help="log only the counts (public CI logs)"
+        )
+        args = parser.parse_args(argv)
         _need(parser, "PLATFORM_DATABASE_URL", "SUPABASE_ACCESS_TOKEN")
         token = os.environ["SUPABASE_ACCESS_TOKEN"]
-        with (
-            psycopg.connect(libpq(os.environ["PLATFORM_DATABASE_URL"]), autocommit=True) as conn,
-            httpx.Client(
-                base_url=supabase.API, headers={"Authorization": f"Bearer {token}"}, timeout=30
-            ) as mgmt,
-            httpx.Client(timeout=30) as http,
-        ):
-            failed = check_exposure(conn, mgmt, http)
+        try:
+            with (
+                psycopg.connect(
+                    libpq(os.environ["PLATFORM_DATABASE_URL"]), autocommit=True
+                ) as conn,
+                httpx.Client(
+                    base_url=supabase.API, headers={"Authorization": f"Bearer {token}"}, timeout=30
+                ) as mgmt,
+                httpx.Client(timeout=30) as http,
+            ):
+                failed = check_exposure(conn, mgmt, http, quiet=args.quiet)
+        except Exception as exc:
+            if not args.quiet:
+                raise
+            # a database error names the host and the role: only its type in a public log
+            log.error("exposure check couldn't run (%s)", type(exc).__name__)
+            sys.exit(1)
     else:  # reseal
         parser.parse_args(argv)
         _need(parser, "PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")

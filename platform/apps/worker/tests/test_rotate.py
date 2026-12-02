@@ -11,6 +11,7 @@ import logging
 import os
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -56,9 +57,11 @@ class FakeEngine:
     def __init__(self, password: str, now: list[float]) -> None:
         self.password, self.now = password, now
         self.attempts, self.locked_until = 0, 0.0
+        self.down = 0  # task queries answered 503 (the engine restarting)
         self.puts: list[dict[str, str]] = []
         self.sealed_at_put: list[dict[str, Any]] = []
         self.persisted: list[dict[str, Any]] = []
+        self.events: list[Any] = []  # ("task", password, status), "put", "find", "upsert"
 
     def signed_in(self, request: httpx.Request) -> bool:
         _, password = base64.b64decode(request.headers["authorization"][6:]).decode().split(":")
@@ -72,9 +75,17 @@ class FakeEngine:
         return False
 
     def task(self, request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200 if self.signed_in(request) else 401, json=[])
+        _, password = base64.b64decode(request.headers["authorization"][6:]).decode().split(":")
+        if self.down:
+            self.down -= 1
+            status = 503
+        else:
+            status = 200 if self.signed_in(request) else 401
+        self.events.append(("task", password, status))
+        return httpx.Response(status, json=[])
 
     def credentials(self, request: httpx.Request) -> httpx.Response:
+        self.events.append("put")
         self.sealed_at_put.append(dict(self.persisted[-1]) if self.persisted else {})
         if not self.signed_in(request):
             return httpx.Response(401)
@@ -85,14 +96,27 @@ class FakeEngine:
         self.password = body["password"]
         return httpx.Response(204)
 
-    def mock(self) -> None:
+    def mock(self, after_put: Callable[[], None] = lambda: None) -> None:
+        """Routes for the engine; `after_put` runs once the PUT was answered."""
+
+        def credentials(request: httpx.Request) -> httpx.Response:
+            answer = self.credentials(request)
+            after_put()
+            return answer
+
         respx.get(f"{ENGINE}/task").mock(side_effect=self.task)
-        respx.put(f"{ENGINE}/user/zm-service/credentials").mock(side_effect=self.credentials)
+        respx.put(f"{ENGINE}/user/zm-service/credentials").mock(side_effect=credentials)
 
 
 def context(engine: FakeEngine, secrets: dict[str, Any], settings: Settings = LOCAL) -> Context:
-    def persist(data: dict[str, Any]) -> None:
-        engine.persisted.append(dict(data))
+    row = dict(secrets)  # platform.clients.secrets as the database holds it
+
+    def persist(changes: dict[str, Any]) -> dict[str, Any]:  # open_context's locked merge
+        row.update(changes)
+        for key in [k for k, v in row.items() if v is None]:
+            del row[key]
+        engine.persisted.append(dict(row))
+        return dict(row)
 
     def sleep(seconds: float) -> None:
         engine.now[0] += seconds
@@ -112,7 +136,7 @@ def context(engine: FakeEngine, secrets: dict[str, Any], settings: Settings = LO
     )
 
 
-def rail(variables: dict[str, str], calls: list[str]):
+def rail(variables: dict[str, str], calls: list[Any]):
     """Railway's GraphQL API: this environment has operaton-pilot (svc-1)."""
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -162,14 +186,15 @@ def test_a_cloud_client_gets_the_railway_variable_without_a_redeploy() -> None:
     engine = FakeEngine(OLD, [0.0])
     engine.mock()
     variables: dict[str, str] = {}
-    calls: list[str] = []
-    respx.post(railway.GRAPHQL).mock(side_effect=rail(variables, calls))
+    respx.post(railway.GRAPHQL).mock(side_effect=rail(variables, engine.events))
     secrets = {"service_account_password": OLD, "supabase_ref": "abcdefghijklmnopqrst"}
 
     security.rotate(context(engine, secrets, CLOUD), ENGINE)
 
     assert variables == {"ZM_ADMIN_USER_PASSWORD": engine.password}
-    assert calls == ["find", "upsert"]  # no serviceInstanceDeployV2
+    # right after the engine took it, before the proofs; and no serviceInstanceDeployV2
+    assert engine.events[:3] == ["put", "find", "upsert"]
+    assert all(isinstance(e, tuple) for e in engine.events[3:])
 
 
 @respx.mock
@@ -217,7 +242,59 @@ def test_a_retry_after_the_put_went_through_finishes_the_rotation() -> None:
 
 
 @respx.mock
-def test_a_refused_put_keeps_the_old_password_sealed() -> None:
+def test_a_first_run_put_refused_401_fails_at_once_and_changes_nothing() -> None:
+    """No pending password before this run, so a 401 can't mean an earlier PUT went through: the
+    sealed password is wrong or the account is in a login delay. Probing a password the engine
+    never saw would only lock zm-service (and the API with it) for longer."""
+    engine = FakeEngine("what-the-engine-really-has-0123456", [0.0])
+    engine.mock()
+    secrets = {"service_account_password": OLD}
+    with pytest.raises(RuntimeError, match=r"refused the current password \(401\)"):
+        security.rotate(context(engine, secrets), ENGINE)
+    assert secrets == {"service_account_password": OLD}  # the pending password is dropped
+    assert engine.persisted[-1] == {"service_account_password": OLD}
+    assert engine.events == ["put"] and engine.now[0] == 0  # no probe, no wait
+
+
+@respx.mock
+def test_a_resumed_put_refused_401_waits_for_the_pending_password() -> None:
+    """The same 401 with a pending password sealed by an earlier run: it may have gone through,
+    and the API (still on the old one) may hold the account in a login delay meanwhile."""
+    pending = "pending-password-0123456789abcdef"
+    engine = FakeEngine(pending, [0.0])
+    engine.locked_until = 10.0  # the API just signed in with the old password
+    engine.mock()
+    secrets = {"service_account_password": OLD, security.NEXT: pending}
+    security.rotate(context(engine, secrets), ENGINE)
+    assert secrets == {"service_account_password": pending}
+    assert engine.now[0] >= 10.0
+
+
+@respx.mock
+def test_the_old_password_is_checked_right_after_a_200_with_the_new_one() -> None:
+    """During a login delay every password gets 401, so a 401 for the old one proves something
+    only straight after the new one got 200."""
+    engine = FakeEngine(OLD, [0.0])
+    # the API's next call, with the old password, starts a login delay
+    engine.mock(after_put=lambda: setattr(engine, "locked_until", engine.now[0] + 20))
+    security.rotate(context(engine, {"service_account_password": OLD}), ENGINE)
+    tasks = [e for e in engine.events if isinstance(e, tuple)]
+    first_old = next(i for i, (_, pw, _) in enumerate(tasks) if pw == OLD)
+    assert tasks[first_old - 1] == ("task", engine.password, 200)
+    assert tasks[first_old][2] == 401
+
+
+@respx.mock
+def test_an_engine_briefly_down_is_waited_for() -> None:
+    engine = FakeEngine(OLD, [0.0])
+    engine.mock(after_put=lambda: setattr(engine, "down", 2))
+    security.rotate(context(engine, {"service_account_password": OLD}), ENGINE)
+    assert [e[2] for e in engine.events if isinstance(e, tuple)][:3] == [503, 503, 200]
+
+
+@respx.mock
+def test_a_put_that_errors_keeps_the_pending_password_for_a_retry() -> None:
+    """A 5xx may have happened half-way: the pending password stays, so a retry can tell."""
     engine = FakeEngine(OLD, [0.0])
     respx.get(f"{ENGINE}/task").mock(side_effect=engine.task)
     respx.put(f"{ENGINE}/user/zm-service/credentials").respond(500, text=f"echo {OLD}")
@@ -233,9 +310,38 @@ def test_a_new_password_that_never_signs_in_times_out() -> None:
     engine = FakeEngine(OLD, [0.0])
     respx.get(f"{ENGINE}/task").mock(side_effect=engine.task)
     respx.put(f"{ENGINE}/user/zm-service/credentials").respond(204)  # but nothing changed
-    with pytest.raises(RuntimeError, match="can't sign in with the new password"):
+    with pytest.raises(RuntimeError, match="the engine took the new password"):
         security.rotate(context(engine, {"service_account_password": OLD}), ENGINE)
     assert engine.now[0] >= security.UNLOCK_TIMEOUT
+
+
+@respx.mock
+def test_a_resumed_rotation_whose_pending_password_never_works_keeps_both() -> None:
+    engine = FakeEngine(OLD, [0.0])
+    respx.get(f"{ENGINE}/task").mock(side_effect=engine.task)
+    respx.put(f"{ENGINE}/user/zm-service/credentials").respond(401)  # e.g. a long login delay
+    secrets = {"service_account_password": OLD, security.NEXT: "pending-0123456789abcdef"}
+    with pytest.raises(RuntimeError, match="neither the current nor the pending password"):
+        security.rotate(context(engine, secrets), ENGINE)
+    assert secrets == {"service_account_password": OLD, security.NEXT: "pending-0123456789abcdef"}
+
+
+def test_seal_none_removes_a_key_and_keeps_the_rest() -> None:
+    rec: dict[str, Any] = {"a": "1"}
+    ctx = Context(
+        client_id="c",
+        slug="s",
+        settings=LOCAL,
+        secrets=rec,
+        mgmt=httpx.Client(),
+        http=httpx.Client(),
+        persist_secrets=lambda changes: None,  # a double that doesn't read the row back
+        persist_columns=lambda _: None,
+        heartbeat=lambda: None,
+    )
+    ctx.seal(b="2")
+    ctx.seal(a=None)
+    assert rec == {"b": "2"}
 
 
 # --- the command ------------------------------------------------------------------------------
@@ -265,10 +371,13 @@ def test_rotate_needs_the_registry(monkeypatch, capsys) -> None:
 )
 def test_rotate_command(monkeypatch, argv, slugs, failed, code) -> None:
     monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw-token")  # read without the Supabase settings
+    monkeypatch.delenv("SUPABASE_ACCESS_TOKEN", raising=False)
     seen: list[Any] = []
 
     def rotate_all(dsn: str, wanted: list[str] | None, settings: Settings) -> list[str]:
         seen.append(wanted)
+        assert settings.railway_token == "rw-token"
         return failed
 
     monkeypatch.setattr(security, "rotate_service_accounts", rotate_all)
@@ -346,6 +455,62 @@ def test_reseal_command_exits_1_while_a_row_doesnt_open(monkeypatch) -> None:
     assert exit.value.code == 1
 
 
+# --- which clients ----------------------------------------------------------------------------
+
+
+class Registry:
+    """platform.clients for rotate_service_accounts: the ready rows its query asks for, and the
+    running step (if any) of each."""
+
+    def __init__(self, ready: list[tuple] | None = None, running: str | None = None) -> None:
+        self.ready = [("id-1", "pilot", ENGINE)] if ready is None else ready
+        self.running = running
+        self.queries: list[tuple[str, Any]] = []
+
+    def __enter__(self) -> "Registry":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def execute(self, query: str, params: Any = ()) -> Any:
+        self.queries.append((query, params))
+        rows = self.ready if "from platform.clients" in query else []
+        one = (self.running,) if self.running and "provisioning_steps" in query else None
+
+        class Rows:
+            def fetchall(self) -> list[tuple]:
+                return rows
+
+            def fetchone(self) -> tuple | None:
+                return one
+
+        return Rows()
+
+
+def test_an_explicit_slug_must_be_ready_too(monkeypatch, caplog) -> None:
+    conn = Registry(ready=[])  # e.g. still provisioning: the ready filter leaves it out
+    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: conn)
+    opened: list[Any] = []
+    monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
+    assert security.rotate_service_accounts("postgresql://unused", ["pilot"], LOCAL) == ["pilot"]
+    query, params = conn.queries[0]
+    assert "status = 'ready'" in query and params == {"all": False, "slugs": ["pilot"]}
+    assert opened == [] and "no ready client" in caplog.text
+
+
+def test_a_client_with_a_running_step_is_not_rotated(monkeypatch, caplog) -> None:
+    """A running step (operaton_service re-queued by a Retry, say) would seal or deploy the
+    password it read before the rotation."""
+    monkeypatch.setattr(
+        security.psycopg, "connect", lambda *a, **k: Registry(running="operaton_service")
+    )
+    opened: list[Any] = []
+    monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
+    assert security.rotate_service_accounts("postgresql://unused", None, LOCAL) == ["pilot"]
+    assert opened == [] and "step operaton_service is running" in caplog.text
+
+
 # --- logs -------------------------------------------------------------------------------------
 
 
@@ -357,23 +522,8 @@ def test_worker_json_logs_never_print_a_password_a_dsn_password_or_a_sealed_secr
     dsn = "postgresql://zm_api.ref:dsn-password-123@pooler:5432/postgres"
     secrets = {"service_account_password": OLD, "zm_api_dsn": dsn}
     box = sealed.seal(secrets)
-
-    class Conn:
-        def __enter__(self) -> "Conn":
-            return self
-
-        def __exit__(self, *_: object) -> None:
-            pass
-
-        def execute(self, query: str, params: Any = ()) -> Any:
-            class Rows:
-                def fetchall(self) -> list[tuple]:
-                    return [("id-1", "pilot", ENGINE)]
-
-            return Rows()
-
     engine = FakeEngine(OLD, [0.0])
-    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: Conn())
+    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: Registry())
     monkeypatch.setattr(security, "open_context", lambda *a: context(engine, dict(secrets)))
     respx.put(f"{ENGINE}/user/zm-service/credentials").respond(500, text=f"no: {OLD} {dsn}")
     with caplog.at_level(logging.INFO):
@@ -418,7 +568,7 @@ def test_rotation_on_operaton_iso_and_back(monkeypatch) -> None:
     with psycopg.connect(PG_PLATFORM, autocommit=True) as conn:
         conn.execute(
             "insert into platform.clients (slug, name, workspace_code, template_key, status,"
-            " operaton_url, secrets) values (%s, 'Rotation test', %s, 'qsr', 'new', %s, %s)",
+            " operaton_url, secrets) values (%s, 'Rotation test', %s, 'qsr', 'ready', %s, %s)",
             (slug, slug.upper(), ISO_ENGINE, box),
         )
         try:

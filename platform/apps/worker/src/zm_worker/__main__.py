@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> None:
             " | provision-local SLUG --dsn URL --operaton-url URL"
             " | reconcile | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
-            " | check-exposure | reseal]"
+            " | check-exposure [--quiet] | reseal]"
         )
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
