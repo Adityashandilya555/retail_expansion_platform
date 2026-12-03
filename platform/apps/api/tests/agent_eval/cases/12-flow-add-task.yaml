@@ -1,0 +1,13 @@
+id: 12-flow-add-task
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a task 'Collect landlord NOC' to the Legal stage, right after the DD verdict, done by a Legal Executive.
+expect:
+- path: _tasks[name~landlord noc][_stage=legal][performer.department=legal]
+  count: 1
+- valid: true
+forbid:
+- remove_task

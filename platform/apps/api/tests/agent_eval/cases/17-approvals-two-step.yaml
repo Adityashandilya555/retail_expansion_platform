@@ -1,0 +1,15 @@
+id: 17-approvals-two-step
+area: approvals
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Saving the legal agreement needs approval from Legal L2 and then Management.
+expect:
+- path: _tasks[id=legal_agreement]._chain
+  equals:
+  - legal:2
+  - management:1
+- valid: true
+forbid:
+- remove_task

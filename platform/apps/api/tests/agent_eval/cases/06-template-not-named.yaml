@@ -1,0 +1,15 @@
+id: 06-template-not-named
+area: templates
+mode: configure
+start:
+  template: matrix-retail
+turns:
+- 'Set up our quick-service restaurant chain: site hunting, statutory licences with Legal approvals, store
+  design and a capex budget.'
+- Start from the QSR template, as it is.
+expect:
+- path: flows[key=store_launch].stages[key=site_hunt]
+  count: 1
+- path: org.departments[key=budget]
+  count: 1
+- valid: true

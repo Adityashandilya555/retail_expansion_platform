@@ -1,0 +1,16 @@
+id: 10-flow-add-stage
+area: flow
+mode: configure
+start:
+  template: matrix-retail
+turns:
+- Add a Marketing stage after New store opening, run by NSO, with one task 'Plan launch campaign' done
+  by an NSO Executive.
+expect:
+- path: flows[].stages[department=nso][after~^nso$]
+  min: 1
+- path: _tasks[name~launch campaign][performer.department=nso]
+  count: 1
+- valid: true
+forbid:
+- remove_task

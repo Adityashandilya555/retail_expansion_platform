@@ -1,0 +1,13 @@
+id: 13-flow-stage-order
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Finance should start only after Legal is done, not straight after the LOI.
+expect:
+- path: flows[].stages[key=finance][after~^legal$]
+  count: 1
+- valid: true
+forbid:
+- remove_task

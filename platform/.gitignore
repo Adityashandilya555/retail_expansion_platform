@@ -26,3 +26,6 @@ impeccable.json
 # local sign-ins written by scripts/local-run.sh (#187): never committed
 .local-credentials
 .local-credentials.*
+
+# zm-agent-eval (#48) writes its report here
+agent-eval-report.md

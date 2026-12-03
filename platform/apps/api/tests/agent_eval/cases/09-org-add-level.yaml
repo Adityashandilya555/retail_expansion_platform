@@ -1,0 +1,13 @@
+id: 09-org-add-level
+area: org
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Design needs a third level above Design Supervisor, called Design Head.
+expect:
+- path: org.departments[key=design].levels[]
+  count: 3
+- path: org.departments[key=design].levels[name~design head]
+  count: 1
+- valid: true

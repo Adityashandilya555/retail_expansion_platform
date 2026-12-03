@@ -1,0 +1,13 @@
+id: 28-ui-nav-visibility
+area: ui
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- In the menu, the Sites page should be visible only to BD and Management.
+expect:
+- path: apps.nav[page=sites].visible_to[]
+  count: 2
+- path: apps.nav[page=sites][visible_to=bd&visible_to=management]
+  count: 1
+- valid: true

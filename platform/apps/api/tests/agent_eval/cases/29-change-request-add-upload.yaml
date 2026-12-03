@@ -1,0 +1,15 @@
+id: 29-change-request-add-upload
+area: change_requests
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- 'Apply this approved change request from the client: "Our landlords now ask for a property tax receipt.
+  Add a Property tax receipt upload to the Legal DD checklist."'
+expect:
+- path: _tasks[id=legal_dd_checklist]._form_fields[_new=true][type=document][label~tax]
+  count: 1
+- valid: true
+forbid:
+- remove_field
+- remove_task

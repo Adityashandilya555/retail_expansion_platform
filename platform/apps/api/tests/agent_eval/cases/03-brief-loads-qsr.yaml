@@ -1,0 +1,18 @@
+id: 03-brief-loads-qsr
+area: templates
+mode: configure
+start:
+  template: matrix-retail
+turns:
+- QSR template, Legal has 3 levels, add a Fire NOC upload with L2 approval
+- Yes, go ahead with what you proposed.
+expect:
+- path: flows[key=store_launch].stages[key=statutory]
+  count: 1
+- path: org.departments[key=legal].levels[]
+  count: 3
+- path: _fields[type=document][label~noc]
+  count: 1
+- path: _tasks[_chain=legal:2]._form_fields[label~noc]
+  min: 1
+- valid: true

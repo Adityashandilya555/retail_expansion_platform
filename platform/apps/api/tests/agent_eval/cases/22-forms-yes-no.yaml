@@ -1,0 +1,13 @@
+id: 22-forms-yes-no
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a 'Parking available' yes/no question to the design recce form.
+expect:
+- path: _tasks[id=design_recce]._form_fields[_new=true][type=yes_no][label~parking]
+  count: 1
+- valid: true
+forbid:
+- remove_field

@@ -1,0 +1,15 @@
+id: 25-forms-new-section
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Put the site photos upload in its own section called 'Photos' on the site details form.
+expect:
+- path: forms.bd_site_details.sections[title~photos].rows[][field=site_photos]
+  count: 1
+- path: forms.bd_site_details.sections[key=details].rows[][field=site_photos]
+  absent: true
+- valid: true
+forbid:
+- remove_field

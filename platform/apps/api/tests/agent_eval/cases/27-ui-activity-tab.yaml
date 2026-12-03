@@ -1,0 +1,11 @@
+id: 27-ui-activity-tab
+area: ui
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Show an Activity tab on the site page.
+expect:
+- path: _blocks[page=site][region=activity][block=case_activity]
+  count: 1
+- valid: true
