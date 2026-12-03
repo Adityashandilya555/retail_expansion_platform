@@ -219,8 +219,9 @@ def test_the_run_writes_the_report_and_the_baseline_and_fails_below_the_threshol
 
     monkeypatch.setattr(ev, "run_all", fake_all)
     monkeypatch.setenv("ZM_EVAL_TOKEN", "zmpat_x")
-    report = tmp_path / "report.md"
-    argv = ["--cases", str(cases), "--report", str(report), "--update-baseline"]
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / ev.REPORT
+    argv = ["--cases", str(cases), "--update-baseline"]
     assert ev.main(argv) == 1  # 50% < 90%
     assert "1/2 passed" in report.read_text()
     # a case this run didn't try stays listed; the passing one joins it

@@ -11,8 +11,8 @@ machine (the draft is reset with SQL), and there is no CI workflow yet.
     uv run zm-api owners token --email owner@local.demo   # once; export it as ZM_EVAL_TOKEN
     uv run zm-agent-eval [--only 0 ...] [--update-baseline]
 
-It prints and writes (`--report`) the pass rate and the cost Claude Code reports, and exits 1 below
-`PASS_RATE`, or when a case in the baseline fails twice in a row (a regression).
+It prints and writes (`agent-eval-report.md`) the pass rate and the cost Claude Code reports, and
+exits 1 below `PASS_RATE`, or when a case in the baseline fails twice in a row (a regression).
 
 A case:
 
@@ -70,6 +70,7 @@ CHECKS = {"path", "valid", "reply", "reply_not"}
 OPS = {"count", "min", "max", "equals", "contains", "absent"}
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 TIMEOUT = 15 * 60  # seconds per turn
+REPORT = "agent-eval-report.md"  # in the folder it runs in
 
 
 # --- cases ---------------------------------------------------------------------------------------
@@ -124,7 +125,8 @@ def start_doc(case: Case, folder: Path = CASES) -> Doc:
 # --- paths ---------------------------------------------------------------------------------------
 
 _SEGMENT = re.compile(r"\[([^\]]*)\]|([^.\[\]]+)")
-_PATH = re.compile(r"(?:\[[^\]]*\]|[^.\[\]]+)(?:\.?(?:\[[^\]]*\]|[^.\[\]]+))*")
+# a name, its filters, then `.` before each next name: one way to match, so no backtracking
+_PATH = re.compile(r"[^.\[\]]+(?:\[[^\]]*\])*(?:\.[^.\[\]]+(?:\[[^\]]*\])*)*")
 
 
 def _get(value: Any, dotted: str) -> Any:
@@ -479,7 +481,7 @@ def run(args: argparse.Namespace) -> int:
     results, regressions = asyncio.run(run_all(cases, baseline, args, token))
     report = summary(results, regressions)
     print(report)
-    Path(args.report).write_text(report)
+    Path(REPORT).write_text(report)
     if args.update_baseline:
         kept = baseline - {r.case.id for r in results}  # cases this run didn't try stay listed
         passing = sorted(kept | {r.case.id for r in results if r.passed})
@@ -503,9 +505,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", type=Path, default=CASES, help="the folder of case files")
     parser.add_argument(
         "--only", nargs="*", default=[], help="only cases whose id has one of these"
-    )
-    parser.add_argument(
-        "--report", default="agent-eval-report.md", help="where to write the report"
     )
     parser.add_argument(
         "--update-baseline",
