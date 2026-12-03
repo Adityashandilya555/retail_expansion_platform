@@ -55,7 +55,21 @@ NO_DRAFT = "This client has no draft yet"
 # zm_schema's FieldType are valid in a draft but show as "Not available in the app yet". A test
 # keeps the two in step.
 V1_RENDERS = frozenset(
-    {"text", "textarea", "number", "currency", "date", "select", "yes_no", "document", "user"}
+    {
+        "text",
+        "textarea",
+        "number",
+        "currency",
+        "date",
+        "select",
+        "yes_no",
+        "document",
+        "user",
+        # #53: drawn by @zm/forms; a computed field is filled by the API from its formula
+        "checklist",
+        "line_items",
+        "computed",
+    }
 )
 # What a person can fill in the client app: a required field of any other type stops every case
 # at the form that places it (`fill_errors`).

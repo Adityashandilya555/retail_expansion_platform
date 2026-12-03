@@ -883,7 +883,9 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
             task={"taskDefinitionKey": "legal_dd_checklist"},
-            release=SimpleNamespace(workflow=matrix_retail()),
+            release=SimpleNamespace(
+                workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
+            ),
         )
 
     async def documents(_: Any, keys: list[str], slot: str, params: dict[str, Any]) -> Any:

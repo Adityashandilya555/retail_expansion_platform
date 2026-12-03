@@ -151,11 +151,20 @@ class Outcome(_Model):
     comment_required: bool = False
 
 
+class Option(_Model):
+    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    label: Text
+
+
 class Approval(_Model):
     chain: list[DeptLevel] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
-    send_back_to: str | None = None
+    send_back_to: str | list[str] | None = None
+    """Where Send back goes: a task of the stage (default: the approved task itself), or several
+    (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."""
     allow_reject: bool = True
+    reject_reasons: list[Option] = []
+    """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
 
 
 class Route(_Model):
@@ -227,11 +236,6 @@ class Flow(_Model):
 # ── fields and forms ────────────────────────────────────────────────────────
 
 
-class Option(_Model):
-    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
-    label: Text
-
-
 class DocumentRule(_Model):
     accept: list[Annotated[str, StringConstraints(min_length=1)]] = Field(min_length=1)
     """Allowed file extensions, e.g. `["pdf", "jpg"]`."""
@@ -245,6 +249,14 @@ class FieldDef(_Model):
     required: bool = False
     options: list[Option] | None = None
     document: DocumentRule | None = None
+    template_rows: list[Text] = []
+    """line_items: the rows' labels a new list starts with (amounts left blank), #53."""
+    seed_from: str | None = None
+    """line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
+    with, when the case has it; else `template_rows`."""
+    formula: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
+    """computed: arithmetic over this form's number, currency, percent and computed fields and
+    `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."""
     since: Annotated[int, Field(ge=1)] | None = None
     """Release version that added the field (additive versioning, S2-25); publish sets it."""
     required_from_version: Annotated[int, Field(ge=1)] | None = None

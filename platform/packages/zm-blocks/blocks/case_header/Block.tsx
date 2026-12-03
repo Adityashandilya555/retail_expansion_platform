@@ -1,6 +1,6 @@
 import { Code, Group, Stack, Text, Title } from "@mantine/core";
 import { StageTracker, StatusPill } from "@zm/ui";
-import { display, flowOf, STATUS, trackerStages, WithCase } from "../../src/cases";
+import { flowOf, startFieldText, STATUS, trackerStages, WithCase } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -21,7 +21,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               <Code>{c.code}</Code>
               <StatusPill tone={tone}>{status}</StatusPill>
             </Group>
-            <Title order={1}>{typeof named === "string" && named ? named : c.title}</Title>
+            <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
                 {fields.map((key) => (
@@ -30,7 +30,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                       {flow?.start_fields.find((f) => f.key === key)?.label ?? key}
                     </Text>
                     <Text component="dd" size="sm" m={0}>
-                      {display(c.fields[key])}
+                      {startFieldText(flow, key, c.fields[key])}
                     </Text>
                   </Group>
                 ))}

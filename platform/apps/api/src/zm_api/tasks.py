@@ -29,7 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import approvals, releases
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, group_id, submission_errors
+from zm_schema import audience, formula, group_id, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -302,6 +302,39 @@ def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str
     """Each field's label in the release (a task's `show` panel, #92); its key when it has none."""
     known = workflow.get("fields", {})
     return {f: known.get(f, {}).get("label") or f for f in fields}
+
+
+def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` without any value sent for a computed field (read-only, #53): validation never
+    sees one, and `with_computed` adds the API's own after it."""
+    props = form["schema"].get("properties", {})
+    return {k: v for k, v in values.items() if props.get(k, {}).get("x-zm-type") != "computed"}
+
+
+def with_computed(
+    form: Mapping[str, Any], values: Mapping[str, Any], shown: Iterable[str] | None = None
+) -> dict[str, Any]:
+    """`values` with each computed field of `form` computed from its formula (#53), whatever was
+    sent for it. `shown`: the fields the sender's form shows (all of `form`'s when None). A
+    computed field is the sender's to compute only when they could send everything it reads; one
+    that reads a field hidden from them keeps its stored value. One that is theirs but can't be
+    computed (an input blank or unknown) is null, so a rework that blanks an input doesn't leave
+    an older value standing as the latest. Computed fields that read others are computed after
+    them (validation refuses loops)."""
+    props = form["schema"].get("properties", {})
+    computed = {k: p["x-zm-formula"] for k, p in props.items() if p.get("x-zm-formula")}
+    # read-only: a value sent for any computed field is never taken, formula or not
+    read_only = {k for k, p in props.items() if p.get("x-zm-type") == "computed"}
+    out = {k: v for k, v in values.items() if k not in read_only}
+    sendable = set(props if shown is None else shown) - read_only
+    reads = {k: set().union(*formula.references(formula.parse(e))) for k, e in computed.items()}
+    theirs: set[str] = set()
+    for _ in range(len(computed)):  # a computed field reading another follows it
+        theirs |= {k for k in computed if reads[k] <= sendable | theirs}
+    for _ in range(len(computed)):  # enough passes for any chain of computed fields
+        for k in sorted(theirs):
+            out[k] = formula.compute(computed[k], out)
+    return out
 
 
 def _validate(
@@ -570,6 +603,7 @@ async def _start_case(
     flow = startable_flow(release, flow_key, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
+    values = without_computed(release.forms[key], values)
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -584,6 +618,9 @@ async def _start_case(
         documents=documents,
         people=await people_for(ctx, flow, form),
     )
+    # computed after validation, over the release's whole form: a computed field in a section
+    # hidden from this user is still the case's when its inputs are what they sent (#53)
+    values = with_computed(release.forms[key], values, form["schema"].get("properties", {}))
 
     pattern = flow["case_code"]["pattern"]
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
@@ -1065,6 +1102,24 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     return prior
 
 
+async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
+    """The case's submissions the engine took or may have taken, oldest first, as approval
+    progress reads them (#52); a failed one never happened."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
+                " from app.submissions s left join app.users u on u.id = s.submitted_by"
+                # a submission the engine took but not committed yet still starts a round, so a
+                # resubmission awaiting the reconciler never shows the old round's decisions
+                " where s.case_id = :c and s.status in ('pending', 'completed', 'committed')"
+                " order by s.created_at, s.id"
+            ),
+            {"c": case_id},
+        )
+        return [dict(r) for r in rows.mappings()]
+
+
 async def submit(
     ctx: ClientContext,
     user_id: UUID,
@@ -1073,6 +1128,7 @@ async def submit(
     *,
     outcome: str | None = None,
     comment: str | None = None,
+    reason: str | None = None,
     idempotency_key: str,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
@@ -1086,7 +1142,7 @@ async def submit(
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
-    merged = dict(values)
+    merged = without_computed(view.release.forms[key], values)
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:
@@ -1109,6 +1165,14 @@ async def submit(
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
+    # a rejection with reasons needs one of them (#52); nothing else takes one
+    approvals.check_reason(
+        approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
+    )
+    # validated first, as on start; only what this sender could fill is theirs to compute
+    merged = with_computed(
+        view.release.forms[key], merged, view.form["schema"].get("properties", {})
+    )
 
     try:
         async with ctx.db.begin() as conn:
@@ -1118,9 +1182,9 @@ async def submit(
                     await conn.execute(
                         text(
                             "insert into app.submissions (case_id, task_def_key, operaton_task_id,"
-                            " form_key, release_version, values, outcome, comment, submitted_by,"
-                            " idempotency_key) values (:case, :tdk, :tid, :fk, :rv, :vals, :o, :c,"
-                            f" :by, :key) returning {_SUB_COLUMNS}"
+                            " form_key, release_version, values, outcome, comment, reason,"
+                            " submitted_by, idempotency_key) values (:case, :tdk, :tid, :fk, :rv,"
+                            f" :vals, :o, :c, :reason, :by, :key) returning {_SUB_COLUMNS}"
                         ).bindparams(bindparam("vals", type_=JSONB)),
                         {
                             "case": view.case.id,
@@ -1131,6 +1195,7 @@ async def submit(
                             "vals": merged,
                             "o": outcome,
                             "c": comment,
+                            "reason": reason,
                             "by": user_id,
                             "key": idempotency_key,
                         },

@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { ZmForm } from "@zm/forms";
-import { sampleAllocate, sampleApproval, sampleDdChecklist, sampleLicences, samplePeople } from "@zm/forms/samples";
+import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleFitOut, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
 import {
   AppFrame,
   DataTable,
@@ -50,12 +50,15 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export default function DevUi() {
-  const [preset, setPreset] = useState("quartz");
+  // `?preset=warm` opens on another preset (the design QA suite, #59, walks them all)
+  const [preset, setPreset] = useState(() => new URLSearchParams(window.location.search).get("preset") ?? "quartz");
+  // `?accent=teal`: the client's default accent (a user's own pick in the appearance menu still wins)
+  const [accent] = useState(() => new URLSearchParams(window.location.search).get("accent"));
   const [tableState, setTableState] = useState("rows");
   const [submitted, setSubmitted] = useState("nothing yet");
   const onSubmit = async (values: Record<string, unknown>) => setSubmitted(JSON.stringify(values));
   return (
-    <ZmProvider client={{ theme: preset }}>
+    <ZmProvider client={{ theme: preset, accent }}>
       <AppFrame clientName="Matrix Retail (preview)" nav={nav} activeKey="sites" user={{ name: "Priya Rao", email: "priya@example.com" }}>
         <PageHeader
           title="/dev/ui"
@@ -135,7 +138,7 @@ export default function DevUi() {
             </Group>
           </Section>
 
-          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker">
+          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)">
             <Stack gap="xl">
               <ZmForm
                 schema={sampleDdChecklist}
@@ -152,20 +155,32 @@ export default function DevUi() {
                 onSubmit={onSubmit}
               />
               <ZmForm
-                schema={sampleApproval}
+                schema={sampleApprovalWithTargets}
+                approval={{ reasons: sampleRejectReasons }}
                 layout={[]}
                 caseLabel="Store"
-                caseData={{ store_name: { label: "Store name", value: "Indiranagar" } }}
+                // as the API sends it: every shown field with its label, filled or not (#92)
+                caseData={{
+                  store_name: { label: "Store name", value: "Indiranagar" },
+                  fssai_no: { label: "FSSAI number", value: "11224999000123" },
+                  licence_valid_until: { label: "Valid until", value: "2027-12-31" },
+                  fire_noc: { label: "Fire NOC", value: null },
+                }}
                 onSubmit={onSubmit}
               />
               <ZmForm
                 schema={sampleAllocate}
                 layout={sampleAllocate["x-zm-layout"] ?? []}
                 caseLabel="Site"
-                caseData={{ store_model: { label: "Store model", value: "Kiosk" } }}
+                caseData={{
+                  store_model: { label: "Store model", value: "Kiosk" },
+                  carpet_area: { label: "Carpet area (sq ft)", value: 850 },
+                  site_photos: { label: "Site photos", value: null },
+                }}
                 onSubmit={onSubmit}
                 loadPeople={samplePeople}
               />
+              <ZmForm schema={sampleFitOut} layout={sampleFitOut["x-zm-layout"] ?? []} caseLabel="Store" onSubmit={onSubmit} />
               <Code block>Submitted: {submitted}</Code>
             </Stack>
           </Section>

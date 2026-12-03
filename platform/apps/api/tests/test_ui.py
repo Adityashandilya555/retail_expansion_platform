@@ -107,8 +107,12 @@ def test_client_look_release_version_and_flows() -> None:
         "name": flow.stages[0].name,
         "department": "bd",
         "sla_days": None,
+        "after": [],
     }
     assert [s.department for s in flow.stages][:4] == ["bd", "bd", "legal", "bd"]
+    # #53: the flow map's arrows, and the document checklist's slots (none hidden from BD L1)
+    assert flow.stages[1].after == ["bd_qualification"]
+    assert [d.key for d in flow.document_fields][:2] == ["site_photos", "loi_file"]
     assert flow.stages[2].sla_days == 5
     assert [f.key for f in flow.start_fields] == START_FIELDS
     assert flow.start_fields[0].type == "text" and flow.start_fields[0].label
