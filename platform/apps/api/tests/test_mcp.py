@@ -218,7 +218,7 @@ async def test_a_bearer_that_isnt_a_token_never_opens_a_connection() -> None:
 
 @pytest.mark.parametrize("prefix", ["", "1234567"])
 async def test_a_short_id_prefix_revokes_nothing(prefix: str) -> None:
-    assert await owner_tokens.revoke(None, "adi@example.com", prefix) == []  # type: ignore[arg-type]
+    assert await owner_tokens.revoke(None, OWNER.owner_id, prefix) == []  # type: ignore[arg-type]
 
 
 async def test_only_post_reaches_mcp(app) -> None:
@@ -276,17 +276,13 @@ SLOT = {"accept": ["pdf"], "max_mb": 25, "required": False, "keep_versions": Tru
 
 
 async def _token(c: Clients) -> str:
-    [owner] = await platform_sql(
-        "select email::text from platform.owners where id = :id", id=c.owner
-    )
     engine = create_async_engine(PLATFORM_URL)
     try:
         async with engine.begin() as conn:
-            made = await owner_tokens.create(conn, owner["email"], "test")
+            made = await owner_tokens.create(conn, c.owner, "test")
     finally:
         await engine.dispose()
-    assert made is not None
-    return made
+    return made.token
 
 
 def _log() -> list[tuple]:
@@ -374,7 +370,7 @@ async def _owner_token(o: Owner, name: str = "test") -> str:
     engine = create_async_engine(PLATFORM_URL)
     try:
         async with engine.begin() as conn:
-            made = await owner_tokens.create(conn, o.email, name)
+            made = (await owner_tokens.create(conn, o.id, name)).token
     finally:
         await engine.dispose()
     assert made is not None
@@ -403,11 +399,11 @@ async def test_revoke_by_id_prefix_needs_exactly_one_match(owner: Owner) -> None
     engine = create_async_engine(PLATFORM_URL)
     try:
         async with engine.begin() as conn:
-            [mine] = await owner_tokens.listed(conn, owner.email)
-            assert await owner_tokens.listed(conn, "nobody+" + owner.email) is None  # a typo
-            assert await owner_tokens.revoke(conn, owner.email, "zzzzzzzz") == []
-            assert await owner_tokens.revoke(conn, owner.email, str(mine.id)[:8]) == [mine.id]
-            assert await owner_tokens.listed(conn, owner.email) == []
+            [mine] = await owner_tokens.listed(conn, owner.id)
+            assert await owner_tokens.owner_by_email(conn, "nobody+" + owner.email) is None
+            assert await owner_tokens.revoke(conn, owner.id, "zzzzzzzz") == []
+            assert await owner_tokens.revoke(conn, owner.id, str(mine.id)[:8]) == [mine.id]
+            assert await owner_tokens.listed(conn, owner.id) == []
     finally:
         await engine.dispose()
     assert (await _post(create_app(), _mcp_headers(raw))).status_code == 401

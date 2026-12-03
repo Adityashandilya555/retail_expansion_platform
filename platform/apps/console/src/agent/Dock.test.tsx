@@ -624,3 +624,28 @@ test("while a turn runs, both Publish buttons wait for it, and it goes on with t
   expect(await log().findByRole("button", { name: NOC })).toBeDefined(); // the dock kept the turn
   await waitFor(() => expect(screen.getByRole("button", { name: "Publish" }).hasAttribute("disabled")).toBe(false));
 });
+
+test("edits made over MCP show as via assistant, open their diff, and undo like any other", async () => {
+  const mcp = (id: number, summary: string) => change(id, summary, { tool: `mcp:${id === 1 ? "add_document_slot" : "set_approval_chain"}`, conversation_id: null });
+  let changes = [mcp(2, L2), mcp(1, NOC), change(0, "Theme: ember", { tool: "set_theme", conversation_id: null })];
+  dockApi(
+    {
+      [`POST ${CLIENT}/draft/undo`]: () => {
+        changes = [change(3, `Undo: ${L2}`, { tool: "undo", undoes: 2, conversation_id: null }), ...changes];
+        return json({ workflow: {}, template_key: "matrix-retail", base_version: null, updated_at: AT, updated_by: OWNER });
+      },
+    },
+    () => changes,
+  );
+  const user = renderDock();
+  const via = await screen.findByRole("list", { name: "Via assistant" });
+  expect(within(via).getAllByRole("button").map((b) => b.textContent)).toEqual([L2, NOC]); // newest first; the theme isn't one
+  await user.click(within(via).getByRole("button", { name: NOC }));
+  expect(await screen.findByRole("dialog", { name: `Via assistant: ${NOC}` })).toBeDefined();
+  await user.keyboard("{Escape}");
+
+  await user.click(screen.getByRole("button", { name: "Undo last change" }));
+  await waitFor(() => expect(within(via).getByText("Undone")).toBeDefined());
+  expect(within(via).getByText("Undone").closest("[role=listitem]")?.textContent).toContain(L2);
+  await expectNoAxeViolations();
+});

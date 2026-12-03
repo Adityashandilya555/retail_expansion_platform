@@ -199,11 +199,13 @@ Owner endpoints under `/owner/clients/{id}/draft`: `GET` (the draft), `GET /chan
 - **Resources** (read-only): `zm://field-types`, `zm://layouts`, `zm://blocks`, `zm://templates/<key>`.
 - **Instructions:** `prompts/configure.md` from "Read before you edit." on (its method and limits: read first, confirm removals, never publish), after a line on `client_id`.
 
+**Tokens (#181):** the console's **AI assistants** page makes one (shown once, with the connection steps filled in), lists yours (name, created, last used) and revokes them: `GET/POST/DELETE /owner/tokens`, each owner's own (another owner's is a 404; create answers `Cache-Control: no-store`; at most 20 live tokens each, then a 409; creating and revoking are logged with the token's id, never the token). On a client's Configure tab, edits made over MCP show under **Via assistant**; each opens its patch, and Undo last change reverts them like any other. The list catches up when the tab regains focus (React Query's refetch on focus), with no polling.
+
 Connect locally (API on `API_PORT`, default 8000):
 ```bash
-uv run zm-api owners token --email you@example.com --name "Claude Code"   # prints zmpat_… once
+uv run zm-api owners token --email you@example.com --name "Claude Code"   # or the AI assistants page; prints zmpat_… once
 uv run zm-api owners token --email you@example.com --list                 # id, name, last used
-uv run zm-api owners token --email you@example.com --revoke 3f2a       # by id or id prefix
+uv run zm-api owners token --email you@example.com --revoke 3f2a          # by id or id prefix
 claude mcp add --transport http zmatrix http://localhost:8000/mcp --header "Authorization: Bearer zmpat_…"
 ```
 Claude Desktop: a server with `"command": "npx", "args": ["mcp-remote", "http://localhost:8000/mcp", "--header", "Authorization:${ZM_TOKEN}"], "env": {"ZM_TOKEN": "Bearer zmpat_…"}`. That keeps the token out of process arguments, where `ps` would show it. Inspector: `npx @modelcontextprotocol/inspector`, transport Streamable HTTP, URL `http://localhost:8000/mcp`, the same header. claude.ai and ChatGPT connectors need OAuth (#180).
