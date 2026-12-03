@@ -1,0 +1,13 @@
+{
+  "name": "document_checklist",
+  "version": 1,
+  "description": "On a case page's documents tab: each document slot of the case's flow (the document fields of its start form and its steps' forms, in flow order) with whether the case has a file for it yet, the latest one's name, who uploaded it and when, and a download. `fields` lists the slots to show, in that order (else every one the user may see).",
+  "regions": ["documents"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "fields": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true }
+    }
+  }
+}

@@ -242,7 +242,14 @@ def start_form_with(doc: Doc, *keys: str) -> list[Doc]:
 
 def applies_state_and_district() -> tuple[Any, ...]:
     """How the agent applies the request: read, two fields, then the start form arranged."""
-    field = {"type": "text", "required": False, "options": []}
+    field = {
+        "type": "text",
+        "required": False,
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+    }
     draft = matrix_retail()
     return (
         reply(tool_use("get_form", {"form": "start"}), stop="tool_use"),

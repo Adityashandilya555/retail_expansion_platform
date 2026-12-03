@@ -16,6 +16,7 @@ dependencies = [
     "mcp>=2.3,<3",
     "pyjwt>=2.10",
     "pyyaml>=6.0",
+    "sentry-sdk[fastapi]>=2.75,<3",
     "sqlalchemy[asyncio]>=2.0",
     "uvicorn[standard]>=0.54",
     "zm-compiler",

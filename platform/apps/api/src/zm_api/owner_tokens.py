@@ -16,6 +16,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 PREFIX = "zmpat_"
+MIN_ID_PREFIX = 8
+"""`revoke` takes at least this much of a token's id: an empty one would match every id."""
 
 
 @dataclass(frozen=True)
@@ -79,25 +81,30 @@ async def verify(conn: AsyncConnection, raw: str) -> TokenOwner | None:
     return TokenOwner(row[1], row[2], row[0])
 
 
-async def listed(conn: AsyncConnection, email: str) -> list[Listed]:
-    """The live tokens of the owner with `email`, newest first."""
-    rows = await conn.execute(
-        text(
-            "select t.id, t.name, t.created_at, t.last_used_at from platform.owner_tokens t"
-            " join platform.owners o on o.id = t.owner_id"
-            " where o.email operator(extensions.=) cast(:email as extensions.citext)"
-            " and t.revoked_at is null order by t.created_at desc"
-        ),
-        {"email": email},
-    )
-    return [Listed(*r) for r in rows]
+async def listed(conn: AsyncConnection, email: str) -> list[Listed] | None:
+    """The live tokens of the owner with `email`, newest first; None when no owner has it."""
+    rows = (
+        await conn.execute(
+            text(
+                "select t.id, t.name, t.created_at, t.last_used_at from platform.owners o"
+                " left join platform.owner_tokens t on t.owner_id = o.id and t.revoked_at is null"
+                " where o.email operator(extensions.=) cast(:email as extensions.citext)"
+                " order by t.created_at desc"
+            ),
+            {"email": email},
+        )
+    ).all()
+    return [Listed(*r) for r in rows if r[0] is not None] if rows else None
 
 
 async def revoke(conn: AsyncConnection, email: str, token: str) -> list[UUID]:
-    """Revoke the live token of the owner with `email` whose id is `token` or starts with it;
-    `/mcp` refuses it from the next request. Answers what matched: nothing is revoked unless
-    exactly one did."""
-    found = [t.id for t in await listed(conn, email) if str(t.id).startswith(token.lower())]
+    """Revoke the live token of the owner with `email` whose id is `token` or starts with it
+    (MIN_ID_PREFIX characters at least); `/mcp` refuses it from the next request. Answers what
+    matched: nothing is revoked unless exactly one did."""
+    if len(token) < MIN_ID_PREFIX:
+        return []
+    live = await listed(conn, email) or []
+    found = [t.id for t in live if str(t.id).startswith(token.lower())]
     if len(found) == 1:
         await conn.execute(
             text("update platform.owner_tokens set revoked_at = now() where id = :id"),

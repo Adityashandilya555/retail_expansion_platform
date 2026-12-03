@@ -230,6 +230,22 @@ def test_rerun_with_nothing_changed_creates_and_deploys_nothing(fake: FakeRailwa
 
 
 @respx.mock
+def test_a_rerun_never_seals_back_the_password_it_read(fake: FakeRailway) -> None:
+    """#58: a re-run that opened before a rotation holds the old password; sealing it would
+    undo the rotation (the engine has the new one, every call 401s). It seals only one it made."""
+    mock(fake)
+    rec = Recorder()
+    railway.operaton_service(context(rec))
+    ctx = context(rec)
+    ctx.secrets = dict(rec.secrets)  # opened before the rotation
+    rec.secrets["service_account_password"] = "rotated"  # the rotation sealed the new one
+
+    railway.operaton_service(ctx)
+
+    assert rec.secrets["service_account_password"] == "rotated"
+
+
+@respx.mock
 def test_a_changed_variable_is_upserted_alone_and_redeployed(fake: FakeRailway) -> None:
     mock(fake)
     rec = Recorder()
@@ -256,6 +272,44 @@ def test_a_new_image_redeploys(fake: FakeRailway) -> None:
 
     assert fake.ops("serviceInstanceUpdate")[0]["input"]["source"] == {"image": IMAGE}
     assert len(fake.ops("serviceInstanceDeployV2")) == 1
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "running",
+    [
+        "ghcr.io/adityashandilya555/zm-operaton:2.2.2-zm.2",  # the next Operaton
+        "ghcr.io/adityashandilya555/zm-operaton:2.1.5-zm.3",  # the same one, a newer build
+    ],
+)
+def test_a_client_upgraded_ahead_of_operaton_image_is_never_downgraded(
+    fake: FakeRailway, running: str
+) -> None:
+    # #67: clients move to a new engine one at a time, before OPERATON_IMAGE does
+    mock(fake)
+    rec = Recorder()
+    railway.operaton_service(context(rec))
+    fake.image = running
+    fake.calls.clear()
+
+    railway.operaton_service(context(rec))
+
+    assert fake.ops("serviceInstanceUpdate")[0]["input"]["source"] == {"image": running}
+    assert fake.ops("serviceInstanceDeployV2") == []
+
+
+@pytest.mark.parametrize(
+    ("image", "version"),
+    [
+        ("ghcr.io/adityashandilya555/zm-operaton:2.2.2-zm.12", (2, 2, 2, 12)),
+        ("localhost:5000/zm-operaton:2.1.5-zm.1", (2, 1, 5, 1)),
+        ("ghcr.io/adityashandilya555/zm-operaton:sha-abc1234", None),
+        ("operaton/operaton:2.2.2", None),
+        (None, None),
+    ],
+)
+def test_engine_version_reads_only_our_tags(image: str | None, version) -> None:
+    assert railway.engine_version(image) == version
 
 
 @respx.mock

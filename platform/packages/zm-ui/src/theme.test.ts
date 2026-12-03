@@ -8,6 +8,7 @@ import {
   type PresetOverrides,
   createZmTheme,
   isAccent,
+  mixHex,
   presetCssVariables,
   resolveAccent,
   resolvePreset,
@@ -163,5 +164,40 @@ describe("resolution order", () => {
     expect(resolvePreset(undefined).key).toBe("quartz");
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+});
+
+describe("text Mantine draws faint is AA in every preset (design QA, S2-19)", () => {
+  // the page (body), panels and table stripes, and the hovered row: where dimmed text sits
+  const SURFACES = {
+    light: ["--mantine-color-white", "--mantine-color-gray-0", "--mantine-color-gray-1"],
+    dark: ["--mantine-color-dark-7", "--mantine-color-dark-6", "--mantine-color-dark-5"], // dark-5: a hovered table row
+  };
+  test.each(Object.keys(PRESETS).flatMap((preset) => (["light", "dark"] as const).map((scheme) => ({ preset, scheme }))))(
+    "$preset $scheme: dimmed text is ≥ 4.5:1 on every surface",
+    ({ preset, scheme }) => {
+      const css = cssVariables(preset, "slate", scheme);
+      for (const surface of SURFACES[scheme]) expect(contrast(css("--mantine-color-dimmed"), css(surface))).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  test.each(Object.keys(PRESETS))("%s light: the warning tone's text is ≥ 4.5:1 on its light fill", (preset) => {
+    const css = cssVariables(preset, "slate", "light");
+    // the light variant's own fill, as Mantine 9 draws it
+    expect(contrast(css("--mantine-color-orange-light-color"), css("--mantine-color-orange-light"))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test("mixHex goes the given way between two colours", () => {
+    const css = cssVariables("quartz", "slate", "light");
+    const [white, black] = [css("--mantine-color-white"), css("--mantine-color-black")];
+    expect(relativeLuminance(mixHex(white, black, 0))).toBe(relativeLuminance(white));
+    expect(relativeLuminance(mixHex(white, black, 1))).toBe(relativeLuminance(black));
+    // halfway in sRGB: channel 128 of 255, so its luminance is 128/255 linearised
+    const half = relativeLuminance(mixHex(white, black, 0.5));
+    expect(half).toBeCloseTo(((128 / 255 + 0.055) / 1.055) ** 2.4, 6);
+    // t is kept to 0–1, and anything but #rgb / #rrggbb is refused, never turned into "#NaNNaNNaN"
+    expect(mixHex(white, black, 2)).toBe(mixHex(white, black, 1));
+    expect(() => mixHex("", black, 0.5)).toThrow(/not a #rgb or #rrggbb/);
+    expect(() => mixHex("teal", black, 0.5)).toThrow(/not a #rgb or #rrggbb/);
   });
 });

@@ -273,14 +273,17 @@ def _same(first: ChangeRequestOut, body: ChangeRequestIn, note: str | None) -> C
     return first
 
 
-@routes.get("/change-requests/targets")
-async def change_targets(ctx: ClientCtx) -> ChangeTargets:
-    """What a request may name: the active release's forms with their fields, and field types."""
-    wf = await _released(ctx)
-    forms = [
+def target_forms(wf: WorkflowV1 | None) -> list[TargetForm]:
+    return [
         TargetForm(id=key, title=form.sections[0].title, fields=form_fields(wf, key))
         for key, form in (wf.forms.items() if wf else [])
     ]
+
+
+@routes.get("/change-requests/targets")
+async def change_targets(ctx: ClientCtx) -> ChangeTargets:
+    """What a request may name: the active release's forms with their fields, and field types."""
+    forms = target_forms(await _released(ctx))
     return ChangeTargets(forms=forms, field_types=list(get_args(FieldType)))
 
 

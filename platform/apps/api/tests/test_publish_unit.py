@@ -74,7 +74,7 @@ def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_probl
     problem at once."""
     draft = matrix_retail()
     # a type the app can't fill yet
-    draft["fields"]["site_photos"] = {"type": "line_items", "label": "Photos", "required": True}
+    draft["fields"]["site_photos"] = {"type": "address", "label": "Photos", "required": True}
     published = [{"gone": {"type": "text", "label": "Gone"}}]  # a released field it deleted
     with pytest.raises(UnprocessableContent, match="can't be published") as e:
         publish._compile("pilot-local", draft, published)

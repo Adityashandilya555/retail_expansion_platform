@@ -2,6 +2,7 @@
 // cookie the API sets on /auth. One refresh at a time: two with the same cookie would look like a
 // reused token, and the API would revoke the whole session.
 import { createApiClient, type components } from "@zm/api-client";
+import { setSentryTag } from "@zm/ui/sentry";
 
 type TokenOut = components["schemas"]["TokenOut"];
 export type Me = components["schemas"]["Me"];
@@ -43,6 +44,7 @@ export function forget() {
   clearTimeout(timer);
   token = null;
   inflight = null;
+  setSentryTag("client", undefined);
 }
 
 export const signedIn = () => token !== null;
@@ -137,6 +139,7 @@ export async function signOut() {
 
 export async function loadMe(): Promise<Me | null> {
   const { data } = await api.GET("/app/me");
+  if (data) setSentryTag("client", data.client.slug); // errors from here on name the client (#60)
   return data ?? null;
 }
 

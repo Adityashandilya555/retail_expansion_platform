@@ -30,11 +30,17 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
     "Data table",
     "Sign-in form (AuthCard frames it on /, /login and the console's /login)",
     "Numbers",
-    "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker",
+    "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)",
     "Mantine inputs (used directly, styled by the theme)",
   ]);
   expect(screen.getByRole("table", { name: "Sites" })).toBeDefined();
   expect(screen.getByRole("list", { name: "Stages of MX-0001" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Site name" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Invite link" })).toBeDefined();
-});
+  // batch 2's field types (S2-12)
+  expect(screen.getByRole("radiogroup", { name: "Power connected" })).toBeDefined();
+  expect(screen.getByRole("textbox", { name: "Item 1" })).toBeDefined();
+  expect(screen.getByRole("textbox", { name: "Capex with GST" })).toBeDefined();
+  // the ApprovalBar (S2-11): send back to a chosen step, reject with a reason
+  expect(screen.getAllByRole("button", { name: /^Send back/ }).some((b) => b.getAttribute("aria-haspopup") === "menu")).toBe(true);
+}, 20_000); // the whole preview page draws: slower than one component under a full parallel run

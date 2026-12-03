@@ -6,6 +6,7 @@ A project token authenticates with `Project-Access-Token`, account/workspace tok
 (https://docs.railway.com/reference/public-api).
 """
 
+import re
 from typing import Any
 
 import httpx
@@ -137,8 +138,10 @@ def operaton_service(ctx: Context) -> None:
         service = created["serviceCreate"]["id"]
     ctx.register(railway_service_id=service)
 
-    admin_password = ctx.secrets.get("service_account_password") or password()
-    ctx.seal(service_account_password=admin_password)
+    admin_password = ctx.secrets.get("service_account_password")
+    if not admin_password:  # seal only a new one: re-sealing what we read could undo a rotation
+        admin_password = password()
+        ctx.seal(service_account_password=admin_password)
     instance = gql(ctx.http, auth, INSTANCE, s=service, e=env)["serviceInstance"]
     domains = instance["domains"]
     public = [d["domain"] for d in domains["serviceDomains"] + domains["customDomains"]]
@@ -162,13 +165,12 @@ def operaton_service(ctx: Context) -> None:
     }
     current = gql(ctx.http, auth, VARIABLES, p=project, e=env, s=service)["variables"]
     changed = {k: v for k, v in wanted.items() if current.get(k) != v}
+    running = (instance["source"] or {}).get("image")
+    have, want = engine_version(running), engine_version(image)
+    if have and want and have > want:
+        image = running  # upgraded by hand before OPERATON_IMAGE (one client at a time, #67)
     latest = instance["latestDeployment"]
-    if (
-        changed
-        or (instance["source"] or {}).get("image") != image
-        or latest is None
-        or latest["status"] in DEAD
-    ):
+    if changed or running != image or latest is None or latest["status"] in DEAD:
         ctx.seal(deploy_pending=True)
 
     gql(
@@ -200,6 +202,24 @@ def operaton_service(ctx: Context) -> None:
     if ctx.secrets.get("deploy_pending"):
         gql(ctx.http, auth, DEPLOY, s=service, e=env)
         ctx.seal(deploy_pending=False)
+
+
+def engine_version(image: str | None) -> tuple[int, ...] | None:
+    """`…/zm-operaton:2.2.2-zm.3` → (2, 2, 2, 3): Operaton's version, then our image build (run
+    numbers only grow). None for any other tag, which never counts as newer than OPERATON_IMAGE."""
+    found = re.fullmatch(r".+:(\d+)\.(\d+)\.(\d+)-zm\.(\d+)", image or "")
+    return tuple(int(n) for n in found.groups()) if found else None
+
+
+def set_variables(ctx: Context, variables: dict[str, str]) -> None:
+    """Set `variables` on the client's engine without a redeploy; its next deploy reads them
+    (`zm-worker rotate-service-account`, #58)."""
+    project, env, auth = _railway(ctx.settings)
+    service = _find(ctx.http, auth, env, _service_name(ctx))
+    if service is None:
+        raise RuntimeError(f"{_service_name(ctx)} isn't in this Railway environment")
+    upsert = {"projectId": project, "environmentId": env, "serviceId": service}
+    gql(ctx.http, auth, UPSERT, input={**upsert, "variables": variables, "skipDeploys": True})
 
 
 def _log_tail(ctx: Context) -> str:

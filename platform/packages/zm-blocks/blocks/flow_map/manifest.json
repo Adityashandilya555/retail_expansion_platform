@@ -1,0 +1,13 @@
+{
+  "name": "flow_map",
+  "version": 1,
+  "description": "A flow's stages drawn as a map: one box per stage, arrows from the stages each waits for (`after`), so parallel stages sit side by side. On a department page each box shows how many cases are in that stage now; on a case page (overview tab) each box shows the case's state there (done, open, queued, closed). `flow` names the flow (else the page's, else the release's first).",
+  "regions": ["main", "overview"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "flow": { "type": "string" }
+    }
+  }
+}

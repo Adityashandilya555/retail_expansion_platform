@@ -1,0 +1,121 @@
+"""#52 without the stack: approval steps, reasons, chain progress and labels."""
+
+import copy
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from zm_api import approvals
+from zm_api.errors import FormInvalid
+
+QSR = json.loads(
+    (Path(__file__).resolve().parents[3] / "packages/templates/qsr/workflow.json").read_text()
+)
+L2, L3 = "qsr_licences__appr_legal_L2", "qsr_licences__appr_legal_L3"
+
+
+def qsr(**approval: Any) -> dict[str, Any]:
+    wf = copy.deepcopy(QSR)
+    stage = next(s for f in wf["flows"] for s in f["stages"] if s["key"] == "statutory")
+    stage["tasks"].insert(
+        0,
+        {"id": "qsr_dd", "name": "Due diligence", "performer": {"department": "legal", "level": 1}},
+    )
+    stage["tasks"][1]["approval"].update(approval)
+    return wf
+
+
+def d(key: str, outcome: str | None, at: int) -> dict[str, Any]:
+    return {
+        "task_def_key": key,
+        "outcome": outcome,
+        "submitted_by": None,
+        "name": f"by {key[-2:]}",
+        "created_at": datetime(2026, 11, at, tzinfo=UTC),
+    }
+
+
+def test_a_step_knows_its_task_targets_and_reasons() -> None:
+    wf = qsr(send_back_to=["qsr_licences", "qsr_dd"], reject_reasons=[{"id": "t", "label": "T"}])
+    step = approvals.step_of(wf, L3)
+    assert step is not None and step.ids == [L2, L3]
+    assert step.targets() == [
+        {"task_id": "qsr_licences", "name": "Statutory licences"},
+        {"task_id": "qsr_dd", "name": "Due diligence"},
+    ]
+    assert approvals.step_of(wf, "qsr_licences") is None
+    assert approvals.step_of(wf, "qsr_licences__appr_legal_L9") is None
+    one = approvals.step_of(qsr(), L2)
+    assert one is not None and [t["task_id"] for t in one.targets()] == ["qsr_licences"]
+
+
+def test_chain_progress_is_the_current_round() -> None:
+    step = approvals.step_of(qsr(), L3)
+    assert step is not None
+    # L2 approved, L3 sent back, the task again: a new round, both pending
+    first = [d("qsr_licences", None, 1), d(L2, "approve", 2), d(L3, "send_back", 3)]
+    assert [x.status for x in approvals.chain(step, first)] == ["approved", "sent_back"]
+    again = [*first, d("qsr_licences", None, 4)]
+    assert [x.status for x in approvals.chain(step, again)] == ["pending", "pending"]
+    later = [*again, d(L2, "approve", 5)]
+    chain = approvals.chain(step, later)
+    assert [x.status for x in chain] == ["approved", "pending"]
+    assert chain[0].by_name == "by L2" and chain[0].at == datetime(2026, 11, 5, tzinfo=UTC)
+    assert approvals.status_of("send_back__qsr_dd") == "sent_back"
+    assert approvals.status_of("reject") == "rejected"
+    # sent back to another step (the due diligence), that step, then the task: a new round
+    other = [*later, d(L3, "send_back__qsr_dd", 6), d("qsr_dd", None, 7)]
+    assert [x.status for x in approvals.chain(step, other)] == ["approved", "sent_back"]
+    redone = [*other, d("qsr_licences", None, 8)]
+    assert [x.status for x in approvals.chain(step, redone)] == ["pending", "pending"]
+
+
+def test_a_repeated_approver_gets_its_own_step() -> None:
+    """The same department and level twice in a chain: the compiler's `_<i>` id for the second."""
+    wf = qsr()
+    task = next(
+        t for f in wf["flows"] for s in f["stages"] for t in s["tasks"] if t["id"] == "qsr_licences"
+    )
+    task["approval"]["chain"].append({"department": "legal", "level": 2})
+    step = approvals.step_of(wf, f"{L2}_2")
+    assert step is not None and step.ids == [L2, L3, f"{L2}_2"]
+    links = approvals.chain(step, [d("qsr_licences", None, 1), d(L2, "approve", 2)])
+    assert [x.status for x in links] == ["approved", "pending", "pending"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason", "message"),
+    [
+        ("reject", None, "Pick a reason"),
+        ("reject", "nope", "Not one of this approval's reasons"),
+        ("approve", "t", "Only a rejection takes a reason"),
+    ],
+)
+def test_reasons_are_checked(outcome: str, reason: str | None, message: str) -> None:
+    step = approvals.step_of(qsr(reject_reasons=[{"id": "t", "label": "T"}]), L2)
+    with pytest.raises(FormInvalid) as e:
+        approvals.check_reason(step, outcome, reason)
+    assert [(x.path, x.message) for x in e.value.errors or []] == [("/reason", message)]
+
+
+def test_without_reasons_a_rejection_needs_none_and_other_tasks_take_none() -> None:
+    approvals.check_reason(approvals.step_of(qsr(), L2), "reject", None)
+    approvals.check_reason(
+        approvals.step_of(qsr(reject_reasons=[{"id": "t", "label": "T"}]), L2), "reject", "t"
+    )
+    with pytest.raises(FormInvalid):
+        approvals.check_reason(None, "reject", "t")
+
+
+def test_labels() -> None:
+    wf = qsr(
+        send_back_to=["qsr_licences", "qsr_dd"], reject_reasons=[{"id": "t", "label": "Title"}]
+    )
+    assert approvals.outcome_label(wf, L3, "send_back__qsr_dd") == "Send back to Due diligence"
+    assert approvals.outcome_label(wf, L3, "approve") == "Approve"
+    assert approvals.outcome_label(wf, "qsr_licences", None) is None
+    assert approvals.reason_label(wf, L2, "t") == "Title"
+    assert approvals.reason_label(wf, L2, "gone") == "gone"  # a reason removed since: its id

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import zm_worker.__main__ as worker_main
-from zm_worker import reconcile
+from zm_worker import reconcile, storage_cleanup
 
 
 @pytest.fixture
@@ -20,6 +20,7 @@ def ticks(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
     monkeypatch.setattr(worker_main, "_last_reconcile", None)
     monkeypatch.setattr(reconcile, "run_once", lambda older_than=120.0: calls.append(older_than))
+    monkeypatch.setattr(storage_cleanup, "run_once", lambda only=None: {})  # #178, its own tests
     return calls
 
 
@@ -52,6 +53,7 @@ def test_a_failing_pass_is_logged_and_the_loop_goes_on(
     monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
     monkeypatch.setattr(worker_main, "_last_reconcile", None)
+    monkeypatch.setattr(storage_cleanup, "run_once", lambda only=None: {})
 
     def boom(older_than: float = 120.0) -> None:
         raise OSError("registry down")
@@ -106,8 +108,22 @@ def resynced(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
     return seen
 
 
+@pytest.fixture
+def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's running case move, recorded once Operaton finished it (#66), instead of a
+    database."""
+    seen: list[str] = []
+
+    async def fake_settle(ctx: SimpleNamespace) -> bool:
+        seen.append(ctx.slug)
+        return False
+
+    monkeypatch.setattr(reconcile.migration, "settle", fake_settle)
+    return seen
+
+
 def test_one_clients_failure_doesnt_stop_the_others(
-    monkeypatch: pytest.MonkeyPatch, resynced: list[tuple[str, float]]
+    monkeypatch: pytest.MonkeyPatch, resynced: list[tuple[str, float]], settled: list[str]
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -135,10 +151,11 @@ def test_one_clients_failure_doesnt_stop_the_others(
         "qsr": Counter(mirrored=1),
     }
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
+    assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
     assert FakeResolver.closed
 
 
-@pytest.mark.usefixtures("resynced")
+@pytest.mark.usefixtures("resynced", "settled")
 def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
