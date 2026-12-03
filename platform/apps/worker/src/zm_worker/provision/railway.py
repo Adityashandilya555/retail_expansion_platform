@@ -6,6 +6,7 @@ A project token authenticates with `Project-Access-Token`, account/workspace tok
 (https://docs.railway.com/reference/public-api).
 """
 
+import re
 from typing import Any
 
 import httpx
@@ -164,13 +165,12 @@ def operaton_service(ctx: Context) -> None:
     }
     current = gql(ctx.http, auth, VARIABLES, p=project, e=env, s=service)["variables"]
     changed = {k: v for k, v in wanted.items() if current.get(k) != v}
+    running = (instance["source"] or {}).get("image")
+    have, want = engine_version(running), engine_version(image)
+    if have and want and have > want:
+        image = running  # upgraded by hand before OPERATON_IMAGE (one client at a time, #67)
     latest = instance["latestDeployment"]
-    if (
-        changed
-        or (instance["source"] or {}).get("image") != image
-        or latest is None
-        or latest["status"] in DEAD
-    ):
+    if changed or running != image or latest is None or latest["status"] in DEAD:
         ctx.seal(deploy_pending=True)
 
     gql(
@@ -202,6 +202,13 @@ def operaton_service(ctx: Context) -> None:
     if ctx.secrets.get("deploy_pending"):
         gql(ctx.http, auth, DEPLOY, s=service, e=env)
         ctx.seal(deploy_pending=False)
+
+
+def engine_version(image: str | None) -> tuple[int, ...] | None:
+    """`…/zm-operaton:2.2.2-zm.3` → (2, 2, 2, 3): Operaton's version, then our image build (run
+    numbers only grow). None for any other tag, which never counts as newer than OPERATON_IMAGE."""
+    found = re.fullmatch(r".+:(\d+)\.(\d+)\.(\d+)-zm\.(\d+)", image or "")
+    return tuple(int(n) for n in found.groups()) if found else None
 
 
 def set_variables(ctx: Context, variables: dict[str, str]) -> None:

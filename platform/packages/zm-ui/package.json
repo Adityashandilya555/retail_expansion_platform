@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./test": "./src/test/index.tsx",
     "./test-setup": "./src/test/setup.ts",
-    "./samples": "./src/samples.tsx"
+    "./samples": "./src/samples.tsx",
+    "./sentry": "./src/sentry.tsx"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
@@ -16,6 +17,7 @@
     "@mantine/core": "~9.7.2",
     "@mantine/hooks": "~9.7.2",
     "@mantine/notifications": "~9.7.2",
+    "@sentry/react": "11.12.0",
     "lucide-react": "^1.57.0"
   },
   "peerDependencies": {

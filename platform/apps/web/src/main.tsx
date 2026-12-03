@@ -1,6 +1,9 @@
 import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
+import { ErrorBoundary, startSentry } from "@zm/ui/sentry";
 import { App } from "./App";
+
+startSentry(import.meta.env.VITE_SENTRY_DSN);
 
 // /dev/ui and /dev/layouts exist only on the dev server: in production builds this branch and the
 // pages' chunks are dropped.
@@ -16,12 +19,14 @@ const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
 createRoot(root).render(
   <StrictMode>
-    {Dev ? (
-      <Suspense fallback={null}>
-        <Dev />
-      </Suspense>
-    ) : (
-      <App />
-    )}
+    <ErrorBoundary>
+      {Dev ? (
+        <Suspense fallback={null}>
+          <Dev />
+        </Suspense>
+      ) : (
+        <App />
+      )}
+    </ErrorBoundary>
   </StrictMode>,
 );
