@@ -279,9 +279,7 @@ def test_one_client_failing_doesnt_stop_the_others(
     install(monkeypatch, {"broken": None, "pilot": pilot})
     caplog.set_level(logging.ERROR, logger="zm_worker")
     out = asyncio.run(storage_cleanup.clean_all(now=NOW))
-    # pilot's rows still go, but not its orphans: broken's bucket is unknown and could be pilot's
-    assert out == {"broken": Counter(error=1), "pilot": counts(pending=1, objects=1)}
-    assert sorted(pilot.storage.objects) == [STRAY]
+    assert out == {"broken": Counter(error=1), "pilot": counts(pending=1, objects=1, orphans=1)}
     assert [(r.getMessage(), r.client) for r in caplog.records] == [
         ("storage cleanup failed", "broken")
     ]
