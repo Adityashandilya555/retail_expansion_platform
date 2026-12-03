@@ -9,6 +9,7 @@ from zm_api import (
     cases_routes,
     change_requests,
     clients,
+    cr_assistant,
     cr_review,
     drafts,
     errors,
@@ -39,6 +40,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.platform = PlatformRegistry()  # client registry + owner tables
     app.state.resolver = resolver or Resolver(app.state.platform)
     app.state.workspace_limit = auth.RateLimit(10, 60.0)  # POST /auth/workspace: 10/min/IP
+    # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
+    app.state.draft_limit = auth.RateLimit(20, 3600.0)
     errors.install(app)
     for router in (
         auth.router,
@@ -56,6 +59,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         people.routes,
         people.owner_routes,
         change_requests.routes,
+        cr_assistant.routes,
         cr_review.routes,
         loop.routes,
     ):

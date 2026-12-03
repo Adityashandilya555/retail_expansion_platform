@@ -589,6 +589,52 @@
         "title": "CaseRow",
         "type": "object"
       },
+      "ChangeDescription": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "ChangeDescription",
+        "type": "object"
+      },
+      "ChangeDrafts": {
+        "properties": {
+          "drafts": {
+            "description": "Each one ready for POST /change-requests, checked against the active release.",
+            "items": {
+              "$ref": "#/components/schemas/ChangeRequestIn"
+            },
+            "title": "Drafts",
+            "type": "array"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Claude's words: a question when the description was unclear, or what it couldn't draft.",
+            "title": "Reply"
+          }
+        },
+        "required": [
+          "drafts",
+          "reply"
+        ],
+        "title": "ChangeDrafts",
+        "type": "object"
+      },
       "ChangeOut": {
         "properties": {
           "after_sha256": {
@@ -4345,6 +4391,48 @@
           }
         },
         "summary": "Submit Change Request",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/change-requests/draft": {
+      "post": {
+        "description": "Drafts of what the admin describes, for them to check and send; nothing is stored. 409\nbefore the first publish (there's nothing to change yet), 503 when Claude can't answer.",
+        "operationId": "draft_change_requests_app_admin_change_requests_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeDescription"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDrafts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Draft Change Requests",
         "tags": [
           "app"
         ]

@@ -29,6 +29,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/change-requests/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Change Requests
+         * @description Drafts of what the admin describes, for them to check and send; nothing is stored. 409
+         *     before the first publish (there's nothing to change yet), 503 when Claude can't answer.
+         */
+        post: operations["draft_change_requests_app_admin_change_requests_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/change-requests/targets": {
         parameters: {
             query?: never;
@@ -1363,6 +1384,24 @@ export interface components {
              * @description The case's first text start field (e.g. the site's name), else its code.
              */
             title: string;
+        };
+        /** ChangeDescription */
+        ChangeDescription: {
+            /** Text */
+            text: string;
+        };
+        /** ChangeDrafts */
+        ChangeDrafts: {
+            /**
+             * Drafts
+             * @description Each one ready for POST /change-requests, checked against the active release.
+             */
+            drafts: components["schemas"]["ChangeRequestIn"][];
+            /**
+             * Reply
+             * @description Claude's words: a question when the description was unclear, or what it couldn't draft.
+             */
+            reply: string | null;
         };
         /** ChangeOut */
         ChangeOut: {
@@ -2891,6 +2930,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeRequestOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    draft_change_requests_app_admin_change_requests_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeDescription"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeDrafts"];
                 };
             };
             /** @description Problem details (RFC 9457) */
