@@ -39,6 +39,17 @@ test("on a case page each stage says the case's state there", async () => {
   expect(await stages()).toEqual(["BD qualification: Done", "Legal, after BD qualification: In progress", "Design, after Legal: Not started"]);
 });
 
+test("on a phone the map keeps a readable size and scrolls sideways, by keys too", async () => {
+  drawPage(home, { path: "/app/home", routes: { "GET /app/cases": () => sampleCases } });
+  await screen.findAllByText("1 open", { exact: false });
+  const scroller = screen.getByRole("group", { name: "Store launch map" });
+  expect(scroller.tabIndex).toBe(0);
+  expect(scroller.style.overflowX).toBe("auto");
+  // 3 columns, 710 px wide: fitView (padding 0.1) zooms 1 / 1.1 × the box over the flow, so 0.8 needs 625 px
+  const drawing = scroller.querySelector<HTMLElement>("[data-zm-flow-map]");
+  expect(drawing?.style.minWidth).toBe(`${Math.ceil(710 * 1.1 * 0.8) + 4}px`);
+});
+
 test.each(["light", "dark"] as const)("axe passes (%s)", async (scheme) => {
   drawPage(home, { path: "/app/home", routes: { "GET /app/cases": () => sampleCases }, scheme });
   await screen.findAllByText("1 open", { exact: false });
