@@ -19,7 +19,8 @@
           "key": "overview",
           "description": "Overview tab: the case's details.",
           "allowed_blocks": [
-            "case_fields"
+            "case_fields",
+            "flow_map"
           ]
         },
         {
@@ -39,7 +40,9 @@
         {
           "key": "documents",
           "description": "Documents tab: the case's files.",
-          "allowed_blocks": []
+          "allowed_blocks": [
+            "document_checklist"
+          ]
         }
       ]
     },
@@ -61,6 +64,8 @@
           "description": "The main column: inboxes, case tables.",
           "allowed_blocks": [
             "case_table",
+            "flow_map",
+            "stage_pipeline",
             "task_inbox"
           ]
         },
@@ -68,6 +73,7 @@
           "key": "aside",
           "description": "A narrow column beside main; main takes the full width when it's empty.",
           "allowed_blocks": [
+            "stage_pipeline",
             "task_inbox"
           ]
         }
@@ -183,6 +189,50 @@
         }
       }
     },
+    "document_checklist": {
+      "1": {
+        "name": "document_checklist",
+        "version": 1,
+        "description": "On a case page's documents tab: each document slot of the case's flow (the document fields of its start form and its steps' forms, in flow order) with whether the case has a file for it yet, the latest one's name, who uploaded it and when, and a download. `fields` lists the slots to show, in that order (else every one the user may see).",
+        "regions": [
+          "documents"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "flow_map": {
+      "1": {
+        "name": "flow_map",
+        "version": 1,
+        "description": "A flow's stages drawn as a map: one box per stage, arrows from the stages each waits for (`after`), so parallel stages sit side by side. On a department page each box shows how many cases are in that stage now; on a case page (overview tab) each box shows the case's state there (done, open, queued, closed). `flow` names the flow (else the page's, else the release's first).",
+        "regions": [
+          "main",
+          "overview"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "kpi_strip": {
       "1": {
         "name": "kpi_strip",
@@ -241,6 +291,26 @@
                   ]
                 }
               }
+            }
+          }
+        }
+      }
+    },
+    "stage_pipeline": {
+      "1": {
+        "name": "stage_pipeline",
+        "version": 1,
+        "description": "A flow's stages in order, each with how many of its cases are in it now (open there), then how many are completed: where the work sits. `flow` names the flow (else the page's, else the release's first). Counted over the newest 500 cases, like case_table: past that a count shows as N+.",
+        "regions": [
+          "main",
+          "aside"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string"
             }
           }
         }

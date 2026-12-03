@@ -230,6 +230,22 @@ def test_rerun_with_nothing_changed_creates_and_deploys_nothing(fake: FakeRailwa
 
 
 @respx.mock
+def test_a_rerun_never_seals_back_the_password_it_read(fake: FakeRailway) -> None:
+    """#58: a re-run that opened before a rotation holds the old password; sealing it would
+    undo the rotation (the engine has the new one, every call 401s). It seals only one it made."""
+    mock(fake)
+    rec = Recorder()
+    railway.operaton_service(context(rec))
+    ctx = context(rec)
+    ctx.secrets = dict(rec.secrets)  # opened before the rotation
+    rec.secrets["service_account_password"] = "rotated"  # the rotation sealed the new one
+
+    railway.operaton_service(ctx)
+
+    assert rec.secrets["service_account_password"] == "rotated"
+
+
+@respx.mock
 def test_a_changed_variable_is_upserted_alone_and_redeployed(fake: FakeRailway) -> None:
     mock(fake)
     rec = Recorder()

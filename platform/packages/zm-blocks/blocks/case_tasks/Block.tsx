@@ -1,5 +1,6 @@
 import { Accordion, Button, Group, Modal, Select, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { components } from "@zm/api-client";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
 import { useMemo, useState } from "react";
@@ -115,10 +116,10 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
 
   const t = task.data;
   const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value }]));
-  const submit: ZmFormProps["onSubmit"] = async (values) => {
+  const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
     const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values },
+      body: { values, ...(extra?.reason !== undefined && { reason: extra.reason }) },
     });
     if (!data) {
       if (response.status === 422 && error?.errors) return error.errors;
@@ -139,17 +140,55 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
     ]);
   };
   return (
-    <ZmForm
-      key={id}
-      schema={t.form.schema as FormSchema}
-      layout={t.form.layout as ZmFormProps["layout"]}
-      readOnly={!t.editable}
-      caseLabel={caseLabel}
-      caseData={caseData}
-      onSubmit={submit}
-      files={files}
-      loadPeople={loadPeople}
-    />
+    <Stack gap="sm">
+      {t.approval && <ChainProgress chain={t.approval.chain} />}
+      <ZmForm
+        key={id}
+        schema={t.form.schema as FormSchema}
+        layout={t.form.layout as ZmFormProps["layout"]}
+        readOnly={!t.editable}
+        values={t.editable ? t.prefill : undefined} // a line items list seeded from the case's earlier one, to fill (S2-12)
+        caseLabel={caseLabel}
+        caseData={caseData}
+        onSubmit={submit}
+        files={files}
+        loadPeople={loadPeople}
+        approval={t.approval ? { reasons: t.approval.reasons } : undefined}
+      />
+    </Stack>
+  );
+}
+
+type Link = NonNullable<components["schemas"]["TaskDetail"]["approval"]>["chain"][number];
+const STATUS: Record<Link["status"], { word: string; tone: "done" | "open" | "queued" | "closed" }> = {
+  approved: { word: "approved", tone: "done" },
+  pending: { word: "pending", tone: "queued" },
+  sent_back: { word: "sent back", tone: "open" },
+  rejected: { word: "rejected", tone: "closed" },
+};
+
+/** An approval's progress in this round, e.g. "Legal L2 approved · Legal L3 pending" (S2-11). */
+function ChainProgress({ chain }: { chain: Link[] }) {
+  return (
+    <Group gap="xs" aria-label="Approval progress" role="list">
+      {chain.map((link, i) => (
+        <Group key={i} gap={4} role="listitem">
+          {i > 0 && (
+            <Text size="sm" c="dimmed" aria-hidden>
+              ·
+            </Text>
+          )}
+          <StatusPill tone={STATUS[link.status].tone}>
+            {link.department_name} L{link.level} {STATUS[link.status].word}
+          </StatusPill>
+          {link.by_name && (
+            <Text size="xs" c="dimmed">
+              {link.by_name}
+            </Text>
+          )}
+        </Group>
+      ))}
+    </Group>
   );
 }
 
@@ -230,7 +269,8 @@ export function CaseTasks({ ui, page }: BlockProps) {
               columns={[
                 { key: "task", header: "Task", render: (d) => d.task_name },
                 { key: "by", header: "Who", render: (d) => d.by_name ?? "—" },
-                { key: "outcome", header: "Outcome", render: (d) => d.outcome ?? "—" },
+                { key: "outcome", header: "Outcome", render: (d) => d.outcome_label ?? d.outcome ?? "—" },
+                { key: "reason", header: "Reason", render: (d) => d.reason_label ?? "" },
                 { key: "comment", header: "Comment", render: (d) => d.comment ?? "" },
                 { key: "at", header: "When", render: (d) => new Date(d.at).toLocaleString(), sortValue: (d) => d.at },
               ]}

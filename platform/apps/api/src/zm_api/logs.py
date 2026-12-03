@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from zm_api.secrets import scrub
+
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 client: ContextVar[str | None] = ContextVar("client", default=None)
 
@@ -38,7 +40,7 @@ class JsonFormatter(logging.Formatter):
         out.update({k: getattr(record, k) for k in _EXTRA if hasattr(record, k)})
         if record.exc_info:
             out["exc"] = self.formatException(record.exc_info)
-        return json.dumps(out, default=str)
+        return scrub(json.dumps(out, default=str))  # no DSN password or sealed box (#58)
 
 
 def configure(level: str = "info") -> None:

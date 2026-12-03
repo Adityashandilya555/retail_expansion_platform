@@ -41,6 +41,9 @@ from .test_tasks import Stack
 Doc = dict[str, Any]
 OWNER = uuid.uuid4()
 TEMPLATES = Path(__file__).resolve().parents[3] / "packages" / "templates"
+NONE = {"template_rows": [], "seed_from": "", "formula": ""}
+"""The field tools' line-items and computed arguments (#53), unused by these fields."""
+
 OPTIONAL = json.loads((TEMPLATES / "matrix-retail" / "optional-fields.json").read_text())["fields"]
 LIVE = live(matrix_retail())  # v1, as publish records it
 V1 = [LIVE["fields"]]  # the published releases' fields once v1 is out
@@ -55,7 +58,7 @@ DETAILS_FORM = ["carpet_area", "frontage_ft", "monthly_rent", "nearest_competito
 # and a store model added.
 DEMO_2: list[tuple[str, Doc]] = [
     *[
-        ("add_field", {"key": k, **OPTIONAL[k], "required": False, "options": []})
+        ("add_field", {"key": k, **OPTIONAL[k], "required": False, "options": [], **NONE})
         for k in ("state", "district", "landlord_pan")
     ],
     (
@@ -91,11 +94,11 @@ DEMO_2: list[tuple[str, Doc]] = [
             ],
         },
     ),
-    ("update_field", {"key": "city", "label": "Town", "options": [], "required": True}),
+    ("update_field", {"key": "city", "label": "Town", "options": [], "required": True, **NONE}),
     ("remove_field", {"key": "address"}),
     (
         "update_field",
-        {"key": "landlord_pan", "label": "Landlord PAN", "options": [], "required": True},
+        {"key": "landlord_pan", "label": "Landlord PAN", "options": [], "required": True, **NONE},
     ),
     (
         "update_field",
@@ -104,6 +107,7 @@ DEMO_2: list[tuple[str, Doc]] = [
             "label": "Store model",
             "options": [*STORE_MODELS, {"id": "drive_thru", "label": "Drive-thru"}],
             "required": True,
+            **NONE,
         },
     ),
 ]

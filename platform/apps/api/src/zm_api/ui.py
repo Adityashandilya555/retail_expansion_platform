@@ -13,6 +13,7 @@ release published before #170 gets it too.
 """
 
 from collections.abc import Mapping
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -43,6 +44,8 @@ class UiStage(BaseModel):
     department: str
     sla_days: int | None = None
     """Days a case may spend in the stage before it shows as overdue (S2-29)."""
+    after: list[str] = []
+    """Stage keys that must finish first (the flow map's arrows, #53)."""
 
 
 class UiField(BaseModel):
@@ -64,6 +67,9 @@ class UiFlow(BaseModel):
     start_form: FormOut | None
     """The start form as `POST /app/cases` validates it for this user, without sections hidden
     from their level; null when they may not start the flow."""
+    document_fields: list[UiField] = []
+    """The flow's document fields the user may see, in flow order (the document checklist, #53):
+    those placed on its start form and its steps' forms."""
 
 
 class AppUi(BaseModel):
@@ -84,6 +90,24 @@ def form_fields(wf: WorkflowV1, form: str) -> list[UiField]:
     ]
 
 
+def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField]:
+    """A flow's document fields, start form first then its steps' forms in stage order, each once,
+    without those hidden from the user (#53)."""
+    forms = [flow.start.form] + [
+        t.form
+        for s in flow.stages
+        for item in s.tasks
+        for t in (item.parallel if hasattr(item, "parallel") else [item])
+        if t.form
+    ]
+    seen: dict[str, UiField] = {}
+    for form in forms:
+        for field in form_fields(wf, form):
+            if field.type == "document" and field.key not in hidden:
+                seen.setdefault(field.key, field)
+    return list(seen.values())
+
+
 def start_form(release: ReleaseRow, flow_key: str, levels: Mapping[str, int]) -> FormOut | None:
     """The flow's start form as this user fills it; None when `POST /app/cases` would refuse
     them (`tasks.startable_flow`) or the release has no start form for the flow."""
@@ -101,6 +125,7 @@ def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int])
     wf = WorkflowV1.model_validate(release.workflow, context={"structural_only": True})
     opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels)}
     nav = [n for n in apps.nav if audience.admits(n.visible_to, levels) and n.page in opens]
+    hidden = tasks.hidden_fields(release.workflow, levels)
     shown, linked = {n.page for n in nav}, {n.page for n in apps.nav}
     flows = [
         UiFlow(
@@ -109,11 +134,18 @@ def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int])
             case_label=f.case_label,
             case_code=f.case_code.pattern,
             stages=[
-                UiStage(key=s.key, name=s.name, department=s.department, sla_days=s.sla_days)
+                UiStage(
+                    key=s.key,
+                    name=s.name,
+                    department=s.department,
+                    sla_days=s.sla_days,
+                    after=list(s.after),
+                )
                 for s in f.stages
             ],
             start_fields=form_fields(wf, f.start.form),
             start_form=start_form(release, f.key, levels),
+            document_fields=document_fields(wf, f, hidden),
         )
         for f in wf.flows
     ]

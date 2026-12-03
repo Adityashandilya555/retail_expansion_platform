@@ -238,9 +238,8 @@ KEYS = [
 
 
 def mock_keys_and_patch(exposed: str = supabase.NO_EXPOSED_SCHEMAS) -> respx.Route:
-    respx.get(f"{API}/v1/projects/{REF}/api-keys", params={"reveal": "true"}).mock(
-        return_value=httpx.Response(200, json=KEYS)
-    )
+    # reveal=true for the service key; the anon key is asked for without it (#58)
+    respx.get(f"{API}/v1/projects/{REF}/api-keys").mock(return_value=httpx.Response(200, json=KEYS))
     respx.get(f"{API}/v1/projects/{REF}/postgrest").mock(
         return_value=httpx.Response(200, json={"db_schema": exposed})
     )

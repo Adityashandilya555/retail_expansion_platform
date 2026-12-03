@@ -1,0 +1,5 @@
+/* flow_map (S2-12): a read-only drawing, so the connection points React Flow draws for editing are
+   left out (design QA, S2-19). No colours here: those come from Mantine's tokens. */
+[data-zm-flow-map] .react-flow__handle {
+  visibility: hidden;
+}
