@@ -239,7 +239,9 @@ def main(argv: list[str] | None = None) -> int:
     pat.add_argument("--name", default="MCP", help="what the token is for, e.g. Claude Code")
     what = pat.add_mutually_exclusive_group()
     what.add_argument("--list", action="store_true", help="list the owner's live tokens instead")
-    what.add_argument("--revoke", metavar="ID", help="revoke a token by its id (or an id prefix)")
+    what.add_argument(
+        "--revoke", metavar="ID", help="revoke a token by its id (or 8+ characters of it)"
+    )
     people = sub.add_parser("users", help="client users").add_subparsers(
         dest="action", required=True
     )

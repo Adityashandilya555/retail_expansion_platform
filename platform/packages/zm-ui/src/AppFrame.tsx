@@ -1,4 +1,4 @@
-import { ActionIcon, AppShell, Avatar, Badge, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton } from "@mantine/core";
+import { ActionIcon, AppShell, Avatar, Badge, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { useLocalStorage } from "@mantine/hooks";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -63,8 +63,11 @@ export function AppFrame({
             {user && (
               <Menu position="bottom-end" shadow="md">
                 <Menu.Target>
-                  <UnstyledButton aria-label={`Account: ${user.name}`}>
-                    <Avatar name={user.name} color="initials" radius="xl" size="md" />
+                  {/* the initials are decoration; the name is the button's own text, so the label a
+                      sighted user reads is in it (WCAG 2.5.3) */}
+                  <UnstyledButton>
+                    <Avatar name={user.name} color="initials" radius="xl" size="md" aria-hidden />
+                    <VisuallyHidden>Account: {user.name}</VisuallyHidden>
                   </UnstyledButton>
                 </Menu.Target>
                 <Menu.Dropdown>

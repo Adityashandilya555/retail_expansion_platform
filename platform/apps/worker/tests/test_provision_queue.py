@@ -127,6 +127,39 @@ def test_runs_steps_in_seq_order_and_persists_what_they_seal(conn) -> None:
     assert sealed.unseal(row["secrets"]) == {"supabase_ref": "ref1"}
 
 
+def test_two_writers_on_one_client_keep_each_others_secrets(conn) -> None:
+    """A step and a rotation (#58), each on a Context opened before the other wrote: a seal
+    merges into the row as it is now, under a row lock, instead of reverting the other's keys."""
+    client_id = new_client(conn, "one")
+    with httpx.Client() as http, psycopg.connect(URL, autocommit=True) as other:
+        step = runner.open_context(conn, client_id, SETTINGS, http, http)
+        rotation = runner.open_context(other, client_id, SETTINGS, http, http)
+        rotation.seal(service_account_password="old", service_account_password_next="new")
+        step.seal(service_role_key="from-the-step")
+        rotation.seal(service_account_password="new", service_account_password_next=None)
+        step.seal(deploy_pending=False)
+        expected = {
+            "service_role_key": "from-the-step",
+            "service_account_password": "new",
+            "deploy_pending": False,
+        }
+        assert sealed.unseal(client(conn, client_id)["secrets"]) == expected
+        assert step.secrets == expected  # read back from the row, the rotation's keys included
+
+        # while another transaction holds the row, a seal waits for it rather than racing it
+        sealed_it = threading.Event()
+        with conn.transaction():
+            conn.execute("select 1 from platform.clients where id = %s for update", (client_id,))
+            writer = threading.Thread(
+                target=lambda: (rotation.seal(late="1"), sealed_it.set()), daemon=True
+            )
+            writer.start()
+            assert not sealed_it.wait(1)
+        writer.join(10)
+        assert sealed_it.is_set()
+    assert sealed.unseal(client(conn, client_id)["secrets"]) == {**expected, "late": "1"}
+
+
 def test_a_step_waits_for_the_one_before_it(conn) -> None:
     client_id = new_client(conn, "one", "two")
     one, two = names(client_id, "one", "two")

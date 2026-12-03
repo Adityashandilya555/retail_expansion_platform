@@ -25,6 +25,8 @@ from zm_api.errors import Conflict, NotFound
 PREFIX = "zmpat_"
 MAX_LIVE = 20
 """Live tokens an owner may hold at once; past it, revoke one first (409)."""
+MIN_ID_PREFIX = 8
+"""`revoke` takes at least this much of a token's id: an empty one would match every id."""
 _log = logging.getLogger("zm_api.owner_tokens")
 
 
@@ -138,8 +140,11 @@ async def listed(conn: AsyncConnection, owner_id: UUID) -> list[OwnerTokenOut]:
 
 
 async def revoke(conn: AsyncConnection, owner_id: UUID, token: str) -> list[UUID]:
-    """Revoke the owner's live token whose id is `token` or starts with it; `/mcp` refuses it from
-    the next request. Answers what matched: nothing is revoked unless exactly one did."""
+    """Revoke the owner's live token whose id is `token` or starts with it (MIN_ID_PREFIX
+    characters at least); `/mcp` refuses it from the next request. Answers what matched: nothing
+    is revoked unless exactly one did."""
+    if len(token) < MIN_ID_PREFIX:
+        return []
     found = [t.id for t in await listed(conn, owner_id) if str(t.id).startswith(token.lower())]
     if len(found) == 1:
         await conn.execute(

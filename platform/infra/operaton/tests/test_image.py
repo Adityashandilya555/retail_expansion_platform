@@ -1,11 +1,15 @@
-"""S1-02 (#11): our Operaton image, checked against compose `operaton-pilot` (scripts/dev-up.sh).
+"""S1-02 (#11), Operaton 2.2.2 since #67: our image, checked against compose `operaton-pilot`
+(scripts/dev-up.sh).
 
 Host ports and the service account follow docker-compose.yml, including its overrides.
 Each test cleans up after itself, so it also passes on a kept data volume.
 """
 
 import os
+import subprocess
+import time
 import uuid
+from pathlib import Path
 
 import httpx
 import psycopg
@@ -14,6 +18,7 @@ import pytest
 pytestmark = pytest.mark.integration
 
 BASE = f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', '8080')}"
+ISO_BASE = f"http://localhost:{os.environ.get('OPERATON_ISO_PORT', '8081')}"
 REST = f"{BASE}/engine-rest"
 SERVICE_ACCOUNT = (
     os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
@@ -22,6 +27,9 @@ SERVICE_ACCOUNT = (
 SUPABASE_DB = 54322
 PG_ISO = int(os.environ.get("PG_ISO_PORT", "5434"))
 GROUP = {"id": "legal__L2", "name": "Legal L2", "type": "WORKFLOW"}
+# What the image runs on every start (default.yml's spring.sql.init, #67)
+UPGRADE = (Path(__file__).parents[1] / "upgrade.sql").read_text()
+SCHEMA_LOG = "select id_, version_ from operaton.act_ge_schema_log order by id_"
 
 BPMN_WITHOUT_TTL = """<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="zm-s1-02">
@@ -76,7 +84,8 @@ def test_uuid_user_is_created_and_joins_the_group(rest, legal_l2):
 
 def test_id_pattern_is_still_enforced(rest):
     response = rest.post("/group/create", json={"id": "bad id!", "name": "Bad", "type": "WORKFLOW"})
-    # Operaton 2.1.5 maps the whitelist's ProcessEngineException to 500, not 400 (EnsureUtil.java).
+    # Operaton maps the whitelist's ProcessEngineException to 500, not 400 (EnsureUtil.java; the
+    # same at v2.1.5 and v2.2.2).
     assert response.status_code == 500, response.text
     assert "not a valid resource identifier" in response.json()["message"]
 
@@ -86,8 +95,16 @@ def test_rest_needs_credentials_but_health_does_not():
     assert httpx.get(f"{BASE}/health", timeout=10).status_code == 200
 
 
-def test_webapps_are_off():
-    assert httpx.get(f"{BASE}/operaton/app/tasklist/", timeout=10).status_code == 404
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/operaton/app/tasklist/",
+        "/",  # webapps-neo, shipped in the image since 2.2 (#87 decides when it's turned on)
+        "/swaggerui/index.html",
+    ],
+)
+def test_webapps_are_off(path):
+    assert httpx.get(f"{BASE}{path}", timeout=10).status_code == 404
 
 
 def test_bpmn_without_history_ttl_deploys(rest):
@@ -141,3 +158,51 @@ def test_engine_tables_live_only_in_operaton_schema(db_port):
             " where table_name like 'act\\_%' group by table_schema"
         ).fetchall()
     assert set(dict(rows)) == {"operaton"}, rows
+
+
+@pytest.mark.parametrize(
+    ("created_at", "after"),
+    [
+        ("7.24.0", [("0", "7.24.0"), ("1400", "7.25.0")]),  # by 2.1: upgraded, once
+        ("7.25.0", [("0", "7.25.0")]),  # by 2.2: nothing to do
+        ("7.26.0", [("0", "7.26.0")]),  # by a newer engine: no older step runs again
+    ],
+)
+def test_upgrade_sql_runs_each_step_once_and_only_from_its_version(created_at, after):
+    with connect(PG_ISO) as conn, conn.transaction(force_rollback=True):
+        conn.execute("delete from operaton.act_ge_schema_log")
+        conn.execute(
+            "insert into operaton.act_ge_schema_log values ('0', now(), %s)", (created_at,)
+        )
+        conn.execute(UPGRADE)
+        conn.execute(UPGRADE)
+        assert conn.execute(SCHEMA_LOG).fetchall() == after
+
+
+def test_upgrade_sql_leaves_a_vault_the_engine_has_not_created_alone():
+    with connect(PG_ISO) as conn, conn.transaction(force_rollback=True):
+        conn.execute("alter table operaton.act_ge_schema_log rename to act_ge_schema_log_later")
+        conn.execute(UPGRADE)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("CI"), reason="restarts operaton-iso: CI only, never a shared stack"
+)
+def test_the_engine_runs_upgrade_sql_when_it_starts():
+    # End to end through Spring's script runner, as zm_engine: a 2.1 schema log, then a restart.
+    with connect(PG_ISO) as conn:
+        conn.execute("delete from operaton.act_ge_schema_log")
+        conn.execute("insert into operaton.act_ge_schema_log values ('0', now(), '7.24.0')")
+    platform = Path(__file__).parents[3]
+    subprocess.run(["docker", "compose", "restart", "operaton-iso"], cwd=platform, check=True)
+    for _ in range(90):
+        try:
+            if httpx.get(f"{ISO_BASE}/health", timeout=5).status_code == 200:
+                break
+        except httpx.TransportError:
+            pass
+        time.sleep(2)
+    else:
+        pytest.fail("operaton-iso didn't come back after the restart")
+    with connect(PG_ISO) as conn:
+        assert conn.execute(SCHEMA_LOG).fetchall() == [("0", "7.24.0"), ("1400", "7.25.0")]

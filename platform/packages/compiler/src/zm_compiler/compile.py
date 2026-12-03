@@ -26,6 +26,13 @@ from zm_schema.models import (
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
 CLOSED = End("Closed", error="CLOSED")
+
+
+def send_back_outcome(task_id: str) -> str:
+    """The outcome of sending an approval back to one of several targets (#52)."""
+    return f"send_back__{task_id}"
+
+
 APPROVAL_OUTCOMES = {
     "approve": "Approve",
     "send_back": "Send back",
@@ -313,11 +320,27 @@ class _Compiler:
         answers and documents), so the approver sees, and can open, what they approve."""
         return list(dict.fromkeys([*t.show, *_filled(self.wf, t)]))
 
+    def stage_tasks(self, t: Task) -> list[Task]:
+        """Every task of the stage that holds `t` (send-back targets are among them)."""
+        for flow in self.wf.flows:
+            for stage in flow.stages:
+                found = [
+                    x
+                    for item in stage.tasks
+                    for x in (item.parallel if hasattr(item, "parallel") else [item])
+                ]
+                if any(x.id == t.id for x in found):
+                    return found
+        return []
+
     def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
         """One user task + gateway per approval chain entry after `t` (send back, reject)."""
         assert t.approval is not None
         chain = t.approval.chain
+        # one target (default: the approved task) keeps the plain `send_back` outcome; several
+        # are the approver's choice, one outcome each, `send_back__<task>` (#52, S3-D6)
         back = t.approval.send_back_to or t.id
+        backs = None if isinstance(back, str) else list(back)
         for i, (aid, link) in enumerate(zip(ids, chain, strict=True)):
             dept = next(d for d in self.wf.org.departments if d.key == link.department)
             p.node(
@@ -334,15 +357,28 @@ class _Compiler:
             p.flow(
                 gw, approve_to, f"${{{aid}_outcome == 'approve'}}", "Approve", hint=f"{aid}_approve"
             )
-            p.flow(
-                gw, back, f"${{{aid}_outcome == 'send_back'}}", "Send back", hint=f"{aid}_send_back"
-            )
-            outcomes = [
-                Outcome(id="approve", label=APPROVAL_OUTCOMES["approve"]),
-                Outcome(
-                    id="send_back", label=APPROVAL_OUTCOMES["send_back"], comment_required=True
-                ),
-            ]
+            outcomes = [Outcome(id="approve", label=APPROVAL_OUTCOMES["approve"])]
+            if backs is None:
+                assert isinstance(back, str)
+                p.flow(
+                    gw,
+                    back,
+                    f"${{{aid}_outcome == 'send_back'}}",
+                    "Send back",
+                    hint=f"{aid}_send_back",
+                )
+                outcomes.append(
+                    Outcome(
+                        id="send_back", label=APPROVAL_OUTCOMES["send_back"], comment_required=True
+                    )
+                )
+            else:
+                names = {x.id: x.name for x in self.stage_tasks(t)}
+                for target in backs:
+                    oid = send_back_outcome(target)
+                    label = f"Send back to {names.get(target, target)}"
+                    p.flow(gw, target, f"${{{aid}_outcome == '{oid}'}}", label, hint=f"{aid}_{oid}")
+                    outcomes.append(Outcome(id=oid, label=label, comment_required=True))
             if t.approval.allow_reject:
                 p.flow(
                     gw, CLOSED, f"${{{aid}_outcome == 'reject'}}", "Reject", hint=f"{aid}_reject"

@@ -6,12 +6,14 @@ make real draft edits on the pilot vault (`pytest -m integration` after dev-up.s
 
 import argparse
 import asyncio
+import hashlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -117,6 +119,17 @@ async def test_a_client_that_isnt_ready_or_doesnt_exist_is_a_clear_tool_error(ap
     assert app.state.calls == []
 
 
+async def test_a_tool_that_breaks_is_a_tool_error_without_the_errors_text(app, monkeypatch):
+    async def broken(*_args: Any, **_kw: Any) -> dict:
+        raise RuntimeError("connection to db.internal:5432 failed: select * from app.drafts")
+
+    monkeypatch.setattr(tools, "call", broken)
+    async with mcp_client(app, GOOD) as client:
+        result = await client.call_tool("get_overview", {"client_id": CLIENT})
+    assert result.is_error  # the dock's answer, never the SQL or the host
+    assert _found(result) == {"ok": False, "summary": "get_overview failed"}
+
+
 async def test_no_client_id_and_unknown_tools_are_tool_errors(app) -> None:
     async with mcp_client(app, GOOD) as client:
         assert (await client.call_tool("get_overview", {})).is_error
@@ -180,6 +193,32 @@ async def test_a_token_past_its_rate_gets_429_and_runs_nothing(app) -> None:
                     (await http.post("/mcp", json=TOOLS_LIST, headers=headers)).status_code
                 )
     assert codes == [200, 200, 429]
+
+
+async def test_an_address_past_its_rate_gets_429_before_its_token_is_looked_up(app) -> None:
+    from zm_api.auth import RateLimit
+
+    [route] = [r for r in app.router.routes if getattr(r, "path", None) == mcp_endpoint.PATH]
+    route.endpoint.ip_limit = RateLimit(2, 60.0)
+    headers = {"Authorization": "Bearer zmpat_junk", "Accept": "application/json"}
+    async with app.router.lifespan_context(app):
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://api.test"
+        ) as http:
+            codes = [(await http.post("/mcp", json=TOOLS_LIST, headers=headers)).status_code]
+            codes += [(await http.post("/mcp", json=TOOLS_LIST, headers=headers)).status_code]
+            codes += [(await http.post("/mcp", json=TOOLS_LIST, headers=headers)).status_code]
+    assert codes == [401, 401, 429]
+
+
+async def test_a_bearer_that_isnt_a_token_never_opens_a_connection() -> None:
+    no_app = SimpleNamespace(app=None)  # any database access would raise
+    assert await mcp_endpoint.owner_for_token(no_app, "junk") is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("prefix", ["", "1234567"])
+async def test_a_short_id_prefix_revokes_nothing(prefix: str) -> None:
+    assert await owner_tokens.revoke(None, OWNER.owner_id, prefix) == []  # type: ignore[arg-type]
 
 
 async def test_only_post_reaches_mcp(app) -> None:
@@ -265,10 +304,10 @@ async def test_a_fire_noc_slot_over_mcp_is_the_docks_change_and_undoes_in_the_co
         assert vault_sql("pilot", "select workflow from app.drafts") == before
         added = _found(await client.call_tool("add_document_slot", {**sha, **slot}))
         chain = [{"department": "legal", "level": 2}]
-        approve = {"task_id": "legal_licensing", "chain": chain, "send_back_to": None}
+        approve = {"task_id": "legal_licensing", "chain": chain, "send_back_to": []}  # #52
         sha["draft_sha256"] = added["draft_sha256"]
         approved = await client.call_tool(
-            "set_approval_chain", {**sha, **approve, "allow_reject": True}
+            "set_approval_chain", {**sha, **approve, "allow_reject": True, "reject_reasons": []}
         )
         assert not approved.is_error, _found(approved)
     assert [t for t, _ in _log()] == ["mcp:add_document_slot", "mcp:set_approval_chain"]
@@ -284,7 +323,10 @@ async def test_a_fire_noc_slot_over_mcp_is_the_docks_change_and_undoes_in_the_co
 @pytest.mark.integration
 async def test_a_revoked_token_is_401(pilot: Clients) -> None:  # noqa: F811
     raw = await _token(pilot)
-    await platform_sql("update platform.owner_tokens set revoked_at = now()")
+    await platform_sql(  # this token alone: a developer's own on the dev stack stays live
+        "update platform.owner_tokens set revoked_at = now() where token_hash = :h",
+        h=hashlib.sha256(raw.encode()).hexdigest(),
+    )
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
     app = create_app()
     async with app.router.lifespan_context(app):
@@ -358,7 +400,7 @@ async def test_revoke_by_id_prefix_needs_exactly_one_match(owner: Owner) -> None
     try:
         async with engine.begin() as conn:
             [mine] = await owner_tokens.listed(conn, owner.id)
-            assert await owner_tokens.revoke(conn, owner.id, "zzz") == []
+            assert await owner_tokens.revoke(conn, owner.id, "zzzzzzzz") == []
             assert await owner_tokens.revoke(conn, owner.id, str(mine.id)[:8]) == [mine.id]
             assert await owner_tokens.listed(conn, owner.id) == []
     finally:

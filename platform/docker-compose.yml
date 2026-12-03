@@ -10,7 +10,7 @@
 name: zm
 
 x-operaton: &operaton
-  # Our image (S1-02): official 2.1.5, REST only, settings in infra/operaton/default.yml.
+  # Our image (S1-02, #67): official 2.2.2, REST only, settings in infra/operaton/default.yml.
   build: infra/operaton
   restart: unless-stopped
   healthcheck:

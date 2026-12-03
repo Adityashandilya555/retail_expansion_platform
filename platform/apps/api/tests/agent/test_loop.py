@@ -192,8 +192,9 @@ SLOT = {
 L2 = {
     "task_id": "legal_licensing",
     "chain": [{"department": "legal", "level": 2}],
-    "send_back_to": None,
+    "send_back_to": [],
     "allow_reject": True,
+    "reject_reasons": [],
 }
 
 

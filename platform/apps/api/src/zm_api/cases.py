@@ -25,7 +25,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import reassign, scope, tasks
+from zm_api import approvals, reassign, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -168,7 +168,7 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
 
 # --- reads -----------------------------------------------------------------------------------
 
-_COLUMNS = "id, code, flow_key as flow, release_version, process_instance_id, created_at"
+_COLUMNS = tasks._CASE_COLUMNS
 
 
 @dataclass
@@ -541,6 +541,11 @@ class Decision:
     outcome: str | None
     comment: str | None
     at: datetime
+    outcome_label: str | None = None
+    """The outcome as the step names it, e.g. "Send back to Due diligence" (#52)."""
+    reason: str | None = None
+    """A rejection's reason id, and its label (#52)."""
+    reason_label: str | None = None
 
 
 EventKind = Literal[
@@ -663,7 +668,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         decisions = (
             await conn.execute(
                 text(
-                    "select s.task_def_key, s.submitted_by, u.name, s.outcome, s.comment,"
+                    "select s.task_def_key, s.submitted_by, u.name, s.outcome, s.comment, s.reason,"
                     " s.created_at, s.updated_at from app.submissions s left join app.users u"
                     " on u.id = s.submitted_by where s.case_id = :c and s.status = 'committed'"
                     " order by s.created_at, s.id"
@@ -780,6 +785,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 outcome=d.outcome,
                 comment=d.comment,
                 at=d.updated_at,
+                outcome_label=approvals.outcome_label(workflow, d.task_def_key, d.outcome),
+                reason=d.reason,
+                reason_label=approvals.reason_label(workflow, d.task_def_key, d.reason),
             )
             for d in decisions
         ],

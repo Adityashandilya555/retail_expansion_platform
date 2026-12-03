@@ -45,8 +45,8 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
 - **Impeccable** (impeccable.style) is an optional **development-time** design audit for our presets and components. It is not loaded into the client app.
 
 ## Agent scope
-- **Now:** owner console only — we talk to it per client.
-- **Later (Backlog):** a restricted agent for the client admin that can only draft change requests (still human-reviewed).
+- **Owner console:** the full agent, which edits a client's draft — we talk to it per client.
+- **Client app (#63):** a restricted assistant for the client admin on the Change requests page. The admin describes a change in their own words, and Claude drafts it as change requests of the kinds above, checked against the published release. It has no other tool. It never edits a draft, sends a request or stores anything. The admin checks each draft and sends it, and we review it like any other request. When the description is unclear, or asks for something no request kind covers, it answers in words. Rate-limited per admin.
 
 ## Deltas vs. the blueprint
 | Blueprint | Now |

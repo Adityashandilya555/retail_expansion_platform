@@ -1,6 +1,6 @@
 // `/app/admin/change-requests` (S2-24a): the client admin asks us for a field or document change and
 // follows its review. A fixed route of the shell for client admins, like People (D19).
-import { ActionIcon, Button, Group, Loader, Modal, NativeSelect, SegmentedControl, Stack, Text, Textarea, TextInput } from "@mantine/core";
+import { ActionIcon, Button, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone } from "@zm/ui";
@@ -12,7 +12,8 @@ import { api } from "./session";
 type ChangeRequest = components["schemas"]["ChangeRequestOut"];
 /** Requests per page; the API's default and what decides "there may be more". */
 const PAGE = 100;
-type Payload = components["schemas"]["ChangeRequestIn"]["payload"];
+type Draft = components["schemas"]["ChangeRequestIn"];
+type Payload = Draft["payload"];
 type Kind = ChangeRequest["kind"];
 type Targets = components["schemas"]["ChangeTargets"];
 type FieldType = Targets["field_types"][number];
@@ -40,7 +41,7 @@ const typeName = (type: string) => type.replaceAll("_", " ");
 
 /** One line per request, in the release's names (ids for what the release no longer has). A
  * request sent under older rules may not read as a `Payload`; it shows as its kind. */
-function describe(r: ChangeRequest, targets: Targets | undefined): string {
+function describe(r: Pick<ChangeRequest, "kind" | "payload">, targets: Targets | undefined): string {
   const forms = targets?.forms ?? [];
   const form = (id: string) => forms.find((f) => f.id === id)?.title ?? id;
   const field = (key: string) => forms.flatMap((f) => f.fields).find((f) => f.key === key)?.label ?? key;
@@ -219,6 +220,95 @@ function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void
   );
 }
 
+/** #63: the admin says what they need and Claude drafts the requests; they check each one and send
+ * it with the form's own POST. Nothing is stored before Send. Shown once something is published. */
+function Assistant({ targets, onSent }: { targets: Targets; onSent: () => void }) {
+  const [text, setText] = useState("");
+  const [pending, setPending] = useState(false);
+  const [reply, setReply] = useState<string | null>(null);
+  // a key per draft: a resend after a lost answer stores nothing twice
+  const [drafts, setDrafts] = useState<{ key: string; draft: Draft }[]>([]);
+  const [sending, setSending] = useState<string | null>(null);
+
+  async function ask(e: FormEvent) {
+    e.preventDefault();
+    setPending(true);
+    try {
+      const got = await must(api.POST("/app/admin/change-requests/draft", { body: { text } }));
+      setReply(got.reply);
+      setDrafts(got.drafts.map((draft) => ({ key: crypto.randomUUID(), draft })));
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Couldn't draft that.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function send({ key, draft }: { key: string; draft: Draft }) {
+    setSending(key);
+    const failed = await save(api.POST("/app/admin/change-requests", { params: { header: { "Idempotency-Key": key } }, body: draft }));
+    setSending(null);
+    if (failed) {
+      if (Object.keys(failed).length > 0) notifyError(Object.values(failed).join(" ")); // else save notified
+      return;
+    }
+    notifyInfo("Request sent", "We review every request and answer here.");
+    setDrafts((all) => all.filter((d) => d.key !== key));
+    onSent();
+  }
+
+  return (
+    <Paper withBorder p="md">
+      <form onSubmit={ask}>
+        <Stack>
+          <Textarea
+            label="Describe what you need"
+            description="In your own words. You check each drafted request before it's sent."
+            required
+            autosize
+            minRows={2}
+            maxLength={4000}
+            value={text}
+            onChange={(e) => setText(e.currentTarget.value)}
+          />
+          <Group justify="flex-end">
+            <Button type="submit" variant="default" loading={pending}>
+              Draft requests
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+      {(reply !== null || drafts.length > 0) && (
+        <section aria-label="Drafted requests">
+          <Stack gap="xs" mt="md">
+            {reply && <Text size="sm">{reply}</Text>}
+            {drafts.map((d) => {
+              const line = describe({ kind: d.draft.payload.kind, payload: d.draft.payload }, targets);
+              return (
+                <Paper key={d.key} withBorder p="sm">
+                  <Group justify="space-between" wrap="nowrap">
+                    <Stack gap={2}>
+                      <Text size="sm">{line}</Text>
+                      {d.draft.note && (
+                        <Text size="xs" c="dimmed">
+                          {d.draft.note}
+                        </Text>
+                      )}
+                    </Stack>
+                    <Button size="xs" aria-label={`Send: ${line}`} loading={sending === d.key} onClick={() => void send(d)}>
+                      Send
+                    </Button>
+                  </Group>
+                </Paper>
+              );
+            })}
+          </Stack>
+        </section>
+      )}
+    </Paper>
+  );
+}
+
 export function ChangeRequests() {
   const queries = useQueryClient();
   const [requesting, setRequesting] = useState(false);
@@ -245,6 +335,7 @@ export function ChangeRequests() {
         description="Ask for new fields, document types and choices. We review every request and ship it in a new version."
         actions={<Button onClick={() => setRequesting(true)}>Request a change</Button>}
       />
+      {targets.data && targets.data.forms.length > 0 && <Assistant targets={targets.data} onSent={done} />}
       <DataTable
         caption="Change requests"
         rows={rows}

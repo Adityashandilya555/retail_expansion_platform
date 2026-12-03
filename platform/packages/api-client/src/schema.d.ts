@@ -29,6 +29,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/change-requests/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Change Requests
+         * @description Drafts of what the admin describes, for them to check and send; nothing is stored. 409
+         *     before the first publish (there's nothing to change yet), 503 when Claude can't answer.
+         */
+        post: operations["draft_change_requests_app_admin_change_requests_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/change-requests/targets": {
         parameters: {
             query?: never;
@@ -896,6 +917,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Decisions
+         * @description The decisions the draft asks for before it is published, with the owner's choices.
+         */
+        get: operations["get_decisions_owner_clients__client_id__draft_decisions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/decisions/{field}/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Decision
+         * @description Decide one: `type` → `keep_values`; `required` → `new_cases` or `running_cases`.
+         */
+        put: operations["put_decision_owner_clients__client_id__draft_decisions__field___kind__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/diff": {
         parameters: {
             query?: never;
@@ -969,6 +1030,52 @@ export interface paths {
          * @description Every problem in the draft; empty when it is valid.
          */
         get: operations["get_validation_owner_clients__client_id__draft_validate_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/migration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Impact
+         * @description The impact screen: each older release's running cases and whether each can move to the
+         *     active release (nothing moves until the owner confirms with POST).
+         */
+        get: operations["get_impact_owner_clients__client_id__migration_get"];
+        put?: never;
+        /**
+         * Post Move
+         * @description Move the cases to the active release (a person confirms, never the agent): 409 when one
+         *     can't move any more or another move is running.
+         */
+        post: operations["post_move_owner_clients__client_id__migration_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/migration/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Moves
+         * @description The newest moves, newest first; reading a running one records it once it finished.
+         */
+        get: operations["get_moves_owner_clients__client_id__migration_moves_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1176,6 +1283,40 @@ export interface components {
             pages: components["schemas"]["Page"][];
             release: components["schemas"]["UiRelease"];
         };
+        /** ApprovalLinkOut */
+        ApprovalLinkOut: {
+            /** At */
+            at?: string | null;
+            /** By */
+            by?: string | null;
+            /** By Name */
+            by_name?: string | null;
+            /** Department */
+            department: string;
+            /** Department Name */
+            department_name: string;
+            /** Level */
+            level: number;
+            /**
+             * Status
+             * @description This approver's decision in the current round (a send back starts a new one).
+             * @enum {string}
+             */
+            status: "approved" | "pending" | "sent_back" | "rejected";
+        };
+        /**
+         * ApprovalOut
+         * @description On an approval step (#52): the chain's progress, the reject reasons and where Send back
+         *     can go. With one target the outcome is `send_back`; with several, `send_back__<task_id>`.
+         */
+        ApprovalOut: {
+            /** Chain */
+            chain: components["schemas"]["ApprovalLinkOut"][];
+            /** Reasons */
+            reasons: components["schemas"]["ReasonOut"][];
+            /** Send Back Targets */
+            send_back_targets: components["schemas"]["SendBackTargetOut"][];
+        };
         /** ApproveIn */
         ApproveIn: {
             /** Note */
@@ -1197,6 +1338,21 @@ export interface components {
              *     again.
              */
             unanswered: boolean;
+        };
+        /** BatchOut */
+        BatchOut: {
+            /** Completed */
+            completed: number;
+            /** Failed */
+            failed: number;
+            /** Finished */
+            finished: boolean;
+            /** Id */
+            id: string;
+            /** Process */
+            process: string;
+            /** Total */
+            total: number;
         };
         /** BlockRef */
         BlockRef: {
@@ -1374,6 +1530,24 @@ export interface components {
              * @description The case's first text start field (e.g. the site's name), else its code.
              */
             title: string;
+        };
+        /** ChangeDescription */
+        ChangeDescription: {
+            /** Text */
+            text: string;
+        };
+        /** ChangeDrafts */
+        ChangeDrafts: {
+            /**
+             * Drafts
+             * @description Each one ready for POST /change-requests, checked against the active release.
+             */
+            drafts: components["schemas"]["ChangeRequestIn"][];
+            /**
+             * Reply
+             * @description Claude's words: a question when the description was unclear, or what it couldn't draft.
+             */
+            reply: string | null;
         };
         /** ChangeOut */
         ChangeOut: {
@@ -1658,6 +1832,18 @@ export interface components {
             comment: string | null;
             /** Outcome */
             outcome: string | null;
+            /**
+             * Outcome Label
+             * @description The outcome as the step names it, e.g. "Send back to Due diligence" (#52).
+             */
+            outcome_label?: string | null;
+            /**
+             * Reason
+             * @description A rejection's reason id (#52).
+             */
+            reason?: string | null;
+            /** Reason Label */
+            reason_label?: string | null;
             /** Task */
             task: string;
             /** Task Name */
@@ -1769,6 +1955,45 @@ export interface components {
              */
             to_name?: string | null;
         };
+        /** FieldDecisionIn */
+        FieldDecisionIn: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "keep_values" | "new_cases" | "running_cases";
+        };
+        /** FieldDecisionOut */
+        FieldDecisionOut: {
+            /**
+             * Choice
+             * @description The owner's choice; without one, `default` applies (null for `type`: publish waits).
+             */
+            choice: ("keep_values" | "new_cases" | "running_cases") | null;
+            /** Default */
+            default: ("keep_values" | "new_cases" | "running_cases") | null;
+            /** Field */
+            field: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "type" | "required";
+            /** Label */
+            label: string;
+            /**
+             * Now
+             * @description `type`: the draft's type.
+             */
+            now?: string | null;
+            /** Options */
+            options: ("keep_values" | "new_cases" | "running_cases")[];
+            /**
+             * Was
+             * @description `type`: the published type.
+             */
+            was?: string | null;
+        };
         /** FieldError */
         FieldError: {
             /** Message */
@@ -1850,6 +2075,13 @@ export interface components {
             schema: {
                 [key: string]: unknown;
             };
+        };
+        /** FromReleaseOut */
+        FromReleaseOut: {
+            /** Cases */
+            cases: components["schemas"]["RunningOut"][];
+            /** Version */
+            version: number;
         };
         /** Health */
         Health: {
@@ -1999,6 +2231,61 @@ export interface components {
         MessageIn: {
             /** Text */
             text: string;
+        };
+        /** MigrationImpactOut */
+        MigrationImpactOut: {
+            /**
+             * Releases
+             * @description Each older release with running cases, oldest first.
+             */
+            releases: components["schemas"]["FromReleaseOut"][];
+            /**
+             * To Version
+             * @description The active release, which cases move to; null before the first publish.
+             */
+            to_version: number | null;
+        };
+        /** MoveIn */
+        MoveIn: {
+            /** Codes */
+            codes: string[];
+            /** From Version */
+            from_version: number;
+        };
+        /** MoveOut */
+        MoveOut: {
+            /** Batches */
+            batches: components["schemas"]["BatchOut"][];
+            /** Cases */
+            cases: number;
+            /** Finished At */
+            finished_at: string | null;
+            /** From Version */
+            from_version: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Moved
+             * @description How many cases run on `to_version` now; null while running.
+             */
+            moved: number | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @description `running` until every batch finished; `failed` when a batch has jobs Operaton gave up on
+             *     (the cases it did move are recorded).
+             * @enum {string}
+             */
+            status: "running" | "done" | "failed";
+            /** To Version */
+            to_version: number;
         };
         /** NavItem */
         NavItem: {
@@ -2250,6 +2537,13 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ReasonOut */
+        ReasonOut: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
         /** ReassignIn */
         ReassignIn: {
             /**
@@ -2423,6 +2717,35 @@ export interface components {
              */
             updated_at: string;
         };
+        /** RunningOut */
+        RunningOut: {
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Moves
+             * @description True: it moves cleanly.
+             */
+            moves: boolean;
+            /**
+             * Notes
+             * @description What changes for it when it moves.
+             */
+            notes: string[];
+            /** Open Steps */
+            open_steps: string[];
+            /**
+             * Problems
+             * @description Why it can't move.
+             */
+            problems: string[];
+            /**
+             * Stages
+             * @description The stages it is in now.
+             */
+            stages: string[];
+        };
         /** Said */
         Said: {
             /**
@@ -2441,6 +2764,13 @@ export interface components {
             key: string;
             /** Title */
             title: string;
+        };
+        /** SendBackTargetOut */
+        SendBackTargetOut: {
+            /** Name */
+            name: string;
+            /** Task Id */
+            task_id: string;
         };
         /** SetRequired */
         SetRequired: {
@@ -2515,6 +2845,12 @@ export interface components {
              */
             outcome?: string | null;
             /**
+             * Reason
+             * @description A rejection's reason id, when the approval lists reasons (#52): required then, and only
+             *     with `reject`.
+             */
+            reason?: string | null;
+            /**
              * Values
              * @default {}
              */
@@ -2554,6 +2890,8 @@ export interface components {
         };
         /** TaskDetail */
         TaskDetail: {
+            /** @description Only on an approval step (#52). */
+            approval?: components["schemas"]["ApprovalOut"] | null;
             case: components["schemas"]["CaseOut"];
             /**
              * Editable
@@ -2561,6 +2899,15 @@ export interface components {
              */
             editable: boolean;
             form: components["schemas"]["FormOut"];
+            /**
+             * Prefill
+             * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
+             *     rows the case recorded for that field, when the user may see it.
+             * @default {}
+             */
+            prefill: {
+                [key: string]: unknown;
+            };
             /**
              * Show
              * @description Read-only values from earlier steps, by field key.
@@ -2677,6 +3024,11 @@ export interface components {
             case_code: string;
             /** Case Label */
             case_label: string;
+            /**
+             * Document Fields
+             * @default []
+             */
+            document_fields: components["schemas"]["UiField"][];
             /** Key */
             key: string;
             /** Name */
@@ -2694,6 +3046,11 @@ export interface components {
         };
         /** UiStage */
         UiStage: {
+            /**
+             * After
+             * @default []
+             */
+            after: string[];
             /** Department */
             department: string;
             /** Key */
@@ -2890,6 +3247,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeRequestOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    draft_change_requests_app_admin_change_requests_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeDescription"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeDrafts"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -4391,6 +4781,74 @@ export interface operations {
             };
         };
     };
+    get_decisions_owner_clients__client_id__draft_decisions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldDecisionOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_decision_owner_clients__client_id__draft_decisions__field___kind__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                field: string;
+                kind: "type" | "required";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FieldDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldDecisionOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_diff_owner_clients__client_id__draft_diff_get: {
         parameters: {
             query?: never;
@@ -4506,6 +4964,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FieldError"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_impact_owner_clients__client_id__migration_get: {
+        parameters: {
+            query?: {
+                from_version?: number | null;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationImpactOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_move_owner_clients__client_id__migration_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_moves_owner_clients__client_id__migration_moves_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoveOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
