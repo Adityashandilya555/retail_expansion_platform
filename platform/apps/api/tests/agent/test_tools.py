@@ -94,9 +94,20 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "set_levels",
-        {"department": "legal", "levels": ["Legal Executive", "Legal Supervisor", "Legal Head"]},
-        lambda d: dept(d, "legal")["levels"][2],
-        {"n": 3, "name": "Legal Head"},
+        {
+            "department": "legal",
+            "levels": [
+                {"name": "Legal Executive", "scope": "own"},
+                {"name": "Legal Supervisor", "scope": "department"},
+                {"name": "Legal Head", "scope": None},  # a new level: all
+            ],
+        },
+        lambda d: dept(d, "legal")["levels"],
+        [
+            {"n": 1, "name": "Legal Executive", "scope": "own"},
+            {"n": 2, "name": "Legal Supervisor", "scope": "department"},
+            {"n": 3, "name": "Legal Head"},  # `all` is the default: left out
+        ],
     ),
     (
         "add_stage",
@@ -186,8 +197,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {
             "task_id": "fc_send",
             "chain": [{"department": "management", "level": 1}],
-            "send_back_to": None,
+            "send_back_to": [],
             "allow_reject": False,
+            "reject_reasons": [],
         },
         lambda d: task(d, "fc_send")["approval"],
         {"chain": [{"department": "management", "level": 1}], "allow_reject": False},
@@ -211,7 +223,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "add_field",
-        {"key": "gst_no", "type": "text", "label": "GST no", "required": False, "options": []},
+        {
+            "key": "gst_no",
+            "type": "text",
+            "label": "GST no",
+            "required": False,
+            "options": [],
+            "template_rows": [],
+            "seed_from": "",
+            "formula": "",
+        },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
     ),
@@ -222,6 +243,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "label": "Site name (as on the lease)",
             "options": [],
             "required": False,
+            "template_rows": [],
+            "seed_from": "",
+            "formula": "",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -244,6 +268,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                         [{"field": "loi_signed_on", "span": 6}, {"field": "loi_file", "span": 6}]
                     ],
                     "hidden_below_level": None,
+                    "visible_to": None,
                 }
             ],
         },
@@ -253,7 +278,13 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     # pages, blocks and the menu (#39)
     (
         "set_page",
-        {"key": "openings", "layout": "standard", "department": "nso", "flow": "store_launch"},
+        {
+            "key": "openings",
+            "layout": "standard",
+            "department": "nso",
+            "flow": "store_launch",
+            "visible_to": None,
+        },
         lambda d: page(d, "openings"),
         {
             "key": "openings",
@@ -422,6 +453,7 @@ BAD: Doc = {
                     "title": "X",
                     "rows": [[{"field": "nope", "span": 12}]],
                     "hidden_below_level": None,
+                    "visible_to": None,
                 }
             ],
         },
@@ -648,7 +680,15 @@ def test_update_field_never_changes_a_key(held: SimpleNamespace) -> None:
 def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional_one_isnt(
     held: SimpleNamespace,
 ) -> None:
-    address = {"key": "shop_address", "type": "address", "label": "Shop address", "options": []}
+    address = {
+        "key": "shop_address",
+        "type": "address",
+        "label": "Shop address",
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+    }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
     placed = {**ARGS["arrange_form"], "sections": [{**section, "rows": rows}]}
@@ -885,3 +925,88 @@ def test_load_template_replaces_the_seeded_draft_but_not_one_with_work_in_it(
         ("load_template",),
         ("add_field",),
     ]
+
+
+def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
+    """#56: a rename sends `scope: null`, which must not drop Legal L1's `own`."""
+    doc = matrix_retail()
+    patch = tools.set_levels(
+        doc,
+        tools.Levels.model_validate(
+            {
+                "draft_sha256": "x",
+                "department": "legal",
+                "levels": [
+                    {"name": "Counsel", "scope": None},
+                    {"name": "Senior counsel", "scope": "all"},
+                ],
+            }
+        ),
+    )
+    assert patch[0]["value"] == [
+        {"n": 1, "name": "Counsel", "scope": "own"},
+        {"n": 2, "name": "Senior counsel"},
+    ]
+
+
+def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
+    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names, but never wider
+    than the number had, since memberships hold numbers: today's Legal L1 people (`own`) are the
+    Trainees now, and must not see every case."""
+    doc = matrix_retail()
+    patch = tools.set_levels(
+        doc,
+        tools.Levels.model_validate(
+            {
+                "draft_sha256": "x",
+                "department": "legal",
+                "levels": [
+                    {"name": "Legal Trainee", "scope": None},
+                    {"name": "Legal Executive", "scope": None},
+                    {"name": "Legal Supervisor", "scope": None},
+                ],
+            }
+        ),
+    )
+    assert patch[0]["value"] == [
+        {"n": 1, "name": "Legal Trainee", "scope": "own"},  # new, but L1 was `own`
+        {"n": 2, "name": "Legal Executive", "scope": "own"},
+        {"n": 3, "name": "Legal Supervisor", "scope": "department"},
+    ]
+
+
+def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None:
+    """#52: one target stays a string (plain Send back); several are the approver's choice."""
+    doc = matrix_retail()
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "allow_reject": True,
+        "reject_reasons": [{"id": "budget", "label": "Over budget"}],
+    }
+    one = tools.set_approval_chain(
+        doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send"]})
+    )
+    assert one[0]["value"]["send_back_to"] == "fc_send"
+    assert one[0]["value"]["reject_reasons"] == [{"id": "budget", "label": "Over budget"}]
+    several = tools.set_approval_chain(
+        doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
+    )
+    assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
+
+
+def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
+    """The strict schema can't bound a reason's id: the edit does, before any patch."""
+    from zm_api.errors import UnprocessableContent
+
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [{"id": "", "label": "No id"}],
+    }
+    with pytest.raises(UnprocessableContent, match="id of 1-80"):
+        tools.set_approval_chain(matrix_retail(), tools.ApprovalChain.model_validate(args))

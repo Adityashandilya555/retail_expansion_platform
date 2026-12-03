@@ -13,6 +13,8 @@ task a second time.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 from collections import Counter
@@ -27,7 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import approvals, releases
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -42,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import group_id, submission_errors
+from zm_schema import audience, formula, group_id, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -234,23 +236,27 @@ def case_code(pattern: str, seq: int) -> str:
     return _SEQ.sub(lambda m: str(seq).zfill(int(m.group(1))), pattern)
 
 
-def visible_form(form: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str, Any]:
+def visible_form(
+    form: Mapping[str, Any], levels: Mapping[str, int], also_hidden: Iterable[str] = ()
+) -> dict[str, Any]:
     """The form without the sections hidden below the user's level in their department, removed
     from both the layout and the schema; a value for a removed field is then "Not a field of this
-    form" (422). A field also placed in a visible section stays."""
+    form" (422). A field also placed in a visible section stays. `also_hidden`: fields to drop as
+    well, e.g. those a newer release hides from the user (`hidden_now`)."""
     layout = form["layout"]
+    extra = set(also_hidden) & set(form["schema"].get("properties", {}))
 
     def hidden(section: Mapping[str, Any]) -> bool:
         return _hidden(section, levels)
 
     shown = [s for s in layout if not hidden(s)]
-    if len(shown) == len(layout):
+    if len(shown) == len(layout) and not extra:
         return {"schema": form["schema"], "layout": layout}
 
     def fields(sections: list[Mapping[str, Any]]) -> set[str]:
         return {cell["field"] for s in sections for row in s["rows"] for cell in row}
 
-    drop = fields([s for s in layout if hidden(s)]) - fields(shown)
+    drop = fields([s for s in layout if hidden(s)]) - fields(shown) | extra
     schema = dict(form["schema"])
     schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in drop}
     schema["required"] = [k for k in schema.get("required", []) if k not in drop]
@@ -258,9 +264,24 @@ def visible_form(form: Mapping[str, Any], levels: Mapping[str, int]) -> dict[str
     return {"schema": schema, "layout": shown}
 
 
+async def hidden_now(
+    conn: AsyncConnection, workflow: Mapping[str, Any] | None, levels: Mapping[str, int]
+) -> set[str]:
+    """Fields hidden from the user by a case's own release or by the active one (#56): a rule a
+    newer release adds protects the cases already running on older ones too."""
+    out = hidden_fields(workflow, levels) if workflow else set()
+    active = await releases.active_release(conn)
+    if active is not None:
+        out |= hidden_fields(active.workflow, levels)
+    return out
+
+
 def _hidden(section: Mapping[str, Any], levels: Mapping[str, int]) -> bool:
+    """Hidden below a level (`hidden_below_level`), or not for this user (`visible_to`, #56)."""
     rule = section.get("hidden_below_level")
-    return bool(rule) and levels.get(rule["department"], 0) < rule["level"]
+    if rule and levels.get(rule["department"], 0) < rule["level"]:
+        return True
+    return not audience.admits(section.get("visible_to"), levels)
 
 
 def hidden_fields(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> set[str]:
@@ -281,6 +302,39 @@ def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str
     """Each field's label in the release (a task's `show` panel, #92); its key when it has none."""
     known = workflow.get("fields", {})
     return {f: known.get(f, {}).get("label") or f for f in fields}
+
+
+def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` without any value sent for a computed field (read-only, #53): validation never
+    sees one, and `with_computed` adds the API's own after it."""
+    props = form["schema"].get("properties", {})
+    return {k: v for k, v in values.items() if props.get(k, {}).get("x-zm-type") != "computed"}
+
+
+def with_computed(
+    form: Mapping[str, Any], values: Mapping[str, Any], shown: Iterable[str] | None = None
+) -> dict[str, Any]:
+    """`values` with each computed field of `form` computed from its formula (#53), whatever was
+    sent for it. `shown`: the fields the sender's form shows (all of `form`'s when None). A
+    computed field is the sender's to compute only when they could send everything it reads; one
+    that reads a field hidden from them keeps its stored value. One that is theirs but can't be
+    computed (an input blank or unknown) is null, so a rework that blanks an input doesn't leave
+    an older value standing as the latest. Computed fields that read others are computed after
+    them (validation refuses loops)."""
+    props = form["schema"].get("properties", {})
+    computed = {k: p["x-zm-formula"] for k, p in props.items() if p.get("x-zm-formula")}
+    # read-only: a value sent for any computed field is never taken, formula or not
+    read_only = {k for k, p in props.items() if p.get("x-zm-type") == "computed"}
+    out = {k: v for k, v in values.items() if k not in read_only}
+    sendable = set(props if shown is None else shown) - read_only
+    reads = {k: set().union(*formula.references(formula.parse(e))) for k, e in computed.items()}
+    theirs: set[str] = set()
+    for _ in range(len(computed)):  # a computed field reading another follows it
+        theirs |= {k for k in computed if reads[k] <= sendable | theirs}
+    for _ in range(len(computed)):  # enough passes for any chain of computed fields
+        for k in sorted(theirs):
+            out[k] = formula.compute(computed[k], out)
+    return out
 
 
 def _validate(
@@ -449,16 +503,82 @@ async def _claim(conn: AsyncConnection, case_id: UUID, keys: list[str], user_id:
         raise FileTaken
 
 
+def start_hash(flow_key: str, values: Mapping[str, Any]) -> str:
+    """What a start request asked for, to tell a retry from a new request under an old key."""
+    body = json.dumps({"flow": flow_key, "values": values}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+async def _started_with(
+    conn: AsyncConnection, user_id: UUID, start_key: str
+) -> tuple[Case, str | None] | None:
+    row = await conn.execute(
+        text(
+            f"select {_CASE_COLUMNS}, start_hash from app.cases"
+            " where created_by = :u and start_key = :k"
+        ),
+        {"u": user_id, "k": start_key},
+    )
+    found = row.mappings().one_or_none()
+    if found is None:
+        return None
+    found = dict(found)
+    return Case(**{k: v for k, v in found.items() if k != "start_hash"}), found["start_hash"]
+
+
+def _same_start(first: tuple[Case, str | None], flow_key: str, values: Mapping[str, Any]) -> Case:
+    """The first request's case, if this one is its retry: the same flow and values."""
+    case, asked = first
+    if case.flow != flow_key:
+        raise Conflict("This Idempotency-Key started another flow's case; send a new key")
+    if asked is not None and asked != start_hash(flow_key, values):
+        raise Conflict(
+            f"This Idempotency-Key already started {case.code} with other values; send a new key"
+        )
+    return case
+
+
 async def start_case(
-    ctx: ClientContext, user_id: UUID, flow_key: str, values: Mapping[str, Any]
-) -> Case:
-    """Start a case of `flow_key` on the active release, as its initiator."""
+    ctx: ClientContext,
+    user_id: UUID,
+    flow_key: str,
+    values: Mapping[str, Any],
+    start_key: str | None = None,
+) -> tuple[Case, bool]:
+    """Start a case of `flow_key` on the active release, as its initiator. With `start_key` (the
+    request's Idempotency-Key, #184), a repeat by the same user with the same values returns the
+    case the first one started (other values: 409); the bool says whether this call started it.
+    Requests with one key run one at a time: a retry sent while the first is still running (a
+    server slower than the browser's wait) waits for it, so it never starts a second process."""
+    if start_key is None:
+        return await _start_case(ctx, user_id, flow_key, values, None)
+    async with ctx.db.begin() as conn:
+        # held until the first request's case is committed (its own transaction, below)
+        await conn.execute(
+            text("select pg_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"zm_start:{user_id}:{start_key}"},
+        )
+        return await _start_case(ctx, user_id, flow_key, values, start_key)
+
+
+async def _start_case(
+    ctx: ClientContext,
+    user_id: UUID,
+    flow_key: str,
+    values: Mapping[str, Any],
+    start_key: str | None,
+) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
+        # before validation: the first request claimed the form's uploads, so a retry's values
+        # would no longer pass
+        if start_key is not None and (first := await _started_with(conn, user_id, start_key)):
+            return _same_start(first, flow_key, values), False
         me = await person(conn, user_id)
         release = await _active(conn)
     flow = startable_flow(release, flow_key, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
+    values = without_computed(release.forms[key], values)
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -473,6 +593,9 @@ async def start_case(
         documents=documents,
         people=await people_for(ctx, flow, form),
     )
+    # computed after validation, over the release's whole form: a computed field in a section
+    # hidden from this user is still the case's when its inputs are what they sent (#53)
+    values = with_computed(release.forms[key], values, form["schema"].get("properties", {}))
 
     pattern = flow["case_code"]["pattern"]
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
@@ -511,8 +634,8 @@ async def start_case(
                     await conn.execute(
                         text(
                             "insert into app.cases (flow_key, code, release_version,"
-                            " process_instance_id, created_by) values (:f, :c, :r, :p, :u)"
-                            f" returning {_CASE_COLUMNS}"
+                            " process_instance_id, created_by, start_key, start_hash)"
+                            f" values (:f, :c, :r, :p, :u, :k, :h) returning {_CASE_COLUMNS}"
                         ),
                         {
                             "f": flow_key,
@@ -520,6 +643,8 @@ async def start_case(
                             "r": release.version,
                             "p": instance["id"],
                             "u": user_id,
+                            "k": start_key,
+                            "h": start_hash(flow_key, values) if start_key else None,
                         },
                     )
                 )
@@ -538,12 +663,18 @@ async def start_case(
                 code,
                 extra={"client": ctx.client.slug},
             )
+        if start_key is not None and isinstance(e, IntegrityError):
+            # the same key raced us in (cases_start_key): theirs is the case
+            async with ctx.db.connect() as conn:
+                first = await _started_with(conn, user_id, start_key)
+            if first is not None:
+                return _same_start(first, flow_key, values), False
         if isinstance(e, FileTaken):
             raise Conflict(
                 "A file on this form went to another case just now; upload it again"
             ) from e
         raise ServiceUnavailable("Couldn't record the case; start it again") from e
-    return Case(**row)
+    return Case(**row), True
 
 
 async def _cases_by_code(conn: AsyncConnection, codes: Iterable[str]) -> dict[str, Case]:
@@ -697,6 +828,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
+        newly = await hidden_now(conn, None, me.levels)  # the active release's own rules
     found = await _items(ctx, [task], None)
     if not found:
         raise NotFound("No such task")
@@ -706,11 +838,20 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
     editable = may_open(me, task, candidates, stage["department"] if stage else None)
+    if not editable:
+        # one they may submit is theirs; one they may only read needs its case in their scope
+        # (#56), here so that every route opening a task (read, files, reassign) checks it
+        from zm_api import cases  # cases imports this module
+
+        if not await cases.visible(ctx, user_id, case, me.levels):
+            raise NotFound("No such task")
     release = await releases.release_for_task(ctx, task["processDefinitionId"])
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
-    form = visible_form(release.forms[key], me.levels)
+    # the active release's rules hide a field from readers; whoever must do the step still fills
+    # what its own release asks of them, or it could be submitted without a required value
+    form = visible_form(release.forms[key], me.levels, () if editable else newly)
     return TaskView(item, task, case, release, me, editable, key, form)
 
 
@@ -938,6 +1079,24 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     return prior
 
 
+async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
+    """The case's submissions the engine took or may have taken, oldest first, as approval
+    progress reads them (#52); a failed one never happened."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
+                " from app.submissions s left join app.users u on u.id = s.submitted_by"
+                # a submission the engine took but not committed yet still starts a round, so a
+                # resubmission awaiting the reconciler never shows the old round's decisions
+                " where s.case_id = :c and s.status in ('pending', 'completed', 'committed')"
+                " order by s.created_at, s.id"
+            ),
+            {"c": case_id},
+        )
+        return [dict(r) for r in rows.mappings()]
+
+
 async def submit(
     ctx: ClientContext,
     user_id: UUID,
@@ -946,6 +1105,7 @@ async def submit(
     *,
     outcome: str | None = None,
     comment: str | None = None,
+    reason: str | None = None,
     idempotency_key: str,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
@@ -959,7 +1119,7 @@ async def submit(
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
-    merged = dict(values)
+    merged = without_computed(view.release.forms[key], values)
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:
@@ -981,6 +1141,14 @@ async def submit(
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
+    # a rejection with reasons needs one of them (#52); nothing else takes one
+    approvals.check_reason(
+        approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
+    )
+    # validated first, as on start; only what this sender could fill is theirs to compute
+    merged = with_computed(
+        view.release.forms[key], merged, view.form["schema"].get("properties", {})
+    )
 
     try:
         async with ctx.db.begin() as conn:
@@ -989,9 +1157,9 @@ async def submit(
                     await conn.execute(
                         text(
                             "insert into app.submissions (case_id, task_def_key, operaton_task_id,"
-                            " form_key, release_version, values, outcome, comment, submitted_by,"
-                            " idempotency_key) values (:case, :tdk, :tid, :fk, :rv, :vals, :o, :c,"
-                            f" :by, :key) returning {_SUB_COLUMNS}"
+                            " form_key, release_version, values, outcome, comment, reason,"
+                            " submitted_by, idempotency_key) values (:case, :tdk, :tid, :fk, :rv,"
+                            f" :vals, :o, :c, :reason, :by, :key) returning {_SUB_COLUMNS}"
                         ).bindparams(bindparam("vals", type_=JSONB)),
                         {
                             "case": view.case.id,
@@ -1002,6 +1170,7 @@ async def submit(
                             "vals": merged,
                             "o": outcome,
                             "c": comment,
+                            "reason": reason,
                             "by": user_id,
                             "key": idempotency_key,
                         },

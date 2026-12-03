@@ -1,5 +1,6 @@
 """`workflow.json` schema v1 (#16, S1-07): models, validation and the versioning hook."""
 
+from zm_schema import audience
 from zm_schema.api import validate
 from zm_schema.errors import Error
 from zm_schema.forms import submission_errors
@@ -14,6 +15,7 @@ __all__ = [
     "Error",
     "SchemaVersionError",
     "WorkflowV1",
+    "audience",
     "group_id",
     "migrate",
     "submission_errors",

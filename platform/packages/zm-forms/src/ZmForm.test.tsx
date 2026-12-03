@@ -77,6 +77,30 @@ describe("legal_dd_checklist", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Choose file" }));
   });
 
+  test("a failed submit focuses a slot that can't upload: its group, so the error is still reached (S3-11)", async () => {
+    const schema: FormSchema = { type: "object", required: ["noc"], properties: { noc: { type: "object", title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const { user } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "noc" }]] }] });
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(document.activeElement).toBe(screen.getByRole("group", { name: /NOC/ }));
+  });
+
+  test("a removed optional file isn't submitted (S3-11)", async () => {
+    const value = { key: "cases/MX-0001/t/noc/1-noc.pdf", sha256: "a".repeat(64), name: "noc.pdf" };
+    const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn() };
+    const schema: FormSchema = {
+      type: "object",
+      properties: {
+        noc: { type: "object", title: "NOC", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } },
+        note: { type: "string", title: "Note", "x-zm-type": "text" },
+      },
+    };
+    const { user, onSubmit } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "noc" }], [{ field: "note" }]] }], files, values: { noc: value, note: "ok" } });
+    await user.click(screen.getByRole("button", { name: "Remove noc.pdf" }));
+    expect(screen.queryByText("Attached: noc.pdf")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ note: "ok" });
+  });
+
   test("Submit is off while a file uploads, so the task can't complete without it", async () => {
     let stored = () => {};
     class Xhr {
@@ -175,7 +199,7 @@ describe("legal_dd_checklist", () => {
     renderForm({ schema: { type: "object", properties: {}, "x-zm-show": Object.keys(shapes) }, layout: [], caseLabel: "Site", caseData });
     const panel = screen.getByRole("region", { name: "Site data" });
     const shown = [...panel.querySelectorAll("dd")].map((dd) => dd.textContent);
-    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "Not shown in the app yet"]);
+    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "1 yes · 0 no · 1 N/A"]);
   });
 });
 
@@ -424,7 +448,7 @@ describe("field types", () => {
       rent: { type: "number", title: "Rent", "x-zm-type": "currency" },
       opened: { type: "string", format: "date", title: "Opened", "x-zm-type": "date" },
       model: { type: "string", enum: ["kiosk", "cafe"], title: "Model", "x-zm-type": "select", "x-zm-options": [{ id: "kiosk", label: "Kiosk" }, { id: "cafe", label: "Café" }] },
-      checks: { type: "object", title: "Checks", "x-zm-type": "checklist" },
+      checks: { type: "object", title: "Checks", "x-zm-type": "address" },
     },
   };
   const layout = [
@@ -437,7 +461,7 @@ describe("field types", () => {
     expect((screen.getByLabelText(/Rent/) as HTMLInputElement).value).toBe("₹ 2,50,000");
     expect(screen.getByLabelText(/Opened/).getAttribute("type")).toBe("date");
     expect(screen.getByLabelText("Checks").getAttribute("placeholder")).toBe("Not available in the app yet");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("checklist"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("address"));
     expect(columnCss("Name")).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("50%") });
     expect(columnCss("Rent").sm).toContain("33.3");
 
@@ -470,7 +494,7 @@ describe("field types", () => {
       required: ["where", "rooms"],
       properties: {
         where: { type: "object", title: "Shop address", "x-zm-type": "address" },
-        rooms: { type: "array", title: "Room list", "x-zm-type": "line_items" },
+        rooms: { type: "object", title: "Room list", "x-zm-type": "date_range" },
       },
     };
     const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "rooms" }]] }];

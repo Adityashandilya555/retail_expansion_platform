@@ -41,6 +41,19 @@ export function display(value: unknown): string {
   return String(value);
 }
 
+type Options = { "x-zm-options"?: { id: string; label: string }[] };
+
+/** A start field's value as people read it: a select's option label (the start form's
+ * `x-zm-options`), not its id, and a multi-select's labels joined; anything else as `display`
+ * draws it (design QA, S2-19). */
+export function startFieldText(flow: Flow | undefined, key: string, value: unknown): string {
+  const properties = (flow?.start_form?.schema as { properties?: Record<string, Options> } | undefined)?.properties;
+  const options = properties?.[key]?.["x-zm-options"];
+  const label = (id: unknown) => (typeof id === "string" ? options?.find((o) => o.id === id)?.label : undefined);
+  if (Array.isArray(value) && value.length > 0) return value.map((id) => label(id) ?? display(id)).join(", ");
+  return label(value) ?? display(value);
+}
+
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.
  * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums. */
 export function useCases(flow: string | undefined) {

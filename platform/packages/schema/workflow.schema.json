@@ -17,14 +17,29 @@
               "type": "string"
             },
             {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Where Send back goes: a task of the stage (default: the approved task itself), or several\n(#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."
         },
         "allow_reject": {
           "default": true,
           "type": "boolean"
+        },
+        "reject_reasons": {
+          "default": [],
+          "description": "Reasons an approver picks one of when rejecting (with a comment); none: just the comment.",
+          "items": {
+            "$ref": "#/$defs/Option"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -262,6 +277,42 @@
           ],
           "default": null
         },
+        "template_rows": {
+          "default": [],
+          "description": "line_items: the rows' labels a new list starts with (amounts left blank), #53.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seed_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "line_items: an earlier line_items field whose rows (labels and amounts) a new list starts\nwith, when the case has it; else `template_rows`."
+        },
+        "formula": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "computed: arithmetic over this form's number, currency, percent and computed fields and\n`sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."
+        },
         "since": {
           "anyOf": [
             {
@@ -465,6 +516,16 @@
           "maxLength": 200,
           "minLength": 1,
           "type": "string"
+        },
+        "scope": {
+          "default": "all",
+          "description": "Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open\ntask of theirs), `department` (own, plus every case that has reached a stage of the\ndepartment) or `all`. Someone in several departments gets the widest of their levels.",
+          "enum": [
+            "own",
+            "department",
+            "all"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -509,7 +570,7 @@
           "type": "string"
         },
         "visible_to": {
-          "description": "Department keys, or `\"*\"` for everyone.",
+          "description": "`\"<dept>\"` (any level), `\"<dept>:<n>\"` (level n or above), or `\"*\"` for everyone (#56).",
           "items": {
             "type": "string"
           },
@@ -633,6 +694,22 @@
           "default": null,
           "description": "Required for the `case` layout."
         },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."
+        },
         "regions": {
           "additionalProperties": {
             "items": {
@@ -721,6 +798,22 @@
             }
           ],
           "default": null
+        },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who sees the section (#56): `\"<dept>\"`, `\"<dept>:<n>\"` (level n or above) or `\"*\"`;\nabsent = everyone. Its fields drop out of the form and the case's values for anyone else."
         },
         "rows": {
           "items": {

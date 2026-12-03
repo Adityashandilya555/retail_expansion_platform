@@ -292,6 +292,26 @@ test("an unknown block or invalid props show a placeholder; the rest of the page
   vi.mocked(console.error).mockRestore();
 });
 
+test("#56: a page for BD L2 and above is in BD L2's nav; BD L1's /app/ui leaves it out, so it's not found", async () => {
+  // the API applies `visible_to: ["bd:2"]`: what each level gets is all the shell knows
+  const forL2: AppUi = {
+    ...sampleUi,
+    nav: [...sampleUi.nav, { page: "bd_review", label: "BD review", visible_to: ["bd:2"] }],
+    pages: [...sampleUi.pages, { key: "bd_review", layout: "standard", regions: { main: [{ block: "case_table", props: {} }] } }],
+  };
+  signedInApi(forL2);
+  renderAt("/app/bd_review");
+  expect(await screen.findByRole("region", { name: "case_table" })).toBeDefined();
+  expect(nav().getAllByRole("button").map((b) => b.textContent)).toContain("BD review");
+
+  cleanup();
+  forget();
+  signedInApi(sampleUi); // BD L1: neither the item nor its page
+  renderAt("/app/bd_review");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+  expect(nav().getAllByRole("button").map((b) => b.textContent)).not.toContain("BD review");
+});
+
 test("/app/cases/MX-0001 draws the flow's case page on the tab from ?tab=", async () => {
   signedInApi(sampleUi);
   renderAt("/app/cases/MX-0001?tab=tasks");

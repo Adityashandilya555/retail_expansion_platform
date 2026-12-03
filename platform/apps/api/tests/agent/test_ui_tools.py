@@ -20,7 +20,13 @@ INBOX = {
     "props": {"scope": "team"},
     "index": None,
 }
-NEW_PAGE = {"key": "store", "layout": "standard", "department": None, "flow": None}
+NEW_PAGE = {
+    "key": "store",
+    "layout": "standard",
+    "department": None,
+    "flow": None,
+    "visible_to": None,
+}
 
 # (tool, arguments, the problem it is refused with as `path: message`; None = done)
 CASES: list[tuple[str, Doc, str | None]] = [
@@ -126,7 +132,13 @@ def test_a_ui_edit_is_checked_against_the_manifests(
 
 
 def test_set_page_changes_a_page_and_keeps_its_blocks(held: SimpleNamespace) -> None:  # noqa: F811
-    args = {"key": "bd", "layout": "standard", "department": None, "flow": "store_launch"}
+    args = {
+        "key": "bd",
+        "layout": "standard",
+        "department": None,
+        "flow": "store_launch",
+        "visible_to": None,
+    }
     assert call(held, "set_page", sent("set_page", args))["ok"]
     bd = page(matrix_retail(), "bd")
     assert bd["department"] == "bd" and "flow" not in bd
@@ -169,3 +181,11 @@ def test_no_tool_sets_the_theme_or_accent() -> None:
     # D19: the client's theme preset and default accent are picked in the owner console
     schemas = {d["name"]: json.dumps(d["input_schema"]) for d in tools.definitions()}
     assert not [n for n, s in schemas.items() if re.search("theme|accent", n + s)]
+
+
+def test_an_empty_visible_to_is_refused_not_dropped(held: SimpleNamespace) -> None:  # noqa: F811
+    """#56: `_set` drops [] as "no rule" (everyone): set_page refuses it instead."""
+    args = {**NEW_PAGE, "key": "bd", "visible_to": []}
+    result = call(held, "set_page", sent("set_page", args))
+    assert result["ok"] is False and "can't be empty" in str(result)
+    assert held.doc == matrix_retail()

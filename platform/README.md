@@ -14,6 +14,7 @@ cp .env.example .env        # optional for now; never commit .env
 scripts/dev-up.sh           # Supabase CLI vault, then docker compose
 uv run pytest -m integration
 uv run pytest -m isolation  # the two local clients can't reach each other (#31)
+scripts/e2e.sh              # the browser end-to-end suite on both clients (#57)
 docker compose down && supabase --workdir infra stop   # data volumes are kept; add -v to drop them
 ```
 
@@ -28,6 +29,25 @@ docker compose down && supabase --workdir infra stop   # data volumes are kept; 
 | `pg-iso` | Postgres `:5434` | isolation client vault; roles `zm_api` / `zm_engine` with their own passwords (`ZM_ISO_*`, #31) |
 
 A port already taken on your machine? Move it with `API_PORT`, `OPERATON_PILOT_PORT`, `OPERATON_ISO_PORT`, `PG_PLATFORM_PORT` or `PG_ISO_PORT` (for example `OPERATON_PILOT_PORT=8090 scripts/dev-up.sh`); the integration tests read the same variables.
+
+## Local run for testers (#187)
+Try the client app and the owner console in a browser, on this machine:
+```bash
+scripts/dev-up.sh              # vaults and engines (once per boot)
+scripts/local-run.sh           # first run sets up pilot-local, then runs the API, app and console
+scripts/reset-local.sh         # no cases left; the next code is MX-0001 again (asks first)
+```
+- **Ports:** `API_PORT`, `WEB_PORT`, `CONSOLE_PORT` (defaults 8000, 5173, 5174). The API's CORS and both apps' `VITE_*` URLs follow them. An engine moved with `OPERATON_PILOT_PORT` is followed too; pass the same value to both scripts.
+- **Setup** (first run, or `--setup`; safe to repeat):
+  - fills `JWT_SECRET` and `SECRETS_ENCRYPTION_KEY` in `.env` when they are empty;
+  - migrates the control plane and syncs templates;
+  - registers pilot-local with the Supabase CLI's Storage;
+  - publishes its draft if it has no release yet (`zm-api drafts publish --if-none`);
+  - creates the owner `owner@local.demo` (`LOCAL_OWNER_EMAIL`) and seeds `demo-users.json`. That file holds L1 and L2 of every department, plus a second L1 wherever there are two levels.
+- **Sign-ins:** new passwords go to `.local-credentials` (gitignored, mode 600), never to the terminal, each the moment it exists, so a setup that fails halfway keeps them; it ends with `# setup complete`, and a run without that line sets up again. The workspace code is `PILOT-LOCAL`.
+- **The API runs on the host.** `provision-local` seals `localhost` URLs that compose's `api` container can't reach, so the script stops that container. Use `localhost` (not `127.0.0.1`) in the browser: the refresh cookie is `SameSite=Strict` and `Secure`. Chrome and Firefox keep it on `http://localhost`; Safari doesn't, so sign-in there doesn't survive a reload.
+- **Reset** finds the engine as `local-run.sh` does (`OPERATON_PILOT_PORT`, then `.env`'s `OPERATON_URL`), checks the vault answers before touching anything, names the engine in its prompt, and deletes every process instance in the client's engine, running and finished, and the vault's cases, `app.files` rows and case-code counters. Releases, users and the draft stay. `scripts/reset-local.sh qsr-local` resets the isolation client. It refuses any host but this machine.
+- **Scripts without a terminal:** `zm-api owners create --email … --password-stdin` reads the password from stdin's first line.
 
 ## Checks (what CI runs)
 ```bash
@@ -44,7 +64,7 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
 
 ## Platform API (`apps/api`)
 - **Which client:** only the JWT claim `client` (a registry slug) decides it, never the path or body. `ClientCtx` gives a route that client's database (`zm_api` role, pool 5), its Operaton (`OperatonClient`, as the `zm-service` account) and its bucket. Registry rows are cached for 60 s; the per-client engines and clients are created lazily and closed when evicted. `OwnerCtx` (owner console) has no client resources. Put `/app/*` routes on `client_router()` and `/owner/*` routes on `owner_router()`, so each needs its token even without a Ctx parameter.
-- **Errors:** everything is RFC 9457 `application/problem+json` `{type, title, status, detail, request_id, errors}` (`errors`: per-field `{path, message}` by JSON Pointer on 422, else null). `Problem` is every route's `default` response in the OpenAPI document, so the TS client types errors from it. Another client's ids are 404, never 403. From Operaton: 404 or "Cannot find … with id" → 404, 400 → 400, anything else → 502; Operaton's own message goes to the log only.
+- **Errors:** everything is RFC 9457 `application/problem+json` `{type, title, status, detail, request_id, errors, code}` (`errors`: per-field `{path, message}` by JSON Pointer on 422, else null; `code`: why, where the status alone is ambiguous, else null, #185: `preview` on a 403 for being a preview (a read-only token, a route outside the preview), `storage_not_configured`, `storage_failed`, `too_many_pending`). `Problem` is every route's `default` response in the OpenAPI document, so the TS client types errors from it. Another client's ids are 404, never 403. From Operaton: 404 or "Cannot find … with id" → 404, 400 → 400, anything else → 502; Operaton's own message goes to the log only.
 - **Logs:** one JSON line per request that reaches the app (CORS, the outermost middleware, answers preflights itself) (`client`, `request_id`, `method`, `route`, `status`, `ms`) plus one per Operaton call (`op`, `status`, `ms`). `X-Request-Id` is echoed or generated. Level from `LOG_LEVEL`.
 - **TS client:** after an API change, run `uv run zm-api openapi` (writes `packages/api-client/openapi.json`), then `pnpm --filter @zm/api-client gen`. CI fails if either is stale. Apps use `createApiClient(import.meta.env.VITE_API_BASE_URL, getToken)`.
 
@@ -121,7 +141,7 @@ Golden files live in `packages/compiler/tests/golden/`, and the shared form fixt
 ## Forms
 `@zm/forms` (#28) renders a compiled form: `<ZmForm schema layout values? readOnly? caseLabel? caseData? onSubmit files?>`.
 - Sections become fieldsets; each row is a Mantine `Grid` with `span={{ base: 12, sm: n }}`, so phones get one column.
-- Fields by `x-zm-type`: `text`, `textarea`, `number`, `currency` (₹, lakh grouping), `date` (native), `select`, `yes_no` (Yes/No radios). `user` is a picker (#171). `document` is a `FileSlot` that uploads through `files` (Files below). Any other type shows "Not available in the app yet", a read-only input showing any stored value, a required asterisk and errors (a failed submit focuses the first field with one); the API refuses a required one placed on a form (#172). Stored values show as text (a document's or user's name, an address, a date range, line items, lists), never raw JSON.
+- Fields by `x-zm-type`: `text`, `textarea`, `number`, `currency` (₹, lakh grouping), `date` (native), `select`, `yes_no` (Yes/No radios). `user` is a picker (#171). `document` is a `FileSlot` that uploads through `files` (Files below). #53: `checklist` (Yes / No / N/A per item, its value `{item: "yes"|"no"|"na"}`), `line_items` (rows of a label and an amount with their total; a new list starts from the field's `template_rows`, or from the case's value of its `seed_from` field, which task detail sends as `prefill`) and `computed` (read-only, its `formula` worked out live). Any other type shows "Not available in the app yet", a read-only input showing any stored value, a required asterisk and errors (a failed submit focuses the first field with one); the API refuses a required one placed on a form (#172). Stored values show as text (a document's or user's name, an address, a date range, line items, lists), never raw JSON.
 - The outcome becomes buttons (the first is primary, `reject` is red) with the comment field above them. `caseData` fills the read-only "<case_label> data" panel for `x-zm-show`.
 - Ajv 2020 (`ajv`, `formErrors`, both exported) checks the values first. `onSubmit` gets them without unanswered fields and can resolve with the API's 422 errors (`[{path, message}]`) to show them under their fields.
 
@@ -201,10 +221,11 @@ The client app works cases and tasks through `/app` (a client user's token; `zm_
 
 | Endpoint | What it does |
 |---|---|
-| `POST /app/cases {flow, values}` | Starts a case of any flow on the active release. The user must hold one of the flow's start groups. The values are checked against `start:<flow>`. The code (`MX-0001`) is the Operaton business key. |
+| `POST /app/cases {flow, values}` | Starts a case of any flow on the active release. The user must hold one of the flow's start groups. The values are checked against `start:<flow>`. The code (`MX-0001`) is the Operaton business key. With an `Idempotency-Key` header (#184; the start form sends one per opened form and keeps it across retries), the same user sending it again with the same values gets the case the first request started, 200 instead of 201, and nothing starts twice; the same key with other values is 409. Requests with one key run one at a time (an advisory lock held until the first one's case is committed), so a retry sent while a slow first request still runs waits for it instead of starting a second process. The key is looked up before validation, because the first request already claimed the form's uploads. Two requests racing with one key both start a process instance; the unique `(created_by, start_key)` (`0013_case_start_key.sql`) lets one case in, and the other deletes its instance and returns that case (its code number is skipped). The same key for another flow is 409. |
 | `GET /app/tasks?scope=mine\|team&flow=&case=` | `mine` is the user's tasks plus their groups' unclaimed ones. `team` (level 2 and up) is every task of their departments. |
 | `GET /app/tasks/{id}` | The task, its case, its form `{schema, layout}` minus the sections hidden below the user's level, and its `show` values. |
-| `POST /app/tasks/{id}/submit {values, outcome?, comment?}` | Needs an `Idempotency-Key` header. Repeating a key returns the first result. |
+| `POST /app/tasks/{id}/submit {values, outcome?, comment?, reason?}` | Needs an `Idempotency-Key` header. Repeating a key returns the first result. `reason` (#52) is a rejection's reason id: required with `reject` when the approval lists `reject_reasons`, one of them, and refused (422 on `/reason`) anywhere else. It is stored in `app.submissions.reason` (`0016_submission_reason.sql`); there is no decisions table (S3-D5). |
+| `GET /app/tasks/{id}/assignee/candidates`, `POST /app/tasks/{id}/assignee {user_id}` | Reassign (#186). An open step assigned from a person field (`performer: {from_field}`) can be handed to someone else that field could pick (`pickable_department`). The new assignee is checked again on POST: anyone else is 422. Only a level-2 member of the step's stage department may do it (403); a step not assigned from a field is 409; a step the user can't see is 404. Under a per-case lock, inside one database transaction that commits only after the engine took every change, the API sets the field on every running instance of the case (the root and each stage, so a parallel stage ending later can't restore the old person), hands over with `POST /task/{id}/assignee` every open step the field assigns that the step's holder holds, records the new value in `app.case_values`, and logs the move, from the step's holder, in `app.task_reassignments` (`0015_task_reassignments.sql`). A field hidden from the caller is 403. A failure part-way is finished by sending it again; a repeat of a finished one changes nothing. The case's activity shows `reassigned` with who did it, and from and to whom only to users who may see the field. On the case page, that level 2 sees the stage's field-assigned open steps with `can_reassign` and a Reassign dialog. |
 
 **Where values go:** only routing variables reach Operaton (D5). A case starts with every routing variable of its flow set to `null`, so a rule always has a value to read. Each submission then sends only the routing values it contains, which leaves earlier values in place. A list or object, or a string over 4000 characters, is sent as `null`. Every value a person enters is stored in `app.submissions` and `app.case_values`.
 
@@ -253,6 +274,45 @@ Security (#58): `zm-worker rotate-service-account <slug> | --all` rotates a clie
 
 **Department overview (#94):** a `standard` page's `hero` takes `kpi_strip`: 2 to 4 tiles (`open_cases`, `in_stage`, `awaiting_me`, `overdue`, `done`, each optionally narrowed to a `stage`) counted in the browser from `GET /app/cases`. Past its 500 cases, the tiles show "N+" (at least N) and `case_table` says it shows the newest 500; exact counts come with #55. Picking a tile puts `?kpi=` in the URL, and the page's `case_table` then shows exactly the cases it counts. An optional `stages[].sla_days` in `workflow.json` makes a case `overdue` once it has spent more whole days in that stage, shown as a pill in `case_table`. The sidebar shows the user's open tasks per department page (`GET /app/tasks?scope=mine`, one request; a dot when collapsed), and the `case` page's Activity tab is `case_activity`, drawn from `events`.
 
+## Approvals (#52, S2-11)
+- **Schema:** `approval.send_back_to` is one task of the stage (default: the approved task), compiled to the outcome `send_back` as before, or several, each compiled to its own outcome `send_back__<task>` and gateway flow, labelled "Send back to <name>" (S3-D6). `approval.reject_reasons: [{id, label}]` needs `allow_reject`. Validation checks every target (a task of the stage, before or after the approved one; a later one skips the rest of the chain), refuses one listed twice or too long for its outcome id (53 characters), and duplicate reason ids. A release published before this keeps its `send_back`.
+- **Task detail** of an approval step has `approval`: `chain` (each approver's `status` in the current round, `approved`, `pending`, `sent_back` or `rejected`, with who and when; the approved task submitted again starts a new round, as soon as the engine took it, before the reconciler commits it), `reasons` and `send_back_targets`. Preview shows it with every approver pending.
+- **Case history** items carry `outcome_label` ("Send back to Due diligence") and `reason` with `reason_label`.
+- **Web:** `ZmForm` with `approval` draws the outcomes as the ApprovalBar (`@zm/forms`): Approve; Send back, or Send back ▾ listing each target; Reject, or Reject ▾ with reason chips when there are reasons. The comment stays the form's own field, required to reject or send back. `case_tasks` shows the chain's progress above an approval step ("Legal L2 approved · Legal L3 pending") and Outcome and Reason columns in the decision history.
+- **Agent:** `set_approval_chain` takes `send_back_to` as a list (`[]` = the task itself, one = that task, several = the approver's choice) and `reject_reasons`.
+
+## Access rules (#56)
+- **`visible_to`** on a nav item, a page or a form section is a list of entries: `"*"` (everyone), `"<dept>"` (that department, any level) or `"<dept>:<n>"` (that department at level n or above). `zm_schema.audience.admits` decides; a malformed entry never widens access, and validation refuses an unknown department or level. Pages and sections without one behave as before; a nav item always has one.
+- **Nav and pages** (`GET /app/ui`, `ui.visible_ui`): a nav item is sent when it admits the user and its page does; a page is sent when it admits the user (its own `visible_to`, if any) and a nav item the user can see points at it or none points at it at all (the `case` page).
+- **Sections:** one whose `visible_to` excludes the user drops out of task forms, start forms, the case's values and the files they may list, exactly as `hidden_below_level` does (`tasks._hidden`). Preview applies the same rules to the preview role. Validation refuses a section that would hide a required field from someone who fills its form (each level a step's performer covers, every level of a picked person's department, the starters for a start form), since the step would then complete without it.
+- **Running cases follow the newest rules:** a field the active release hides from the user is hidden on cases and tasks of older releases too (`tasks.hidden_now`: the case's own release's rules plus the active one's), in the case list and page, the form of a task they only read, its `show`, and its files. Whoever must do an open step still fills every field its own release asks of them. Both `visible_to` and `hidden_below_level` work this way.
+- **Case pages** can't take `visible_to`: the shell opens any case on a default page, so who sees a case is its scope (the second part of #56). A page rule hides the screen, not the data its blocks read.
+- **Agent:** `set_page` with `visible_to: null` removes a page's rule (send the current one to keep it); an empty list is refused rather than read as "everyone".
+- **Agent:** `arrange_form`, `set_page` and `set_nav` take the same entries.
+- **Case scope** (`Level.scope`, `zm_api.scope`): `own` covers cases the user started, submitted a step in (a refused submission doesn't count), or has an open task in (their inbox, their groups' unclaimed tasks included, so such a case leaves `own` once a colleague claims it). `department` adds every case that has reached one of their departments: a stage there has started, or a step there was committed. One rule (`cases.viewer`) serves the list, the case page, files and tasks. `all` (the default) is every case.
+  - Someone in several departments gets the widest scope of their levels, but department reach only in the departments where their level has it (Legal L1 `own` who is Ops L2 `department` reaches Ops cases, not Legal ones). A level the ladder no longer has counts as `own`. A client admin sees all. Someone with no membership sees only their own, but only once a level restricts scope: a release that sets no scope keeps v1's "everyone sees every case". The rules come from the active release's org; a department key renamed between releases stops matching older cases' stages.
+  - `GET /app/cases`: both restricted scopes are a list of codes filtered in SQL, under the 500-row cap; `department` finds the cases that reached it with one history request per 500 cases, for its departments' stage markers only. `GET /app/cases/{code}`, `GET /app/cases/{code}/files`, file downloads, and a task the user may only read answer **404** (checked in `tasks.open_task`, so every task route has it) for a case outside the scope, like an unknown code, so its decisions and comments aren't readable either.
+  - A lead whose scope is `own` sees team tasks only on their own cases.
+  - The agent sets scope per level with `set_levels` (`{name, scope}` per level; a null scope keeps the level's own, so a rename never drops a restriction, and is never wider than the scope that level number had, since memberships hold numbers: only a scope sent explicitly widens anyone's).
+  - Matrix Retail: Legal L1 is `own` and Legal L2 `department`, as the blueprint's Legal example; every other level is `all`.
+  - Preview applies the role's scope to its made-up cases: `own` keeps those it has a task in, `department` those that reached its department.
+
+## Line items and computed fields (#53)
+- **Schema:** `FieldDef.template_rows` and `seed_from` (line_items only; `seed_from` names another line_items field), `formula` (computed only): numbers, number / currency / percent / computed fields, `sum(<line_items field>)`, `+ - * /` and parentheses. Nothing else is a formula: it's data the agent writes, never code. Validation parses it, checks every name it reads, that each is placed on every form the computed field is placed on, and that computed fields don't read each other in a loop. A computed field without a formula (as before) has no value.
+- **One grammar, twice:** `zm_schema.formula` (the API) and `@zm/forms` `formula.ts` (the form) are held to the same cases, `packages/schema/tests/fixtures/formula_cases.json`. Both use IEEE double arithmetic in the formula's order and neither rounds (the form shows 2 places), so the value shown is the value stored.
+- **The API's value is the stored one:** start and submit compute every computed field of the form (`tasks.with_computed`), after the fields they read, and ignore any value sent for one. One that can't be computed yet (an input empty, a division by zero) is left out.
+- **Compiled:** `x-zm-template-rows`, `x-zm-seed-from` and `x-zm-formula` on the field's JSON Schema; a computed field is `readOnly`.
+- **Agent:** `add_field` and `update_field` take `template_rows`, `seed_from` and `formula` (`""` = none).
+
+## Blocks batch 2 (#53)
+| Block | Regions | What |
+|---|---|---|
+| `stage_pipeline` | main, aside | A flow's stages in order, each with its open cases now, then the completed ones, from the request `case_table` makes. |
+| `flow_map` | main, overview | The flow's stages as boxes with arrows from the stages each waits for (`after`; parallel stages share a column), drawn with `@xyflow/react` 12.12.1. On a department page each box counts its open cases; on a case page it says the case's state there. A visually hidden list says the same for screen readers; the map itself is `aria-hidden`. |
+| `document_checklist` | documents | The case's document slots (`UiFlow.document_fields`: the document fields of the flow's start form and steps the user may see, in flow order; `fields` picks and orders them), each uploaded (latest file, version, who, when, Download) or missing. Without Storage every slot is missing, and it says why. |
+
+`GET /app/ui` stages carry `after`, and flows carry `document_fields`.
+
 ## Files (#51)
 A `document` field is a slot with its own rule (`x-zm-document`: `accept` extensions, `max_mb` ≤ 100, `keep_versions`). Files go straight from the browser into the client's private bucket `files`; `app.files` (vault migration `0012`) keeps each object's key, size and sha256, never a URL.
 
@@ -266,9 +326,10 @@ A `document` field is a slot with its own rule (`x-zm-document`: `accept` extens
 - **Keys:** `cases/<case code>/<task>/<field>/<uuid>-<safe name>`; a start form's are `start/<flow>/<user id>/<field>/<uuid>-<safe name>` until `POST /app/cases` claims them in the case's transaction (S3-D3). Keys never move.
 - **Submit and start** take a document value only if it is a confirmed upload of that case, task and field (start: the user's own, unclaimed); anything else is 422 on the field.
 - **Versions** come when the value is committed: the submission's commit (or the reconciler's), or `POST /app/cases` claiming its start uploads (version 1). An upload confirmed but replaced before the submit, or never submitted, gets no version and lists nowhere.
-- **Without Storage** (qsr-local, D11) the routes answer 503 and the slot says uploads aren't available; a preview token gets 403 (the routes aren't in `PREVIEW_ROUTES`) and the slot says uploads are off. Another client's file id is 404.
+- **Without Storage** (qsr-local, D11) the routes answer 503 with `code: storage_not_configured` and the slot says uploads aren't available; a preview token gets 403 with `code: preview` (the routes aren't in `PREVIEW_ROUTES`) and the slot says uploads are off. The slot decides by `code`, never the status alone: any other 403 or 503 shows the API's own message and keeps the picker for a retry (#185). Another client's file id is 404.
+- **Pending uploads:** at most 20 started per user within an upload URL's guaranteed lifetime, 60 s (409, `code: too_many_pending`), so failed PUTs on a bad network free their places a minute later, counted on the partial index `files_pending` (`0014_files_pending.sql`). A signing that fails deletes its pending row at once, so it never counts. Signed uploads never upsert: a second PUT to the same URL is refused and the first file stays.
 - **Storage** is Supabase's REST API (`zm_api.storage`, httpx) with the project's sealed service key, at `https://<ref>.supabase.co`, or the sealed `storage_url` locally. Logs carry `op`, `status` and `ms`, never a service key or a signed URL. The bucket's 100 MB limit is a backstop; the API holds each slot to its own rule.
-- **`FileSlot`** (`@zm/forms`): pick or drop a file; the rule is checked in the browser first, then the upload shows and announces its progress, and the slot confirms it into the form. It lists the case's versions with download and preview: PDF in an `<iframe>`, images in an `<img>`, both from a local Blob typed as the file's own type, so the browser renders only a PDF or an image and the preview outlives the 60 s URL. (An iframe `sandbox` would block Chrome's PDF viewer.) A failed PUT to Storage is an upload error that can be retried, never "uploads are off". `case_tasks` passes the callbacks (`fileApi` in `@zm/blocks`).
+- **`FileSlot`** (`@zm/forms`): an optional field's file has **Remove**, which clears the value (submit sends none; stored versions stay, S3-D1). A failed submit focuses the slot's button, or the slot itself when it can't upload. Its copy of `STORED_TYPES` is checked against the API's by `test_stored_types.py`. Pick or drop a file; the rule is checked in the browser first, then the upload shows and announces its progress, and the slot confirms it into the form. It lists the case's versions with download and preview: PDF in an `<iframe>`, images in an `<img>`, both from a local Blob typed as the file's own type, so the browser renders only a PDF or an image and the preview outlives the 60 s URL. (An iframe `sandbox` would block Chrome's PDF viewer.) A failed PUT to Storage is an upload error that can be retried, never "uploads are off". `case_tasks` passes the callbacks (`fileApi` in `@zm/blocks`).
 
 **Locally,** pilot-local uses the Supabase CLI's Storage. Register it with Storage before you start the stack's API:
 ```bash
@@ -296,6 +357,26 @@ This creates the private bucket and seals the URLs and the key. The browser uses
 A broken resolver must trip check 1 (the negative control).
 
 **`zm-compat --fixtures`** validates and compiles every template and every synthetic release in `tests/compat/`. Validation checks each page, and the theme preset and accent, against `packages/zm-blocks/catalogue.json`, so a template can place only blocks that are built and pick only a preset and accent the shell has. That file is generated from the shell's registry and `@zm/ui`'s theme: when a manifest, preset or accent changes, `pnpm vitest run -u packages/zm-blocks/src/catalogue.test.ts` rewrites it, and `pnpm test` fails while it is stale.
+
+## Browser end-to-end suite (#57)
+`scripts/e2e.sh` (CI job `zm-e2e`) drives the client app in Chromium with Playwright (`e2e/`, package `@zm/e2e`), one case per local client. It is the browser port of the prototype's `matrix.py check` (S1-17):
+- `qsr-local` (`e2e/tests/qsr.spec.ts`): a store from start to finish. BD L1 starts it and fills the brief, BD L2 approves the site, then Legal and Design run in parallel. Legal L1 fills the licences and Legal L2 then L3 approve; Design L1 submits the layout and L2 approves. Last, Budget L1 estimates capex and L2 approves.
+- `pilot-local` (`e2e/tests/pilot.spec.ts`): a site through BD (L1, L2), Legal (L1, L2, including a licence left pending, which sends the step back), Finance (BD L1, BD L2, Management L1) and into Design. There, L2 allocates an executive by name, the executive uploads the recce, and L2 approves it.
+
+Every step is done by the person whose role it is, signed in through the landing page and login form. Before each step, that person's **My work** lists the task, and the inbox of people of the other departments (or another level, where the step is one level's) has nothing of the case: both the table and `GET /app/tasks?scope=mine`. On `pilot-local`, whose Legal levels restrict scope (#56), Legal L1 and L2 opening the new site's URL before it reaches Legal get the API's 404 and "Couldn't load this site", and `GET /app/tasks/{id}` of its BD task is 404 for them too. Each department's sidebar holds its own pages and not another's, whose URL shows "Page not found".
+
+`scripts/e2e.sh` refuses any stack but this machine's. Its setup is idempotent and resets nothing:
+1. migrates the control plane;
+2. syncs the templates;
+3. registers both clients (`provision-local`, which keeps a client's Storage);
+4. publishes a client only when it has no release;
+5. gives the suite's own users (`<client>.<role>@e2e.test`, `scripts/e2e_users.py`) fresh passwords in `e2e/.auth/users.json` (gitignored, mode 600).
+
+A third project, `look`, is the live half of the design QA (#59). In light and dark it checks My work, a list, a case with its task open, the owner console's agent dock (as the suite's own owner, `owner@e2e.test`) and the preview the dock opens. It uses axe in the browser and fails on any serious finding.
+
+**Design QA of the dev previews** (`pnpm --filter @zm/e2e design`, CI web job) needs no stack. It runs `/dev/ui` and `/dev/layouts` in every preset × light/dark × accent: axe's WCAG AA rules, colour contrast included, and no sideways scroll on a phone. The sign-off and its findings are in `docs/design-qa.md`.
+
+Each run starts new cases. The pilot's site stops in Design and stays open, so local databases collect one open `E2E Indiranagar` per run; they only show in the e2e users' and admins' lists. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010), the client app's dev server (`E2E_WEB_PORT`, default 5190) and the owner console's (`E2E_CONSOLE_PORT`, default 5191), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
 
 ## Layout
 ```
