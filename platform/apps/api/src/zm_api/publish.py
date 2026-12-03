@@ -11,7 +11,9 @@
    `calledElementBinding="deployment"` need (DeployCmd.java:207-263, CallableElementUtil:94-96).
 4. Record the release as the next active version, unless that deployment is already recorded,
    and on the draft as its `base_version`. A new release's workflow is stamped: `since` on the
-   fields it adds, `required_from_version` on those it makes required.
+   fields it adds, `required_from_version` on those it makes required (unless the owner decided
+   they bind running sites too, #66); a type change waits for the owner's decision, and the
+   decisions are cleared once a new release carries them.
    Steps 1-4 run in one client-database transaction under a per-client advisory lock, so two
    publishes at once deploy and number their versions in the same order.
 5. Index it in `platform.releases` (idempotent, so a retried publish repairs a missing row), and
@@ -35,7 +37,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from zm_api import cr_review, drafts, releases, versioning
+from zm_api import cr_review, decisions, drafts, releases, versioning
 from zm_api.clients import forget_overview
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import (
@@ -87,16 +89,26 @@ def blocks_used(ui: dict[str, Any]) -> dict[str, None]:
 
 
 def _compile(
-    slug: str, draft: dict[str, Any], published: Sequence[dict[str, Any]] = ()
+    slug: str,
+    draft: dict[str, Any],
+    published: Sequence[dict[str, Any]] = (),
+    decided: versioning.Decisions | None = None,
 ) -> tuple[Any, Release]:
-    """`published`: every release's fields, which the draft may only add to."""
+    """`published`: every release's fields, which the draft may only add to; `decided`: the
+    owner's migration decisions (#66), which a compatible type change waits for (None: don't
+    wait, as preview doesn't)."""
     try:
         wf = migrate(draft)
         release = compile(wf, slug)
     except (SchemaVersionError, ValueError, CompileError) as e:  # ValidationError is a ValueError
         raise UnprocessableContent(f"The draft can't be published: {e}") from None
     # every problem at once, as /validate lists them
-    errors = drafts.fill_errors(draft, published) + versioning.errors(published, draft)
+    errors = (
+        drafts.fill_errors(draft, published)
+        + versioning.errors(published, draft)
+        # preview (decided None) shows a draft whose type change still waits for the owner
+        + (versioning.pending(published, draft, decided) if decided is not None else [])
+    )
     if errors:
         raise UnprocessableContent(
             "The draft can't be published: fix the problems listed", errors=drafts._errors(errors)
@@ -105,13 +117,17 @@ def _compile(
 
 
 def release_values(
-    wf: Any, release: Release, published: Sequence[dict[str, Any]], version: int
+    wf: Any,
+    release: Release,
+    published: Sequence[dict[str, Any]],
+    version: int,
+    decided: versioning.Decisions | None = None,
 ) -> dict[str, Any]:
     """What a release row holds besides who deployed it and where: publish records it, and
     preview (#42) shows the draft through the very same values."""
     # the document as published, after any schema migration (D14), stamped (S2-25)
     workflow = wf.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    versioning.stamp(published, workflow, version)
+    versioning.stamp(published, workflow, version, decided)
     return {
         "workflow": workflow,
         "forms": {k: {"schema": f.schema, "layout": f.layout} for k, f in release.forms.items()},
@@ -167,7 +183,8 @@ async def publish(
             if draft is None:
                 raise Conflict("This client has no draft to publish yet")
             published = await releases.published_fields(conn)
-            wf, release = _compile(slug, draft, published)
+            decided = await decisions.load(conn)
+            wf, release = _compile(slug, draft, published, decided)
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}
@@ -182,10 +199,11 @@ async def publish(
                     conn,
                     {
                         "deployment_id": deployment_id,
-                        **release_values(wf, release, published, version),
+                        **release_values(wf, release, published, version, decided),
                         "published_by": published_by,
                     },
                 )
+                await decisions.clear(conn)  # the new release carries them (#66)
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
             await conn.execute(

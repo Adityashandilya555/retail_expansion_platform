@@ -1,0 +1,285 @@
+"""Migration decisions and moving running cases (#66), without a stack.
+
+The decisions' rules (`zm_api.versioning`: a type change within a compatible group waits for the
+owner, a required field binds new sites unless the owner decides otherwise), publish's and
+preview's use of them, the requirement a moved case is held to (`tasks.binding`) and the impact
+check (`zm_api.migration`) against a fake Operaton. `test_migration.py` runs it all on the stack.
+"""
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import migration, publish, tasks, versioning
+from zm_api.errors import UnprocessableContent
+from zm_api.releases import ReleaseRow
+
+from .test_draft import live
+from .test_publish_unit import matrix_retail
+
+V1 = [live(matrix_retail())["fields"]]
+
+
+def retyped(field: str, to: str) -> dict[str, Any]:
+    doc = matrix_retail()
+    doc["fields"][field]["type"] = to
+    return doc
+
+
+# --- the rules ---------------------------------------------------------------------------------
+
+
+def test_a_compatible_type_change_is_no_error_but_waits_for_the_owner() -> None:
+    doc = retyped("carpet_area", "currency")  # a number stays a number
+    assert versioning.errors(V1, doc) == []  # the agent may make it in the draft
+    [error] = versioning.pending(V1, doc, {})
+    assert error.path == "fields.carpet_area.type"
+    assert "changes from number to currency" in error.message
+    keep = {
+        ("carpet_area", "type"): {
+            "choice": "keep_values",
+            "detail": {"from": "number", "to": "currency"},
+        }
+    }
+    assert versioning.pending(V1, doc, keep) == []
+    # the decision confirms that one change: retyped again, it asks again
+    assert len(versioning.pending(V1, retyped("carpet_area", "percent"), keep)) == 1
+
+
+def test_text_and_textarea_are_compatible_select_and_text_are_not() -> None:
+    assert versioning.errors(V1, retyped("site_name", "textarea")) == []
+    assert versioning.compatible("textarea", "text")
+    assert not versioning.compatible("select", "text")  # a stored option id isn't the text
+    assert [e.path for e in versioning.errors(V1, retyped("store_model", "text"))] == [
+        "fields.store_model.type"
+    ]
+
+
+def test_needed_lists_type_changes_and_newly_required_fields() -> None:
+    doc = retyped("carpet_area", "currency")
+    doc["fields"]["dd_notes"]["required"] = True
+    doc["fields"]["gst_no"] = {"type": "text", "label": "GST no.", "required": True}
+    doc["fields"]["site_name"]["required"] = True  # required already: nothing to decide
+    assert versioning.needed(V1, doc) == [
+        versioning.Needed("carpet_area", "type", "number", "currency"),
+        versioning.Needed("dd_notes", "required"),
+        versioning.Needed("gst_no", "required"),
+    ]
+    assert versioning.needed([], doc) == []  # v1 binds every site it starts
+
+
+def test_stamp_follows_the_required_decision() -> None:
+    doc = matrix_retail()
+    doc["fields"]["dd_notes"]["required"] = True
+    doc["fields"]["cr_details"]["required"] = True
+    running = {("cr_details", "required"): {"choice": "running_cases", "detail": {}}}
+    versioning.stamp(V1, doc, 2, running)
+    assert doc["fields"]["dd_notes"]["required_from_version"] == 2  # the default: new sites
+    assert "required_from_version" not in doc["fields"]["cr_details"]  # every site
+
+
+def test_publish_refuses_an_unconfirmed_type_change_preview_shows_it() -> None:
+    doc = retyped("carpet_area", "currency")
+    with pytest.raises(UnprocessableContent) as e:
+        publish._compile("pilot-local", doc, V1, {})
+    assert [x.path for x in e.value.errors or []] == ["fields.carpet_area.type"]
+    publish._compile("pilot-local", doc, V1, None)  # preview doesn't wait for the owner
+    keep = {
+        ("carpet_area", "type"): {
+            "choice": "keep_values",
+            "detail": {"from": "number", "to": "currency"},
+        }
+    }
+    publish._compile("pilot-local", doc, V1, keep)
+
+
+# --- what binds a moved case -------------------------------------------------------------------
+
+
+FORM = {
+    "schema": {"properties": {"a": {}, "b": {}, "c": {}}, "required": ["a", "b", "c"]},
+    "layout": [],
+}
+FIELDS = {"a": {}, "b": {"required_from_version": 2}, "c": {"required_from_version": 3}}
+
+
+def test_a_field_required_from_a_later_release_is_optional_for_an_older_case() -> None:
+    assert tasks.binding(FORM, FIELDS, 1)["schema"]["required"] == ["a"]
+    assert tasks.binding(FORM, FIELDS, 2)["schema"]["required"] == ["a", "b"]
+    assert tasks.binding(FORM, FIELDS, 3)["schema"]["required"] == ["a", "b", "c"]
+    assert tasks.binding(FORM, FIELDS, None)["schema"]["required"] == ["a", "b", "c"]
+    assert FORM["schema"]["required"] == ["a", "b", "c"]  # the release's own form is untouched
+
+
+# --- the impact check against a fake Operaton --------------------------------------------------
+
+
+MAIN, STAGE = "zm_pilot_local__store_launch", "zm_pilot_local__store_launch__legal"
+
+
+def tree(*children: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "activityId": "root",
+        "childActivityInstances": list(children),
+        "childTransitionInstances": [],
+    }
+
+
+def act(activity: str, kind: str, name: str, *children: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "activityId": activity,
+        "activityType": kind,
+        "activityName": name,
+        "childActivityInstances": list(children),
+        "childTransitionInstances": [],
+    }
+
+
+class FakeOperaton:
+    """Two releases (deployments d1, d2) of the main process and the legal stage; case MX-1's
+    main instance p1 is in the legal stage, whose instance s1 has the DD checklist open."""
+
+    def __init__(self, *, v2_stage: bool = True, v2_task: bool = True) -> None:
+        self.v2_stage, self.v2_task = v2_stage, v2_task
+        self.generated: list[tuple[str, str]] = []
+
+    async def definitions_in(self, deployment_id: str) -> list[dict[str, Any]]:
+        n = deployment_id[-1]
+        keys = [MAIN] + ([STAGE] if n == "1" or self.v2_stage else [])
+        return [{"id": f"{k}:{n}", "key": k} for k in keys]
+
+    async def generate_migration(self, source: str, target: str) -> dict[str, Any]:
+        self.generated.append((source, target))
+        ids = (
+            ["call_legal"]
+            if source.startswith(MAIN + ":")
+            else (["legal_dd"] if self.v2_task else [])
+        )
+        return {
+            "sourceProcessDefinitionId": source,
+            "targetProcessDefinitionId": target,
+            "instructions": [{"sourceActivityIds": [a], "targetActivityIds": [a]} for a in ids],
+        }
+
+    async def validate_migration(self, plan: dict[str, Any]) -> dict[str, Any]:
+        return {"instructionReports": [], "variableReports": {}}
+
+    async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+        return [{"id": i, "definitionId": f"{MAIN}:1"} for i in ids if i == "p1"]
+
+    async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return (
+            [{"id": "s1", "definitionId": f"{STAGE}:1"}]
+            if query["superProcessInstance"] == "p1"
+            else []
+        )
+
+    async def activity_instances(self, instance: str) -> dict[str, Any]:
+        if instance == "p1":
+            return tree(act("call_legal", "callActivity", "Legal"))
+        return tree(act("legal_dd", "userTask", "Fill DD checklist"))
+
+
+def release(version: int, doc: dict[str, Any] | None = None) -> ReleaseRow:
+    return ReleaseRow(
+        version=version,
+        deployment_id=f"d{version}",
+        workflow=doc or live(matrix_retail()),
+        forms={},
+        ui={},
+        routing_vars={},
+        process_keys={"store_launch": MAIN},
+        blocks_used={},
+        sha256="",
+        published_by=None,
+        published_at=None,  # type: ignore[arg-type]
+        active=version == 2,
+    )
+
+
+CASE = migration._Case(
+    id=None,  # type: ignore[arg-type]
+    code="MX-1",
+    flow="store_launch",
+    release_version=1,
+    started_version=1,
+    process_instance_id="p1",
+)
+
+
+def assess(
+    operaton: FakeOperaton, new: ReleaseRow | None = None, has: set[str] | None = None
+) -> migration.Running:
+    async def run() -> migration.Running:
+        old, target = release(1), new or release(2)
+        plans = await migration.Plans.between(operaton, old, target)  # type: ignore[arg-type]
+        found = await migration._assess(
+            operaton,
+            plans,
+            old,
+            target,
+            CASE,
+            has or set(),
+            asyncio.Semaphore(2),  # type: ignore[arg-type]
+        )
+        assert found is not None
+        return found
+
+    return asyncio.run(run())
+
+
+def test_a_case_whose_stage_and_step_are_in_the_new_release_moves_cleanly() -> None:
+    operaton = FakeOperaton()
+    found = assess(operaton)
+    assert found.moves and found.problems == []
+    assert (found.stages, found.open_steps) == (["Legal - Due diligence"], ["Fill DD checklist"])
+    assert found.instances == {"p1": MAIN, "s1": STAGE}
+    assert sorted(operaton.generated) == [(f"{MAIN}:1", f"{MAIN}:2"), (f"{STAGE}:1", f"{STAGE}:2")]
+
+
+def test_a_removed_step_or_stage_stops_the_case() -> None:
+    assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
+    stage = "Stage Legal - Due diligence isn't in v2"
+    assert assess(FakeOperaton(v2_stage=False)).problems == [stage]
+
+
+def test_a_field_required_of_running_sites_is_a_note() -> None:
+    doc = live(matrix_retail())
+    doc["fields"]["dd_notes"]["required"] = True  # unstamped: the owner chose "running sites too"
+    doc["fields"]["cr_details"] = {
+        **doc["fields"]["cr_details"],
+        "required": True,
+        "required_from_version": 2,
+    }
+    found = assess(FakeOperaton(), release(2, doc))
+    assert found.moves
+    assert found.notes == [
+        f"{doc['fields']['dd_notes']['label']} is now required: it is asked on its next form"
+    ]
+    assert assess(FakeOperaton(), release(2, doc), {"dd_notes"}).notes == []
+
+
+def test_activities_walks_the_whole_tree() -> None:
+    t = tree(act("a", "subProcess", "A", act("b", "userTask", "B")), act("c", "userTask", "C"))
+    t["childTransitionInstances"] = [{"activityId": "d"}]
+    assert [a["activityId"] for a in migration.activities(t)] == ["a", "b", "c", "d"]
+
+
+def test_a_batch_is_finished_when_operaton_removed_it_or_it_is_stuck() -> None:
+    class Batches(SimpleNamespace):
+        async def batch_statistics(self, batch_id: str) -> dict[str, Any] | None:
+            return self.stats
+
+        async def historic_batch(self, batch_id: str) -> dict[str, Any]:
+            return {"endTime": "2026-12-03T10:00:00.000+0000"}
+
+    batch = migration.Batch("b1", MAIN, total=3)
+    done = asyncio.run(migration._poll(Batches(stats=None), batch))  # type: ignore[arg-type]
+    assert (done.finished, done.completed) == (True, 3)
+    stats = {"remainingJobs": 1, "completedJobs": 2, "failedJobs": 1}
+    stuck = asyncio.run(migration._poll(Batches(stats=stats), batch))  # type: ignore[arg-type]
+    assert (stuck.finished, stuck.failed) == (True, 1)
+    stats = {"remainingJobs": 2, "completedJobs": 1, "failedJobs": 1}
+    assert not asyncio.run(migration._poll(Batches(stats=stats), batch)).finished  # type: ignore[arg-type]

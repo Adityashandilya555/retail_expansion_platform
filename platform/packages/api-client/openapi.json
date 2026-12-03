@@ -280,6 +280,44 @@
         "title": "Asked",
         "type": "object"
       },
+      "BatchOut": {
+        "properties": {
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "finished": {
+            "title": "Finished",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "process": {
+            "title": "Process",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "process",
+          "total",
+          "completed",
+          "failed",
+          "finished"
+        ],
+        "title": "BatchOut",
+        "type": "object"
+      },
       "BlockRef": {
         "additionalProperties": false,
         "properties": {
@@ -1646,6 +1684,123 @@
         "title": "EventOut",
         "type": "object"
       },
+      "FieldDecisionIn": {
+        "properties": {
+          "choice": {
+            "enum": [
+              "keep_values",
+              "new_cases",
+              "running_cases"
+            ],
+            "title": "Choice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choice"
+        ],
+        "title": "FieldDecisionIn",
+        "type": "object"
+      },
+      "FieldDecisionOut": {
+        "properties": {
+          "choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "keep_values",
+                  "new_cases",
+                  "running_cases"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The owner's choice; without one, `default` applies (null for `type`: publish waits).",
+            "title": "Choice"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "enum": [
+                  "keep_values",
+                  "new_cases",
+                  "running_cases"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "type",
+              "required"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "now": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`type`: the draft's type.",
+            "title": "Now"
+          },
+          "options": {
+            "items": {
+              "enum": [
+                "keep_values",
+                "new_cases",
+                "running_cases"
+              ],
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "was": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`type`: the published type.",
+            "title": "Was"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "kind",
+          "choice",
+          "default",
+          "options"
+        ],
+        "title": "FieldDecisionOut",
+        "type": "object"
+      },
       "FieldError": {
         "properties": {
           "message": {
@@ -1823,6 +1978,27 @@
           "layout"
         ],
         "title": "FormOut",
+        "type": "object"
+      },
+      "FromReleaseOut": {
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/RunningOut"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "cases"
+        ],
+        "title": "FromReleaseOut",
         "type": "object"
       },
       "Health": {
@@ -2180,6 +2356,142 @@
           "text"
         ],
         "title": "MessageIn",
+        "type": "object"
+      },
+      "MigrationImpactOut": {
+        "properties": {
+          "releases": {
+            "description": "Each older release with running cases, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/FromReleaseOut"
+            },
+            "title": "Releases",
+            "type": "array"
+          },
+          "to_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The active release, which cases move to; null before the first publish.",
+            "title": "To Version"
+          }
+        },
+        "required": [
+          "to_version",
+          "releases"
+        ],
+        "title": "MigrationImpactOut",
+        "type": "object"
+      },
+      "MoveIn": {
+        "properties": {
+          "codes": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Codes",
+            "type": "array"
+          },
+          "from_version": {
+            "minimum": 1.0,
+            "title": "From Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_version",
+          "codes"
+        ],
+        "title": "MoveIn",
+        "type": "object"
+      },
+      "MoveOut": {
+        "properties": {
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/BatchOut"
+            },
+            "title": "Batches",
+            "type": "array"
+          },
+          "cases": {
+            "title": "Cases",
+            "type": "integer"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "from_version": {
+            "title": "From Version",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "moved": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many cases run on `to_version` now; null while running.",
+            "title": "Moved"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "description": "`running` until every batch finished; `failed` when a batch has jobs Operaton gave up on\n(the cases it did move are recorded).",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_version": {
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "from_version",
+          "to_version",
+          "cases",
+          "status",
+          "batches",
+          "moved",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "MoveOut",
         "type": "object"
       },
       "NavItem": {
@@ -3134,6 +3446,65 @@
           "updated_at"
         ],
         "title": "ReviewOut",
+        "type": "object"
+      },
+      "RunningOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "moves": {
+            "description": "True: it moves cleanly.",
+            "title": "Moves",
+            "type": "boolean"
+          },
+          "notes": {
+            "description": "What changes for it when it moves.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "open_steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Open Steps",
+            "type": "array"
+          },
+          "problems": {
+            "description": "Why it can't move.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "stages": {
+            "description": "The stages it is in now.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "stages",
+          "open_steps",
+          "moves",
+          "problems",
+          "notes"
+        ],
+        "title": "RunningOut",
         "type": "object"
       },
       "Said": {
@@ -6607,6 +6978,135 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/draft/decisions": {
+      "get": {
+        "description": "The decisions the draft asks for before it is published, with the owner's choices.",
+        "operationId": "get_decisions_owner_clients__client_id__draft_decisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FieldDecisionOut"
+                  },
+                  "title": "Response Get Decisions Owner Clients  Client Id  Draft Decisions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Decisions",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/decisions/{field}/{kind}": {
+      "put": {
+        "description": "Decide one: `type` \u2192 `keep_values`; `required` \u2192 `new_cases` or `running_cases`.",
+        "operationId": "put_decision_owner_clients__client_id__draft_decisions__field___kind__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "type",
+                "required"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FieldDecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FieldDecisionOut"
+                  },
+                  "title": "Response Put Decision Owner Clients  Client Id  Draft Decisions  Field   Kind  Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Put Decision",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/draft/diff": {
       "get": {
         "description": "The draft against the active release (everything is added before the first publish).",
@@ -6792,6 +7292,179 @@
           }
         },
         "summary": "Get Validation",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/migration": {
+      "get": {
+        "description": "The impact screen: each older release's running cases and whether each can move to the\nactive release (nothing moves until the owner confirms with POST).",
+        "operationId": "get_impact_owner_clients__client_id__migration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationImpactOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Impact",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "Move the cases to the active release (a person confirms, never the agent): 409 when one\ncan't move any more or another move is running.",
+        "operationId": "post_move_owner_clients__client_id__migration_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Move",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/migration/moves": {
+      "get": {
+        "description": "The newest moves, newest first; reading a running one records it once it finished.",
+        "operationId": "get_moves_owner_clients__client_id__migration_moves_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MoveOut"
+                  },
+                  "title": "Response Get Moves Owner Clients  Client Id  Migration Moves Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Moves",
         "tags": [
           "owner"
         ]

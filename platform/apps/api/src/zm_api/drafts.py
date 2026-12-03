@@ -456,10 +456,19 @@ async def undo(ctx: ClientContext, author: UUID) -> ChangeOut:
 
 
 async def validate_draft(ctx: ClientContext) -> list[FieldError]:
+    """`problems`, then the type changes the owner hasn't confirmed yet (#66): publish refuses
+    both, while a draft change is only refused for the first (the agent may make a compatible
+    type change; the owner decides on it)."""
+    from zm_api import decisions  # decisions imports this module
+
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
         published = await releases.published_fields(conn)
-    return _errors(problems(doc, published))
+        decided = await decisions.load(conn)
+    found = problems(doc, published)
+    if isinstance(doc, dict):
+        found += versioning.pending(published, doc, decided)
+    return _errors(found)
 
 
 async def diff_vs_live(ctx: ClientContext) -> DraftDiff:
