@@ -32,6 +32,9 @@ GONE = {"REMOVED", "GOING_DOWN"}
 # What the Dashboard's Data API "off" switch writes: PostgREST keeps running but exposes no schema
 # (https://supabase.com/docs/guides/troubleshooting/schema-pg_pgrst_no_exposed_schemas-does-not-exist).
 NO_EXPOSED_SCHEMAS = "pg_pgrst_no_exposed_schemas"
+# How the config reads back with the switch off: our PATCH's value, or "" once the Dashboard
+# switch has been flipped (the anon-key probes below still prove nothing answers)
+OFF_SCHEMAS = {NO_EXPOSED_SCHEMAS, ""}
 PROBE_TRIES = 3  # PostgREST reloads its config a little after the PATCH: probe again before asking
 KEY_CHARS = re.compile(r"[A-Za-z0-9._-]+")  # a JWT or sb_publishable_…; a masked key has others
 
@@ -156,8 +159,9 @@ def exposure(
     anon = _anon_key(mgmt, ref)
     config = mgmt.get(f"/v1/projects/{ref}/postgrest")
     config.raise_for_status()
-    if config.json().get("db_schema") != NO_EXPOSED_SCHEMAS:
-        return f"PostgREST still exposes {config.json().get('db_schema')!r}"
+    schema = config.json().get("db_schema")
+    if schema not in OFF_SCHEMAS:
+        return f"PostgREST still exposes {schema!r}"
     base = f"{_project_url(ref)}/rest/v1/"
     probes = (
         (base, {}),
