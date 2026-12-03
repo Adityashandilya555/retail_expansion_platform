@@ -14,6 +14,8 @@ const WIDTH = 190;
 const GAP_X = 70;
 const GAP_Y = 30;
 const HEIGHT = 64;
+// the smallest zoom fitView may use: labels (14 and 12 px) stay readable at about 11 and 10 px
+const READABLE = 0.8;
 
 /** Columns by the longest chain of `after` before each stage (a stage waits for every one it names), rows in flow
  * order within a column: parallel stages share a column. */
@@ -117,27 +119,32 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
   );
   const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + GAP_X) + 1;
   const height = Math.max(...[...positions.values()].map((p) => p.y)) + HEIGHT + 40;
+  // fitView's zoom is width / (1.1 × the flow's width) (padding 0.1): at least this wide, it never goes below READABLE
+  const minWidth = Math.ceil((columns * (WIDTH + GAP_X) - GAP_X) * 1.1 * READABLE) + 4;
   return (
     <Box>
-      {/* inert: the drawing is for the eye; nothing in it takes focus (the list below says the same) */}
-      <Box h={Math.min(Math.max(height, 160), 480)} aria-hidden inert data-zm-flow-map data-columns={columns}>
-        <ReactFlow
-          colorMode={scheme}
-          nodes={nodes}
-          edges={edges}
-          fitView
-          minZoom={0.1} // fitView stops at minZoom (0.5 by default): a wide flow on a phone would be cut off
-          nodesDraggable={false}
-          nodesConnectable={false}
-          nodesFocusable={false}
-          edgesFocusable={false}
-          elementsSelectable={false}
-          zoomOnScroll={false}
-          panOnScroll={false}
-          preventScrolling={false}
-        >
-          <Background gap={24} />
-        </ReactFlow>
+      {/* a flow too wide for the screen at a readable size (a phone) scrolls sideways instead of shrinking; focusable
+          so keys scroll it too */}
+      <Box style={{ overflowX: "auto" }} tabIndex={0} role="group" aria-label={`${flow.name} map`}>
+        {/* inert: the drawing is for the eye; nothing in it takes focus (the list below says the same) */}
+        <Box h={Math.min(Math.max(height, 160), 480)} style={{ minWidth }} aria-hidden inert data-zm-flow-map data-columns={columns}>
+          <ReactFlow
+            colorMode={scheme}
+            nodes={nodes}
+            edges={edges}
+            fitView
+            nodesDraggable={false}
+            nodesConnectable={false}
+            nodesFocusable={false}
+            edgesFocusable={false}
+            elementsSelectable={false}
+            zoomOnScroll={false}
+            panOnScroll={false}
+            preventScrolling={false}
+          >
+            <Background gap={24} />
+          </ReactFlow>
+        </Box>
       </Box>
       <VisuallyHidden>
         <ol aria-label={`${flow.name} stages`}>
