@@ -11,6 +11,8 @@ import asyncio
 import logging
 from collections import Counter
 
+import sentry_sdk
+
 from zm_api import tasks, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
@@ -30,18 +32,21 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
         for row in rows:
-            try:
-                ctx = await resolver.context(row)
-                out[row.slug] = await tasks.reconcile(ctx, older_than=older_than)
-                out[row.slug] += await users.resync(ctx, older_than=older_than)
-                if mail is not None:
-                    out[row.slug] += await invites.send(ctx, mail)
-            except Exception:
-                log.exception("reconcile failed", extra={"client": row.slug})
-                out[row.slug] = Counter(error=1)
-                continue
-            if out[row.slug]:
-                log.info("reconciled %s", dict(out[row.slug]), extra={"client": row.slug})
+            # one Sentry isolation scope per client: its breadcrumbs stay out of the others' (#60)
+            with sentry_sdk.isolation_scope() as scope:
+                scope.set_tag("client", row.slug)
+                try:
+                    ctx = await resolver.context(row)
+                    out[row.slug] = await tasks.reconcile(ctx, older_than=older_than)
+                    out[row.slug] += await users.resync(ctx, older_than=older_than)
+                    if mail is not None:
+                        out[row.slug] += await invites.send(ctx, mail)
+                except Exception:
+                    log.exception("reconcile failed", extra={"client": row.slug})
+                    out[row.slug] = Counter(error=1)
+                    continue
+                if out[row.slug]:
+                    log.info("reconciled %s", dict(out[row.slug]), extra={"client": row.slug})
     finally:
         await resolver.aclose()  # also disposes the platform pool
         if mail is not None:

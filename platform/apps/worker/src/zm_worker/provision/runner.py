@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 import psycopg
+import sentry_sdk
 from psycopg import sql
 from psycopg.rows import tuple_row
 
@@ -337,38 +338,47 @@ def run_one(
     if claimed is None:
         return False
     client_id, step, attempts, token = claimed
-    lease = [token]
-    slug = str(client_id)
-    try:  # a broken row or key is the step's error, like any other
-        ctx = open_context(conn, client_id, settings, mgmt, http, step, lease, stop)
-    except Exception as exc:
-        status, error, attempts = failure(exc, attempts, {}, slug)
-    else:
-        slug = ctx.slug
-        log.info("step %s: attempt %d", step, attempts + 1, extra={"client": slug})
-        status, error, attempts = attempt(steps[step], ctx, attempts)
-    kept = _exec(
-        conn,
-        "update platform.provisioning_steps"
-        " set status = %s::platform.step_status, attempts = %s, last_error = %s,"
-        " updated_at = now()"
-        " where client_id = %s and step = %s and status = 'running' and updated_at = %s"
-        " returning 1",
-        (status, attempts, error, client_id, step, lease[0]),
-    )
-    if kept is None:
-        log.warning(
-            "step %s: taken over by another worker, result dropped", step, extra={"client": slug}
-        )
-        return True
-    if status == "failed":
-        _exec(
+    # one isolation scope per step: its tags, its fingerprint (a step's failures group together)
+    # and its breadcrumbs, which never reach another client's events (#60)
+    with sentry_sdk.isolation_scope() as scope:
+        scope.set_tag("step", step)  # the STEPS key
+        scope.set_tag("client", str(client_id))
+        scope.fingerprint = ["step-failed", step]
+        lease = [token]
+        slug = str(client_id)
+        try:  # a broken row or key is the step's error, like any other
+            ctx = open_context(conn, client_id, settings, mgmt, http, step, lease, stop)
+        except Exception as exc:
+            status, error, attempts = failure(exc, attempts, {}, slug)
+        else:
+            slug = ctx.slug
+            scope.set_tag("client", slug)
+            log.info("step %s: attempt %d", step, attempts + 1, extra={"client": slug})
+            status, error, attempts = attempt(steps[step], ctx, attempts)
+        kept = _exec(
             conn,
-            "update platform.clients set status = 'failed', updated_at = now() where id = %s",
-            (client_id,),
+            "update platform.provisioning_steps"
+            " set status = %s::platform.step_status, attempts = %s, last_error = %s,"
+            " updated_at = now()"
+            " where client_id = %s and step = %s and status = 'running' and updated_at = %s"
+            " returning 1",
+            (status, attempts, error, client_id, step, lease[0]),
         )
-    log.info("step %s: %s", step, status, extra={"client": slug})
-    return True
+        if kept is None:
+            log.warning(
+                "step %s: taken over by another worker, result dropped",
+                step,
+                extra={"client": slug},
+            )
+            return True
+        if status == "failed":
+            _exec(
+                conn,
+                "update platform.clients set status = 'failed', updated_at = now() where id = %s",
+                (client_id,),
+            )
+        log.info("step %s: %s", step, status, extra={"client": slug})
+        return True
 
 
 def run_pending(

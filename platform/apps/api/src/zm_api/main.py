@@ -17,6 +17,7 @@ from zm_api import (
     people,
     preview,
     publish,
+    sentry,
     settings,
     tasks_routes,
     ui,
@@ -81,4 +82,5 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
 
 
 logs.configure(settings.log_level())
+sentry.init()
 app = create_app()
