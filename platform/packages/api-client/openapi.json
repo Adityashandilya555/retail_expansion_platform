@@ -7033,6 +7033,16 @@
         "parameters": [
           {
             "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
             "name": "field",
             "required": true,
             "schema": {
@@ -7051,16 +7061,6 @@
                 "required"
               ],
               "title": "Kind",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "client_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Client Id",
               "type": "string"
             }
           }

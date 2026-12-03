@@ -6,7 +6,7 @@
 -- does. A field made required "for new sites only" binds cases started on or after the release
 -- that made it required (`required_from_version`), whichever release they run on now.
 alter table app.cases add column started_version int;
-update app.cases set started_version = release_version;
+update app.cases set started_version = release_version where started_version is null;
 alter table app.cases alter column started_version set not null;
 
 create function app.cases_started_version() returns trigger language plpgsql as $$

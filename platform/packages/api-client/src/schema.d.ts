@@ -4659,9 +4659,9 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                client_id: string;
                 field: string;
                 kind: "type" | "required";
-                client_id: string;
             };
             cookie?: never;
         };

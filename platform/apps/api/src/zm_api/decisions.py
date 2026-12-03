@@ -124,7 +124,7 @@ routes = owner_router()
 
 
 @routes.get(DRAFT + "/decisions")
-async def get_decisions(ctx: OwnedClient) -> list[FieldDecisionOut]:
+async def get_decisions(client_id: UUID, ctx: OwnedClient) -> list[FieldDecisionOut]:
     """The decisions the draft asks for before it is published, with the owner's choices."""
     async with ctx.db.connect() as conn:
         return await listed(conn)
@@ -132,6 +132,7 @@ async def get_decisions(ctx: OwnedClient) -> list[FieldDecisionOut]:
 
 @routes.put(DRAFT + "/decisions/{field}/{kind}")
 async def put_decision(
+    client_id: UUID,
     field: Annotated[str, Path(max_length=200)],
     kind: Kind,
     body: FieldDecisionIn,

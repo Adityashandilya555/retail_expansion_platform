@@ -673,7 +673,7 @@ MIGRATION = "/clients/{client_id}/migration"
 
 @routes.get(MIGRATION)
 async def get_impact(
-    ctx: OwnedClient, from_version: Annotated[int | None, Query(ge=1)] = None
+    client_id: UUID, ctx: OwnedClient, from_version: Annotated[int | None, Query(ge=1)] = None
 ) -> MigrationImpactOut:
     """The impact screen: each older release's running cases and whether each can move to the
     active release (nothing moves until the owner confirms with POST)."""
@@ -681,7 +681,7 @@ async def get_impact(
 
 
 @routes.post(MIGRATION, status_code=201)
-async def post_move(body: MoveIn, ctx: OwnedClient, owner: OwnerCtx) -> MoveOut:
+async def post_move(client_id: UUID, body: MoveIn, ctx: OwnedClient, owner: OwnerCtx) -> MoveOut:
     """Move the cases to the active release (a person confirms, never the agent): 409 when one
     can't move any more or another move is running."""
     return _move_out(await start(ctx, body.from_version, body.codes, owner.owner_id))
@@ -689,7 +689,7 @@ async def post_move(body: MoveIn, ctx: OwnedClient, owner: OwnerCtx) -> MoveOut:
 
 @routes.get(MIGRATION + "/moves")
 async def get_moves(
-    ctx: OwnedClient, limit: Annotated[int, Query(ge=1, le=50)] = 10
+    client_id: UUID, ctx: OwnedClient, limit: Annotated[int, Query(ge=1, le=50)] = 10
 ) -> list[MoveOut]:
     """The newest moves, newest first; reading a running one records it once it finished."""
     return [_move_out(m) for m in await moves(ctx, limit)]
