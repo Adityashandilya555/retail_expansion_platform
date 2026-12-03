@@ -2,7 +2,8 @@
 
 For each client it finishes task submissions stuck between Operaton and the client's database
 (`zm_api.tasks.reconcile`), mirrors again the people changes Operaton missed
-(`zm_api.users.resync`), then emails its pending invites (S2-23, `zm_worker.invites`). One
+(`zm_api.users.resync`), emails its pending invites (S2-23, `zm_worker.invites`), then records
+a move of running cases Operaton finished (#66, `zm_api.migration.settle`). One
 client failing (vault or engine down) is logged and doesn't stop the others. Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the API.
 """
@@ -11,7 +12,9 @@ import asyncio
 import logging
 from collections import Counter
 
-from zm_api import tasks, users
+import sentry_sdk
+
+from zm_api import migration, tasks, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites
@@ -30,18 +33,22 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
         for row in rows:
-            try:
-                ctx = await resolver.context(row)
-                out[row.slug] = await tasks.reconcile(ctx, older_than=older_than)
-                out[row.slug] += await users.resync(ctx, older_than=older_than)
-                if mail is not None:
-                    out[row.slug] += await invites.send(ctx, mail)
-            except Exception:
-                log.exception("reconcile failed", extra={"client": row.slug})
-                out[row.slug] = Counter(error=1)
-                continue
-            if out[row.slug]:
-                log.info("reconciled %s", dict(out[row.slug]), extra={"client": row.slug})
+            # one Sentry isolation scope per client: its breadcrumbs stay out of the others' (#60)
+            with sentry_sdk.isolation_scope() as scope:
+                scope.set_tag("client", row.slug)
+                try:
+                    ctx = await resolver.context(row)
+                    out[row.slug] = await tasks.reconcile(ctx, older_than=older_than)
+                    out[row.slug] += await users.resync(ctx, older_than=older_than)
+                    if mail is not None:
+                        out[row.slug] += await invites.send(ctx, mail)
+                    await migration.settle(ctx)
+                except Exception:
+                    log.exception("reconcile failed", extra={"client": row.slug})
+                    out[row.slug] = Counter(error=1)
+                    continue
+                if out[row.slug]:
+                    log.info("reconciled %s", dict(out[row.slug]), extra={"client": row.slug})
     finally:
         await resolver.aclose()  # also disposes the platform pool
         if mail is not None:

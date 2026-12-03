@@ -17,14 +17,29 @@
               "type": "string"
             },
             {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Where Send back goes: a task of the stage (default: the approved task itself), or several\n(#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."
         },
         "allow_reject": {
           "default": true,
           "type": "boolean"
+        },
+        "reject_reasons": {
+          "default": [],
+          "description": "Reasons an approver picks one of when rejecting (with a comment); none: just the comment.",
+          "items": {
+            "$ref": "#/$defs/Option"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -261,6 +276,42 @@
             }
           ],
           "default": null
+        },
+        "template_rows": {
+          "default": [],
+          "description": "line_items: the rows' labels a new list starts with (amounts left blank), #53.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seed_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "line_items: an earlier line_items field whose rows (labels and amounts) a new list starts\nwith, when the case has it; else `template_rows`."
+        },
+        "formula": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "computed: arithmetic over this form's number, currency, percent and computed fields and\n`sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."
         },
         "since": {
           "anyOf": [

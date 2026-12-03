@@ -28,6 +28,7 @@ from zm_api.releases import cache_clear
 from zm_schema import WorkflowV1
 
 from .conftest import bearer, token
+from .test_cr_assistant import Fake, message, said, use
 from .test_publish import INI, platform_sql, register, vault_sql
 from .test_tasks import env_vars
 from .test_tasks_unit import matrix_retail
@@ -371,3 +372,41 @@ def test_a_retry_returns_the_first_request_even_if_its_field_is_gone_now(world: 
     assert retry.json()["payload"] == gone
     fresh = world.http.post(URL, json={"payload": gone}, headers=world.auth("admin"))
     assert fresh.status_code == 422  # without the key it's a new request, checked as usual
+
+
+@pytest.mark.integration
+def test_the_admin_describes_a_change_and_gets_drafts_that_store_nothing(world: World) -> None:
+    """#63: the assistant drafts against pilot's release; only the admin's own send stores one."""
+    text = "Vendors need a State and a District on the site form"
+    state = world.http.app.state  # type: ignore[attr-defined]
+    state.anthropic = Fake(message(said("One request."), use(STATE_AND_DISTRICT)))
+    count = "select count(*) as n from platform.change_requests"
+    before = asyncio.run(platform_sql(count))
+    got = world.http.post(f"{URL}/draft", json={"text": text}, headers=world.auth("admin"))
+    assert got.status_code == 200, got.text
+    fields = [{**f, "options": []} for f in STATE_AND_DISTRICT["fields"]]  # type: ignore[attr-defined]
+    assert got.json() == {
+        "drafts": [{"payload": {**STATE_AND_DISTRICT, "fields": fields}, "note": None}],
+        "reply": "One request.",
+    }
+    assert asyncio.run(platform_sql(count)) == before
+
+    user = world.http.post(f"{URL}/draft", json={"text": text}, headers=world.auth("priya"))
+    assert user.status_code == 403  # the client admin's alone, like the requests themselves
+    empty = world.http.post(f"{URL}/draft", json={"text": "  "}, headers=world.auth("admin"))
+    assert empty.status_code == 422
+
+
+@pytest.mark.integration
+def test_drafting_is_rate_limited_and_a_claude_failure_is_a_503(world: World) -> None:
+    state = world.http.app.state  # type: ignore[attr-defined]
+    limit = state.draft_limit
+    try:
+        state.draft_limit = type(limit)(1, 3600)  # auth.RateLimit, one call an hour
+        state.anthropic = Fake()  # no reply left: the call fails
+        down = world.http.post(f"{URL}/draft", json={"text": "x"}, headers=world.auth("admin"))
+        assert down.status_code == 503, down.text
+        again = world.http.post(f"{URL}/draft", json={"text": "x"}, headers=world.auth("admin"))
+        assert again.status_code == 429 and again.headers["Retry-After"]
+    finally:
+        state.draft_limit = limit

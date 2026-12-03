@@ -16,7 +16,7 @@ Both environments run the same images and configuration, with different data and
 | Client vaults | Supabase CLI (`pilot-local`), `pg-iso` (`qsr-local`) | `zm-test-<slug>` (`SUPABASE_PROJECT_PREFIX=zm-test-`) | `zm-<slug>` (`SUPABASE_PROJECT_PREFIX=zm-`) |
 | Railway environment | — (docker compose) | `test` in project `zm-platform` | `production` in project `zm-platform` |
 | Client engines | `operaton-pilot`, `operaton-iso` | `operaton-<slug>` in Railway `test` only | `operaton-<slug>` in Railway `production` only |
-| `ENVIRONMENT` (Railway; informational, nothing reads it yet) | `local` | `test` | `production` |
+| `ENVIRONMENT` (Railway; Sentry's environment, #60) | `local` | `test` | `production` |
 
 Replace each TBD with the real URL when it is created (checklist steps 4.4 and 6). URLs are not secrets; tokens and passwords never go here.
 

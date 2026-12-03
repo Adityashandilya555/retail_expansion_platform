@@ -41,6 +41,9 @@ from .test_tasks import Stack
 Doc = dict[str, Any]
 OWNER = uuid.uuid4()
 TEMPLATES = Path(__file__).resolve().parents[3] / "packages" / "templates"
+NONE = {"template_rows": [], "seed_from": "", "formula": ""}
+"""The field tools' line-items and computed arguments (#53), unused by these fields."""
+
 OPTIONAL = json.loads((TEMPLATES / "matrix-retail" / "optional-fields.json").read_text())["fields"]
 LIVE = live(matrix_retail())  # v1, as publish records it
 V1 = [LIVE["fields"]]  # the published releases' fields once v1 is out
@@ -55,7 +58,7 @@ DETAILS_FORM = ["carpet_area", "frontage_ft", "monthly_rent", "nearest_competito
 # and a store model added.
 DEMO_2: list[tuple[str, Doc]] = [
     *[
-        ("add_field", {"key": k, **OPTIONAL[k], "required": False, "options": []})
+        ("add_field", {"key": k, **OPTIONAL[k], "required": False, "options": [], **NONE})
         for k in ("state", "district", "landlord_pan")
     ],
     (
@@ -91,11 +94,11 @@ DEMO_2: list[tuple[str, Doc]] = [
             ],
         },
     ),
-    ("update_field", {"key": "city", "label": "Town", "options": [], "required": True}),
+    ("update_field", {"key": "city", "label": "Town", "options": [], "required": True, **NONE}),
     ("remove_field", {"key": "address"}),
     (
         "update_field",
-        {"key": "landlord_pan", "label": "Landlord PAN", "options": [], "required": True},
+        {"key": "landlord_pan", "label": "Landlord PAN", "options": [], "required": True, **NONE},
     ),
     (
         "update_field",
@@ -104,6 +107,7 @@ DEMO_2: list[tuple[str, Doc]] = [
             "label": "Store model",
             "options": [*STORE_MODELS, {"id": "drive_thru", "label": "Drive-thru"}],
             "required": True,
+            **NONE,
         },
     ),
 ]
@@ -137,14 +141,14 @@ def test_adding_relabelling_hiding_and_requiring_fields_is_allowed() -> None:
     assert versioning.errors(V1, doc) == []
 
 
-def test_a_type_change_needs_a_migration_decision() -> None:
+def test_a_type_change_that_cant_keep_the_stored_values_is_refused() -> None:
     doc = matrix_retail()
     doc["fields"]["carpet_area"]["type"] = "text"
     assert versioning.errors(V1, doc) == [
         Error(
             "fields.carpet_area.type",
-            "carpet_area is a number in a published release: changing its type needs a migration"
-            " decision; add a new field instead",
+            "carpet_area is a number in a published release: its stored values can't be read as"
+            " a text; add a new field instead",
         )
     ]
     assert versioning.errors([], doc) == []  # nothing published yet: no rules
@@ -187,7 +191,7 @@ def test_a_type_change_is_refused_and_the_draft_is_unchanged() -> None:
     with pytest.raises(UnprocessableContent) as e:
         drafts.patched(doc, TYPE_CHANGE, V1)
     assert [x.path for x in e.value.errors or []] == ["fields.carpet_area.type"]
-    assert "needs a migration decision" in (e.value.errors or [])[0].message
+    assert "add a new field instead" in (e.value.errors or [])[0].message
     assert doc == matrix_retail()
     drafts.patched(doc, TYPE_CHANGE)  # before the first publish it is just an edit
 
@@ -516,7 +520,7 @@ def test_a_type_change_is_refused_with_a_clear_message_and_changes_nothing(
     demo: SimpleNamespace,
 ) -> None:
     [error] = demo.refused.errors
-    assert error.path == "fields.carpet_area.type" and "needs a migration decision" in error.message
+    assert error.path == "fields.carpet_area.type" and "add a new field instead" in error.message
     before, unchanged = demo.drafts
     assert unchanged == before
 

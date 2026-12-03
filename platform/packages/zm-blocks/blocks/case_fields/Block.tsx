@@ -1,5 +1,5 @@
 import { SimpleGrid, Stack, Text, Title } from "@mantine/core";
-import { display, WithCase } from "../../src/cases";
+import { flowOf, startFieldText, WithCase } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -9,6 +9,7 @@ type Props = { sections?: string[] };
  * A field added after the case's release reads "—" with the release that added it (S2-25). */
 export function CaseFields({ props, ui, page }: BlockProps) {
   const { sections } = props as Props;
+  const flow = flowOf(ui, page.flow);
   return (
     <WithCase ui={ui} page={page}>
       {(c) => {
@@ -33,7 +34,7 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                         {f.label}
                       </Text>
                       <Text component="dd" m={0}>
-                        {display(f.value)}
+                        {startFieldText(flow, f.key, f.value)}
                         {f.since !== null && (
                           <Text span size="xs" c="dimmed">
                             {` added in v${f.since}`}

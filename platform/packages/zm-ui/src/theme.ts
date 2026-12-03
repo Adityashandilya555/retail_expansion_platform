@@ -5,6 +5,7 @@ import {
   createTheme,
   defaultCssVariablesResolver,
   mergeMantineTheme,
+  type CSSVariablesResolver,
   type MantineColorsTuple,
   type MantineThemeOverride,
 } from "@mantine/core";
@@ -125,9 +126,43 @@ export function createZmTheme({ preset, accent }: { preset: Preset; accent: Acce
   });
 }
 
+/** `a` moved `t` (0–1) of the way to `b`, in sRGB: a shade between two of a palette's. Both must
+ * be `#rgb` or `#rrggbb`, as Mantine's and our palettes are; anything else throws rather than
+ * yield an invalid colour that would silently drop the variable. */
+export function mixHex(a: string, b: string, t: number): string {
+  const channels = (hex: string) => {
+    if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) throw new Error(`mixHex: not a #rgb or #rrggbb colour: "${hex}"`);
+    const six = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join("") : hex.slice(1); // #fff → ffffff
+    return [0, 2, 4].map((i) => Number.parseInt(six.slice(i, i + 2), 16));
+  };
+  const [from, to] = [channels(a), channels(b)];
+  const k = Math.min(1, Math.max(0, t));
+  return `#${from.map((c, i) => Math.round(c + ((to[i] ?? c) - c) * k).toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Mantine's CSS variables, with the text it draws too faint for WCAG AA 4.5:1 made darker (design
+ * QA, S2-19): `dimmed` (descriptions, captions, field labels, secondary lines) sits halfway between
+ * the neutrals' shades 6 and 7 in light, and 70% of the way from dark's 2 to 1 in dark: ≥ 4.5:1 on
+ * every page, panel and hovered-row background of both presets (theme.test.ts); the warning tone's text on its light fill is orange 9 taken 30% toward
+ * the darkest neutral (5.5:1). Taken from the preset's own palettes, so a preset keeps its hue. */
+export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
+  const base = defaultCssVariablesResolver(theme);
+  const { gray, dark, orange } = theme.colors;
+  const at = (tuple: MantineColorsTuple | undefined, i: number) => tuple?.[i] ?? "";
+  return {
+    variables: base.variables,
+    light: {
+      ...base.light,
+      "--mantine-color-dimmed": mixHex(at(gray, 6), at(gray, 7), 0.5),
+      "--mantine-color-orange-light-color": mixHex(at(orange, 9), at(gray, 9), 0.3),
+    },
+    dark: { ...base.dark, "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7) },
+  };
+};
+
 /** Mantine's CSS variables for a preset × accent × scheme, as ZmProvider would set them on :root.
  * Scoped to an element, they draw Mantine components in that look (PresetPicker's live previews). */
 export function presetCssVariables(preset: Preset, accent: Accent, scheme: "light" | "dark"): Record<string, string> {
-  const { variables, light, dark } = defaultCssVariablesResolver(mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent })));
+  const { variables, light, dark } = zmCssVariablesResolver(mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent })));
   return { ...variables, ...(scheme === "light" ? light : dark) };
 }
