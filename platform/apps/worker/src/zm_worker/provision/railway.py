@@ -137,8 +137,10 @@ def operaton_service(ctx: Context) -> None:
         service = created["serviceCreate"]["id"]
     ctx.register(railway_service_id=service)
 
-    admin_password = ctx.secrets.get("service_account_password") or password()
-    ctx.seal(service_account_password=admin_password)
+    admin_password = ctx.secrets.get("service_account_password")
+    if not admin_password:  # seal only a new one: re-sealing what we read could undo a rotation
+        admin_password = password()
+        ctx.seal(service_account_password=admin_password)
     instance = gql(ctx.http, auth, INSTANCE, s=service, e=env)["serviceInstance"]
     domains = instance["domains"]
     public = [d["domain"] for d in domains["serviceDomains"] + domains["customDomains"]]

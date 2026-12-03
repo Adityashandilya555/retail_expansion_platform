@@ -462,9 +462,9 @@ class Registry:
     """platform.clients for rotate_service_accounts: the ready rows its query asks for, and the
     running step (if any) of each."""
 
-    def __init__(self, ready: list[tuple] | None = None, running: str | None = None) -> None:
+    def __init__(self, ready: list[tuple] | None = None, busy: tuple | None = None) -> None:
         self.ready = [("id-1", "pilot", ENGINE)] if ready is None else ready
-        self.running = running
+        self.busy = busy  # (step, status): found only when the query asks for that status
         self.queries: list[tuple[str, Any]] = []
 
     def __enter__(self) -> "Registry":
@@ -476,7 +476,8 @@ class Registry:
     def execute(self, query: str, params: Any = ()) -> Any:
         self.queries.append((query, params))
         rows = self.ready if "from platform.clients" in query else []
-        one = (self.running,) if self.running and "provisioning_steps" in query else None
+        asked = self.busy and "provisioning_steps" in query and f"'{self.busy[1]}'" in query
+        one = self.busy if asked else None
 
         class Rows:
             def fetchall(self) -> list[tuple]:
@@ -499,16 +500,18 @@ def test_an_explicit_slug_must_be_ready_too(monkeypatch, caplog) -> None:
     assert opened == [] and "no ready client" in caplog.text
 
 
-def test_a_client_with_a_running_step_is_not_rotated(monkeypatch, caplog) -> None:
-    """A running step (operaton_service re-queued by a Retry, say) would seal or deploy the
-    password it read before the rotation."""
-    monkeypatch.setattr(
-        security.psycopg, "connect", lambda *a, **k: Registry(running="operaton_service")
-    )
+@pytest.mark.parametrize("status", ["running", "pending", "needs_human"])
+def test_a_client_with_a_step_that_runs_or_may_start_is_not_rotated(
+    monkeypatch, caplog, status: str
+) -> None:
+    """A step that runs, or is queued to (operaton_service re-queued by a Retry, say), would
+    deploy the password it read before the rotation."""
+    busy = ("operaton_service", status)
+    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: Registry(busy=busy))
     opened: list[Any] = []
     monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
     assert security.rotate_service_accounts("postgresql://unused", None, LOCAL) == ["pilot"]
-    assert opened == [] and "step operaton_service is running" in caplog.text
+    assert opened == [] and f"step operaton_service is {status}" in caplog.text
 
 
 # --- logs -------------------------------------------------------------------------------------

@@ -131,15 +131,15 @@ def rotate_service_accounts(
             try:
                 if not engine:
                     raise RuntimeError("the registry has no Operaton URL for it")
-                # a running step (e.g. operaton_service, re-queued by a console Retry) would seal or
-                # deploy the password it read before this rotation
-                running = conn.execute(
-                    "select step from platform.provisioning_steps"
-                    " where client_id = %s and status = 'running'",
+                # a step that runs or may start (e.g. operaton_service, re-queued by a console
+                # Retry) would deploy the password it read before this rotation
+                busy = conn.execute(
+                    "select step, status from platform.provisioning_steps where client_id = %s"
+                    " and status in ('running', 'pending', 'needs_human') order by seq limit 1",
                     (client_id,),
                 ).fetchone()
-                if running:
-                    raise RuntimeError(f"step {running[0]} is running: rotate once it is done")
+                if busy:
+                    raise RuntimeError(f"step {busy[0]} is {busy[1]}: rotate once it is done")
                 ctx = open_context(conn, client_id, settings, http, http)
                 secrets = ctx.secrets  # the same dict rotate() seals into: redacts old and new
                 rotate(ctx, engine.rstrip("/"))
