@@ -126,6 +126,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
           nodes={nodes}
           edges={edges}
           fitView
+          minZoom={0.1} // fitView stops at minZoom (0.5 by default): a wide flow on a phone would be cut off
           nodesDraggable={false}
           nodesConnectable={false}
           nodesFocusable={false}
