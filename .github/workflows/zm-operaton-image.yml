@@ -1,5 +1,5 @@
 # Z-Matrix Operaton image (fork-only, S1-02 #11): builds platform/infra/operaton for amd64 + arm64 and publishes it to GHCR.
-# Tags: 2.1.5-zm.<run number> (what OPERATON_IMAGE points at) and sha-<short commit>. Bump "2.1.5" together with the Dockerfile's FROM.
+# Tags: 2.2.2-zm.<run number> (what OPERATON_IMAGE points at) and sha-<short commit>. Bump "2.2.2" together with the Dockerfile's FROM.
 name: Z-Matrix Operaton image
 
 on:
@@ -40,7 +40,7 @@ jobs:
         run: |
           {
             echo "tags<<EOF"
-            echo "$IMAGE:2.1.5-zm.$GITHUB_RUN_NUMBER"
+            echo "$IMAGE:2.2.2-zm.$GITHUB_RUN_NUMBER"
             echo "$IMAGE:sha-${GITHUB_SHA::7}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"

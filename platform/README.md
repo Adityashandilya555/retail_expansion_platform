@@ -217,6 +217,13 @@ A failed publish keeps the dialog open with the API's error, and the active rele
 
 Every client is probed at once, the vault and then the engine each within 3 s, with its own short-lived vault connection and Operaton client, so the resolver's cached ones are never evicted under other requests. Any error while opening or probing, a client that is down, or a ready client without its secrets or Operaton URL turns only its own card red and is logged as a warning under `zm_api.clients`. The answer is kept 60 s per API process, so the probes cost about one extra connection per client a minute, and the console's cards on the clients list refetch it every 15 s.
 
+## Warehouse relay (#50)
+Facts for reporting and cross-client benchmarks (blueprint §12), copied out of each client's vault without names, emails, free text, field values or file keys.
+- **The contract, per client** (`infra/supabase/client/migrations/0017_warehouse_facts.sql`): `app.wh_v1_cases(since)` (case, flow, release, started, ended, end state `completed`/`closed`, the open stages) and `app.wh_v1_tasks(since)` (task, step, stage, the stage's department, the level from its candidate group, created, ended, duration, the committed outcome, and `send_back_count`: earlier runs of the same step in the same stage of the case). Each returns the rows changed after `since`. They are functions, not views, because a view on `operaton.act_hi_*` can't be created before Operaton first starts, and provisioning migrates the vault before that. Only `zm_api` may call them. A column change is a new `wh_v2_*`.
+- **The warehouse** (platform project, Alembic `0003`): `wh.cases`, `wh.tasks` (the same columns plus `client_id`) and `wh.watermarks`. A row in `wh.benchmark_consent` (none = no) puts a client in `wh.v_benchmarks_cases` and `wh.v_benchmarks_tasks` (`security_invoker` views). Consent is its own table, not a column on `platform.clients`: the running release reads that table with `select *` while preDeploy migrates. (`registry.from_row` now ignores unknown columns, so the next one is safe too.) A deleted case stays in `wh`; there is no read-only role yet.
+- **The relay** (`zm_worker.relay`, in its own worker thread so it never holds up the reconciler): hourly, and as a full pass on start and every 24th pass. For each ready client and function it reads, as `zm_api` and read-only with a 120 s statement timeout, the rows changed since the watermark (less 10 minutes, so a late commit isn't skipped). A full pass reads every row, which catches one put behind the watermark by a lagging clock. In one short platform transaction it upserts only rows whose values changed and moves the watermark forward. One client failing is logged and the others go on.
+- **Tests:** `uv run pytest -m integration apps/worker/tests/test_relay.py` writes two cases' Operaton history into the pilot vault, as the engine would. It checks the copy, that a second run copies nothing, the watermark, the full pass, a column allowlist, and the benchmark opt-in. Unit tests keep client migration numbers unique and the Alembic history to one head (`apps/api/tests/test_migrations.py`).
+
 ## Cases and tasks (#26)
 The client app works cases and tasks through `/app` (a client user's token; `zm_api.tasks`):
 
@@ -255,7 +262,7 @@ One bad row doesn't stop the pass. The worker needs `PLATFORM_DATABASE_URL` and 
 
 Steps 6–8 start its Operaton on Railway:
 
-6. `operaton_service`: find or create `operaton-<slug>` from `OPERATON_IMAGE`, with no public domain. It sets `DB_*` (session pooler, TLS), `ZM_ADMIN_USER_*` and `PORT`, and redeploys only when the image or a variable changed, or when an earlier deploy didn't go through.
+6. `operaton_service`: find or create `operaton-<slug>` from `OPERATON_IMAGE`, with no public domain. It sets `DB_*` (session pooler, TLS), `ZM_ADMIN_USER_*` and `PORT`, and redeploys only when the image or a variable changed, or when an earlier deploy didn't go through. It never moves a client back to an older image than the one it runs (`<version>-zm.<run>` tags compared), so an engine upgraded by hand ahead of `OPERATON_IMAGE` stays upgraded.
 7. `operaton_health`: wait for `/health` on `operaton-<slug>.railway.internal:8080`, then check that the service account's task query gets 200 and an unauthenticated one 401. It writes `operaton_url`. On a 10-minute timeout, `last_error` holds the newest deployment log lines.
 8. `seed_draft`: copy the client's template from `platform.templates` into `app.drafts`, unless a draft exists; the client is then `ready`.
 
@@ -422,3 +429,11 @@ Setup, run from `platform/`:
 Later changes: edit `.railway/railway.ts` in a PR, then run `config plan` and `config apply` after merge. Run `config plan --detailed-exit-code` to check for drift.
 
 The file is the named partial `platform` (#25): it owns only `api` and `worker`, so `config apply` leaves the worker's `operaton-<slug>` services alone. A whole-project file deletes every service it doesn't declare. `railway config partials list` shows who owns what.
+
+### Operaton upgrades (#67)
+The engine image is `infra/operaton`: the official image pinned by digest, plus `default.yml` and `upgrade.sql`. Operaton's `schema-update` only creates missing tables, so `upgrade.sql` applies Operaton's upgrade scripts on every engine start, before the engine serves. Each step runs only on a vault at that step's starting version, so restarts and vaults created by a newer engine are left alone, as is a vault the engine hasn't created yet. Local engines upgrade on their next `scripts/dev-up.sh` (compose rebuilds the image). Cloud engines go one client at a time (blueprint §07), on `test` first:
+1. After the merge, `zm-operaton-image.yml` publishes `ghcr.io/adityashandilya555/zm-operaton:<version>-zm.<run>`; take the tag from that run.
+2. For one client: Railway → zm-platform → the environment → `operaton-<slug>` → Settings → Source image → the new tag → Deploy. Railway keeps the old engine serving until `/health` answers. Re-running that client's provisioning keeps the newer image (step 6 above).
+3. Check it: `/health` reports the new `version`, `GET /engine-rest/schema/log` lists the new schema version, a case moves in the client app, and `python -m zm_worker compat-live` passes. Then the next client.
+4. Rollback, if a check fails: set that service's source image back to the tag it ran before and Deploy. That is safe only when the upgrade's steps changed no tables (true for 2.1.5 → 2.2.2); an upgrade with schema changes needs its own rollback plan in its PR. If `OPERATON_IMAGE` already names the new tag, set it back too, or the next re-provision moves the client forward again.
+5. When every client runs it, set `OPERATON_IMAGE` in `.railway/railway.ts` (and `.env.example`) to the new tag, so new clients start on it, and apply it per environment (`config apply`).
