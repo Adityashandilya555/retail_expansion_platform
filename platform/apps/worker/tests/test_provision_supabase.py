@@ -296,6 +296,16 @@ def test_data_api_probe_waits_for_postgrest_to_reload() -> None:
 
 
 @respx.mock
+def test_data_api_switched_off_in_the_dashboard_reads_back_empty() -> None:
+    mock_keys_and_patch(exposed="")
+    probes = respx.get(url__startswith=f"{PROJECT}/rest/v1/").mock(
+        return_value=httpx.Response(404, json={})
+    )
+    supabase.data_api_off(context(Recorder({"supabase_ref": REF})))
+    assert probes.call_count == 3  # still proven by the anon probes
+
+
+@respx.mock
 def test_data_api_config_that_did_not_take_needs_a_human() -> None:
     mock_keys_and_patch(exposed="public, graphql_public")
     probes = respx.get(url__startswith=f"{PROJECT}/rest/v1/")
