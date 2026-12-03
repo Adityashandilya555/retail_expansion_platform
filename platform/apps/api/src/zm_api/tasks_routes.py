@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import preview, reassign, releases, tasks
+from zm_api import approvals, preview, reassign, releases, tasks
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
@@ -55,6 +55,36 @@ class FormOut(_Model):
     layout: list[dict[str, Any]]
 
 
+class ApprovalLinkOut(_Model):
+    department: str
+    department_name: str
+    level: int
+    status: Literal["approved", "pending", "sent_back", "rejected"]
+    """This approver's decision in the current round (a send back starts a new one)."""
+    by: UUID | None = None
+    by_name: str | None = None
+    at: datetime | None = None
+
+
+class ReasonOut(_Model):
+    id: str
+    label: str
+
+
+class SendBackTargetOut(_Model):
+    task_id: str
+    name: str
+
+
+class ApprovalOut(_Model):
+    """On an approval step (#52): the chain's progress, the reject reasons and where Send back
+    can go. With one target the outcome is `send_back`; with several, `send_back__<task_id>`."""
+
+    chain: list[ApprovalLinkOut]
+    reasons: list[ReasonOut]
+    send_back_targets: list[SendBackTargetOut]
+
+
 class TaskDetail(_Model):
     task: TaskItem
     case: CaseOut
@@ -65,6 +95,11 @@ class TaskDetail(_Model):
     """Read-only values from earlier steps, by field key."""
     show_labels: dict[str, str]
     """The label of each field `show` may hold, from the release."""
+    prefill: dict[str, Any] = {}
+    """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
+    rows the case recorded for that field, when the user may see it."""
+    approval: ApprovalOut | None = None
+    """Only on an approval step (#52)."""
 
 
 class SubmitIn(_Model):
@@ -72,6 +107,9 @@ class SubmitIn(_Model):
     outcome: str | None = None
     """One of the task's outcome ids, when it has outcomes."""
     comment: str | None = None
+    reason: str | None = None
+    """A rejection's reason id, when the approval lists reasons (#52): required then, and only
+    with `reject`."""
 
 
 class SubmitOut(_Model):
@@ -183,6 +221,32 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is not None
         else await tasks.shown_values(ctx, view.case.id, fields, defs)
     )
+    seeds = {
+        k: p["x-zm-seed-from"]
+        for k, p in view.form["schema"].get("properties", {}).items()
+        if p.get("x-zm-seed-from") and p["x-zm-seed-from"] not in hidden
+    }
+    prefill: dict[str, Any] = {}
+    if seeds and made_up is None:
+        found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
+        prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
+    # the form key is the step id (`zm:<id>`; preview tasks carry only that)
+    step = approvals.step_of(view.release.workflow, view.form_key)
+    approval = None
+    if step is not None:
+        decided = [] if made_up is not None else await tasks.decisions(ctx, view.case.id)
+        approval = ApprovalOut(
+            chain=[
+                ApprovalLinkOut(**link.__dict__)
+                for link in approvals.chain(
+                    step,
+                    decided,
+                    {d["key"]: d["name"] for d in view.release.workflow["org"]["departments"]},
+                )
+            ],
+            reasons=[ReasonOut(**r) for r in step.reasons],
+            send_back_targets=[SendBackTargetOut(**t) for t in step.targets()],
+        )
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
@@ -190,6 +254,8 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
+        prefill=prefill,
+        approval=approval,
     )
 
 
@@ -237,6 +303,7 @@ async def submit_task(
         body.values,
         outcome=body.outcome,
         comment=body.comment,
+        reason=body.reason,
         idempotency_key=idempotency_key,
     )
     return SubmitOut(

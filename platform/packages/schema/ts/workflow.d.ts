@@ -145,12 +145,24 @@ export interface Approval {
    * @minItems 1
    */
   chain: [DeptLevel, ...DeptLevel[]];
-  send_back_to?: string | null;
+  /**
+   * Where Send back goes: a task of the stage (default: the approved task itself), or several
+   * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
+   */
+  send_back_to?: string | string[] | null;
   allow_reject?: boolean;
+  /**
+   * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
+   */
+  reject_reasons?: Option[];
 }
 export interface DeptLevel {
   department: string;
   level: number;
+}
+export interface Option {
+  id: string;
+  label: string;
 }
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
@@ -191,6 +203,20 @@ export interface FieldDef {
   options?: Option[] | null;
   document?: DocumentRule | null;
   /**
+   * line_items: the rows' labels a new list starts with (amounts left blank), #53.
+   */
+  template_rows?: string[];
+  /**
+   * line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
+   * with, when the case has it; else `template_rows`.
+   */
+  seed_from?: string | null;
+  /**
+   * computed: arithmetic over this form's number, currency, percent and computed fields and
+   * `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit.
+   */
+  formula?: string | null;
+  /**
    * Release version that added the field (additive versioning, S2-25); publish sets it.
    */
   since?: number | null;
@@ -203,10 +229,6 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
-}
-export interface Option {
-  id: string;
-  label: string;
 }
 export interface DocumentRule {
   /**

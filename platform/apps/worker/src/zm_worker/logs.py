@@ -2,12 +2,14 @@ import json
 import logging
 from datetime import UTC, datetime
 
+from zm_api.secrets import scrub
+
 
 class JsonFormatter(logging.Formatter):
     """One JSON object per line, tagged with client and request_id (AGENTS.md conventions)."""
 
     def format(self, record: logging.LogRecord) -> str:
-        return json.dumps(
+        line = json.dumps(
             {
                 "ts": datetime.fromtimestamp(record.created, UTC).isoformat(),
                 "level": record.levelname.lower(),
@@ -17,6 +19,7 @@ class JsonFormatter(logging.Formatter):
                 "request_id": getattr(record, "request_id", None),
             }
         )
+        return scrub(line)  # no DSN password or sealed box (#58)
 
 
 def configure(level: str = "info") -> None:

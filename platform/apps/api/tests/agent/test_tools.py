@@ -197,8 +197,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {
             "task_id": "fc_send",
             "chain": [{"department": "management", "level": 1}],
-            "send_back_to": None,
+            "send_back_to": [],
             "allow_reject": False,
+            "reject_reasons": [],
         },
         lambda d: task(d, "fc_send")["approval"],
         {"chain": [{"department": "management", "level": 1}], "allow_reject": False},
@@ -222,7 +223,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "add_field",
-        {"key": "gst_no", "type": "text", "label": "GST no", "required": False, "options": []},
+        {
+            "key": "gst_no",
+            "type": "text",
+            "label": "GST no",
+            "required": False,
+            "options": [],
+            "template_rows": [],
+            "seed_from": "",
+            "formula": "",
+        },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
     ),
@@ -233,6 +243,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "label": "Site name (as on the lease)",
             "options": [],
             "required": False,
+            "template_rows": [],
+            "seed_from": "",
+            "formula": "",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -667,7 +680,15 @@ def test_update_field_never_changes_a_key(held: SimpleNamespace) -> None:
 def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional_one_isnt(
     held: SimpleNamespace,
 ) -> None:
-    address = {"key": "shop_address", "type": "address", "label": "Shop address", "options": []}
+    address = {
+        "key": "shop_address",
+        "type": "address",
+        "label": "Shop address",
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+    }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
     placed = {**ARGS["arrange_form"], "sections": [{**section, "rows": rows}]}
@@ -952,3 +973,40 @@ def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
         {"n": 2, "name": "Legal Executive", "scope": "own"},
         {"n": 3, "name": "Legal Supervisor", "scope": "department"},
     ]
+
+
+def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None:
+    """#52: one target stays a string (plain Send back); several are the approver's choice."""
+    doc = matrix_retail()
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "allow_reject": True,
+        "reject_reasons": [{"id": "budget", "label": "Over budget"}],
+    }
+    one = tools.set_approval_chain(
+        doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send"]})
+    )
+    assert one[0]["value"]["send_back_to"] == "fc_send"
+    assert one[0]["value"]["reject_reasons"] == [{"id": "budget", "label": "Over budget"}]
+    several = tools.set_approval_chain(
+        doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
+    )
+    assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
+
+
+def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
+    """The strict schema can't bound a reason's id: the edit does, before any patch."""
+    from zm_api.errors import UnprocessableContent
+
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [{"id": "", "label": "No id"}],
+    }
+    with pytest.raises(UnprocessableContent, match="id of 1-80"):
+        tools.set_approval_chain(matrix_retail(), tools.ApprovalChain.model_validate(args))

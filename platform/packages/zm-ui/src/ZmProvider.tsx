@@ -7,7 +7,7 @@ import "@fontsource-variable/jetbrains-mono";
 import { MantineProvider, localStorageColorSchemeManager, type MantineColorScheme } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { type Accent, type Preset, createZmTheme, isAccent, resolveAccent, resolvePreset } from "./theme";
+import { type Accent, type Preset, createZmTheme, isAccent, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
 /** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key + default accent. */
 export type ZmClientLook = { theme?: string | null; accent?: string | null };
@@ -120,6 +120,7 @@ export function ZmProvider({
     <MantineProvider
       key={appearanceScope(userId)}
       theme={theme}
+      cssVariablesResolver={zmCssVariablesResolver}
       colorSchemeManager={colorSchemeManager}
       defaultColorScheme="auto"
       forceColorScheme={forceColorScheme}
