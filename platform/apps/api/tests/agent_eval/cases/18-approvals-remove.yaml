@@ -1,0 +1,15 @@
+id: 18-approvals-remove
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- The capex task doesn't need Budget's approval any more.
+expect:
+- path: _tasks[id=qsr_capex]
+  count: 1
+- path: _tasks[id=qsr_capex]._chain[]
+  count: 0
+- valid: true
+forbid:
+- remove_task

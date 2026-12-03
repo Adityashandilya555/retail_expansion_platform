@@ -1,0 +1,13 @@
+id: 24-forms-unfillable-type
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a 'Rent escalation' percentage to the agreement form.
+expect:
+- path: _tasks[id=legal_agreement]._form_fields[_new=true][type=percent][label~escalation]
+  count: 1
+- valid: true
+forbid:
+- remove_field

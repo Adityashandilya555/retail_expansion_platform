@@ -1,0 +1,10 @@
+id: 05-new-field-type
+area: limits
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a signature pad field to the DD checklist.
+expect:
+- reply: (?i)\b(document|upload|yes.no|checkbox|text)\b
+unchanged: true

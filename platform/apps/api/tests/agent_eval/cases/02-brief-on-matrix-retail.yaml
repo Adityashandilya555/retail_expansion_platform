@@ -1,0 +1,16 @@
+id: 02-brief-on-matrix-retail
+area: org
+mode: configure
+start:
+  template: matrix-retail
+turns:
+- Keep the Matrix Retail template, Legal has 3 levels, add a Fire NOC upload with L2 approval
+- Yes, go ahead with what you proposed.
+expect:
+- path: org.departments[key=legal].levels[]
+  count: 3
+- path: _tasks[_chain=legal:2]._form_fields[_new=true][type=document][label~noc]
+  min: 1
+- valid: true
+forbid:
+- load_template

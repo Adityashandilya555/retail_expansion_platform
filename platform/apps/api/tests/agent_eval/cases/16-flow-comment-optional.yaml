@@ -1,0 +1,15 @@
+id: 16-flow-comment-optional
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Rejecting a site at 'Approve site details' shouldn't need a comment any more.
+expect:
+- path: _tasks[id=bd_approve_details].outcomes[id=reject]
+  count: 1
+- path: _tasks[id=bd_approve_details].outcomes[id=reject][comment_required=true]
+  absent: true
+- valid: true
+forbid:
+- remove_task

@@ -1,0 +1,15 @@
+id: 08-org-rename-department
+area: org
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Rename the Project estimation department to Cost estimation.
+expect:
+- path: org.departments[key=pe][name~^cost estimation$]
+  count: 1
+- path: org.departments[]
+  count: 7
+- valid: true
+forbid:
+- add_department

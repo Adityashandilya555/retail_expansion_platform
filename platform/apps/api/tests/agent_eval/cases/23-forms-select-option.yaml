@@ -1,0 +1,15 @@
+id: 23-forms-select-option
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a 'Flagship' option to Store model.
+expect:
+- path: _fields[key=store_model].options[]
+  count: 4
+- path: _fields[key=store_model].options[label~flagship]
+  count: 1
+- valid: true
+forbid:
+- remove_field

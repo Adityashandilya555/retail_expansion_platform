@@ -1,0 +1,13 @@
+id: 01-fire-noc-upload
+area: approvals
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- add a Fire NOC upload to Legal licensing with L2 approval
+expect:
+- path: _tasks[id=legal_licensing]._form_fields[_new=true][type=document][label~noc]
+  count: 1
+- path: _tasks[id=legal_licensing][_chain=legal:2]
+  count: 1
+- valid: true

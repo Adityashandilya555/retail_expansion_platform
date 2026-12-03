@@ -1,0 +1,13 @@
+id: 07-org-add-department
+area: org
+mode: configure
+start:
+  template: matrix-retail
+turns:
+- 'Add a Finance department with two levels: Finance Executive and Finance Manager.'
+expect:
+- path: org.departments[name~finance].levels[]
+  count: 2
+- path: org.departments[name~finance].levels[name~manager]
+  count: 1
+- valid: true

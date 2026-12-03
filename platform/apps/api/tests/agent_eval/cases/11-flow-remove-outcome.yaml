@@ -1,0 +1,15 @@
+id: 11-flow-remove-outcome
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Remove the Archive outcome from 'Review site draft'.
+expect:
+- path: _tasks[id=bd_review_draft].outcomes[id=archive]
+  absent: true
+- path: _tasks[id=bd_review_draft].outcomes[]
+  count: 2
+- valid: true
+forbid:
+- remove_task

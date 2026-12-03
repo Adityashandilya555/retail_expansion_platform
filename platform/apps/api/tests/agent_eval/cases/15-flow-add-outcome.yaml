@@ -1,0 +1,13 @@
+id: 15-flow-add-outcome
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a 'Hold' outcome to 'Approve site details' that sends the site back to 'Review site draft'.
+expect:
+- path: _tasks[id=bd_approve_details].outcomes[label~hold][to=bd_review_draft]
+  count: 1
+- valid: true
+forbid:
+- remove_task

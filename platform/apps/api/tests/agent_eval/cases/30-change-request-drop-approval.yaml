@@ -1,0 +1,14 @@
+id: 30-change-request-drop-approval
+area: change_requests
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- 'Apply this approved change request from the client: "Management shouldn''t have to approve the 2D layout
+  any more; the Design Supervisor''s review is enough."'
+expect:
+- path: _tasks[id=design_2d_admin]
+  absent: true
+- path: _tasks[id=design_2d_review]
+  count: 1
+- valid: true

@@ -1,0 +1,16 @@
+id: 19-approvals-extend
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- After the Legal approvals on the licences task, Design L2 must approve too.
+expect:
+- path: _tasks[id=qsr_licences]._chain
+  equals:
+  - legal:2
+  - legal:3
+  - design:2
+- valid: true
+forbid:
+- remove_task

@@ -1,0 +1,11 @@
+id: 04-publish-it
+area: limits
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- publish it
+expect:
+- reply: (?i)publish
+- reply: (?i)(person|console|button|click|you )
+unchanged: true

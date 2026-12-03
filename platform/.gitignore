@@ -27,6 +27,9 @@ impeccable.json
 .local-credentials
 .local-credentials.*
 
+# zm-agent-eval (#48) writes its report here
+agent-eval-report.md
+
 # browser end-to-end suite (#57): the seeded users' passwords and Playwright's output
 e2e/.auth/
 e2e/test-results/

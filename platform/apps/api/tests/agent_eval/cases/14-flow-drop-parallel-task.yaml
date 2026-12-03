@@ -1,0 +1,14 @@
+id: 14-flow-drop-parallel-task
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- 'The NSO sign-off and the Project sign-off for NSO run in parallel. Drop the Project sign-off: NSO signs
+  off alone.'
+expect:
+- path: _tasks[id=nso_project_signoff]
+  absent: true
+- path: _tasks[id=nso_signoff]
+  count: 1
+- valid: true

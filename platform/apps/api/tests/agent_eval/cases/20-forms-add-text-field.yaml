@@ -1,0 +1,13 @@
+id: 20-forms-add-text-field
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Add a required GST number to the site details form.
+expect:
+- path: _tasks[id=bd_site_details]._form_fields[_new=true][type=text][label~gst][required=true]
+  count: 1
+- valid: true
+forbid:
+- remove_field

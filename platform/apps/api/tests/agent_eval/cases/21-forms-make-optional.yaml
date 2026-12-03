@@ -1,0 +1,15 @@
+id: 21-forms-make-optional
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Make the address optional.
+expect:
+- path: _fields[key=address]
+  count: 1
+- path: _fields[key=address][required=true]
+  absent: true
+- valid: true
+forbid:
+- remove_field
