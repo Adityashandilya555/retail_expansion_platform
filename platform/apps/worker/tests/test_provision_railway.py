@@ -275,6 +275,44 @@ def test_a_new_image_redeploys(fake: FakeRailway) -> None:
 
 
 @respx.mock
+@pytest.mark.parametrize(
+    "running",
+    [
+        "ghcr.io/adityashandilya555/zm-operaton:2.2.2-zm.2",  # the next Operaton
+        "ghcr.io/adityashandilya555/zm-operaton:2.1.5-zm.3",  # the same one, a newer build
+    ],
+)
+def test_a_client_upgraded_ahead_of_operaton_image_is_never_downgraded(
+    fake: FakeRailway, running: str
+) -> None:
+    # #67: clients move to a new engine one at a time, before OPERATON_IMAGE does
+    mock(fake)
+    rec = Recorder()
+    railway.operaton_service(context(rec))
+    fake.image = running
+    fake.calls.clear()
+
+    railway.operaton_service(context(rec))
+
+    assert fake.ops("serviceInstanceUpdate")[0]["input"]["source"] == {"image": running}
+    assert fake.ops("serviceInstanceDeployV2") == []
+
+
+@pytest.mark.parametrize(
+    ("image", "version"),
+    [
+        ("ghcr.io/adityashandilya555/zm-operaton:2.2.2-zm.12", (2, 2, 2, 12)),
+        ("localhost:5000/zm-operaton:2.1.5-zm.1", (2, 1, 5, 1)),
+        ("ghcr.io/adityashandilya555/zm-operaton:sha-abc1234", None),
+        ("operaton/operaton:2.2.2", None),
+        (None, None),
+    ],
+)
+def test_engine_version_reads_only_our_tags(image: str | None, version) -> None:
+    assert railway.engine_version(image) == version
+
+
+@respx.mock
 def test_a_crashed_deployment_is_deployed_again(fake: FakeRailway) -> None:
     mock(fake)
     rec = Recorder()
