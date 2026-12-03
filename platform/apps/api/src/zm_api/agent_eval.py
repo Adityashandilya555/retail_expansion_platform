@@ -5,11 +5,13 @@ template or a fixture, sends its owner turns to Claude Code (`claude -p`, the pe
 plan) with only the local API's `/mcp` server (#179) as tools, then checks the draft, the change
 log since the start and the last reply. Built-in tools, settings, plugins and other MCP servers
 are off, so the model can touch nothing but the draft. Local only: the vault must be on this
-machine (the draft is reset with SQL), and there is no CI workflow yet.
+machine (the draft is reset with SQL), and there is no CI workflow yet. The draft (and its
+template) is put back as it was once the run ends; the run's changes stay in the change log,
+which only takes inserts.
 
     scripts/local-run.sh                                  # the API on :8000, pilot-local ready
     uv run zm-api owners token --email owner@local.demo   # once; export it as ZM_EVAL_TOKEN
-    uv run zm-agent-eval [--only 0 ...] [--update-baseline]
+    uv run zm-agent-eval [--only 07 12 ...] [--client qsr-local] [--update-baseline]
 
 It prints and writes (`agent-eval-report.md`) the pass rate and the cost Claude Code reports, and
 exits 1 below `PASS_RATE`, or when a case in the baseline fails twice in a row (a regression).
@@ -19,11 +21,12 @@ A case:
     id: 07-flow-add-stage        # the file name without .yaml
     area: flow                   # org, flow, approvals, forms, ui, templates,
                                  # change_requests or limits
-    mode: configure              # or edit: the dock's mode it stands for
-    start: {template: matrix-retail}    # or {fixture: fixtures/<name>.json}
+    mode: configure              # or edit: the dock's mode the request belongs to, a label only
+                                 # (/mcp has no modes, so both run the same way)
+    start: {template: matrix-retail}    # or {fixture: fixtures/<name>.json}, beside the case
     turns: ["the owner's first message", "their reply, if any"]
     expect:                      # every check must hold
-      - {path: "org.departments[key=legal].levels", count: 3}
+      - {path: "org.departments[key=legal].levels[]", count: 3}
       - {path: "_tasks[_chain~legal:2]._form_fields[_new=true][type=document]", min: 1}
       - {valid: true}            # the draft passes schema validation
       - {reply: "(?i)publish"}   # the last reply matches (reply_not: must not)
@@ -37,7 +40,7 @@ there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level`
 `_form_fields`), `_fields` (each field with its `key` and `_new`, true when the start draft didn't
 have it) and `_blocks` (`page`, `region`, `block`, `props`). A check takes `count`, `min`, `max`,
 `equals` (the matches, or the one match), `contains` (a match equals it) or `absent: true`; with
-none, at least one match.
+none, at least one match. `valid` and `absent` take only `true`.
 """
 
 import argparse
@@ -69,6 +72,11 @@ AREAS = {"org", "flow", "approvals", "forms", "ui", "templates", "change_request
 CHECKS = {"path", "valid", "reply", "reply_not"}
 OPS = {"count", "min", "max", "equals", "contains", "absent"}
 LOCAL = {"localhost", "127.0.0.1", "::1"}
+LOCAL_VAULTS = {  # each local client's vault, as scripts/reset_local.py has them
+    "pilot-local": "postgresql://postgres:postgres@localhost:54322/postgres",
+    "qsr-local": "postgresql://postgres:postgres@localhost:"
+    f"{os.environ.get('PG_ISO_PORT', '5434')}/postgres",
+}
 TIMEOUT = 15 * 60  # seconds per turn
 REPORT = "agent-eval-report.md"  # in the folder it runs in
 
@@ -86,25 +94,34 @@ class Case:
     expect: list[Doc] = field(default_factory=list)
     forbid: list[str] = field(default_factory=list)
     unchanged: bool = False
+    folder: Path = CASES
+    """Where its file is: a fixture is found beside it."""
 
 
 def load_case(path: Path) -> Case:
     raw = yaml.safe_load(path.read_text())
-    case = Case(**raw)
+    case = Case(**raw, folder=path.parent)
     where = path.name
     assert case.id == path.stem, f"{where}: id must be the file name"
     assert case.area in AREAS, f"{where}: area {case.area!r}"
     assert case.mode in ("configure", "edit"), f"{where}: mode {case.mode!r}"
     assert case.turns and all(isinstance(t, str) and t.strip() for t in case.turns), where
     assert set(case.start) in ({"template"}, {"fixture"}), f"{where}: start"
+    if "template" in case.start:
+        keys = {t.key for t in templates.load_templates()}
+        assert case.start["template"] in keys, f"{where}: no template {case.start['template']}"
+    else:
+        assert (case.folder / case.start["fixture"]).is_file(), f"{where}: no such fixture"
     assert not set(case.forbid) - set(tools.TOOLS), f"{where}: forbid names no tool"
     assert case.expect or case.forbid or case.unchanged, f"{where}: checks nothing"
     for check in case.expect:
         kind = set(check) & CHECKS
         assert len(kind) == 1, f"{where}: {check}"
         assert not set(check) - CHECKS - OPS, f"{where}: {check}"
+        for key in ("valid", "absent"):  # `false` would read as a check and check nothing
+            assert check.get(key, True) is True, f"{where}: {key} takes only true"
         if "path" in check:
-            select({}, check["path"])  # parses
+            select({}, check["path"])  # parses, its filters too
         for key in ("reply", "reply_not"):
             if key in check:
                 re.compile(check[key])
@@ -115,11 +132,11 @@ def load_cases(folder: Path = CASES) -> list[Case]:
     return [load_case(p) for p in sorted(folder.glob("*.yaml"))]
 
 
-def start_doc(case: Case, folder: Path = CASES) -> Doc:
+def start_doc(case: Case) -> Doc:
     if "template" in case.start:
         found = {t.key: t.workflow for t in templates.load_templates()}
         return copy.deepcopy(found[case.start["template"]])
-    return json.loads((folder / case.start["fixture"]).read_text())
+    return json.loads((case.folder / case.start["fixture"]).read_text())
 
 
 # --- paths ---------------------------------------------------------------------------------------
@@ -137,9 +154,20 @@ def _get(value: Any, dotted: str) -> Any:
     return value
 
 
+def _condition(condition: str) -> tuple[str, str, str]:
+    """`k=v` or `k~regex` as its key, op and value; ValueError (re.error) for anything else."""
+    found = re.fullmatch(r"([^=~]+)([=~])(.*)", condition.strip())
+    if found is None:
+        raise ValueError(f"bad filter {condition!r}")
+    key, op, want = found.groups()
+    if op == "~":
+        re.compile(want)
+    return key.strip(), op, want
+
+
 def _holds(item: Any, condition: str) -> bool:
-    key, op, want = re.fullmatch(r"([^=~]+)([=~])(.*)", condition.strip()).groups()  # type: ignore[union-attr]
-    got = _get(item, key.strip())
+    key, op, want = _condition(condition)
+    got = _get(item, key)
     values = got if isinstance(got, list) else [got]
     if op == "=":
         return any(_text(v) == want for v in values)
@@ -154,6 +182,9 @@ def select(root: Any, path: str) -> list[Any]:
     """The values `path` picks in `root` (the module's docstring has the syntax)."""
     if not _PATH.fullmatch(path):
         raise ValueError(f"bad path {path!r}")
+    for condition, _ in _SEGMENT.findall(path):  # every filter, even one no element reaches
+        for c in condition.split("&") if condition else []:
+            _condition(c)
     items = [root]
     for condition, key in _SEGMENT.findall(path):
         if key:
@@ -300,6 +331,33 @@ class Vault:
             raise SystemExit(f"zm-agent-eval resets the draft: the vault must be local, not {host}")
         self.engine = create_async_engine(dsn.replace("postgresql://", "postgresql+asyncpg://", 1))
 
+    async def saved(self) -> tuple[str, str | None]:
+        """The draft and its template as they are, for `restore` once the run ends."""
+        async with self.engine.connect() as conn:
+            row = await conn.execute(
+                text("select workflow::text, template_key from app.drafts where id = 1")
+            )
+            found = row.one_or_none()
+        if found is None:  # `reset` would change nothing, and the run would grade nothing
+            raise SystemExit(
+                "zm-agent-eval: the client has no draft yet:"
+                " uv run zm-api drafts seed --client <slug> --template matrix-retail"
+            )
+        return found[0], found[1]
+
+    async def restore(self, saved: tuple[str, str | None]) -> None:
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "update app.drafts set workflow = cast(:w as jsonb), template_key = :t,"
+                    " updated_at = now() where id = 1"
+                ),
+                {"w": saved[0], "t": saved[1]},
+            )
+
+    async def close(self) -> None:
+        await self.engine.dispose()
+
     async def reset(self, doc: Doc) -> int:
         """Set the draft to `doc`; the last change's id, to read the run's changes after."""
         async with self.engine.begin() as conn:
@@ -407,7 +465,11 @@ async def run_case(case: Case, vault: Vault, claude: Claude, slug: str) -> Resul
     except (RuntimeError, json.JSONDecodeError) as e:
         return Result(case, [], cost, tokens, error=str(e))
     doc, used = await vault.read(after)
-    return Result(case, grade(case, start, Outcome(doc, used, reply)), cost, tokens)
+    try:
+        failures = grade(case, start, Outcome(doc, used, reply))
+    except Exception as e:  # a draft of a shape the checks don't expect fails this case only
+        return Result(case, [], cost, tokens, error=f"grading: {e!r}")
+    return Result(case, failures, cost, tokens)
 
 
 def summary(results: list[Result], regressions: list[str]) -> str:
@@ -443,25 +505,34 @@ async def run_all(
     cases: list[Case], baseline: set[str], args: argparse.Namespace, token: str
 ) -> tuple[list[Result], list[str]]:
     """Each case in turn; one in the baseline that fails runs once more (the model varies), and
-    fails as a regression only if it fails again."""
-    vault = Vault(args.vault_dsn)
+    fails as a regression only if it fails again. The client's draft is put back as it was."""
+    vault = Vault(LOCAL_VAULTS[args.client])
     results, regressions = [], []
-    with tempfile.TemporaryDirectory() as workdir:
-        claude = Claude(args.api, token, args.model, Path(workdir))
+    try:
+        saved = await vault.saved()
         try:
-            for case in cases:
-                result = await run_case(case, vault, claude, args.client)
-                if not result.passed and case.id in baseline:
-                    print(f"{case.id}: failed, in the baseline: running it again", file=sys.stderr)
-                    again = await run_case(case, vault, claude, args.client)
-                    again.cost += result.cost
-                    result = again
-                    if not result.passed:
-                        regressions.append(case.id)
-                print(f"{case.id}: {'pass' if result.passed else 'FAIL'}", file=sys.stderr)
-                results.append(result)
+            with tempfile.TemporaryDirectory() as workdir:
+                claude = Claude(args.api, token, args.model, Path(workdir))
+                for case in cases:
+                    result = await run_case(case, vault, claude, args.client)
+                    if not result.passed and case.id in baseline:
+                        print(
+                            f"{case.id}: failed, in the baseline: running it again",
+                            file=sys.stderr,
+                        )
+                        again = await run_case(case, vault, claude, args.client)
+                        again.cost += result.cost
+                        for k, n in result.tokens.items():
+                            again.tokens[k] = again.tokens.get(k, 0) + n
+                        result = again
+                        if not result.passed:
+                            regressions.append(case.id)
+                    print(f"{case.id}: {'pass' if result.passed else 'FAIL'}", file=sys.stderr)
+                    results.append(result)
         finally:
-            await vault.engine.dispose()
+            await vault.restore(saved)
+    finally:
+        await vault.close()
     return results, regressions
 
 
@@ -473,9 +544,11 @@ def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    cases = [
-        c for c in load_cases(args.cases) if not args.only or any(o in c.id for o in args.only)
-    ]
+    wanted = set(args.only)  # a case's number (07) or its whole id
+    cases = [c for c in load_cases(args.cases) if not wanted or {c.id, c.id[:2]} & wanted]
+    if unknown := wanted - {k for c in cases for k in (c.id, c.id[:2])}:
+        print(f"zm-agent-eval: no case {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
     baseline_path = args.cases.parent / "baseline.json"
     baseline = set(json.loads(baseline_path.read_text())) if baseline_path.exists() else set()
     results, regressions = asyncio.run(run_all(cases, baseline, args, token))
@@ -493,18 +566,18 @@ def run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zm-agent-eval", description=__doc__.split("\n\n")[0])
     parser.add_argument("--api", default="http://localhost:8000", help="the local API")
-    parser.add_argument("--client", default="pilot-local", help="the client's slug")
     parser.add_argument(
-        "--vault-dsn",
-        default="postgresql://postgres:postgres@localhost:54322/postgres",
-        help="that client's vault, on this machine",
+        "--client",
+        default="pilot-local",
+        choices=sorted(LOCAL_VAULTS),
+        help="the local client; its vault comes with it",
     )
     parser.add_argument(
         "--model", default=settings.agent_model(), help="the model Claude Code uses"
     )
     parser.add_argument("--cases", type=Path, default=CASES, help="the folder of case files")
     parser.add_argument(
-        "--only", nargs="*", default=[], help="only cases whose id has one of these"
+        "--only", nargs="*", default=[], help="only these cases, by number (07) or id"
     )
     parser.add_argument(
         "--update-baseline",

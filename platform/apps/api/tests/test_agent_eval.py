@@ -95,12 +95,35 @@ def test_an_unchanged_case_fails_on_any_change() -> None:
     ]
 
 
-def test_a_case_file_must_be_well_formed(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("start", "more", "error"),
+    [
+        ("{template: qsr}", "forbid: [nope]", "forbid"),
+        ("{template: nope}", "unchanged: true", "no template"),
+        ("{fixture: fixtures/nope.json}", "unchanged: true", "no such fixture"),
+        ("{template: qsr}", "expect: [{valid: false}]", "only true"),
+        ("{template: qsr}", "expect: [{path: 'a.b', absent: false}]", "only true"),
+        ("{template: qsr}", "expect: [{path: 'org.departments[key]'}]", "bad filter"),
+        ("{template: qsr}", "expect: [{path: 'org.departments[key=a&]'}]", "bad filter"),
+    ],
+)
+def test_a_case_file_must_be_well_formed(tmp_path: Path, start: str, more: str, error: str) -> None:
+    """Each mistake fails on load, before a run spends anything on it."""
     (tmp_path / "x.yaml").write_text(
-        "id: x\narea: org\nmode: edit\nstart: {template: qsr}\nturns: [hi]\nforbid: [nope]\n"
+        f"id: x\narea: org\nmode: edit\nstart: {start}\nturns: [hi]\n{more}\n"
     )
-    with pytest.raises(AssertionError, match="forbid"):
+    with pytest.raises((AssertionError, ValueError), match=error):
         ev.load_case(tmp_path / "x.yaml")
+
+
+def test_a_fixture_is_found_beside_its_case(tmp_path: Path) -> None:
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "tiny.json").write_text('{"org": {}}')
+    (tmp_path / "x.yaml").write_text(
+        "id: x\narea: org\nmode: edit\nstart: {fixture: fixtures/tiny.json}\nturns: [hi]\n"
+        "unchanged: true\n"
+    )
+    assert ev.start_doc(ev.load_case(tmp_path / "x.yaml")) == {"org": {}}
 
 
 def test_the_vault_must_be_on_this_machine() -> None:
@@ -123,6 +146,17 @@ def test_claude_runs_with_only_the_zm_server_and_no_built_in_tools(tmp_path: Pat
 class FakeVault:
     def __init__(self, after: Doc | None = None, used: list[str] | None = None) -> None:
         self.after, self.used, self.reset_to = after, used or [], None
+        self.restored: tuple[str, str | None] | None = None
+        self.closed = False
+
+    async def saved(self) -> tuple[str, str | None]:
+        return '{"the": "owner\'s draft"}', "matrix-retail"
+
+    async def restore(self, saved: tuple[str, str | None]) -> None:
+        self.restored = saved
+
+    async def close(self) -> None:
+        self.closed = True
 
     async def reset(self, doc: Doc) -> int:
         self.reset_to = doc
@@ -166,13 +200,15 @@ def test_a_claude_error_fails_the_case_without_grading() -> None:
     assert not result.passed and result.error and "error_max_turns" in result.error
 
 
+def test_a_draft_the_checks_cant_read_fails_that_case_only() -> None:
+    c = case("22-forms-yes-no")
+    vault = FakeVault({"fields": ["not", "a", "map"]}, ["add_field"])
+    result = asyncio.run(ev.run_case(c, vault, FakeClaude(answer("Done.")), "pilot-local"))  # type: ignore[arg-type]
+    assert not result.passed and result.error and result.error.startswith("grading:")
+
+
 def args(tmp_path: Path) -> argparse.Namespace:
-    return argparse.Namespace(
-        api="http://localhost:8000",
-        client="pilot-local",
-        vault_dsn="postgresql://postgres:postgres@localhost:54322/postgres",
-        model="claude-opus-5-5",
-    )
+    return argparse.Namespace(api="http://localhost:8000", client="pilot-local", model="m")
 
 
 def test_a_baseline_case_that_fails_twice_is_a_regression_and_once_is_not(
@@ -184,9 +220,12 @@ def test_a_baseline_case_that_fails_twice_is_a_regression_and_once_is_not(
     async def fake_run(c: ev.Case, *_: Any) -> ev.Result:
         runs[c.id] = runs.get(c.id, 0) + 1
         ok = c is flaky and runs[c.id] == 2
-        return ev.Result(c, [] if ok else ["no"], cost=0.25)
+        return ev.Result(c, [] if ok else ["no"], cost=0.25, tokens={"input": 10})
 
+    vault = FakeVault()
+    opened: list[str] = []
     monkeypatch.setattr(ev, "run_case", fake_run)
+    monkeypatch.setattr(ev, "Vault", lambda dsn: opened.append(dsn) or vault)
     baseline = {flaky.id, broken.id}
     results, regressions = asyncio.run(
         ev.run_all([flaky, broken, new], baseline, args(tmp_path), "zmpat_x")
@@ -194,7 +233,10 @@ def test_a_baseline_case_that_fails_twice_is_a_regression_and_once_is_not(
     assert runs == {flaky.id: 2, broken.id: 2, new.id: 1}  # outside the baseline: once
     assert regressions == [broken.id]
     assert [r.passed for r in results] == [True, False, False]
-    assert results[0].cost == 0.5  # both runs count
+    assert results[0].cost == 0.5 and results[0].tokens == {"input": 20}  # both runs count
+    # the client's own vault, and its draft put back as it was before the run
+    assert opened == [ev.LOCAL_VAULTS["pilot-local"]]
+    assert vault.restored == asyncio.run(vault.saved()) and vault.closed
     report = ev.summary(results, regressions)
     assert "1/3 passed (33%)" in report and "$1.25" in report
     assert f"**Regressions** (in the baseline, failed twice): {broken.id}" in report
@@ -203,6 +245,20 @@ def test_a_baseline_case_that_fails_twice_is_a_regression_and_once_is_not(
 def test_the_run_needs_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ZM_EVAL_TOKEN", raising=False)
     assert ev.main(["--only", "01"]) == 2
+
+
+@pytest.mark.parametrize("only", [["0"], ["01", "99"], ["fire"]])
+def test_only_names_cases_by_number_or_id_and_a_miss_is_an_error(
+    only: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ZM_EVAL_TOKEN", "zmpat_x")
+    monkeypatch.setattr(ev, "run_all", None)  # never reached
+    assert ev.main(["--only", *only]) == 2
+
+
+def test_the_client_picks_its_own_vault() -> None:
+    with pytest.raises(SystemExit):  # argparse: not a local client
+        ev.main(["--client", "acme"])
 
 
 def test_the_run_writes_the_report_and_the_baseline_and_fails_below_the_threshold(
