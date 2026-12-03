@@ -1076,11 +1076,13 @@ async def call(
     args: Any,
     conversation_id: UUID | None = None,
     change_request_id: UUID | None = None,
+    via: str | None = None,
 ) -> Result:
     """Run one tool call for `ctx`'s client; every refusal comes back as `ok: false`. A read of
     the draft and a done edit answer the draft's `draft_sha256`, which the next edit names. An
-    edit is logged with the conversation and, when it applies one, the change request (#46)."""
-    return _fit(await _call(ctx, author, name, args, conversation_id, change_request_id))
+    edit is logged with the conversation and, when it applies one, the change request (#46);
+    `via` (e.g. `mcp`, #179) logs it as `<via>:<tool>`."""
+    return _fit(await _call(ctx, author, name, args, conversation_id, change_request_id, via))
 
 
 async def _call(
@@ -1090,6 +1092,7 @@ async def _call(
     args: Any,
     conversation_id: UUID | None,
     change_request_id: UUID | None = None,
+    via: str | None = None,
 ) -> Result:
     tool = TOOLS.get(name)
     if tool is None:
@@ -1101,7 +1104,7 @@ async def _call(
         change = await drafts.apply_change(
             ctx,
             author,
-            name,
+            f"{via}:{name}" if via else name,
             lambda doc: tool.edit(doc, a),
             tool.summary(a),
             conversation_id,

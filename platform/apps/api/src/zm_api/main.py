@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.routing import Route
 
 from zm_api import (
     auth,
@@ -16,6 +17,7 @@ from zm_api import (
     errors,
     files,
     logs,
+    mcp_endpoint,
     migration,
     people,
     preview,
@@ -34,7 +36,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        yield
+        async with mcp.run():
+            yield
         await app.state.resolver.aclose()
         await app.state.platform.aclose()
 
@@ -68,6 +71,10 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         loop.routes,
     ):
         app.include_router(router)
+    # a Route, not a Mount: a Mount answers `/mcp` with a redirect to `/mcp/`. POST only: stateless
+    # JSON needs no GET stream or DELETE of a session, so their SDK paths stay closed (405)
+    mcp = mcp_endpoint.Endpoint()
+    app.router.routes.append(Route(mcp_endpoint.PATH, mcp, methods=["POST"]))
     # Outermost last: CORS → RequestLog → CrashGuard → routes. CORS headers reach every response,
     # a crash's 500 too, so the browser can read it. CORS answers preflights itself, so those
     # aren't logged; every request that reaches the app gets one log line and an X-Request-Id.

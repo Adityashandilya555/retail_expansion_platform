@@ -2,6 +2,8 @@
 `zm-api openapi [--check]`: write (or compare) packages/api-client/openapi.json (#21).
 `zm-api owners create --email … --name … [--password-stdin]`: the first platform owner; asks for
 the password, or reads one line from stdin (#22, #187: scripts and testers).
+`zm-api owners token --email … [--name …] [--list | --revoke ID]`: a personal access token for
+`/mcp` (#179), shown once; or list the owner's live tokens, or revoke one by id or id prefix.
 `zm-api users seed --client <slug> <file>`: demo users, mirrored to the client's Operaton (#22).
 `zm-api drafts seed --client <slug> --template <key>`: copy a starter template into a client's
 draft, ready to publish (#23; provisioning does this from S2-02b on).
@@ -20,7 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import openapi, publish, releases, templates, users
+from zm_api import openapi, owner_tokens, publish, releases, templates, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.errors import ApiError, NotFound
 
@@ -72,6 +74,43 @@ def _create_owner(email: str, name: str, from_stdin: bool = False) -> int:
         print(f"an owner with email {email} already exists", file=sys.stderr)
         return 1
     print(f"created owner {email} ({owner_id})")
+    return 0
+
+
+def _owner_token(email: str, name: str, show: bool = False, revoke: str | None = None) -> int:
+    """Make a token (printed once), or `--list` an owner's live ones, or `--revoke` one."""
+
+    async def go() -> str | list | None:
+        platform = PlatformRegistry()
+        try:
+            async with platform.engine().begin() as conn:
+                if show:
+                    return await owner_tokens.listed(conn, email)
+                if revoke is not None:
+                    return await owner_tokens.revoke(conn, email, revoke)
+                return await owner_tokens.create(conn, email, name)
+        finally:
+            await platform.aclose()
+
+    found = asyncio.run(go())
+    if show:
+        if found is None:  # a typo must not read as "no live tokens"
+            print(f"no owner {email}", file=sys.stderr)
+            return 1
+        for t in found:
+            used = t.last_used_at.isoformat(timespec="minutes") if t.last_used_at else "never"
+            print(f"{t.id}\t{t.name}\tcreated {t.created_at:%Y-%m-%d}\tlast used {used}")
+        return 0
+    if revoke is not None:
+        if len(found or []) != 1:
+            print(f"{len(found or [])} live tokens of {email} match {revoke!r}", file=sys.stderr)
+            return 1
+        print(f"revoked {found[0]}")
+        return 0
+    if found is None:
+        print(f"no active owner {email}", file=sys.stderr)
+        return 1
+    print(found)  # shown once: only its sha256 is stored
     return 0
 
 
@@ -195,6 +234,14 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument(
         "--password-stdin", action="store_true", help="read the password from stdin's first line"
     )
+    pat = owners.add_parser("token", help="a personal access token for /mcp (shown once)")
+    pat.add_argument("--email", required=True)
+    pat.add_argument("--name", default="MCP", help="what the token is for, e.g. Claude Code")
+    what = pat.add_mutually_exclusive_group()
+    what.add_argument("--list", action="store_true", help="list the owner's live tokens instead")
+    what.add_argument(
+        "--revoke", metavar="ID", help="revoke a token by its id (or 8+ characters of it)"
+    )
     people = sub.add_parser("users", help="client users").add_subparsers(
         dest="action", required=True
     )
@@ -215,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "openapi":
         return openapi.export(args.check)
+    if args.cmd == "owners" and args.action == "token":
+        return _owner_token(args.email, args.name, args.list, args.revoke)
     if args.cmd == "owners":
         return _create_owner(args.email, args.name, args.password_stdin)
     if args.cmd == "users":

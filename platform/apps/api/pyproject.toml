@@ -13,6 +13,7 @@ dependencies = [
     "httpx>=0.28",
     "jsonpatch>=1.33",
     "jsonpointer>=3.0",
+    "mcp>=2.3,<3",
     "pyjwt>=2.10",
     "sentry-sdk[fastapi]>=2.75,<3",
     "sqlalchemy[asyncio]>=2.0",

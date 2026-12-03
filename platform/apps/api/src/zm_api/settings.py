@@ -34,6 +34,12 @@ def platform_database_url() -> str:
     return _required("PLATFORM_DATABASE_URL")
 
 
+def console_base_url() -> str | None:
+    """`CONSOLE_BASE_URL`: the owner console, where `/mcp`'s preview_link points (#179); None while
+    it isn't set (no localhost default: that would be a wrong link in a deployed environment)."""
+    return os.environ.get("CONSOLE_BASE_URL") or None
+
+
 def agent_model() -> str:
     """`AGENT_MODEL`: the admin agent's model (default claude-opus-5-5). The SDK reads
     `ANTHROPIC_API_KEY` itself."""
