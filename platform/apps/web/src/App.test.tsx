@@ -764,6 +764,39 @@ test("renaming City sends its field key; a target the release lacks shows under 
   expect(keys[1]).toBe(keys[0]); // a resend from the same form can't store the request twice
 });
 
+test("the assistant drafts requests from a description and the admin sends each one (#63)", async () => {
+  const required = { kind: "set_required", field: "city", required: true };
+  const drafts = [
+    { payload: STATE_AND_DISTRICT, note: "For the GST registration" },
+    { payload: required, note: null },
+  ];
+  const seen = changesApi({
+    "POST /app/admin/change-requests/draft": () => json({ drafts, reply: "Two requests." }),
+    "POST /app/admin/change-requests": () => json(REQUESTS[0], 201),
+  });
+  renderAt("/app/admin/change-requests");
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText(/^Describe what you need/), "State and District on sites; City always");
+  await user.click(screen.getByRole("button", { name: "Draft requests" }));
+
+  const drafted = within(await screen.findByRole("region", { name: "Drafted requests" }));
+  expect(drafted.getByText("Two requests.")).toBeDefined();
+  expect(drafted.getByText("Site: add State (text), District (text)")).toBeDefined();
+  expect(drafted.getByText("For the GST registration")).toBeDefined();
+  expect(drafted.getByText("Make City required")).toBeDefined();
+  expect(seen.filter((r) => r.method === "POST")).toHaveLength(1); // nothing is sent until the admin says so
+
+  await user.click(drafted.getByRole("button", { name: "Send: Make City required" }));
+  await vi.waitFor(() => expect(drafted.queryByText("Make City required")).toBeNull());
+  expect(drafted.getByText("Site: add State (text), District (text)")).toBeDefined(); // still to check
+  const [, sent] = seen.filter((r) => r.method === "POST");
+  expect(sent?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+  expect(await bodies(seen, "POST")).toEqual([
+    { text: "State and District on sites; City always" },
+    { payload: required, note: null },
+  ]);
+});
+
 test("/invite/:token sets the password and opens the app", async () => {
   const sent: unknown[] = [];
   api({

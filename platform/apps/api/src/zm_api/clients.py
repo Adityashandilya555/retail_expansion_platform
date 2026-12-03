@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import releases
+from zm_api import registry, releases
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
 from zm_api.errors import (
     Conflict,
@@ -440,7 +440,7 @@ async def clients_overview(request: Request) -> list[ClientOverview]:
                 rows = await conn.execute(
                     text("select * from platform.clients order by created_at desc")
                 )
-                found = [Client(**r) for r in rows.mappings()]
+                found = [registry.from_row(r) for r in rows.mappings()]
         except TimeoutError:
             _log.warning("dashboard: the platform registry didn't answer")
             raise ServiceUnavailable("The client registry didn't answer; try again") from None

@@ -22,6 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from zm_api import files, secrets, tasks
+from zm_api import storage as storage_module
 from zm_api.context import Resolver, open_context
 from zm_api.errors import Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.main import create_app
@@ -176,6 +177,19 @@ class FakeStorage:
         if self.fail:
             return httpx.Response(500, json={"error": "boom"})
         path = unquote(request.url.path).removeprefix("/storage/v1/object/")
+        if request.method == "POST" and path == "list-v2/files":  # no delimiter: every object
+            body = json.loads(request.content)
+            names = sorted(k for k in self.objects if k.startswith(body["prefix"]))
+            start = names.index(body["cursor"]) + 1 if "cursor" in body else 0
+            page = names[start : start + body["limit"]]
+            more = start + len(page) < len(names)
+            entries = [{"name": n, "id": n, "created_at": "2026-11-28T09:30:00.123Z"} for n in page]
+            out = {"folders": [], "objects": entries, "hasNext": more}
+            return httpx.Response(200, json=out | ({"nextCursor": page[-1]} if more else {}))
+        if request.method == "DELETE" and path == "files":  # many at once; missing ones skipped
+            keys = json.loads(request.content)["prefixes"]
+            gone = [{"name": k} for k in keys if self.objects.pop(k, None) is not None]
+            return httpx.Response(200, json=gone)
         route, _, key = path.partition("files/")
         if request.method == "POST" and route == "upload/sign/":
             return httpx.Response(200, json={"url": f"/object/{path}?token={signed_token(7200)}"})
@@ -248,6 +262,42 @@ def test_reading_streams_the_object_and_a_missing_one_is_none() -> None:
     asyncio.run(storage.delete("k/noc.pdf"))
     asyncio.run(storage.delete("k/noc.pdf"))  # already gone: fine
     assert fake.objects == {}
+
+
+def test_listing_pages_through_every_object_under_a_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#178: list-v2 without a delimiter, so objects in sub-folders too, a page at a time."""
+    fake = FakeStorage()
+    keys = [f"cases/MX-000{n}/t/f/{n}-a.pdf" for n in range(5)]
+    for key in keys:
+        fake.put(key, PDF)
+    fake.put("start/store_launch/u/f/1-a.pdf", PDF)
+    monkeypatch.setattr(storage_module, "LIST_PAGE", 2)
+    listed = asyncio.run(fake.client().list_objects("cases/"))
+    assert [k for k, _ in listed] == keys
+    assert {t for _, t in listed} == {datetime(2026, 11, 28, 9, 30, 0, 123000, UTC)}
+    pages = [json.loads(r.content) for r in fake.requests]
+    assert [p.get("cursor") for p in pages] == [None, keys[1], keys[3]]
+    assert all(p["limit"] == 2 and p["prefix"] == "cases/" for p in pages)
+
+
+def test_deleting_many_goes_in_batches_and_counts_what_was_there(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeStorage()
+    keys = [f"cases/MX-0001/t/f/{n}-secret.pdf" for n in range(250)]
+    for key in keys[:120]:
+        fake.put(key, PDF)
+    caplog.set_level(logging.DEBUG)
+    storage = fake.client()
+    assert asyncio.run(storage.delete_many(keys)) == 120
+    assert fake.objects == {}
+    batches = [json.loads(r.content)["prefixes"] for r in fake.requests]
+    assert [len(b) for b in batches] == [100, 100, 50] and sum(batches, []) == keys
+    assert asyncio.run(storage.delete_many([])) == 0 and len(fake.requests) == 3
+    everything = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert "secret" not in everything
 
 
 def test_a_storage_error_or_silence_is_a_502_and_logs_no_key_or_url(
@@ -856,3 +906,67 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)"
     )
     assert seen["params"]["u"] == me
+
+
+def test_a_submission_holds_its_uploads_under_the_cleanups_lock() -> None:
+    """#178: shared, so submits never wait for each other; the storage cleanup takes it
+    exclusively. Then each upload must still be there (read in a new snapshot, after the lock)."""
+    db = FakeDb(FakeResult(), FakeResult(1))
+    with pytest.raises(tasks.FileTaken):
+        asyncio.run(tasks._hold(db, ["k1", "k2"]))  # type: ignore[arg-type]
+    assert db.statements == [
+        "select pg_advisory_xact_lock_shared(hashtext(:k))",
+        "select count(*) from app.files where key = any(:k) and status = 'confirmed'",
+    ]
+    asyncio.run(tasks._hold(FakeDb(FakeResult(), FakeResult(2)), ["a", "b", "a"]))  # type: ignore[arg-type]
+    none = FakeDb()
+    asyncio.run(tasks._hold(none, []))  # type: ignore[arg-type]
+    assert none.statements == []
+
+
+def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interleaving #178's cleanup opens: validation read the upload, then the cleanup
+    deleted it before the submission was recorded. The submit stops before Operaton completes
+    the task (the context has no engine at all), so the case never points at a missing file."""
+
+    async def no_prior(*_: Any) -> None:
+        return None
+
+    async def open_task(*_: Any) -> Any:
+        return SimpleNamespace(
+            editable=True,
+            form_key="legal_dd_checklist",
+            form=dd_form(),
+            case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
+            task={"taskDefinitionKey": "legal_dd_checklist"},
+            release=SimpleNamespace(
+                workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
+            ),
+        )
+
+    async def documents(*_: Any) -> dict[str, list[dict[str, str]]]:
+        return {"dd_report": [VALUE]}  # there when validation looked
+
+    async def nobody(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "_submission", no_prior)
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(tasks, "_documents", documents)
+    monkeypatch.setattr(tasks, "people_for", nobody)
+    db = FakeDb(FakeResult(), FakeResult(0))  # the lock; then the upload is gone
+    with pytest.raises(Conflict) as e:
+        asyncio.run(
+            tasks.submit(
+                SimpleNamespace(db=db),  # type: ignore[arg-type]
+                uuid.uuid4(),
+                "t1",
+                {"dd_report": VALUE},
+                idempotency_key="k",
+            )
+        )
+    assert e.value.detail == tasks.FILE_GONE
+    assert db.statements[0] == "select pg_advisory_xact_lock_shared(hashtext(:k))"
+    assert not any(s.startswith("insert into app.submissions") for s in db.statements)
