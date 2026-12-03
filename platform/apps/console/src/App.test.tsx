@@ -44,6 +44,9 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft`]: () => json(draft({ theme: "quartz" })),
     [`GET /owner/clients/${ID}/draft/diff`]: () => json(NO_DIFF),
     [`GET /owner/clients/${ID}/draft/validate`]: () => json([]),
+    [`GET /owner/clients/${ID}/draft/decisions`]: () => json([]),
+    [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
+    [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     ...routes,
   });
 
@@ -425,7 +428,7 @@ test("the Publish dialog says what changes against the live release, and that ru
     "Pages with changed blocks: home",
     "Theme: quartz → warm",
   ]);
-  expect(within(dialog).getByText("Running sites stay on their release; new sites start on v2.")).toBeDefined();
+  expect(within(dialog).getByText(/^Running sites stay on their release; new sites start on v2\./)).toBeDefined();
   expect(within(dialog).getByRole("button", { name: "Publish" })).toHaveProperty("disabled", false);
   await expectNoAxeViolations();
 });
@@ -700,3 +703,109 @@ test("a VITE_WEB_URL ending in / doesn't double the slash in links to the client
     vi.unstubAllEnvs();
   }
 });
+
+// --- migration decisions and running sites (#66) -----------------------------------------------
+
+const TYPE_DECISION = { field: "carpet_area", label: "Carpet area", kind: "type", was: "number", now: "currency", default: null, options: ["keep_values"] };
+const REQUIRED_DECISION = { field: "dd_notes", label: "DD notes", kind: "required", was: null, now: null, default: "new_cases", options: ["new_cases", "running_cases"] };
+
+test("a type change waits for the owner's confirmation in the Publish dialog, and a required field asks who it binds", async () => {
+  const decided: Record<string, string> = {};
+  const decisions = () => [
+    { ...TYPE_DECISION, choice: decided["carpet_area/type"] ?? null },
+    { ...REQUIRED_DECISION, choice: decided["dd_notes/required"] ?? null },
+  ];
+  const calls = signedInApi({
+    [`GET /owner/clients/${ID}`]: live,
+    [`GET /owner/clients/${ID}/draft/decisions`]: () => json(decisions()),
+    // validate reports the unconfirmed type change until it is confirmed
+    [`GET /owner/clients/${ID}/draft/validate`]: () =>
+      json(decided["carpet_area/type"] ? [] : [{ path: "fields.carpet_area.type", message: "carpet_area changes from number to currency: confirm it in Publish" }]),
+    [`PUT /owner/clients/${ID}/draft/decisions/carpet_area/type`]: async (r) => {
+      decided["carpet_area/type"] = ((await r.json()) as { choice: string }).choice;
+      return json(decisions());
+    },
+    [`PUT /owner/clients/${ID}/draft/decisions/dd_notes/required`]: async (r) => {
+      decided["dd_notes/required"] = ((await r.json()) as { choice: string }).choice;
+      return json(decisions());
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const { user, dialog } = await openPublish();
+
+  const group = await within(dialog).findByRole("group", { name: "Migration decisions" });
+  const confirm = within(group).getByRole("checkbox", { name: "Change Carpet area from number to currency" });
+  // asked once, as a decision: not listed again as a problem
+  expect(within(dialog).queryByRole("list", { name: "Fix before publishing" })).toBeNull();
+  const publish = within(dialog).getByRole("button", { name: "Publish" });
+  await waitFor(() => expect(publish).toHaveProperty("disabled", true));
+
+  expect(within(group).getByRole("radio", { name: "New sites only" })).toHaveProperty("checked", true); // the default
+  await user.click(within(group).getByRole("radio", { name: "Running sites too" }));
+  await waitFor(() => expect(decided["dd_notes/required"]).toBe("running_cases"));
+
+  await user.click(confirm);
+  await waitFor(() => expect(decided["carpet_area/type"]).toBe("keep_values"));
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Publish" })).toHaveProperty("disabled", false));
+  expect(within(dialog).getByRole("radio", { name: "Running sites too" })).toHaveProperty("checked", true);
+  expect(calls).not.toContain(`POST /owner/clients/${ID}/publish`);
+  await expectNoAxeViolations();
+});
+
+const v2 = { version: 2, deployment_id: "dep-2", published_at: AT, published_by: OWNER.id };
+const IMPACT = {
+  to_version: 2,
+  releases: [
+    {
+      version: 1,
+      cases: [
+        { code: "MX-0001", flow: "store_launch", stages: ["Legal"], open_steps: ["Fill DD checklist"], moves: true, problems: [], notes: ["DD notes is now required: it is asked on its next form"] },
+        { code: "MX-0002", flow: "store_launch", stages: ["Fit-out"], open_steps: ["Snag list"], moves: false, problems: ["Snag list isn't in v2"], notes: [] },
+      ],
+    },
+  ],
+};
+
+test("running sites on an older release show their impact, and the owner moves the ones that move cleanly", async () => {
+  let moved: unknown = null;
+  let polls = 0;
+  const move = (status: string, completed: number) => ({
+    id: "m1",
+    from_version: 1,
+    to_version: 2,
+    cases: 1,
+    status,
+    batches: [{ id: "b1", process: "zm_matrix_retail__store_launch", total: 2, completed, failed: 0, finished: status !== "running" }],
+    moved: status === "running" ? null : 1,
+    started_at: AT,
+    finished_at: status === "running" ? null : AT,
+  });
+  const calls = signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
+    [`GET /owner/clients/${ID}/migration`]: () => json(moved ? { to_version: 2, releases: [] } : IMPACT),
+    [`GET /owner/clients/${ID}/migration/moves`]: () => json(moved ? [move(++polls > 1 ? "done" : "running", polls > 1 ? 2 : 0)] : []),
+    [`POST /owner/clients/${ID}/migration`]: async (r) => {
+      moved = await r.json();
+      return json(move("running", 0), 201);
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+
+  const table = await screen.findByRole("table", { name: "Running sites on v1" });
+  expect(within(table).getByText("DD notes is now required: it is asked on its next form")).toBeDefined();
+  expect(within(table).getByText("Snag list isn't in v2")).toBeDefined();
+  expect(within(table).getByRole("checkbox", { name: "Move MX-0002" })).toHaveProperty("disabled", true);
+  await expectNoAxeViolations();
+
+  await user.click(within(table).getByRole("checkbox", { name: "Move MX-0001" }));
+  await user.click(screen.getByRole("button", { name: "Move 1 to v2" }));
+  const dialog = await screen.findByRole("dialog", { name: "Move 1 to v2?" });
+  expect(calls).not.toContain(`POST /owner/clients/${ID}/migration`); // nothing moves before the confirm
+  await user.click(within(dialog).getByRole("button", { name: "Move" }));
+
+  await waitFor(() => expect(moved).toEqual({ from_version: 1, codes: ["MX-0001"] }));
+  // polled until it finished, then the running sites are checked again
+  expect(await screen.findByText("Moved v1 → v2, 1 site: 1 on v2 now", {}, { timeout: 8000 })).toBeDefined();
+  expect(await screen.findByText("Every running site is on the active release.")).toBeDefined();
+}, 20000);

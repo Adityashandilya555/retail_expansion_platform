@@ -23,6 +23,7 @@ import { Dock } from "./agent/Dock";
 import { ClientCards } from "./ClientCards";
 import { onWeb } from "./Preview";
 import { PublishDialog } from "./Publish";
+import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
 type ClientOut = components["schemas"]["ClientOut"];
@@ -495,6 +496,9 @@ export function ClientPage() {
                 />
               </Stack>
             )}
+
+            {/* an older release can have running sites to move (#66) */}
+            {c.status === "ready" && c.releases.length > 1 && <RunningSites clientId={id} />}
 
             {c.status === "ready" && <ClientAdmin clientId={id} />}
           </Stack>
