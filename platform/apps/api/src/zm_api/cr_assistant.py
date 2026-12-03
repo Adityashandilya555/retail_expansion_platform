@@ -8,11 +8,12 @@ ROUNDS calls, and is dropped after that. Nothing here sends, stores or edits any
 checks each draft and sends it with POST /change-requests, and we review it like any other
 (S2-24b). When the description is unclear, or asks for what no request kind covers, Claude
 answers in words instead (`reply`). Drafting is the client admin's alone and rate-limited per
-admin (`app.state.draft_limit`).
+admin (`app.state.draft_limit`), counted in Claude calls: each fix is one more.
 """
 
 import json
 import logging
+from collections.abc import Callable
 from functools import cache
 from typing import Annotated, Any
 
@@ -86,13 +87,22 @@ def _check(wf: WorkflowV1, args: object) -> tuple[ChangeRequestIn | None, str | 
     return (None, f"{error.path}: {error.message}") if error else (found, None)
 
 
-async def draft(client: anthropic.AsyncAnthropic, wf: WorkflowV1, text: str) -> ChangeDrafts:
+async def draft(
+    client: anthropic.AsyncAnthropic,
+    wf: WorkflowV1,
+    text: str,
+    allow: Callable[[], bool] = lambda: True,
+) -> ChangeDrafts:
+    """`allow` charges each fix (a call after the first) to the admin's limit; out of calls, a
+    refused draft is dropped as when the rounds run out."""
     forms = json.dumps([f.model_dump() for f in target_forms(wf)])
     system = f"{_prompt()}\n\nThe published release's forms: {forms}"
     messages: list[Doc] = [{"role": "user", "content": text}]
     drafts: list[ChangeRequestIn] = []
     words = ""
-    for _ in range(ROUNDS):
+    for n in range(ROUNDS):
+        if n and not allow():
+            break
         reply = await client.beta.messages.create(
             model=settings.agent_model(),
             max_tokens=MAX_TOKENS,
@@ -144,10 +154,11 @@ async def draft_change_requests(
     wf = await _released(ctx)
     if wf is None:
         raise Conflict("Nothing is published yet, so there's nothing to change")
-    if not request.app.state.draft_limit.allow(f"{ctx.client.id}/{uid}"):
+    limit, key = request.app.state.draft_limit, f"{ctx.client.id}/{uid}"
+    if not limit.allow(key):  # every Claude call counts, the fixes too (`draft`)
         raise TooManyRequests(retry_after=300)
     try:
-        return await draft(anthropic_client(request), wf, body.text)
+        return await draft(anthropic_client(request), wf, body.text, lambda: limit.allow(key))
     except anthropic.AnthropicError as e:  # unreachable, out of credit, or no key set
         log.exception("change-request assistant failed", extra={"client": ctx.client.slug})
         raise ServiceUnavailable(UNAVAILABLE) from e

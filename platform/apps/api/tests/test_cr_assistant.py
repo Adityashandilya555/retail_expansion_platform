@@ -64,9 +64,9 @@ class Fake:
         return self.replies.pop(0)
 
 
-def draft(fake: Fake, text: str = TEXT) -> cr_assistant.ChangeDrafts:
+def draft(fake: Fake, text: str = TEXT, allow: Any = lambda: True) -> cr_assistant.ChangeDrafts:
     wf = WorkflowV1.model_validate(matrix_retail())
-    return asyncio.run(cr_assistant.draft(fake, wf, text))  # type: ignore[arg-type]
+    return asyncio.run(cr_assistant.draft(fake, wf, text, allow))  # type: ignore[arg-type]
 
 
 def request(payload: Doc, note: str | None = None) -> ChangeRequestIn:
@@ -122,6 +122,22 @@ def test_a_draft_still_refused_after_two_fixes_is_dropped() -> None:
     assert out.drafts == [] and out.reply == cr_assistant.NOTHING
     errors = fake.requests[1]["messages"][2]["content"]
     assert errors[0]["is_error"] and "payload" in errors[0]["content"]
+
+
+def test_each_fix_is_one_more_call_against_the_admins_limit() -> None:
+    """The route charges the first call; every fix asks `allow` again, so 20 calls an hour stay 20
+    Claude calls, not 60. Out of calls, a refused draft is dropped as when the rounds run out."""
+    bad = {"kind": "drop_field", "field": "city"}  # no such kind
+    asked: list[bool] = []
+    fake = Fake(*(message(use(bad, id=f"t{n}")) for n in range(3)))
+    out = draft(fake, allow=lambda: asked.append(False) or False)
+    assert len(fake.requests) == 1 and asked == [False]
+    assert out.drafts == [] and out.reply == cr_assistant.NOTHING
+    # with calls to spare, each fix is charged once: two fixes, two more calls
+    asked.clear()
+    fake = Fake(*(message(use(bad, id=f"t{n}")) for n in range(3)))
+    draft(fake, allow=lambda: asked.append(True) or True)
+    assert len(fake.requests) == 3 and asked == [True, True]
 
 
 def test_an_unclear_description_gets_a_question_and_no_drafts() -> None:
