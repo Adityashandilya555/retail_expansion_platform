@@ -38,6 +38,35 @@ def test_users_seed_reads_only_valid_files_under_the_current_directory(
     assert "level" in capsys.readouterr().err
 
 
+def test_owners_create_reads_the_password_from_stdin(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """#187: scripts create the owner without a terminal."""
+    import io
+
+    from zm_api import cli as cli_module
+
+    made: list[tuple[str, str, str]] = []
+
+    async def create_owner(_platform: object, email: str, name: str, password: str) -> str:
+        made.append((email, name, password))
+        return "owner-id"
+
+    class Registry:
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(cli_module.users, "create_owner", create_owner)
+    monkeypatch.setattr(cli_module, "PlatformRegistry", Registry)
+    monkeypatch.setattr(cli_module.getpass, "getpass", lambda *_: pytest.fail("asked a terminal"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("short\n"))
+    assert cli(["owners", "create", "--email", "o@x.test", "--password-stdin"]) == 1
+    assert "12 characters" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO("a-long-local-password\n"))
+    assert cli(["owners", "create", "--email", "o@x.test", "--password-stdin"]) == 0
+    assert made == [("o@x.test", "Owner", "a-long-local-password")]
+
+
 def test_rate_limit_allows_ten_a_minute_per_key() -> None:
     now = [0.0]
     limit = RateLimit(10, 60.0, clock=lambda: now[0])

@@ -275,6 +275,29 @@ class OperatonClient:
     async def claim(self, task_id: str, user_id: str) -> None:
         await self._call("claim", "POST", f"task/{_id(task_id)}/claim", json={"userId": user_id})
 
+    async def set_assignee(self, task_id: str, user_id: str | None) -> None:
+        """`POST /task/{id}/assignee`: hand the task to someone, whoever holds it now
+        (TaskResource.setAssignee, engine-rest at v2.1.5); unlike claim, never refused. None leaves
+        it with nobody."""
+        path = f"task/{_id(task_id)}/assignee"
+        await self._call("set_assignee", "POST", path, json={"userId": user_id})
+
+    async def variable(self, instance_id: str, name: str) -> Any:
+        """`GET /process-instance/{id}/variables/{name}`: its value, or None if it isn't set."""
+        path = f"process-instance/{_id(instance_id)}/variables/{_id(name)}"
+        try:
+            found = await self._call("variable", "GET", path, params={"deserializeValue": "false"})
+        except NotFound:
+            return None
+        return found.get("value")
+
+    async def set_variables(self, instance_id: str, values: Mapping[str, Any]) -> None:
+        """`POST /process-instance/{id}/variables` with `modifications`: set (or replace) variables
+        on a running instance."""
+        path = f"process-instance/{_id(instance_id)}/variables"
+        body = {"modifications": variables(values)}
+        await self._call("set_variables", "POST", path, json=body)
+
     async def unclaim(self, task_id: str) -> None:
         await self._call("unclaim", "POST", f"task/{_id(task_id)}/unclaim")
 

@@ -95,15 +95,19 @@ export const sampleUi: AppUi = {
       case_label: "Site",
       case_code: "MX-{seq:4}",
       stages: [
-        { key: "bd_qualification", name: "BD qualification", department: "bd" },
-        { key: "legal", name: "Legal", department: "legal" },
-        { key: "design", name: "Design", department: "design" },
+        { key: "bd_qualification", name: "BD qualification", department: "bd", after: [] },
+        { key: "legal", name: "Legal", department: "legal", after: ["bd_qualification"] },
+        { key: "design", name: "Design", department: "design", after: ["legal"] },
       ],
       start_fields: [
         { key: "site_name", label: "Site name", type: "text" },
         { key: "city", label: "City", type: "text" },
       ],
       start_form: null,
+      document_fields: [
+        { key: "loi_file", label: "Signed LOI", type: "document" },
+        { key: "dd_report", label: "DD report", type: "document" },
+      ],
     },
   ],
 };
@@ -194,7 +198,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
         ],
       },
     ],
-    tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true }],
+    tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true, can_reassign: false }],
     history: [
       { task: "bd_send_legal", task_name: "Send to Legal", by: "u-bd2", by_name: "BD Manager", outcome: null, comment: null, at: AT },
     ],
@@ -233,14 +237,15 @@ export const sampleTask: TaskDetail = {
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },
+  prefill: {},
 };
 
 // --- an API that answers from fixtures --------------------------------------------------------
 
 type Handler = (request: Request) => unknown;
 
-export const problem = (status: number, errors: { path: string; message: string }[] | null = null) =>
-  Response.json({ type: "about:blank", title: "x", status, detail: "x", request_id: "r", errors }, { status });
+export const problem = (status: number, errors: { path: string; message: string }[] | null = null, code: string | null = null) =>
+  Response.json({ type: "about:blank", title: "x", status, detail: "x", request_id: "r", errors, code }, { status });
 
 /** A client whose requests are answered by `routes` ("METHOD /path" → a body, or a Response), never
  * the network; unknown routes are 404. `calls` keeps every request, e.g. to read its headers. */

@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import type { UiPage } from ".";
 import { problem, sampleCases, startableUi } from "./test";
 import { drawPage, location } from "./test/render";
+import { START_TIMEOUT_MS } from "./StartCase";
 
 // "New Site" (S3-02) on the Sites page, as BD L1 meets it: the start form in a modal, `POST /app/cases`.
 const SITES: UiPage = {
@@ -46,7 +47,10 @@ const wide = (query: string) =>
     dispatchEvent: vi.fn(),
   }) as unknown as MediaQueryList;
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 async function openStart(): Promise<{ user: UserEvent; dialog: HTMLElement }> {
   const user = userEvent.setup();
@@ -217,7 +221,7 @@ test("a start form's document slot uploads for the flow", async () => {
       ...reads,
       "POST /app/files/upload": async (r) => {
         body = await r.json();
-        return problem(503);
+        return problem(503, null, "storage_not_configured");
       },
     },
   });
@@ -249,4 +253,112 @@ test("a start form's user field picks from the people listed for the flow", asyn
   expect(await screen.findByRole("option", { name: /Asha Rao/ })).toBeDefined();
   const asked = calls.find((c) => new URL(c.url).pathname === "/app/fields/owner/people");
   expect(new URL(asked?.url ?? "").searchParams.get("flow")).toBe("store_launch");
+});
+
+const keyOf = (r: Request | undefined) => r?.headers.get("Idempotency-Key");
+
+test("a retry of one form sends the same Idempotency-Key; the next form gets a new one (S3-10)", async () => {
+  let answers = [() => problem(503), () => Response.json(CREATED, { status: 200 })];
+  const calls = drawPage(SITES, {
+    path: "/app/sites",
+    ui: startableUi,
+    routes: { ...reads, "POST /app/cases": () => (answers.shift() ?? (() => Response.json(CREATED, { status: 201 })))() },
+  });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
+  await user.click(within(dialog).getByRole("button", { name: "Submit" })); // the retry: the first case comes back
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0004"));
+  // a 200 is a repeat: the person learns later edits weren't saved
+  expect(await screen.findByText("This site was already started")).toBeDefined();
+  const [first, retry] = sent(calls, "POST /app/cases");
+  expect(keyOf(first)).toMatch(/^[0-9a-f-]{36}$/);
+  expect(keyOf(retry)).toBe(keyOf(first));
+
+  answers = [];
+  await user.click(screen.getByRole("button", { name: "New Site" }));
+  const next = await screen.findByRole("dialog", { name: "New Site" });
+  expect(within(next).getByLabelText<HTMLInputElement>(/Site name/).value).toBe(""); // a new, empty form
+  await fill(user, next);
+  await user.click(within(next).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(3));
+  expect(keyOf(sent(calls, "POST /app/cases")[2])).not.toBe(keyOf(first));
+});
+
+test("typed values survive Escape and the close button; a click outside doesn't close; Discard clears (S3-10)", async () => {
+  drawPage(SITES, { path: "/app/sites", ui: startableUi, routes: reads });
+  const { user, dialog } = await openStart();
+  await user.click(within(dialog).getByLabelText(/Site name/));
+  await user.paste("Indiranagar");
+  const overlay = document.querySelector(".mantine-Modal-overlay") as HTMLElement;
+  await user.click(overlay);
+  expect(screen.getByRole("dialog", { name: "New Site" })).toBe(dialog);
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Site" })).toBeNull());
+  let reopened = (await openStart()).dialog;
+  expect(within(reopened).getByLabelText<HTMLInputElement>(/Site name/).value).toBe("Indiranagar");
+
+  await user.click(within(reopened).getByRole("button", { name: "Close" }));
+  reopened = (await openStart()).dialog;
+  expect(within(reopened).getByLabelText<HTMLInputElement>(/Site name/).value).toBe("Indiranagar");
+
+  await user.click(within(reopened).getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Site" })).toBeNull());
+  reopened = (await openStart()).dialog;
+  expect(within(reopened).getByLabelText<HTMLInputElement>(/Site name/).value).toBe("");
+});
+
+test("a start with no answer unlocks after 30 s and says so; the retry reuses the key (S3-10)", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let hang = true;
+  const calls = drawPage(SITES, {
+    path: "/app/sites",
+    ui: startableUi,
+    routes: {
+      ...reads,
+      "POST /app/cases": (r) =>
+        hang
+          ? new Promise<Response>((_, reject) => r.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))))
+          : Response.json(CREATED, { status: 200 }),
+    },
+  });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  const close = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Close" });
+  await waitFor(() => expect(close.disabled).toBe(true));
+
+  act(() => vi.advanceTimersByTime(START_TIMEOUT_MS));
+  expect(await screen.findByText("The server didn't answer. Try again.")).toBeDefined();
+  await waitFor(() => expect(close.disabled).toBe(false));
+  expect(within(dialog).getByLabelText<HTMLInputElement>(/Site name/).value).toBe(START.site_name);
+
+  hang = false;
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0004"));
+  const [first, retry] = sent(calls, "POST /app/cases");
+  expect(keyOf(first)).toMatch(/^[0-9a-f-]{36}$/);
+  expect(keyOf(retry)).toBe(keyOf(first));
+});
+
+test("Discard after a send with no answer warns the site may already exist (S3-10)", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  drawPage(SITES, {
+    path: "/app/sites",
+    ui: startableUi,
+    routes: {
+      ...reads,
+      "POST /app/cases": (r) => new Promise<Response>((_, reject) => r.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+    },
+  });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  act(() => vi.advanceTimersByTime(START_TIMEOUT_MS));
+  expect(await screen.findByText("The server didn't answer. Try again.")).toBeDefined();
+  await waitFor(() => expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Discard" }).disabled).toBe(false));
+  await user.click(within(dialog).getByRole("button", { name: "Discard" }));
+  expect(await screen.findByText("The earlier send may still have started it")).toBeDefined();
 });

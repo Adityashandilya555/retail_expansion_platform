@@ -4,10 +4,11 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Header
+from fastapi import Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import preview, tasks
+from zm_api import approvals, preview, reassign, releases, tasks
+from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
 
@@ -54,6 +55,36 @@ class FormOut(_Model):
     layout: list[dict[str, Any]]
 
 
+class ApprovalLinkOut(_Model):
+    department: str
+    department_name: str
+    level: int
+    status: Literal["approved", "pending", "sent_back", "rejected"]
+    """This approver's decision in the current round (a send back starts a new one)."""
+    by: UUID | None = None
+    by_name: str | None = None
+    at: datetime | None = None
+
+
+class ReasonOut(_Model):
+    id: str
+    label: str
+
+
+class SendBackTargetOut(_Model):
+    task_id: str
+    name: str
+
+
+class ApprovalOut(_Model):
+    """On an approval step (#52): the chain's progress, the reject reasons and where Send back
+    can go. With one target the outcome is `send_back`; with several, `send_back__<task_id>`."""
+
+    chain: list[ApprovalLinkOut]
+    reasons: list[ReasonOut]
+    send_back_targets: list[SendBackTargetOut]
+
+
 class TaskDetail(_Model):
     task: TaskItem
     case: CaseOut
@@ -64,6 +95,11 @@ class TaskDetail(_Model):
     """Read-only values from earlier steps, by field key."""
     show_labels: dict[str, str]
     """The label of each field `show` may hold, from the release."""
+    prefill: dict[str, Any] = {}
+    """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
+    rows the case recorded for that field, when the user may see it."""
+    approval: ApprovalOut | None = None
+    """Only on an approval step (#52)."""
 
 
 class SubmitIn(_Model):
@@ -71,6 +107,9 @@ class SubmitIn(_Model):
     outcome: str | None = None
     """One of the task's outcome ids, when it has outcomes."""
     comment: str | None = None
+    reason: str | None = None
+    """A rejection's reason id, when the approval lists reasons (#52): required then, and only
+    with `reject`."""
 
 
 class SubmitOut(_Model):
@@ -100,10 +139,26 @@ def _task(item: tasks.TaskItem) -> TaskItem:
     return TaskItem(**item.__dict__)
 
 
-@routes.post("/cases", status_code=201)
-async def start_case(body: CaseIn, ctx: ClientCtx, uid: UserId) -> CaseOut:
-    """Start a case of one of the workflow's flows, with its start form's values."""
-    case = await tasks.start_case(ctx, uid, body.flow, body.values)
+@routes.post(
+    "/cases",
+    status_code=201,
+    responses={200: {"model": CaseOut, "description": "A repeat: the case its key started"}},
+)
+async def start_case(
+    body: CaseIn,
+    ctx: ClientCtx,
+    uid: UserId,
+    response: Response,
+    idempotency_key: Annotated[
+        str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200)
+    ] = None,
+) -> CaseOut:
+    """Start a case of one of the workflow's flows, with its start form's values. With an
+    `Idempotency-Key` (one per opened form, kept across retries), sending it again returns the
+    case the first request started, 200 instead of 201; the same key for another flow is 409."""
+    case, started = await tasks.start_case(ctx, uid, body.flow, body.values, idempotency_key)
+    if not started:
+        response.status_code = 200
     return CaseOut(**case.__dict__)
 
 
@@ -121,7 +176,29 @@ async def list_tasks(
     if isinstance(uid, Preview):
         release = await preview.draft_release(ctx)
         return [_task(t) for t in preview.list_tasks(release, uid, scope, flow, case)]
-    return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
+    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
+    if scope == "team":  # only what opening it would show (#56): its case in their scope
+        async with ctx.db.connect() as conn:
+            me = await tasks.person(conn, uid)
+            who = await case_scope.viewer(conn, uid, me.levels, ())
+            active = await releases.active_release(conn)
+        if who.scope != "all":
+            inbox = {t.case_code for t in await tasks.list_tasks(ctx, uid, "mine", flow, case)}
+            # a team task's stage is open, so its department counts as reached: kept where their
+            # level there reaches department-wide (a mixed-level lead: Ops L2 `department` but
+            # Legal L2 `own` sees Ops' team tasks, and only their own cases' in Legal)
+            departments = {
+                st["key"]: st["department"]
+                for fl in (active.workflow["flows"] if active else [])
+                for st in fl["stages"]
+            }
+            found = [
+                t
+                for t in found
+                if t.case_code in who.own | inbox
+                or departments.get(t.stage or "") in who.departments
+            ]
+    return [_task(t) for t in found]
 
 
 @routes.get("/tasks/{task_id}")
@@ -131,8 +208,12 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if isinstance(uid, Preview):
         view, made_up = preview.open_task(await preview.draft_release(ctx), uid, task_id)
     else:
-        view = await tasks.open_task(ctx, uid, task_id)
-    hidden = tasks.hidden_fields(view.release.workflow, view.me.levels)
+        view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
+    if made_up is None:  # the task's release's rules and the active one's (#56)
+        async with ctx.db.connect() as conn:
+            hidden = await tasks.hidden_now(conn, view.release.workflow, view.me.levels)
+    else:
+        hidden = tasks.hidden_fields(view.release.workflow, view.me.levels)
     fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in hidden]
     defs = view.release.workflow.get("fields", {})
     show = (
@@ -140,6 +221,32 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is not None
         else await tasks.shown_values(ctx, view.case.id, fields, defs)
     )
+    seeds = {
+        k: p["x-zm-seed-from"]
+        for k, p in view.form["schema"].get("properties", {}).items()
+        if p.get("x-zm-seed-from") and p["x-zm-seed-from"] not in hidden
+    }
+    prefill: dict[str, Any] = {}
+    if seeds and made_up is None:
+        found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
+        prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
+    # the form key is the step id (`zm:<id>`; preview tasks carry only that)
+    step = approvals.step_of(view.release.workflow, view.form_key)
+    approval = None
+    if step is not None:
+        decided = [] if made_up is not None else await tasks.decisions(ctx, view.case.id)
+        approval = ApprovalOut(
+            chain=[
+                ApprovalLinkOut(**link.__dict__)
+                for link in approvals.chain(
+                    step,
+                    decided,
+                    {d["key"]: d["name"] for d in view.release.workflow["org"]["departments"]},
+                )
+            ],
+            reasons=[ReasonOut(**r) for r in step.reasons],
+            send_back_targets=[SendBackTargetOut(**t) for t in step.targets()],
+        )
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
@@ -147,6 +254,8 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
+        prefill=prefill,
+        approval=approval,
     )
 
 
@@ -194,6 +303,7 @@ async def submit_task(
         body.values,
         outcome=body.outcome,
         comment=body.comment,
+        reason=body.reason,
         idempotency_key=idempotency_key,
     )
     return SubmitOut(
@@ -201,4 +311,51 @@ async def submit_task(
         status=sub.status,
         case_id=sub.case_id,
         release_version=sub.release_version,
+    )
+
+
+class ReassignIn(_Model):
+    user_id: UUID
+    """Who takes the step: someone its person field could pick."""
+
+
+class ReassignOut(_Model):
+    task_id: str
+    assignee: UUID
+    assignee_name: str
+
+
+class CandidatesOut(PeopleOut):
+    holder_name: str | None
+    """Who holds the step now, whatever their status; null if nobody does."""
+    moves_field: bool
+    """True: the field changes for the whole case, so its later steps (and the holder's other
+    open ones) follow. False: only this step moves."""
+
+
+@routes.get("/tasks/{task_id}/assignee/candidates")
+async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> CandidatesOut:
+    """Who an open step assigned from a person field may be handed to (S3-12): the people that
+    field could pick. Only a level-2 member of the step's stage department (403); a step not
+    assigned from a field is 409; one the user can't see is 404."""
+    found = await reassign.candidates(ctx, uid, task_id)
+    return CandidatesOut(
+        department=found.pickable.department,
+        people=[
+            PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.pickable.people
+        ],
+        holder_name=found.holder_name,
+        moves_field=found.moves_field,
+    )
+
+
+@routes.post("/tasks/{task_id}/assignee")
+async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
+    """Hand an open step assigned from a person field to someone else (S3-12): it leaves the
+    current person's inbox and enters theirs, the field now names them (so the later steps it
+    assigns follow), and the case's activity records who did it. Someone the field couldn't
+    pick is 422; access as for the candidates."""
+    done = await reassign.reassign(ctx, uid, task_id, body.user_id)
+    return ReassignOut(
+        task_id=done.task_id, assignee=UUID(done.assignee), assignee_name=done.assignee_name
     )

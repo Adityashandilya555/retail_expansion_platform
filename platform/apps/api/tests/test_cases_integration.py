@@ -26,7 +26,9 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import cases
+from zm_api import cases, tasks
+from zm_api.context import PlatformRegistry, Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.publish import publish
@@ -80,6 +82,16 @@ def workflow() -> dict[str, Any]:
             "title": "Deal",
             "hidden_below_level": {"department": "bd", "level": 2},
             "rows": [[{"field": "deal_notes"}]],
+        }
+    )
+    # #56: BD (any level) fills it, Legal sees it from level 2 only
+    doc["fields"]["site_brief"] = {"type": "textarea", "label": "Brief for counsel"}
+    doc["forms"]["start"]["sections"].append(
+        {
+            "key": "brief",
+            "title": "Brief",
+            "visible_to": ["bd", "legal:2"],
+            "rows": [[{"field": "site_brief"}]],
         }
     )
     # also on a later task's form, visibly: fields must still follow the start form's masking
@@ -209,7 +221,16 @@ def _start(w: World, user: str, values: dict[str, Any]) -> str:
 
 def _drive(w: World) -> World:
     # A: BD L2 starts it (so the deal section is filled; its own review step is skipped)
-    a = _start(w, "bd2", {**START, "site_name": "Indiranagar", "deal_notes": "Rent can drop 5%"})
+    a = _start(
+        w,
+        "bd2",
+        {
+            **START,
+            "site_name": "Indiranagar",
+            "deal_notes": "Rent can drop 5%",
+            "site_brief": "Title chain is long",
+        },
+    )
     for user, task, body in TO_LEGAL_FROM_L1[1:]:
         w.do("bd2" if user == "bd1" else user, task, a, **body)
     # B: first stage, after BD L2's review with a comment
@@ -335,10 +356,69 @@ def test_hidden_sections_are_masked_in_both_endpoints(world: World) -> None:
     assert deal["fields"][0]["value"] == "Rent can drop 5%"
 
 
+def test_a_section_visible_to_legal_l2_is_masked_for_legal_l1(world: World) -> None:
+    """#56: `visible_to: ["bd", "legal:2"]` on a start section: Legal L1 gets neither the
+    section nor its value, in the list or the case; Legal L2 and BD get both."""
+    code = world.codes["A"]
+    assert "site_brief" not in rows(world, "legal1")[code]["fields"]
+    l1 = world.get("legal1", f"/app/cases/{code}")
+    assert "brief" not in [s["key"] for s in l1["sections"]]
+    assert "site_brief" not in l1["fields"]
+    for user in ("legal2", "bd1"):
+        assert rows(world, user)[code]["fields"]["site_brief"] == "Title chain is long"
+        brief = next(
+            s for s in world.get(user, f"/app/cases/{code}")["sections"] if s["key"] == "brief"
+        )
+        assert brief["fields"][0]["value"] == "Title chain is long"
+
+
+def test_scope_own_department_and_all(world: World) -> None:
+    """#56 with the template's Legal scopes (L1 `own`, L2 `department`): A waits for Legal, B never
+    reached Legal, C was closed in Legal after legal1 submitted its checklist.
+    - Legal L1 (`own`): A (an open task of their group) and C (they submitted in), not B;
+    - Legal L2 (`department`): A and C, which reached Legal, not B;
+    - BD (no scope set: `all`): every case.
+    A case outside the scope is 404, like an unknown code, and so are its files."""
+    a, b, c = (world.codes[k] for k in "ABC")
+    assert {a, c} <= set(rows(world, "legal1")) and b not in rows(world, "legal1")
+    assert {a, c} <= set(rows(world, "legal2")) and b not in rows(world, "legal2")
+    assert {a, b, c} <= set(rows(world, "bd1"))
+    for user in ("legal1", "legal2"):
+        hidden = world.http.get(f"/app/cases/{b}", headers=world.auth(user))
+        assert hidden.status_code == 404, hidden.text
+        assert hidden.json()["detail"] == "No such case"
+        assert world.http.get(f"/app/cases/{a}", headers=world.auth(user)).status_code == 200
+    assert world.http.get(f"/app/cases/{b}", headers=world.auth("bd1")).status_code == 200
+    # nor are its files, or its tasks read by id
+    files = world.http.get(f"/app/cases/{b}/files", headers=world.auth("legal1"))
+    assert files.status_code in (404, 503), files.text  # 503 where the client has no Storage
+    b_task = next(t["id"] for t in world.get("bd1", f"/app/cases/{b}")["tasks"])  # bd1's own
+    for user in ("legal1", "legal2"):
+        assert world.http.get(f"/app/tasks/{b_task}", headers=world.auth(user)).status_code == 404
+
+    # opening it is refused in tasks.open_task itself, which every task route (files, the people
+    # picker, reassign) goes through, not only GET /app/tasks/{id}
+    async def opened(user: str) -> int:
+        resolver = Resolver(PlatformRegistry())
+        try:
+            ctx = await resolver.resolve(world.slug)
+            assert ctx is not None
+            try:
+                await tasks.open_task(ctx, world.users[user], b_task)
+            except NotFound:
+                return 404
+            return 200
+        finally:
+            await resolver.aclose()
+
+    assert asyncio.run(opened("legal2")) == 404
+    assert asyncio.run(opened("bd1")) == 200
+
+
 def test_my_tasks_count_in_the_list(world: World) -> None:
     found = rows(world, "legal1")
     assert found[world.codes["A"]]["my_tasks"] == 1  # legal_dd_checklist
-    assert found[world.codes["B"]]["my_tasks"] == 0
+    assert world.codes["B"] not in found  # #56: Legal L1 is `own`, and B never reached Legal
     assert rows(world, "bd2")[world.codes["B"]]["my_tasks"] == 0  # bd_site_details is bd1's
     assert rows(world, "bd1")[world.codes["B"]]["my_tasks"] == 1
 
@@ -413,7 +493,7 @@ def test_the_activity_is_created_then_stage_runs_and_submissions_in_order(world:
     times = [datetime.fromisoformat(e["at"]) for e in a["events"][1:]]
     assert times == sorted(times)
     # no values: what legal1 can't see on the case page can't leak through the timeline
-    keys = {"kind", "at", "stage", "task", "task_name", "by", "by_name"}
+    keys = {"kind", "at", "stage", "task", "task_name", "by", "by_name", "from_name", "to_name"}
     assert all(set(e) == keys for e in a["events"])
 
 

@@ -36,7 +36,7 @@ test("calls the API base URL with the current token", async () => {
 });
 
 test("errors come back as problem+json, typed from the generated Problem", async () => {
-  const problem: Problem = { type: "about:blank", title: "Bad Gateway", status: 502, detail: "x", request_id: "r1", errors: null };
+  const problem: Problem = { type: "about:blank", title: "Bad Gateway", status: 502, detail: "x", request_id: "r1", errors: null, code: null };
   stubFetch(() => new Response(JSON.stringify(problem), { status: 502, headers: { "content-type": "application/problem+json" } }));
   const { error, response } = await createApiClient("https://api.example.com").GET("/healthz");
   expect(response.status).toBe(502);

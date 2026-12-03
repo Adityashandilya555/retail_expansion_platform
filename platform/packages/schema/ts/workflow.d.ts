@@ -41,6 +41,12 @@ export interface Department {
 export interface Level {
   n: number;
   name: string;
+  /**
+   * Which cases this level sees (#56, S3-D4): `own` (started, submitted in, or with an open
+   * task of theirs), `department` (own, plus every case that has reached a stage of the
+   * department) or `all`. Someone in several departments gets the widest of their levels.
+   */
+  scope?: "own" | "department" | "all";
 }
 export interface Flow {
   key: string;
@@ -139,12 +145,24 @@ export interface Approval {
    * @minItems 1
    */
   chain: [DeptLevel, ...DeptLevel[]];
-  send_back_to?: string | null;
+  /**
+   * Where Send back goes: a task of the stage (default: the approved task itself), or several
+   * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
+   */
+  send_back_to?: string | string[] | null;
   allow_reject?: boolean;
+  /**
+   * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
+   */
+  reject_reasons?: Option[];
 }
 export interface DeptLevel {
   department: string;
   level: number;
+}
+export interface Option {
+  id: string;
+  label: string;
 }
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
@@ -185,6 +203,20 @@ export interface FieldDef {
   options?: Option[] | null;
   document?: DocumentRule | null;
   /**
+   * line_items: the rows' labels a new list starts with (amounts left blank), #53.
+   */
+  template_rows?: string[];
+  /**
+   * line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
+   * with, when the case has it; else `template_rows`.
+   */
+  seed_from?: string | null;
+  /**
+   * computed: arithmetic over this form's number, currency, percent and computed fields and
+   * `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit.
+   */
+  formula?: string | null;
+  /**
    * Release version that added the field (additive versioning, S2-25); publish sets it.
    */
   since?: number | null;
@@ -197,10 +229,6 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
-}
-export interface Option {
-  id: string;
-  label: string;
 }
 export interface DocumentRule {
   /**
@@ -223,6 +251,11 @@ export interface Section {
   title: string;
   hidden_below_level?: DeptLevel | null;
   /**
+   * Who sees the section (#56): `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`;
+   * absent = everyone. Its fields drop out of the form and the case's values for anyone else.
+   */
+  visible_to?: [string, ...string[]] | null;
+  /**
    * @minItems 1
    */
   rows: [Cell[], ...Cell[][]];
@@ -244,7 +277,7 @@ export interface NavItem {
   page: string;
   label: string;
   /**
-   * Department keys, or `"*"` for everyone.
+   * `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
    *
    * @minItems 1
    */
@@ -258,6 +291,10 @@ export interface Page {
    * Required for the `case` layout.
    */
   flow?: string | null;
+  /**
+   * Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
+   */
+  visible_to?: [string, ...string[]] | null;
   regions?: {
     [k: string]: BlockRef[];
   };

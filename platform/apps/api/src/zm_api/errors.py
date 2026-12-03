@@ -48,6 +48,9 @@ class Problem(BaseModel):
     request_id: str | None = None
     errors: list[FieldError] | None = None
     """One entry per invalid field (422, or a 409 on a taken value); otherwise null."""
+    code: str | None = None
+    """Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
+    `preview` or a 503's `storage_not_configured`; null when the status says it all."""
 
 
 RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -64,11 +67,13 @@ class ApiError(Exception):
         *,
         headers: dict[str, str] | None = None,
         errors: list[FieldError] | None = None,
+        code: str | None = None,
     ) -> None:
         super().__init__(detail)
         self.detail = detail
         self.headers = headers
         self.errors = errors  # e.g. a 409 on one field of a form
+        self.code = code  # Problem.code
 
 
 class BadRequest(ApiError):
@@ -127,6 +132,7 @@ def problem(
     detail: str | None = None,
     headers: dict[str, str] | None = None,
     errors: list[FieldError] | None = None,
+    code: str | None = None,
 ) -> JSONResponse:
     body = Problem(
         title=HTTPStatus(status).phrase,
@@ -134,6 +140,7 @@ def problem(
         detail=detail,
         request_id=request_id.get(),
         errors=errors,
+        code=code,
     ).model_dump()
     return JSONResponse(body, status_code=status, headers=headers, media_type=PROBLEM)
 
@@ -145,7 +152,7 @@ def _pointer(loc: tuple[int | str, ...]) -> str:
 
 async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ApiError)
-    return problem(exc.status, exc.detail, exc.headers, exc.errors)
+    return problem(exc.status, exc.detail, exc.headers, exc.errors, exc.code)
 
 
 async def _http_error(_: Request, exc: Exception) -> JSONResponse:

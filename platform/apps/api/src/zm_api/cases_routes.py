@@ -67,6 +67,9 @@ class OpenTaskOut(_Model):
     assignee: str | None
     can_act: bool
     """The user may submit it (else they see it as their department's lead)."""
+    can_reassign: bool = False
+    """The user may hand it to someone else (S3-12): it is assigned from a person field, and they
+    are level 2 in its stage's department. `POST /app/tasks/{id}/assignee`."""
 
 
 class DecisionOut(_Model):
@@ -77,6 +80,11 @@ class DecisionOut(_Model):
     outcome: str | None
     comment: str | None
     at: datetime
+    outcome_label: str | None = None
+    """The outcome as the step names it, e.g. "Send back to Due diligence" (#52)."""
+    reason: str | None = None
+    """A rejection's reason id (#52)."""
+    reason_label: str | None = None
 
 
 class EventOut(_Model):
@@ -88,8 +96,12 @@ class EventOut(_Model):
     """The submitted task's id."""
     task_name: str | None = None
     by: UUID | None = None
-    """Who started the case or submitted the task."""
+    """Who started the case, submitted the task or reassigned it."""
     by_name: str | None = None
+    from_name: str | None = None
+    """`reassigned` (S3-12): who held the step before; null if nobody did."""
+    to_name: str | None = None
+    """`reassigned`: who holds it now."""
 
 
 class CaseDetail(CaseRow):

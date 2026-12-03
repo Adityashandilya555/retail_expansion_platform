@@ -1,9 +1,13 @@
 """`zm-api templates sync`: upsert the starter templates into platform.templates (#18).
 `zm-api openapi [--check]`: write (or compare) packages/api-client/openapi.json (#21).
-`zm-api owners create --email … --name …`: the first platform owner; asks for the password (#22).
+`zm-api owners create --email … --name … [--password-stdin]`: the first platform owner; asks for
+the password, or reads one line from stdin (#22, #187: scripts and testers).
 `zm-api users seed --client <slug> <file>`: demo users, mirrored to the client's Operaton (#22).
 `zm-api drafts seed --client <slug> --template <key>`: copy a starter template into a client's
 draft, ready to publish (#23; provisioning does this from S2-02b on).
+`zm-api drafts publish --client <slug> [--if-none]`: publish the draft as the next release, as the
+console's Publish does; `--if-none` only when the client has no active release yet (#187: local
+setup).
 """
 
 import argparse
@@ -16,9 +20,9 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import openapi, releases, templates, users
+from zm_api import openapi, publish, releases, templates, users
 from zm_api.context import PlatformRegistry, Resolver
-from zm_api.errors import NotFound
+from zm_api.errors import ApiError, NotFound
 
 
 async def _sync() -> list[templates.Template]:
@@ -43,11 +47,17 @@ def _templates() -> int:
     return 0
 
 
-def _create_owner(email: str, name: str) -> int:
-    password = getpass.getpass("Password: ")
-    if len(password) < 12 or password != getpass.getpass("Again: "):
-        print("passwords must match and be at least 12 characters", file=sys.stderr)
-        return 1
+def _create_owner(email: str, name: str, from_stdin: bool = False) -> int:
+    if from_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+        if len(password) < 12:
+            print("the password must be at least 12 characters", file=sys.stderr)
+            return 1
+    else:
+        password = getpass.getpass("Password: ")
+        if len(password) < 12 or password != getpass.getpass("Again: "):
+            print("passwords must match and be at least 12 characters", file=sys.stderr)
+            return 1
 
     async def go():
         platform = PlatformRegistry()
@@ -137,6 +147,36 @@ def _seed_draft(slug: str, template_key: str) -> int:
     return 0
 
 
+def _publish(slug: str, if_none: bool) -> int:
+    async def go() -> str:
+        registry = PlatformRegistry()
+        resolver = Resolver(registry)
+        try:
+            ctx = await resolver.resolve(slug)
+            if ctx is None:
+                return f"no client {slug}"
+            if if_none:
+                async with ctx.db.connect() as conn:
+                    active = await releases.active_release(conn)
+                if active is not None:
+                    return f"{slug}: v{active.version} is active; nothing published"
+            result = await publish.publish(ctx, registry.engine(), None)
+            return f"{slug}: published v{result.version}"
+        finally:
+            await resolver.aclose()
+
+    try:
+        said = asyncio.run(go())
+    except ApiError as e:
+        print(f"drafts publish failed: {e.detail}", file=sys.stderr)
+        return 1
+    if said.startswith("no client"):
+        print(said, file=sys.stderr)
+        return 1
+    print(said)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zm-api", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -152,6 +192,9 @@ def main(argv: list[str] | None = None) -> int:
     create = owners.add_parser("create", help="create an owner (asks for the password)")
     create.add_argument("--email", required=True)
     create.add_argument("--name", default="Owner")
+    create.add_argument(
+        "--password-stdin", action="store_true", help="read the password from stdin's first line"
+    )
     people = sub.add_parser("users", help="client users").add_subparsers(
         dest="action", required=True
     )
@@ -164,13 +207,20 @@ def main(argv: list[str] | None = None) -> int:
     draft_seed = drafts.add_parser("seed", help="copy a starter template into a client's draft")
     draft_seed.add_argument("--client", required=True, help="client slug")
     draft_seed.add_argument("--template", required=True, help="template key, e.g. matrix-retail")
+    draft_publish = drafts.add_parser("publish", help="publish a client's draft (as Publish does)")
+    draft_publish.add_argument("--client", required=True, help="client slug")
+    draft_publish.add_argument(
+        "--if-none", action="store_true", help="only if the client has no active release"
+    )
     args = parser.parse_args(argv)
     if args.cmd == "openapi":
         return openapi.export(args.check)
     if args.cmd == "owners":
-        return _create_owner(args.email, args.name)
+        return _create_owner(args.email, args.name, args.password_stdin)
     if args.cmd == "users":
         return _seed(args.client, args.file)
+    if args.cmd == "drafts" and args.action == "publish":
+        return _publish(args.client, args.if_none)
     if args.cmd == "drafts":
         return _seed_draft(args.client, args.template)
     return _templates()

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { sampleAllocate } from "@zm/forms/samples";
+import { sampleAllocate, sampleApproval } from "@zm/forms/samples";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { problem, sampleCase, sampleTask } from "../../src/test";
@@ -95,7 +95,7 @@ test("the API's 422 shows on the field", async () => {
 });
 
 test("tasks the user can only read aren't listed; no history says so", async () => {
-  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: null, can_act: false };
+  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: null, can_act: false, can_reassign: false };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
     routes: { "GET /app/cases/MX-0001": () => sampleCase({ tasks: [lead], history: [] }) },
@@ -106,7 +106,7 @@ test("tasks the user can only read aren't listed; no history says so", async () 
 });
 
 test("a teammate's task opened from the team inbox (?task=) shows read-only", async () => {
-  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: "u-l2b", can_act: false };
+  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: "u-l2b", can_act: false, can_reassign: false };
   const readOnly = { ...sampleTask, editable: false, task: { ...sampleTask.task, id: "t-v", name: "Finalise DD verdict" } };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-v`,
@@ -191,7 +191,7 @@ test("a workspace without Storage: the slot says uploads aren't available", asyn
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
       "GET /app/tasks/t-dd": () => sampleTask,
-      "GET /app/cases/MX-0001/files": () => problem(503),
+      "GET /app/cases/MX-0001/files": () => problem(503, null, "storage_not_configured"),
     },
   });
   expect(await screen.findByText("Uploads aren't available in this workspace")).toBeDefined();
@@ -204,7 +204,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   const calls = drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-alloc`,
     routes: {
-      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true }] }),
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true, can_reassign: false }] }),
       "GET /app/tasks/t-alloc": () => allocate,
       "GET /app/fields/design_exec/people": () => ({
         department: "Design",
@@ -237,4 +237,131 @@ test.each(["light", "dark"] as const)("axe passes in %s with a form open", async
   });
   await screen.findByRole("group", { name: "Fill DD checklist" });
   await expectNoAxeViolations();
+});
+
+test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can't", async () => {
+  const recce = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true };
+  let state = sampleCase({ tasks: [recce] });
+  let sent: unknown;
+  const people = {
+    department: "Design",
+    people: [
+      { id: "u-asha", name: "Asha Rao", email: "asha@x.demo" },
+      { id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" },
+    ],
+    holder_name: "Asha Rao",
+    moves_field: true,
+  };
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-r/assignee/candidates": () => people,
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent = await r.json();
+        state = sampleCase({ tasks: [{ ...recce, assignee: "u-ravi" }] });
+        return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar" };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign Site recce" });
+  expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it \(Design\)/ }));
+  expect(screen.queryByRole("option", { name: /Asha Rao/ })).toBeNull(); // not who has it now
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi" }));
+  expect(await screen.findByText("Site recce is now Ravi Kumar's.")).toBeDefined();
+});
+
+test("the dialog names a deactivated holder, and says when only this step moves", async () => {
+  const actuals = { id: "t-fc", name: "FC actuals", stage: "closure", assignee: "u-left", can_act: false, can_reassign: true };
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [actuals] }),
+      // the holder has left, so the candidates (active people) don't include them
+      "GET /app/tasks/t-fc/assignee/candidates": () => ({
+        department: "Projects",
+        people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Former Exec",
+        moves_field: false,
+      }),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reassign FC actuals" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign FC actuals" });
+  expect(await within(dialog).findByText("Now with Former Exec.")).toBeDefined();
+  expect(within(dialog).getByText(/Only this step moves/)).toBeDefined();
+});
+
+test("a step the user can't reassign shows no Reassign", async () => {
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks`, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  await screen.findByText("Fill DD checklist");
+  expect(screen.queryByRole("button", { name: /^Reassign/ })).toBeNull();
+  expect(screen.queryByText("Assigned steps you can reassign")).toBeNull();
+});
+
+
+test("S2-11: an approval step shows the chain's progress and sends a rejection's reason; the history names it", async () => {
+  const appr = {
+    ...sampleTask,
+    task: { ...sampleTask.task, id: "t-ap", name: "Statutory licences: Legal L3 approval", form_key: "zm:qsr_licences__appr_legal_L3" },
+    form: { schema: sampleApproval, layout: [] },
+    show: {},
+    show_labels: {},
+    approval: {
+      chain: [
+        { department: "legal", department_name: "Legal", level: 2, status: "approved" as const, by: "u-l2", by_name: "Legal Supervisor", at: "2026-10-21T10:00:00Z" },
+        { department: "legal", department_name: "Legal", level: 3, status: "pending" as const, by: null, by_name: null, at: null },
+      ],
+      reasons: [{ id: "title", label: "Title not clear" }],
+      send_back_targets: [{ task_id: "qsr_licences", name: "Statutory licences" }],
+    },
+  };
+  const tasks = [{ id: "t-ap", name: appr.task.name, stage: "legal", assignee: null, can_act: true, can_reassign: false }];
+  let sent: unknown;
+  const rejected = {
+    ...done,
+    task: "qsr_licences__appr_legal_L3",
+    task_name: "Statutory licences: Legal L3 approval",
+    outcome: "reject",
+    outcome_label: "Reject",
+    reason: "title",
+    reason_label: "Title not clear",
+    comment: "Title is disputed",
+  };
+  let state = sampleCase({ tasks });
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-ap`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-ap": () => appr,
+      "POST /app/tasks/t-ap/submit": async (r) => {
+        sent = await r.json();
+        state = sampleCase({ tasks: [], history: [rejected] });
+        return { ...committed, submission_id: "s9" };
+      },
+    },
+  });
+  const progress = await screen.findByRole("list", { name: "Approval progress" });
+  expect(progress.textContent).toContain("Legal L2 approved");
+  expect(progress.textContent).toContain("Legal L3 pending");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Comment/), "Title is disputed");
+  await user.click(screen.getByRole("button", { name: "Reject ▾" }));
+  const why = await screen.findByRole("radiogroup", { name: "Why reject it?" });
+  await user.click(within(why).getByRole("radio", { name: "Title not clear" }));
+  await user.click(screen.getByRole("button", { name: "Reject" }));
+  await waitFor(() =>
+    expect(sent).toEqual({
+      values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
+      reason: "title",
+    }),
+  );
+  const table = await screen.findByRole("table", { name: "Decision history" });
+  await waitFor(() => expect(rows(table)).toContainEqual(expect.arrayContaining(["Reject", "Title not clear", "Title is disputed"])));
 });

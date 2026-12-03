@@ -18,12 +18,15 @@ export type FileVersion = {
   uploaded_at: string;
 };
 
-/** What a file call rejects with: the API's status and its message. */
+/** What a file call rejects with: the API's status, its message and its problem `code` (S3-11), e.g. `preview` or
+ * `storage_not_configured`, which tell apart answers the status alone can't. */
 export class FileApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly code: string | null;
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -44,7 +47,8 @@ export type FileSlotProps = {
   label: string;
   rule: DocumentRule;
   value: unknown;
-  onChange: (value: DocumentValue) => void;
+  /** A confirmed upload, or null when the user removes an optional field's file. */
+  onChange: (value: DocumentValue | null) => void;
   error?: ReactNode;
   withAsterisk?: boolean;
   readOnly?: boolean;
@@ -93,12 +97,15 @@ export function ruleError(rule: DocumentRule, file: File): string | null {
   return null;
 }
 
-/** Why the slot can't upload at all, from an API answer: a workspace without Storage, or a preview (#42). */
+/** Why the slot can't upload at all, by the API's problem `code` (S3-11), never its status alone: a workspace without
+ * Storage, or a preview (#42). Any other refusal (a flow the user can't start, Storage failing once) is an error the
+ * user can act on or retry, shown with the API's own message. */
+const UNAVAILABLE: Record<string, string> = {
+  storage_not_configured: "Uploads aren't available in this workspace",
+  preview: "Uploads are off in preview",
+};
 function unavailableFor(e: unknown): string | null {
-  if (!(e instanceof FileApiError)) return null;
-  if (e.status === 503) return "Uploads aren't available in this workspace";
-  if (e.status === 403) return "Uploads are off in preview";
-  return null;
+  return e instanceof FileApiError && e.code ? (UNAVAILABLE[e.code] ?? null) : null;
 }
 
 /** PUT the file to Storage's signed URL: XMLHttpRequest, since fetch reports no upload progress. */
@@ -226,6 +233,8 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
   const [problem, setProblem] = useState<string | null>(null);
   const [uploads, setUploads] = useState(0); // each confirmed upload lists the versions again
   const busy = useRef(false); // set at once: two files dropped together start one upload
+  const picker = useRef<HTMLButtonElement>(null); // after Remove, keyboard focus lands here
+  const slot = useRef<HTMLDivElement>(null); // or on the slot, if it can't upload any more
 
   async function pick(file: File | null) {
     if (!file || !files || busy.current) return;
@@ -266,7 +275,8 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
   const describedBy = [`${id}-rule`, shown ? `${id}-error` : null].filter(Boolean).join(" ");
   const types = accepted(rule);
   return (
-    <Stack gap={6} role="group" aria-labelledby={`${id}-label`} aria-describedby={describedBy}>
+    // focusable from script only: a failed submit focuses the slot when it has no button to focus (S3-11)
+    <Stack ref={slot} gap={6} role="group" tabIndex={-1} data-zm-slot aria-labelledby={`${id}-label`} aria-describedby={describedBy}>
       <div>
         <Input.Label id={`${id}-label`} required={withAsterisk}>
           {label}
@@ -275,7 +285,28 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
           {types.map((a) => a.toUpperCase()).join(", ")} · up to {rule.max_mb} MB
         </Input.Description>
       </div>
-      {current && <Text size="sm">Attached: {current.name}</Text>}
+      {current && (
+        <Group gap="xs">
+          <Text size="sm">Attached: {current.name}</Text>
+          {/* an optional field's wrong file can be taken off; stored versions stay (S3-D1) */}
+          {!withAsterisk && !readOnly && !unavailable && progress === null && (
+            <Button
+              variant="subtle"
+              size="compact-xs"
+              aria-label={`Remove ${current.name}`}
+              onClick={() => {
+                setProblem(null);
+                onChange(null);
+                setStatus(`Removed ${current.name}`);
+                // once the form has re-rendered without the file (the Remove button is gone): "Choose file", else the slot
+                requestAnimationFrame(() => (picker.current ?? slot.current)?.focus());
+              }}
+            >
+              Remove
+            </Button>
+          )}
+        </Group>
+      )}
       {unavailable ? (
         <Text size="sm" c="dimmed">
           {unavailable}
@@ -286,7 +317,7 @@ export function FileSlot({ name, label, rule, value, onChange, error, withAsteri
             <Group gap="sm">
               <FileButton onChange={(f) => void pick(f)} accept={types.map((a) => `.${a}`).join(",")} disabled={progress !== null}>
                 {(props) => (
-                  <Button variant="default" size="xs" {...props} disabled={progress !== null}>
+                  <Button ref={picker} variant="default" size="xs" {...props} disabled={progress !== null}>
                     {current ? "Replace file" : "Choose file"}
                   </Button>
                 )}

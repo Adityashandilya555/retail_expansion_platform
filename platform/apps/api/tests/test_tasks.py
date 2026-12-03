@@ -102,8 +102,37 @@ def workflow() -> dict[str, Any]:
             }
         ]
     }
+    # #53: the start form budgets items; the check starts from them, and computes their cost
+    doc["fields"]["audit_budget"] = {
+        "type": "line_items",
+        "label": "Budget",
+        "template_rows": ["Signage"],
+    }
+    doc["fields"]["audit_items"] = {
+        "type": "line_items",
+        "label": "Items found",
+        "seed_from": "audit_budget",
+    }
+    doc["fields"]["audit_gst"] = {"type": "number", "label": "GST %"}
+    doc["fields"]["audit_cost"] = {
+        "type": "computed",
+        "label": "Cost with GST",
+        "formula": "sum(audit_items) * (1 + audit_gst / 100)",
+    }
+    doc["forms"]["audit_start"]["sections"][0]["rows"].append([{"field": "audit_budget"}])
     doc["forms"]["audit_check"] = {
-        "sections": [{"key": "notes", "title": "Notes", "rows": [[{"field": "audit_notes"}]]}]
+        "sections": [
+            {
+                "key": "notes",
+                "title": "Notes",
+                "rows": [
+                    [{"field": "audit_notes"}],
+                    [{"field": "audit_items"}],
+                    [{"field": "audit_gst"}],
+                    [{"field": "audit_cost"}],
+                ],
+            }
+        ]
     }
     doc["flows"].append(
         {
@@ -131,6 +160,60 @@ def workflow() -> dict[str, Any]:
                                 {"id": "fail", "label": "Fail"},
                             ],
                         }
+                    ],
+                }
+            ],
+        }
+    )
+    # #52: an approval chain (Legal L2, then Management L1) after a Legal step, which may send
+    # back to either step of its stage and rejects with a reason
+    doc["fields"]["permit_site"] = {"type": "text", "label": "Site", "required": True}
+    doc["fields"]["permit_notes"] = {"type": "textarea", "label": "Notes"}
+    doc["forms"]["permit_start"] = {
+        "sections": [{"key": "site", "title": "Site", "rows": [[{"field": "permit_site"}]]}]
+    }
+    doc["forms"]["permit_work"] = {
+        "sections": [{"key": "notes", "title": "Notes", "rows": [[{"field": "permit_notes"}]]}]
+    }
+    doc["flows"].append(
+        {
+            "key": "permit",
+            "name": "Permit",
+            "case_label": "Permit",
+            "case_code": {"pattern": "PM-{seq:3}"},
+            "start": {
+                "performers": [{"department": "legal", "level": 1, "or_above": True}],
+                "form": "permit_start",
+            },
+            "stages": [
+                {
+                    "key": "permit_legal",
+                    "name": "Permit",
+                    "department": "legal",
+                    "tasks": [
+                        {
+                            "id": "permit_draft",
+                            "name": "Draft the permit",
+                            "performer": {"department": "legal", "level": 1},
+                            "form": "permit_work",
+                        },
+                        {
+                            "id": "permit_file",
+                            "name": "File the permit",
+                            "performer": {"department": "legal", "level": 1},
+                            "form": "permit_work",
+                            "approval": {
+                                "chain": [
+                                    {"department": "legal", "level": 2},
+                                    {"department": "management", "level": 1},
+                                ],
+                                "send_back_to": ["permit_file", "permit_draft"],
+                                "reject_reasons": [
+                                    {"id": "title", "label": "Title not clear"},
+                                    {"id": "zoning", "label": "Zoning doesn't allow it"},
+                                ],
+                            },
+                        },
                     ],
                 }
             ],
@@ -666,6 +749,230 @@ def test_a_refused_completion_gives_the_task_back_to_its_group(
     assert world.submit("bd1", task["id"], outcome="pass").json()["status"] == "committed"
 
 
+def _start_keyed(world: World, user: str, flow: str, values: dict, key: str) -> httpx.Response:
+    body = {"flow": flow, "values": values}
+    headers = {**world.auth(user), "Idempotency-Key": key}
+    return world.http.post("/app/cases", json=body, headers=headers)
+
+
+def _instances(code: str) -> list[dict]:
+    with op("pilot") as client:
+        # a stage's call activity carries the business key too: count the case's root only
+        params = {"businessKey": code, "rootProcessInstances": "true"}
+        return client.get("process-instance", params=params).json()
+
+
+def test_idempotency_a_lost_201_retried_lands_on_the_one_case(world: World, mx1: dict) -> None:
+    """#184: the browser never saw the 201 and sends the same form again with the same key: the
+    first case comes back (200), no second case or process instance starts, and another key is a
+    new case. The same key from another user is theirs alone."""
+    values = {"audit_store": "Basavanagudi"}
+    first = _start_keyed(world, "bd1", "audit", values, "open-form-1")
+    assert first.status_code == 201, first.text
+    again = _start_keyed(world, "bd1", "audit", values, "open-form-1")
+    assert again.status_code == 200, again.text
+    assert again.json() == first.json()
+    code = first.json()["code"]
+    keyed = "select count(*) from app.cases where start_key = %s"
+    assert vault_sql("pilot", keyed, "open-form-1") == [(1,)]
+    assert len(_instances(code)) == 1
+    other = _start_keyed(world, "bd2", "audit", values, "open-form-1")
+    assert other.status_code == 201 and other.json()["code"] != code
+    other_flow = _start_keyed(world, "bd1", "store_launch", START, "open-form-1")
+    assert other_flow.status_code == 409
+    assert world.start("bd1", "audit", values).json()["code"] not in {code, other.json()["code"]}
+
+
+def test_idempotency_two_starts_with_one_key_at_once_make_one_case(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The backstop under the per-key lock: both requests pass the first look and start a
+    process instance; the unique key lets one case in, and the other deletes its instance and
+    answers with that case. Called below the lock (`_start_case`), with the first two looks
+    forced to find nothing, so the race really happens whatever the timing."""
+    values = {"audit_store": "Koramangala"}
+    real_look = tasks._started_with
+    looks = {"n": 0}
+
+    async def late_look(*args: Any) -> Any:
+        looks["n"] += 1
+        return None if looks["n"] <= 2 else await real_look(*args)
+
+    deleted: list[str] = []
+    real_delete = OperatonClient.delete_process_instance
+
+    async def delete(self: OperatonClient, instance_id: str) -> None:
+        deleted.append(instance_id)
+        await real_delete(self, instance_id)
+
+    monkeypatch.setattr(tasks, "_started_with", late_look)
+    monkeypatch.setattr(OperatonClient, "delete_process_instance", delete)
+
+    async def both() -> list:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            return await asyncio.gather(
+                *(
+                    tasks._start_case(ctx, world.users["bd1"], "audit", values, "double-click")
+                    for _ in range(2)
+                ),
+                return_exceptions=True,
+            )
+
+    before = _running()
+    results = asyncio.run(both())
+    assert not [r for r in results if isinstance(r, BaseException)], results
+    (a, a_started), (b, b_started) = results
+    assert a.id == b.id and {a_started, b_started} == {True, False}
+    key = "double-click"
+    assert vault_sql("pilot", "select count(*) from app.cases where start_key = %s", key) == [(1,)]
+    assert len(_instances(a.code)) == 1
+    assert _running() == before + 1  # the loser's instance, under its skipped code, is gone
+    assert len(deleted) == 1 and deleted[0] != a.process_instance_id  # the compensation ran
+
+
+def test_idempotency_a_retry_sent_while_the_first_still_runs_waits_for_it(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server slower than the browser's 30 s wait: the retry arrives while the first request is
+    still starting the case. It waits on the key's lock and gets that case; no second process
+    instance ever starts (not even briefly), so nothing has to be cleaned up."""
+    values = {"audit_store": "Jayanagar"}
+    started: list[str] = []
+    real_start = OperatonClient.start
+
+    async def slow_start(self: OperatonClient, *args: Any, **kwargs: Any) -> Any:
+        found = await real_start(self, *args, **kwargs)
+        started.append(found["id"])
+        await asyncio.sleep(0.5)  # the first request is still running when the retry lands
+        return found
+
+    monkeypatch.setattr(OperatonClient, "start", slow_start)
+
+    async def both() -> list:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            first = asyncio.create_task(
+                tasks.start_case(ctx, world.users["bd1"], "audit", values, "slow-server")
+            )
+            await asyncio.sleep(0.1)
+            retry = tasks.start_case(ctx, world.users["bd1"], "audit", values, "slow-server")
+            return await asyncio.gather(first, retry)
+
+    (a, a_started), (b, b_started) = asyncio.run(both())
+    assert a.id == b.id and (a_started, b_started) == (True, False)
+    assert len(started) == 1  # one process instance, ever
+
+
+def test_idempotency_the_same_key_with_other_values_is_refused(world: World, mx1: dict) -> None:
+    """A key reused for a different form (other values) is a new request, not a retry: 409, never
+    the first case passed off as this one."""
+    first = _start_keyed(world, "bd1", "audit", {"audit_store": "Hebbal"}, "reused-key")
+    assert first.status_code == 201, first.text
+    other = _start_keyed(world, "bd1", "audit", {"audit_store": "Yelahanka"}, "reused-key")
+    assert other.status_code == 409, other.text
+    assert first.json()["code"] in other.json()["detail"]
+
+
+def _running() -> int:
+    with op("pilot") as client:
+        return client.get("process-instance/count", params={"rootProcessInstances": "true"}).json()[
+            "count"
+        ]
+
+
+def test_line_items_seed_the_next_form_and_the_api_computes_the_formula(world: World) -> None:
+    """#53: the audit's check starts from the budget the start form recorded (`prefill`), and
+    its computed cost is the API's, whatever the browser sent."""
+    budget = [{"label": "Signage", "amount": 1000}, {"label": "Paint", "amount": 500}]
+    started = world.start("bd1", "audit", {"audit_store": "Hebbal", "audit_budget": budget})
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    check = world.task("bd1", "zm:audit_check", code)
+    detail = world.http.get(f"/app/tasks/{check['id']}", headers=world.auth("bd1")).json()
+    assert detail["prefill"] == {"audit_items": budget}
+    cost = detail["form"]["schema"]["properties"]["audit_cost"]
+    assert (cost["readOnly"], cost["x-zm-formula"]) == (
+        True,
+        "sum(audit_items) * (1 + audit_gst / 100)",
+    )
+
+    values = {"audit_items": budget[:1], "audit_gst": 18, "audit_cost": 1}  # 1: not the API's
+    done = world.submit("bd1", check["id"], values=values, outcome="pass")
+    assert done.status_code == 200, done.text
+    stored = vault_sql(
+        "pilot",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'audit_cost'",
+        code,
+    )
+    assert stored == [(1180.0,)]
+
+
+def test_an_approval_chain_with_send_back_choices_and_reject_reasons(world: World) -> None:
+    """#52 end to end: Legal L2 approves and the chain reads approved, pending; Management sends
+    back to the draft (a choice) with a comment; the next round starts pending; a rejection
+    needs a reason and closes the case, and the history names the target and the reason."""
+    started = world.start("legal1", "permit", {"permit_site": "Indiranagar"})
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    world.do("legal1", "permit_draft", code)
+    world.do("legal1", "permit_file", code)
+    l2 = world.task("legal2", "zm:permit_file__appr_legal_L2", code)
+    detail = world.http.get(f"/app/tasks/{l2['id']}", headers=world.auth("legal2")).json()
+    approval = detail["approval"]
+    assert [x["status"] for x in approval["chain"]] == ["pending", "pending"]
+    assert [x["task_id"] for x in approval["send_back_targets"]] == ["permit_file", "permit_draft"]
+    assert [r["id"] for r in approval["reasons"]] == ["title", "zoning"]
+    outcome = detail["form"]["schema"]["properties"]["permit_file__appr_legal_L2_outcome"]
+    assert "send_back__permit_draft" in [o["id"] for o in outcome["x-zm-options"]]
+
+    # an approval takes no reason
+    refused = world.submit("legal2", l2["id"], outcome="approve", reason="title")
+    assert refused.status_code == 422 and refused.json()["errors"][0]["path"] == "/reason"
+    world.do("legal2", "permit_file__appr_legal_L2", code, outcome="approve")
+    mgmt = world.task("management1", "zm:permit_file__appr_management_L1", code)
+    chain = world.http.get(f"/app/tasks/{mgmt['id']}", headers=world.auth("management1")).json()
+    links = chain["approval"]["chain"]
+    assert [(x["level"], x["status"]) for x in links] == [(2, "approved"), (1, "pending")]
+    assert links[0]["by_name"] == "Legal2"
+
+    world.do(
+        "management1",
+        "permit_file__appr_management_L1",
+        code,
+        outcome="send_back__permit_draft",
+        comment="Wrong survey number",
+    )
+    assert world.task("legal1", "zm:permit_draft", code)  # back at the draft
+    history = world.http.get(f"/app/cases/{code}", headers=world.auth("legal2")).json()["history"]
+    back = next(h for h in history if h["outcome"] == "send_back__permit_draft")
+    assert back["outcome_label"] == "Send back to Draft the permit"
+    assert back["comment"] == "Wrong survey number"
+
+    world.do("legal1", "permit_draft", code)
+    world.do("legal1", "permit_file", code)
+    l2 = world.task("legal2", "zm:permit_file__appr_legal_L2", code)
+    again = world.http.get(f"/app/tasks/{l2['id']}", headers=world.auth("legal2")).json()
+    assert [x["status"] for x in again["approval"]["chain"]] == ["pending", "pending"]  # new round
+
+    no_reason = world.submit("legal2", l2["id"], outcome="reject", comment="Title is disputed")
+    assert no_reason.status_code == 422, no_reason.text
+    assert no_reason.json()["errors"] == [{"path": "/reason", "message": "Pick a reason"}]
+    world.do(
+        "legal2",
+        "permit_file__appr_legal_L2",
+        code,
+        outcome="reject",
+        comment="Title is disputed",
+        reason="title",
+    )
+    case = world.http.get(f"/app/cases/{code}", headers=world.auth("legal2")).json()
+    assert case["status"] == "closed"
+    rejected = next(h for h in case["history"] if h["outcome"] == "reject")
+    assert (rejected["reason"], rejected["reason_label"]) == ("title", "Title not clear")
+
+
 def test_a_case_starts_with_its_flows_routing_variables_null(world: World, mx1: dict) -> None:
     with op("pilot") as client:
         found = client.get(
@@ -869,6 +1176,145 @@ def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
         ("prj_complete", "project_exec"),
     ):
         assert submitted[step] == world.users[PICKS[field]], step
+
+
+def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: None) -> None:
+    """#186: Asha (design1) is picked for design_exec; Design L2 hands her recce to Design2. It
+    leaves her inbox and enters theirs, the case's activity says who did it, and the next step
+    design_exec assigns (design_2d) follows. Asha herself, another department, someone the field
+    can't pick and a step not assigned from a field are refused."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # picks Asha (PICKS)
+    recce = world.task("design1", "zm:design_recce", code)
+    path = f"/app/tasks/{recce['id']}/assignee"
+
+    def move(user: str, to: str) -> httpx.Response:
+        body = {"user_id": str(world.users[to])}
+        return world.http.post(path, json=body, headers=world.auth(user))
+
+    # who may: the stage's level 2 only; the list is the field's own
+    assert move("design1", "design2").status_code == 403  # Asha can't hand off her own step
+    assert world.http.get(f"{path}/candidates", headers=world.auth("bd2")).status_code == 404
+    found = world.http.get(f"{path}/candidates", headers=world.auth("design2"))
+    assert found.status_code == 200, found.text
+    ours = {str(world.users[u]) for u in ("design1", "design2")}
+    assert ours <= {p["id"] for p in found.json()["people"]}
+    assert str(world.users["design3"]) not in {p["id"] for p in found.json()["people"]}
+    for outsider in ("legal1", "design3"):  # another department; left
+        refused = move("design2", outsider)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["errors"][0]["path"] == "/user_id"
+
+    detail = world.http.get(f"/app/cases/{code}", headers=world.auth("design2")).json()
+    assert [t["can_reassign"] for t in detail["tasks"] if t["id"] == recce["id"]] == [True]
+    moved = move("design2", "design2")
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["assignee_name"] == "Design2"
+    assert "zm:design_recce" not in [t["form_key"] for t in world.tasks("design1", case=code)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design2", case=code)]
+
+    detail = world.http.get(f"/app/cases/{code}", headers=world.auth("bd1")).json()
+    (event,) = [e for e in detail["events"] if e["kind"] == "reassigned"]
+    assert (event["task"], event["by_name"], event["from_name"], event["to_name"]) == (
+        "design_recce",
+        "Design2",
+        "Asha Rao",
+        "Design2",
+    )
+    assert all(not t["can_reassign"] for t in detail["tasks"])  # bd1 isn't Design's L2
+
+    # the field now names Design2, so the next step it assigns goes to them, not Asha
+    act(world, "design2", "design_recce", code)
+    review = world.task("design2", "zm:design_recce_review", code)
+    group_step = f"/app/tasks/{review['id']}/assignee"
+    body = {"user_id": str(world.users["design1"])}
+    assert world.http.post(group_step, json=body, headers=world.auth("design2")).status_code == 409
+    act(world, "design2", "design_recce_review", code)
+    assert "zm:design_2d" in [t["form_key"] for t in world.tasks("design2", case=code)]
+    assert "zm:design_2d" not in [t["form_key"] for t in world.tasks("design1", case=code)]
+
+
+def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
+    world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine fails on the hand-over (the first call): nothing is recorded, and the same
+    request again finishes it. Then every running instance of the case, the root (which passes
+    the field to later stages) and the design stage, names the new person."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # Asha
+    recce = world.task("design1", "zm:design_recce", code)
+    path = f"/app/tasks/{recce['id']}/assignee"
+    body = {"user_id": str(world.users["design2"])}
+
+    async def down(self: OperatonClient, task_id: str, user_id: str) -> None:
+        raise OperatonError("set_assignee", 503, "unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_assignee", down)
+        failed = world.http.post(path, json=body, headers=world.auth("design2"))
+    assert failed.status_code >= 500, failed.text
+    moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
+
+    again = world.http.post(path, json=body, headers=world.auth("design2"))
+    assert again.status_code == 200, again.text
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(1,)]
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design2", case=code)]
+    # once more is a no-op: no second history row
+    assert world.http.post(path, json=body, headers=world.auth("design2")).status_code == 200
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(1,)]
+    with op("pilot") as client:
+        running = client.post("process-instance", json={"businessKey": code}).json()
+        assert len(running) >= 2  # the root and the design stage
+        for instance in running:
+            found = client.get(f"process-instance/{instance['id']}/variables/design_exec").json()
+            assert found["value"] == str(world.users["design2"]), instance["definitionId"]
+
+
+def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
+    world: World, design3_left: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step moves, then setting the field fails (a submit racing it ends a stage): the step
+    goes back to Asha and every instance's copy of the field is as it was (the root's is still
+    null until the design stage ends), so engine and rows agree and nothing is recorded."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    drive(world, code, until="design")
+    act(world, "design2", "design_allocate", code)  # Asha
+    recce = world.task("design1", "zm:design_recce", code)
+    body = {"user_id": str(world.users["design2"])}
+
+    def fields() -> dict[str, Any]:
+        with op("pilot") as client:
+            found = client.post("process-instance", json={"businessKey": code}).json()
+            return {
+                i["id"]: client.get(f"process-instance/{i['id']}/variables/design_exec").json()[
+                    "value"
+                ]
+                for i in found
+            }
+
+    before = fields()
+    assert str(world.users["design1"]) in before.values()  # the design stage names Asha
+
+    async def gone(self: OperatonClient, instance_id: str, values: Any) -> None:
+        if values.get("design_exec") == body["user_id"]:  # the undo, which writes Asha, goes on
+            raise OperatonError("set_variables", 404, "instance ended")
+        await real(self, instance_id, values)
+
+    real = OperatonClient.set_variables
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_variables", gone)
+        failed = world.http.post(
+            f"/app/tasks/{recce['id']}/assignee", json=body, headers=world.auth("design2")
+        )
+    assert failed.status_code >= 400, failed.text
+    assert "zm:design_recce" in [t["form_key"] for t in world.tasks("design1", case=code)]
+    moves = "select count(*) from app.task_reassignments r join app.cases c on c.id = r.case_id"
+    assert vault_sql("pilot", moves + " where c.code = %s", code) == [(0,)]
+    assert fields() == before
 
 
 def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_left: None) -> None:

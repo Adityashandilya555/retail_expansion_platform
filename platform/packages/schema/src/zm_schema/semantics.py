@@ -10,7 +10,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from zm_schema import catalogue
+from zm_schema import audience, catalogue, formula
 from zm_schema.errors import Error, join
 from zm_schema.models import (
     DeptLevel,
@@ -18,12 +18,15 @@ from zm_schema.models import (
     InitiatorAtLeastRule,
     LevelPerformer,
     ParallelGroup,
+    Section,
     Stage,
     Task,
     WorkflowV1,
 )
 
 FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
+NUMBER_TYPES = {"number", "currency", "percent", "computed"}
+"""What a computed field's formula may read as a number (#53)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@close", "@end"}
@@ -106,12 +109,30 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
         elif dl.level not in levels[dl.department]:
             err(join(path, "level"), f"department '{dl.department}' has no level {dl.level}")
 
+    def check_audience(visible_to: list[str] | None, path: str) -> None:
+        """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
+        for vi, v in enumerate(visible_to or []):
+            try:
+                rule = audience.parse(v)
+            except ValueError as e:
+                err(join(path, vi), str(e))
+                continue
+            if rule is None:
+                continue
+            department, level = rule
+            if department not in levels:
+                err(join(path, vi), f"unknown department '{department}'")
+            elif ":" in v and level not in levels[department]:
+                err(join(path, vi), f"department '{department}' has no level {level}")
+
     # ── fields and forms ──
     for key, f in doc.fields.items():
         p = join("fields", key)
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
-        if f.type in {"select", "multi_select"} and not f.options:
+        elif key == "sum":  # a formula's own word: no formula could read a field named so
+            err(p, "'sum' is reserved: formulas use it")
+        if f.type in {"select", "multi_select", "checklist"} and not f.options:
             err(join(p, "options"), f"a {f.type} field needs options")
         ids = [o.id for o in f.options or []]
         dupes = sorted({x for x in ids if ids.count(x) > 1})
@@ -119,22 +140,97 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
+        # #53: line items' starting rows, computed formulas
+        if (f.template_rows or f.seed_from) and f.type != "line_items":
+            err(p, "template_rows and seed_from are for line_items fields")
+        if f.seed_from is not None:
+            src = doc.fields.get(f.seed_from)
+            if src is None or src.type != "line_items" or f.seed_from == key:
+                err(join(p, "seed_from"), f"'{f.seed_from}' is not another line_items field")
+        # a computed field without a formula (as before #53) shows no value
+        if f.formula is not None and f.type != "computed":
+            err(join(p, "formula"), "only a computed field has a formula")
+        elif f.formula is not None:
+            try:
+                reads, sums = formula.references(formula.parse(f.formula))
+            except formula.FormulaError as e:
+                err(join(p, "formula"), str(e))
+            else:
+                for name in sorted(reads):
+                    t = doc.fields[name].type if name in doc.fields else None
+                    if t not in NUMBER_TYPES:
+                        err(join(p, "formula"), f"'{name}' is not a number field")
+                for name in sorted(sums):
+                    if name not in doc.fields or doc.fields[name].type != "line_items":
+                        err(join(p, "formula"), f"sum() takes a line_items field, not '{name}'")
+
+    # computed fields that read each other in a loop could never be computed
+    reads_of: dict[str, set[str]] = {}
+    for key, f in doc.fields.items():
+        if f.type == "computed" and f.formula:
+            try:
+                reads_of[key] = formula.references(formula.parse(f.formula))[0] & {
+                    k for k, x in doc.fields.items() if x.type == "computed"
+                }
+            except formula.FormulaError:
+                pass
+    for start in sorted(reads_of):
+        seen, todo = set(), list(reads_of[start])
+        while todo:
+            k = todo.pop()
+            if k == start:
+                err(
+                    join("fields", start, "formula"),
+                    "the formula reads itself, through computed fields",
+                )
+                break
+            if k not in seen:
+                seen.add(k)
+                todo.extend(reads_of.get(k, ()))
 
     form_fields: dict[str, set[str]] = {}
     for fid, form in doc.forms.items():
         used: set[str] = set()
+        sections_of: dict[str, list[Section]] = {}
         for si, s in enumerate(form.sections):
             sp = join("forms", fid, "sections", si)
             if s.hidden_below_level:
                 check_dept_level(s.hidden_below_level, join(sp, "hidden_below_level"))
+            check_audience(s.visible_to, join(sp, "visible_to"))
             for ri, row in enumerate(s.rows):
                 for ci, cell in enumerate(row):
                     if cell.field not in doc.fields:
                         err(join(sp, "rows", ri, ci, "field"), f"unknown field '{cell.field}'")
                     used.add(cell.field)
+                    sections_of.setdefault(cell.field, []).append(s)
                 if sum(c.span for c in row) > 12:
                     err(join(sp, "rows", ri), "a row spans more than 12 columns")
         form_fields[fid] = used
+        # a computed field is computed from the form it is placed on: what it reads is there too
+        for name in sorted(used):
+            fd = doc.fields.get(name)
+            if fd is None or fd.type != "computed" or not fd.formula:
+                continue
+            try:
+                reads, sums = formula.references(formula.parse(fd.formula))
+            except formula.FormulaError:
+                continue  # reported on the field
+            for missing in sorted((reads | sums) - used):
+                err(
+                    join("forms", fid),
+                    f"computed '{name}' reads '{missing}', which this form doesn't place",
+                )
+            # its value mustn't show a field to someone that field's section hides (#56): each
+            # section placing it is seen by no one an input's section here hides it from
+            for read in sorted((reads | sums) & used):
+                for placed in sections_of[name]:
+                    if not any(_no_wider(placed, there) for there in sections_of[read]):
+                        err(
+                            join("forms", fid),
+                            f"computed '{name}' in section '{placed.key}' reads '{read}', which"
+                            f" is hidden from some who see that section: place it with '{read}',"
+                            " or hide its section the same way",
+                        )
 
     def check_form(form: str | None, path: str) -> set[str]:
         if form is None:
@@ -205,8 +301,34 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
                 ]
                 targets += [(r.to, join(tp, "route", ri, "to")) for ri, r in enumerate(t.route)]
-                if t.approval and t.approval.send_back_to:
-                    targets.append((t.approval.send_back_to, join(tp, "approval.send_back_to")))
+                if t.approval and t.approval.send_back_to is not None:
+                    back = t.approval.send_back_to
+                    if isinstance(back, str):
+                        targets.append((back, join(tp, "approval.send_back_to")))
+                    else:  # several targets, the approver's choice (#52)
+                        if not back:
+                            err(join(tp, "approval.send_back_to"), "list at least one task")
+                        for bi, b in enumerate(back):
+                            at_b = join(tp, "approval.send_back_to", bi)
+                            if back.index(b) != bi:
+                                err(at_b, f"'{b}' is listed twice")
+                            # each becomes the outcome id `send_back__<task>`, an Id (64 at most)
+                            if len(b) > 64 - len("send_back__"):
+                                err(
+                                    at_b,
+                                    f"'{b}' is too long to send back to: 53 characters at most",
+                                )
+                            targets.append((b, at_b))
+                if t.approval and t.approval.reject_reasons:
+                    reasons = t.approval.reject_reasons
+                    if not t.approval.allow_reject:
+                        err(join(tp, "approval.reject_reasons"), "reasons need allow_reject")
+                    for ri, r in enumerate(reasons):
+                        if [x.id for x in reasons].index(r.id) != ri:
+                            err(
+                                join(tp, "approval.reject_reasons", ri, "id"),
+                                f"duplicate reason id '{r.id}'",
+                            )
                 if par and (t.outcomes or t.route or t.approval):
                     err(tp, "tasks inside a parallel group cannot branch or approve")
                 for to, path in targets:
@@ -263,6 +385,78 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     group_filled |= form_fields.get(t.form, set()) if t.form else set()
                 before |= group_filled
 
+    # ── whoever fills a form sees its required fields (#56) ──
+    # A section hidden from the person doing the step drops out of their form, required fields
+    # and all, so the step would complete without them.
+    def hides(section: Any, lv: dict[str, int]) -> str | None:
+        """The key hiding `section` from someone at `lv`, or None."""
+        rule = section.hidden_below_level
+        if rule and lv.get(rule.department, 0) < rule.level:
+            return "hidden_below_level"
+        return None if audience.admits(section.visible_to, lv) else "visible_to"
+
+    def fillers(perf: object, picker: dict[str, str], starters: list[dict[str, int]]) -> list:
+        """Each level that can do a step: the performer's (and above with `or_above`), every
+        level of a picked person's department, or the starters for the initiator."""
+        if isinstance(perf, LevelPerformer):
+            ns = sorted(levels.get(perf.department, set()))
+            return [
+                {perf.department: n}
+                for n in ns
+                if n == perf.level or (perf.or_above and n > perf.level)
+            ]
+        if isinstance(perf, FieldPerformer):
+            d = picker.get(perf.from_field)
+            return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        return starters  # the initiator
+
+    reported: set[str] = set()
+
+    def check_fillers(form_id: str | None, who: list[dict[str, int]]) -> None:
+        form = doc.forms.get(form_id or "")
+        if form is None:
+            return
+        for lv in who:
+            shown = {
+                c.field
+                for s in form.sections
+                if hides(s, lv) is None
+                for row in s.rows
+                for c in row
+            }
+            for si, s in enumerate(form.sections):
+                if (key := hides(s, lv)) is None:
+                    continue
+                needed = [
+                    c.field
+                    for row in s.rows
+                    for c in row
+                    if (f := doc.fields.get(c.field)) is not None
+                    and f.required
+                    and not f.hidden
+                    and f.type not in {"info", "computed"}
+                    and c.field not in shown
+                ]
+                path = join("forms", form_id, "sections", si, key)
+                if needed and path not in reported:
+                    reported.add(path)
+                    [(d, n)] = lv.items()
+                    err(
+                        path,
+                        f"'{needed[0]}' is required, but {d} L{n} fills this form and can't see it",
+                    )
+
+    for flow in doc.flows:
+        steps = [(st, t) for st in flow.stages for t, _, _ in stage_tasks(st, "")]
+        picker: dict[str, str] = {}
+        for st, t in steps:
+            if isinstance(t.performer, FieldPerformer):
+                picker.setdefault(t.performer.from_field, st.department)
+        starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
+        check_fillers(flow.start.form, starters)
+        for _, t in steps:
+            check_fillers(t.form, fillers(t.performer, picker, starters))
+
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}
     for f in doc.flows:
@@ -283,6 +477,11 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
         page_keys.add(page.key)
         if page.department is not None and page.department not in levels:
             err(join(pp, "department"), f"unknown department '{page.department}'")
+        check_audience(page.visible_to, join(pp, "visible_to"))
+        if page.visible_to is not None and page.layout == "case":
+            # the shell opens any case on a default page anyway: a rule here would hide nothing
+            # (who sees a case is its scope, #56)
+            err(join(pp, "visible_to"), "a case page can't have visible_to: cases follow scope")
         if page.flow is not None and page.flow not in flow_keys:
             err(join(pp, "flow"), f"unknown flow '{page.flow}'")
         on = f"page '{page.key}'"
@@ -344,9 +543,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                 join(np_, "page"),
                 f"page '{nav.page}' is a case page: it opens on a case, not from the menu",
             )
-        for vi, v in enumerate(nav.visible_to):
-            if v != "*" and v not in levels:
-                err(join(np_, "visible_to", vi), f"unknown department '{v}'")
+        check_audience(nav.visible_to, join(np_, "visible_to"))
 
     # ── kpis ──
     kpi_keys: set[str] = set()
@@ -360,3 +557,18 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                 err(join(kp, name), f"unknown stage '{value}'")
 
     return errs
+
+
+def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:
+    """Who a section hides its fields from (#56): its level floor and its audience (None: all)."""
+    audience_ = section.visible_to
+    seen = None if audience_ is None or "*" in audience_ else frozenset(audience_)
+    floor = section.hidden_below_level
+    return (None if floor is None else (floor.department, floor.level)), seen
+
+
+def _no_wider(placed: Section, there: Section) -> bool:
+    """Whether `placed` is seen by no one `there` hides its fields from: `there` hides nothing,
+    or both hide the same way."""
+    shown = _restriction(there)
+    return shown == (None, None) or _restriction(placed) == shown
