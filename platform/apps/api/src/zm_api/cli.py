@@ -94,7 +94,10 @@ def _owner_token(email: str, name: str, show: bool = False, revoke: str | None =
 
     found = asyncio.run(go())
     if show:
-        for t in found or []:
+        if found is None:  # a typo must not read as "no live tokens"
+            print(f"no owner {email}", file=sys.stderr)
+            return 1
+        for t in found:
             used = t.last_used_at.isoformat(timespec="minutes") if t.last_used_at else "never"
             print(f"{t.id}\t{t.name}\tcreated {t.created_at:%Y-%m-%d}\tlast used {used}")
         return 0
@@ -236,7 +239,9 @@ def main(argv: list[str] | None = None) -> int:
     pat.add_argument("--name", default="MCP", help="what the token is for, e.g. Claude Code")
     what = pat.add_mutually_exclusive_group()
     what.add_argument("--list", action="store_true", help="list the owner's live tokens instead")
-    what.add_argument("--revoke", metavar="ID", help="revoke a token by its id (or an id prefix)")
+    what.add_argument(
+        "--revoke", metavar="ID", help="revoke a token by its id (or 8+ characters of it)"
+    )
     people = sub.add_parser("users", help="client users").add_subparsers(
         dest="action", required=True
     )

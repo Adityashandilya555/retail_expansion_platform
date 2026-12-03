@@ -10,6 +10,7 @@ catalogues the tools pick from: field types, layouts, blocks and the starter tem
 """
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,6 +33,8 @@ from zm_api.owner_tokens import TokenOwner
 from zm_api.registry import get_client
 from zm_schema import catalogue
 from zm_schema.models import FieldType
+
+log = logging.getLogger("zm_api.mcp")
 
 PATH = "/mcp"
 VIA = "mcp"
@@ -191,7 +194,13 @@ async def _on_list_tools(ctx: Any, _params: Any) -> types.ListToolsResult:
 
 
 async def _on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
-    return await call_tool(_request(ctx), params.name, params.arguments or {})
+    args = params.arguments or {}
+    try:
+        return await call_tool(_request(ctx), params.name, args)
+    except Exception:  # as the dock: the assistant hears that it failed, never the error's text
+        extra = {"client": str(args.get("client_id")), "op": params.name}
+        log.exception("mcp tool failed", extra=extra)
+        return _refused(f"{params.name} failed")
 
 
 async def _on_list_resources(ctx: Any, _params: Any) -> types.ListResourcesResult:
@@ -226,17 +235,21 @@ def server() -> Server:
 RATE = (120, 60.0)
 """Requests a token may send per that many seconds; past it a 429, so a looping assistant can't
 churn every client's vault pool."""
+RATE_IP = (300, 60.0)
+"""Requests an address may send per that many seconds, before its token is looked up: junk tokens
+can't hold the platform pool the console and sign-in need."""
 
 
 class Endpoint:
-    """The ASGI app at `/mcp`: the owner's token first (401 without a live one), its rate (429),
-    then MCP."""
+    """The ASGI app at `/mcp`: the address's rate (429), the owner's token (401 without a live
+    one), its rate (429), then MCP."""
 
     def __init__(self) -> None:
         self.manager = StreamableHTTPSessionManager(
             app=server(), stateless=True, json_response=True
         )
         self.limit = RateLimit(*RATE)
+        self.ip_limit = RateLimit(*RATE_IP)
 
     @asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
@@ -248,6 +261,8 @@ class Endpoint:
         scheme, _, raw = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not raw:
             raise Unauthorized("Send an owner token: Authorization: Bearer zmpat_…")
+        if not self.ip_limit.allow(request.client.host if request.client else "-"):
+            raise TooManyRequests(retry_after=60)
         owner = await owner_for_token(request, raw.strip())
         if owner is None:
             raise Unauthorized("This token isn't valid, or was revoked")
@@ -258,5 +273,7 @@ class Endpoint:
 
 
 async def owner_for_token(request: Request, raw: str) -> TokenOwner | None:
+    if not raw.startswith(owner_tokens.PREFIX):  # never a token: no connection for it
+        return None
     async with request.app.state.platform.engine().begin() as conn:
         return await owner_tokens.verify(conn, raw)
