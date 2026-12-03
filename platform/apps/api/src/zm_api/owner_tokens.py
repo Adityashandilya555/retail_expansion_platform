@@ -20,7 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api.context import OwnerCtx, owner_router
-from zm_api.errors import Conflict, NotFound
+from zm_api.errors import Conflict, NotFound, Unauthorized
 
 PREFIX = "zmpat_"
 MAX_LIVE = 20
@@ -62,7 +62,15 @@ _COLUMNS = "id, name, created_at, last_used_at"
 
 
 async def create(conn: AsyncConnection, owner_id: UUID, name: str) -> NewOwnerToken:
-    """A new token for the owner; 409 once they hold MAX_LIVE live ones."""
+    """A new token for the owner; 401 once they are suspended or gone (a sign-in outlives that
+    by up to 15 minutes), 409 once they hold MAX_LIVE live ones. Their row stays locked until the
+    transaction ends, so creates at the same moment count one after another."""
+    active = await conn.execute(
+        text("select 1 from platform.owners where id = :owner and status = 'active' for update"),
+        {"owner": owner_id},
+    )
+    if active.first() is None:
+        raise Unauthorized("This owner isn't active")
     live = (
         await conn.execute(
             text(
@@ -87,13 +95,14 @@ async def create(conn: AsyncConnection, owner_id: UUID, name: str) -> NewOwnerTo
     return made
 
 
-async def active_owner(conn: AsyncConnection, email: str) -> UUID | None:
-    """The active owner with `email` (the CLI names owners by email)."""
+async def owner_by_email(conn: AsyncConnection, email: str) -> UUID | None:
+    """The owner with `email`, suspended ones too, so their tokens can be listed and revoked (the
+    CLI names owners by email; `create` refuses an inactive one)."""
     return (
         await conn.execute(
             text(
-                "select id from platform.owners where status = 'active'"
-                " and email operator(extensions.=) cast(:email as extensions.citext)"
+                "select id from platform.owners"
+                " where email operator(extensions.=) cast(:email as extensions.citext)"
             ),
             {"email": email},
         )

@@ -400,6 +400,7 @@ async def test_revoke_by_id_prefix_needs_exactly_one_match(owner: Owner) -> None
     try:
         async with engine.begin() as conn:
             [mine] = await owner_tokens.listed(conn, owner.id)
+            assert await owner_tokens.owner_by_email(conn, "nobody+" + owner.email) is None
             assert await owner_tokens.revoke(conn, owner.id, "zzzzzzzz") == []
             assert await owner_tokens.revoke(conn, owner.id, str(mine.id)[:8]) == [mine.id]
             assert await owner_tokens.listed(conn, owner.id) == []

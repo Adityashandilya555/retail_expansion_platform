@@ -12,6 +12,8 @@ type OwnerTokenOut = components["schemas"]["OwnerTokenOut"];
 /** `/mcp` on the API, absolute even when VITE_API_BASE_URL is a path (a Vercel `/api` rewrite). */
 export const mcpUrl = () => new URL(`${(import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "")}/mcp`, window.location.origin).href;
 
+/** The API's words, else `fallback`: a lost connection's TypeError ("Failed to fetch") is the browser's, not ours (as the Dock). */
+const reason = (e: unknown, fallback: string) => (e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : fallback);
 const when = (at: string | null) => (at ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never");
 
 /** The new token, shown once: read-only, so it can be selected by hand when copying is refused.
@@ -81,7 +83,7 @@ export function AssistantsPage() {
       setName("");
       await refresh();
     } catch (error) {
-      notifyError(error instanceof Error && error.message !== "Request failed" ? error.message : "Couldn't create the token.");
+      notifyError(reason(error, "Couldn't create the token."));
     } finally {
       setBusy(false);
     }
@@ -100,7 +102,7 @@ export function AssistantsPage() {
       if (made?.id === t.id) setMade(null); // its panel and steps would show a dead token
       await refresh();
     } catch (error) {
-      notifyError(error instanceof Error && error.message !== "Request failed" ? error.message : "Couldn't revoke the token.");
+      notifyError(reason(error, "Couldn't revoke the token."));
     } finally {
       setRevoking(null);
     }

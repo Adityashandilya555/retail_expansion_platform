@@ -11,6 +11,7 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
+from zm_api import cli
 from zm_api.context import PlatformRegistry
 from zm_api.main import create_app
 from zm_api.users import create_owner
@@ -77,16 +78,20 @@ def test_a_revoked_token_is_401_on_mcp_and_leaves_the_list(api: TestClient) -> N
     assert api.delete(f"/owner/tokens/{body['id']}").status_code == 404
 
 
-@pytest.mark.integration
-def test_an_owner_cant_see_or_revoke_another_owners_token(api: TestClient) -> None:
-    async def other() -> uuid.UUID:
+def _other_owner(email: str) -> uuid.UUID:
+    async def make() -> uuid.UUID:
         registry = PlatformRegistry()
         try:
-            return await create_owner(registry, f"other+{RUN}@zm.demo", "Other", "x" * 16)
+            return await create_owner(registry, email, "Other", "x" * 16)
         finally:
             await registry.aclose()
 
-    other_id = asyncio.run(other())
+    return asyncio.run(make())
+
+
+@pytest.mark.integration
+def test_an_owner_cant_see_or_revoke_another_owners_token(api: TestClient) -> None:
+    other_id = _other_owner(f"other+{RUN}@zm.demo")
     try:
         theirs = {"Authorization": f"Bearer {token('owner', client=None, sub=str(other_id))}"}
         body = api.post("/owner/tokens", json={"name": "Theirs"}, headers=theirs).json()
@@ -104,11 +109,40 @@ def test_a_name_is_required(api: TestClient) -> None:
 
 @pytest.mark.integration
 def test_an_owner_holds_at_most_20_live_tokens(api: TestClient) -> None:
-    live = len(api.get("/owner/tokens").json())
-    for i in range(20 - live):
-        assert api.post("/owner/tokens", json={"name": f"t{i}"}).status_code == 201
-    full = api.post("/owner/tokens", json={"name": "one too many"})
-    assert full.status_code == 409 and "revoke one" in full.json()["detail"]
-    first = api.get("/owner/tokens").json()[0]
-    assert api.delete(f"/owner/tokens/{first['id']}").status_code == 204
-    assert api.post("/owner/tokens", json={"name": "after a revoke"}).status_code == 201
+    try:
+        live = len(api.get("/owner/tokens").json())
+        for i in range(20 - live):
+            assert api.post("/owner/tokens", json={"name": f"t{i}"}).status_code == 201
+        full = api.post("/owner/tokens", json={"name": "one too many"})
+        assert full.status_code == 409 and "revoke one" in full.json()["detail"]
+        first = api.get("/owner/tokens").json()[0]
+        assert api.delete(f"/owner/tokens/{first['id']}").status_code == 204
+        assert api.post("/owner/tokens", json={"name": "after a revoke"}).status_code == 201
+    finally:  # the module's owner, empty again for any test after this one
+        for t in api.get("/owner/tokens").json():
+            api.delete(f"/owner/tokens/{t['id']}")
+
+
+@pytest.mark.integration
+def test_a_suspended_owner_mints_nothing_and_their_tokens_can_still_be_revoked(
+    api: TestClient,
+) -> None:
+    email = f"suspended+{RUN}@zm.demo"
+    other_id = _other_owner(email)
+    theirs = {"Authorization": f"Bearer {token('owner', client=None, sub=str(other_id))}"}
+    try:
+        body = api.post("/owner/tokens", json={"name": "Laptop"}, headers=theirs).json()
+        asyncio.run(
+            sql("update platform.owners set status = 'suspended' where id = :id", id=other_id)
+        )
+        # their sign-in outlives the suspension by up to 15 minutes: it mints nothing more
+        assert api.post("/owner/tokens", json={"name": "more"}, headers=theirs).status_code == 401
+        assert cli.main(["owners", "token", "--email", email, "--revoke", body["id"]]) == 0
+        [row] = asyncio.run(
+            sql("select revoked_at from platform.owner_tokens where id = :id", id=body["id"])
+        )
+        assert row["revoked_at"] is not None  # so reactivating them doesn't bring it back
+    finally:
+        asyncio.run(sql("delete from platform.owners where id = :id", id=other_id))
+    gone = api.post("/owner/tokens", json={"name": "gone"}, headers=theirs)
+    assert gone.status_code == 401  # a deleted owner: 401, not a foreign-key 500

@@ -146,7 +146,8 @@ test("a failed revoke says so and keeps the token listed", async () => {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Revoke Laptop" }));
   await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Revoke" }));
-  expect(await screen.findByText(/Couldn't revoke the token|network down/)).toBeDefined();
+  expect(await screen.findByText("Couldn't revoke the token.")).toBeDefined(); // not the browser's "network down"
+  expect(screen.queryByText(/network down/)).toBeNull();
   expect(screen.getByRole("button", { name: "Revoke Laptop" })).toBeDefined();
 });
 

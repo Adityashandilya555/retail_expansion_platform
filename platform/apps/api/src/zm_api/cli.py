@@ -80,11 +80,17 @@ def _create_owner(email: str, name: str, from_stdin: bool = False) -> int:
 def _owner_token(email: str, name: str, show: bool = False, revoke: str | None = None) -> int:
     """Make a token (printed once), or `--list` an owner's live ones, or `--revoke` one."""
 
+    try:  # the API's rule for a token's name
+        name = owner_tokens.OwnerTokenIn(name=name).name
+    except ValidationError:
+        print("--name: 1 to 80 characters, not only spaces", file=sys.stderr)
+        return 1
+
     async def go() -> str | list | None:
         platform = PlatformRegistry()
         try:
             async with platform.engine().begin() as conn:
-                owner_id = await owner_tokens.active_owner(conn, email)
+                owner_id = await owner_tokens.owner_by_email(conn, email)
                 if owner_id is None:
                     return None
                 if show:
@@ -95,9 +101,13 @@ def _owner_token(email: str, name: str, show: bool = False, revoke: str | None =
         finally:
             await platform.aclose()
 
-    found = asyncio.run(go())
-    if found is None:
-        print(f"no active owner {email}", file=sys.stderr)
+    try:
+        found = asyncio.run(go())
+    except ApiError as e:  # an inactive owner, or MAX_LIVE live tokens already
+        print(e.detail, file=sys.stderr)
+        return 1
+    if found is None:  # a typo must not read as "no live tokens"
+        print(f"no owner {email}", file=sys.stderr)
         return 1
     if show:
         for t in found:
