@@ -92,7 +92,8 @@ async def clean_all(only: str | None = None, now: datetime | None = None) -> dic
     """Client slug → what its pass deleted: every ready client, or only the one with slug
     `only`. A client without Storage is skipped (nothing deleted); one that fails (vault or
     Storage down) is logged as `error` and doesn't stop the others. Every ready client is
-    opened, even with `only`, to find a bucket two of them share."""
+    opened, even with `only`, to find a bucket two of them share; while one can't be opened its
+    bucket is unknown, so no client sweeps orphans."""
     registry = PlatformRegistry()
     out: dict[str, Counter] = {}
     opened: dict[str, ClientContext] = {}
@@ -114,7 +115,7 @@ async def clean_all(only: str | None = None, now: datetime | None = None) -> dic
                 log.info("storage cleanup skipped: no Storage", extra={"client": slug})
                 out[slug] = Counter()
                 continue
-            sweep = all(users[p] == 1 for p in _places(ctx.storage))
+            sweep = len(opened) == len(rows) and all(users[p] == 1 for p in _places(ctx.storage))
             if not sweep:
                 log.info(
                     "storage cleanup: orphan sweep skipped, another client may use this bucket",

@@ -279,7 +279,9 @@ def test_one_client_failing_doesnt_stop_the_others(
     install(monkeypatch, {"broken": None, "pilot": pilot})
     caplog.set_level(logging.ERROR, logger="zm_worker")
     out = asyncio.run(storage_cleanup.clean_all(now=NOW))
-    assert out == {"broken": Counter(error=1), "pilot": counts(pending=1, objects=1, orphans=1)}
+    # pilot's rows still go, but not its orphans: broken's bucket is unknown and could be pilot's
+    assert out == {"broken": Counter(error=1), "pilot": counts(pending=1, objects=1)}
+    assert sorted(pilot.storage.objects) == [STRAY]
     assert [(r.getMessage(), r.client) for r in caplog.records] == [
         ("storage cleanup failed", "broken")
     ]
@@ -345,6 +347,7 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
     monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
     monkeypatch.setattr(worker_main, "_next_cleanup", None)
+    monkeypatch.setattr(worker_main, "_retry", {})
     monkeypatch.setattr(worker_main, "_last_reconcile", None)
     monkeypatch.setattr(reconcile, "run_once", lambda older_than=120.0: calls.append("reconcile"))
 
@@ -371,34 +374,61 @@ def test_the_tick_cleans_after_the_reconciler_at_start_then_once_a_day(
     assert passes == ["reconcile", None, "reconcile", "reconcile", None]
 
 
-@pytest.mark.parametrize("failure", ["raises", "a client failed"])
-def test_a_failed_cleanup_is_logged_and_tried_again_with_the_next_reconciler_pass(
-    passes: list[str | None],
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    failure: str,
+def test_a_cleanup_that_cant_start_is_logged_and_tried_again_with_the_next_reconciler_pass(
+    passes: list[str | None], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    outcomes = [OSError("registry down") if failure == "raises" else {"pilot": Counter(error=1)}]
+    outcomes: list[Exception] = [OSError("registry down")]
 
     def flaky(only: str | None = None) -> dict[str, Counter[str]]:
         passes.append("cleanup")
-        outcome = outcomes.pop(0) if outcomes else {"pilot": Counter()}
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
+        if outcomes:
+            raise outcomes.pop(0)
+        return {"pilot": Counter()}
 
     monkeypatch.setattr(storage_cleanup, "run_once", flaky)
     now = [1000.0]
     monkeypatch.setattr(worker_main.time, "monotonic", lambda: now[0])
     with caplog.at_level(logging.ERROR, logger="zm_worker"):
         worker_main.tick()
-    if failure == "raises":
-        assert [r.getMessage() for r in caplog.records] == ["storage cleanup pass failed"]
+    assert [r.getMessage() for r in caplog.records] == ["storage cleanup pass failed"]
     now[0] += worker_main.RECONCILE_EVERY
     worker_main.tick()  # a minute later, not a day
     now[0] += worker_main.RECONCILE_EVERY
     worker_main.tick()  # that one worked: the next is a day away
     assert passes == ["reconcile", "cleanup"] * 2 + ["reconcile"]
+
+
+def test_a_client_whose_cleanup_failed_is_tried_again_alone_an_hour_later(
+    passes: list[str | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One broken client doesn't re-run every other client's pass (listing their buckets,
+    locking their vaults) each minute: only it is tried again, hourly, until it works."""
+    outcomes: dict[str | None, list[dict[str, Counter[str]]]] = {
+        None: [{"pilot": Counter(), "broken": Counter(error=1)}],
+        "broken": [{"broken": Counter(error=1)}, {"broken": Counter()}],
+    }
+    cleaned: list[str | None] = []
+
+    def run_once(only: str | None = None) -> dict[str, Counter[str]]:
+        cleaned.append(only)
+        return outcomes[only].pop(0) if outcomes[only] else {"pilot": Counter()}
+
+    monkeypatch.setattr(storage_cleanup, "run_once", run_once)
+    now = [1000.0]
+    monkeypatch.setattr(worker_main.time, "monotonic", lambda: now[0])
+
+    def at(t: float) -> list[str | None]:
+        now[0] = 1000.0 + t
+        worker_main.tick()
+        return list(cleaned)
+
+    assert at(0) == [None]  # every client at start; broken fails
+    assert at(worker_main.RECONCILE_EVERY) == [None]  # not again a minute later
+    retry = worker_main.CLEANUP_RETRY
+    assert at(retry) == [None, "broken"]  # only broken, an hour later: fails again
+    assert at(2 * retry) == [None, "broken", "broken"]  # and again: this one works
+    assert at(3 * retry) == [None, "broken", "broken"]  # nothing more until the day is up
+    assert at(worker_main.CLEANUP_EVERY) == [None, "broken", "broken", None]
 
 
 def test_the_command_runs_one_pass_for_every_client_or_one(passes: list[str | None]) -> None:

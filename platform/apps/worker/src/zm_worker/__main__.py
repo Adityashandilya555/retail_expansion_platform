@@ -17,7 +17,9 @@ PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_P
 _last_reconcile: float | None = None
 _warned = False
 CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); the first at start
+CLEANUP_RETRY = 3600.0  # seconds before a client whose cleanup failed is tried again, on its own
 _next_cleanup: float | None = None
+_retry: dict[str, float] = {}  # client slug → when its failed cleanup is tried again
 
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
@@ -74,20 +76,35 @@ def tick() -> None:
 
 
 def clean_storage(now: float) -> None:
-    """The storage cleanup (#178) from the tick: right after the worker starts, then
-    CLEANUP_EVERY seconds after a pass that worked. A pass that failed (the registry or a
-    client's vault down) is tried again with the next reconciler pass."""
+    """The storage cleanup (#178) from the tick: every client right after the worker starts,
+    then every CLEANUP_EVERY seconds. A client whose pass failed (its vault or Storage down) is
+    tried again on its own CLEANUP_RETRY seconds later, so one broken client never re-runs the
+    others' passes. A pass that couldn't start (the registry down) is tried again with the next
+    reconciler pass."""
     global _next_cleanup
-    if _next_cleanup is not None and now < _next_cleanup:
+    due = _next_cleanup is None or now >= _next_cleanup
+    retry = [] if due else [slug for slug, at in _retry.items() if now >= at]
+    if not due and not retry:
         return
     try:
         from zm_worker import storage_cleanup  # imports zm_api, like the reconciler
 
-        failed = any(done["error"] for done in storage_cleanup.run_once().values())
+        if due:
+            out = storage_cleanup.run_once()
+            _retry.clear()
+        else:
+            out = {}
+            for slug in retry:
+                out |= storage_cleanup.run_once(slug)
+                del _retry[slug]  # back below if it failed again; dropped if no longer ready
     except Exception:
         log.exception("storage cleanup pass failed")
-        failed = True
-    _next_cleanup = now + (RECONCILE_EVERY if failed else CLEANUP_EVERY)
+        if due:
+            _next_cleanup = now + RECONCILE_EVERY
+        return  # retries not yet run stay due
+    if due:
+        _next_cleanup = now + CLEANUP_EVERY
+    _retry.update({slug: now + CLEANUP_RETRY for slug, done in out.items() if done["error"]})
 
 
 def run(stop: threading.Event, interval: float) -> None:
