@@ -16,6 +16,10 @@ RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
 _last_reconcile: float | None = None
 _warned = False
+CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); the first at start
+CLEANUP_RETRY = 3600.0  # seconds before a client whose cleanup failed is tried again, on its own
+_next_cleanup: float | None = None
+_retry: dict[str, float] = {}  # client slug → when its failed cleanup is tried again
 
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
@@ -46,7 +50,8 @@ def start_provisioner(stop: threading.Event, interval: float) -> threading.Threa
 
 def tick() -> None:
     """One pass of the worker loop: the submission reconciler (#26) at most every minute, once
-    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning has its own thread."""
+    PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning has its own thread.
+    The storage cleanup (#178) needs the same and runs after the reconciler, once a day."""
     global _last_reconcile, _warned
     log.info("tick")
     now = time.monotonic()
@@ -67,6 +72,39 @@ def tick() -> None:
         reconcile.run_once()
     except Exception:  # the registry is down: try again next minute, keep the loop alive
         log.exception("reconcile pass failed")
+    clean_storage(now)  # after the reconciler: listing buckets must not hold up stuck submissions
+
+
+def clean_storage(now: float) -> None:
+    """The storage cleanup (#178) from the tick: every client right after the worker starts,
+    then every CLEANUP_EVERY seconds. A client whose pass failed (its vault or Storage down) is
+    tried again on its own CLEANUP_RETRY seconds later, so one broken client never re-runs the
+    others' passes. A pass that couldn't start (the registry down) is tried again with the next
+    reconciler pass."""
+    global _next_cleanup
+    due = _next_cleanup is None or now >= _next_cleanup
+    retry = [] if due else [slug for slug, at in _retry.items() if now >= at]
+    if not due and not retry:
+        return
+    try:
+        from zm_worker import storage_cleanup  # imports zm_api, like the reconciler
+
+        if due:
+            out = storage_cleanup.run_once()
+            _retry.clear()
+        else:
+            out = {}
+            for slug in retry:
+                out |= storage_cleanup.run_once(slug)
+                del _retry[slug]  # back below if it failed again; dropped if no longer ready
+    except Exception:
+        log.exception("storage cleanup pass failed")
+        if due:
+            _next_cleanup = now + RECONCILE_EVERY
+        return  # retries not yet run stay due
+    if due:
+        _next_cleanup = now + CLEANUP_EVERY
+    _retry.update({slug: now + CLEANUP_RETRY for slug, done in out.items() if done["error"]})
 
 
 def run(stop: threading.Event, interval: float) -> None:
@@ -222,12 +260,25 @@ def main(argv: list[str] | None = None) -> None:
 
         reconcile.run_once()
         return
+    if args[:1] == ["cleanup-storage"]:  # one pass by hand (#178)
+        from zm_worker import storage_cleanup
+
+        storage_cleanup.main(args[1:])
+        return
+    if args[:1] in (["rotate-service-account"], ["check-exposure"], ["reseal"]):  # #58
+        from zm_worker import security
+
+        security.cli(args[0], args[1:])
+        return
     if args:
         sys.exit(
             f"unknown command {args[0]!r}; usage: zm-worker"
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
-            " | reconcile | compat-live | deprovision SLUG --yes]"
+            " | cleanup-storage [--client SLUG]"
+            " | reconcile | compat-live | deprovision SLUG --yes"
+            " | rotate-service-account SLUG | rotate-service-account --all"
+            " | check-exposure [--quiet] | reseal]"
         )
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

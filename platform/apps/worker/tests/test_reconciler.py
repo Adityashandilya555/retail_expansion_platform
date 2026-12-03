@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import zm_worker.__main__ as worker_main
-from zm_worker import reconcile
+from zm_worker import reconcile, storage_cleanup
 
 
 @pytest.fixture
@@ -20,6 +20,7 @@ def ticks(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
     monkeypatch.setattr(worker_main, "_last_reconcile", None)
     monkeypatch.setattr(reconcile, "run_once", lambda older_than=120.0: calls.append(older_than))
+    monkeypatch.setattr(storage_cleanup, "run_once", lambda only=None: {})  # #178, its own tests
     return calls
 
 
@@ -52,6 +53,7 @@ def test_a_failing_pass_is_logged_and_the_loop_goes_on(
     monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "unused")
     monkeypatch.setattr(worker_main, "_last_reconcile", None)
+    monkeypatch.setattr(storage_cleanup, "run_once", lambda only=None: {})
 
     def boom(older_than: float = 120.0) -> None:
         raise OSError("registry down")

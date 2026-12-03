@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -81,12 +81,25 @@ class Settings:
         prefix = os.environ.get("SUPABASE_PROJECT_PREFIX")
         if not (token and org and prefix):
             return None
-        return cls(
+        return replace(
+            cls.railway_from_env(),
             access_token=token,
             org=org,
             region=os.environ.get("SUPABASE_REGION", "ap-southeast-1"),
             instance_size=os.environ.get("SUPABASE_CLIENT_INSTANCE_SIZE", "micro"),
             prefix=prefix,
+        )
+
+    @classmethod
+    def railway_from_env(cls) -> "Settings":
+        """Only the Railway settings, e.g. for `rotate-service-account` (#58), which needs no
+        Supabase ones: those stay empty, and nothing that reads them may get these Settings."""
+        return cls(
+            access_token="",
+            org="",
+            region="",
+            instance_size="",
+            prefix="",
             railway_token=os.environ.get("RAILWAY_API_TOKEN") or None,
             railway_token_type=os.environ.get("RAILWAY_API_TOKEN_TYPE", "project"),
             railway_project=os.environ.get("RAILWAY_PROJECT_ID") or None,
@@ -106,7 +119,8 @@ class Context:
     secrets: dict[str, Any]
     mgmt: httpx.Client  # Management API, carries the access token
     http: httpx.Client  # the client's own project (no Management token)
-    persist_secrets: Callable[[dict[str, Any]], None]
+    # merges the changes into the row (None removes a key); returns the row's secrets after it
+    persist_secrets: Callable[[dict[str, Any]], dict[str, Any] | None]
     persist_columns: Callable[[dict[str, Any]], None]
     heartbeat: Callable[[], None]
     sleep: Callable[[float], None] = time.sleep  # raises Stopped when the worker stops
@@ -115,9 +129,14 @@ class Context:
     template: Callable[[], tuple[str, dict[str, Any]] | None] = lambda: None
 
     def seal(self, **values: Any) -> None:
-        """Merge into clients.secrets and write it at once (before the call that needs it)."""
-        self.secrets.update(values)
-        self.persist_secrets(self.secrets)
+        """Merge into clients.secrets and write it at once (before the call that needs it).
+        `None` removes a key. The write merges into the row as it is now, under a row lock, so
+        keys another writer sealed since this Context opened (a rotation, a step) survive (#58)."""
+        merged = self.persist_secrets(values)
+        if merged is None:  # a test double that doesn't read the row back
+            merged = {**self.secrets, **values}
+        self.secrets.clear()
+        self.secrets.update({k: v for k, v in merged.items() if v is not None})
 
     def register(self, **columns: Any) -> None:
         """Set plain columns of platform.clients (supabase_ref, bucket, …)."""
@@ -247,6 +266,22 @@ def open_context(
             (*columns.values(), client_id),
         )
 
+    def persist_secrets(changes: dict[str, Any]) -> dict[str, Any]:
+        """Read, merge and write back under `for update`: two writers on one client (a step and
+        a rotation, #58) each keep their keys instead of the last one reverting the other's."""
+        with conn.transaction():
+            row = _exec(
+                conn, "select secrets from platform.clients where id = %s for update", (client_id,)
+            )
+            current = sealed.unseal(row[0]) if row and row[0] else {}
+            merged = {k: v for k, v in {**current, **changes}.items() if v is not None}
+            _exec(
+                conn,
+                "update platform.clients set secrets = %s, updated_at = now() where id = %s",
+                (sealed.seal(merged), client_id),
+            )
+        return merged
+
     def heartbeat() -> None:
         if step is None or lease is None:
             return
@@ -274,11 +309,7 @@ def open_context(
         secrets=sealed.unseal(secrets) if secrets else {},
         mgmt=mgmt,
         http=http,
-        persist_secrets=lambda data: _exec(
-            conn,
-            "update platform.clients set secrets = %s, updated_at = now() where id = %s",
-            (sealed.seal(data), client_id),
-        ),
+        persist_secrets=persist_secrets,
         persist_columns=persist_columns,
         template=lambda: _exec(
             conn,

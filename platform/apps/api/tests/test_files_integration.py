@@ -6,7 +6,8 @@ runs Matrix Retail where the DD checklist has four document slots: `dd_report` (
 PDF, 25 MB, versions kept), `dd_annexure` (versions kept), `dd_photo` (PNG/JPG, latest only) and
 `dd_partner_report` in a section hidden below Legal L2; the start form has `site_plan`. One case
 is started with a start upload and driven to the DD checklist; the tests follow it in order, and
-the last one submits it. Another client's file id is the isolation suite's check (#31).
+the last one, the storage cleanup (#178), deletes it. Another client's file id is the isolation
+suite's check (#31).
 """
 
 import argparse
@@ -14,12 +15,16 @@ import asyncio
 import hashlib
 import json
 import os
+import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -30,8 +35,9 @@ from zm_api import secrets, tasks
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
-from zm_api.storage import auth_headers
+from zm_api.storage import OCTET, auth_headers
 from zm_api.users import seed_users
+from zm_worker import storage_cleanup
 from zm_worker.provision.supabase import ensure_bucket
 
 from .conftest import JWT_SECRET
@@ -41,6 +47,7 @@ from .test_publish import (
     INI,
     PLATFORM_URL,
     SERVICE_PASSWORDS,
+    VAULTS,
     ZM_API_PASSWORDS,
     platform_sql,
     vault_sql,
@@ -391,6 +398,32 @@ def confirmed_value(w: World, user: str, name: str, data: bytes, **slot: str) ->
     return confirmed.json()
 
 
+def test_an_upload_the_cleanup_removes_after_validation_fails_the_submit_before_operaton(
+    world: World, case: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#178: the storage cleanup deletes an old unsubmitted upload between submit's validation
+    and the insert of its submission. The submit is 409 and the task stays open, so the case
+    never holds a value whose file is gone."""
+    slot = {"task_id": case["task"], "field": "dd_report"}
+    value = confirmed_value(world, "legal1", "raced.pdf", pdf(2048), **slot)
+    validate = tasks._validate
+
+    def validate_then_clean(*args: Any, **kwargs: Any) -> None:
+        validate(*args, **kwargs)
+        vault_sql("pilot", "delete from app.files where key = %s", value["key"])  # the cleanup
+
+    monkeypatch.setattr(tasks, "_validate", validate_then_clean)
+    headers = {**world.auth("legal1"), "Idempotency-Key": str(uuid.uuid4())}
+    sent = world.http.post(
+        f"/app/tasks/{case['task']}/submit", json={"values": {"dd_report": value}}, headers=headers
+    )
+    assert sent.status_code == 409, sent.text
+    assert sent.json()["detail"] == tasks.FILE_GONE
+    assert task_id(world, "legal1", case["code"]) == case["task"]  # still open in Operaton
+    submitted = "select count(*) from app.submissions where operaton_task_id = %s"
+    assert vault_sql("pilot", submitted, case["task"]) == [(0,)]
+
+
 def test_a_pdf_uploads_confirms_and_submits_as_its_value(world: World, case: dict) -> None:
     """Fire NOC's rule: a 2 MB PDF; the stored value is `{key, sha256, name}`, app.files has the
     key, size and sha256 and no URL, and the case lists version 1. An upload replaced before the
@@ -488,3 +521,121 @@ def test_a_second_put_to_the_same_signed_url_is_refused_and_the_first_file_stays
     confirmed = world.http.post(f"/app/files/{file_id}/confirm", headers=world.auth("bd1"))
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["sha256"] == hashlib.sha256(first).hexdigest()
+
+
+def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(
+    world: World, case: dict
+) -> None:
+    """#178, last as it deletes the case: a pending upload older than a day goes with its
+    object, one a minute old stays; a day later every upload nothing committed (or holds, as a
+    stuck submission does) goes, and so do objects no row references; committed versions of any
+    age stay until their case is deleted.
+    `now` stands in for the clock: Storage keeps each object's own creation time."""
+
+    def clean(days: int = 0) -> Counter[str]:
+        now = datetime.now(UTC) + timedelta(days=days)
+        return asyncio.run(storage_cleanup.clean_all(world.slug, now))[world.slug]
+
+    def stored(key: str) -> bool:
+        return storage("GET", f"object/authenticated/files/{key}").status_code == 200
+
+    sent = {}
+    for name in ("stale.pdf", "fresh.pdf"):  # PUT, never confirmed
+        started = begin(world, "bd1", name, 2048, flow="store_launch", field="site_plan")
+        assert started.status_code == 201, started.text
+        put = httpx.put(
+            started.json()["upload_url"],
+            content=pdf(2048),
+            headers={"Content-Type": "application/pdf"},
+        )
+        assert put.status_code == 200, put.text
+        sent[name] = started.json()
+    stale, fresh = sent["stale.pdf"], sent["fresh.pdf"]
+    vault_sql(
+        "pilot",
+        "update app.files set created_at = now() - interval '2 days' where id = %s",
+        stale["file_id"],
+    )
+    mine = "select key from app.files where case_id = %s and version > 0"
+    committed = [k for (k,) in vault_sql("pilot", mine, case["id"])]
+    vault_sql(  # committed versions of any age stay (S3-D1)
+        "pilot",
+        "update app.files set created_at = now() - interval '1 year' where key = any(%s)",
+        committed,
+    )
+    orphan = f"cases/{case['code']}/x/y/{uuid.uuid4()}-orphan.pdf"  # written outside the API
+    planted = storage(
+        "POST", f"object/files/{orphan}", content=pdf(1024), headers={"Content-Type": OCTET}
+    )
+    assert planted.status_code == 200, planted.text
+
+    done = clean()
+    assert (done["pending"], done["objects"]) == (1, 1), done
+    ids = {str(i) for (i,) in vault_sql("pilot", "select id from app.files")}
+    assert stale["file_id"] not in ids and fresh["file_id"] in ids
+    assert not stored(stale["key"])
+    assert stored(fresh["key"]) and stored(orphan)  # a minute old: in flight, for all we know
+
+    # A submit is recording a submission that holds an old upload, as tasks._hold does: the lock
+    # held shared, the transaction still open. The cleanup waits for it and then keeps the
+    # upload, which the submission's commit (or the reconciler's) versions.
+    ((held, field),) = vault_sql(
+        "pilot",
+        "select key, field from app.files where status = 'confirmed' and version is null"
+        " and case_id = %s order by created_at limit 1",
+        case["id"],
+    )
+    stuck = str(uuid.uuid4())
+    result: dict[str, Any] = {}
+
+    def cleaning() -> None:
+        try:
+            result["done"] = clean(days=2)
+        except Exception as e:  # reported below, in the test's thread
+            result["error"] = e
+
+    with psycopg.connect(
+        f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    ) as tx:
+        tx.execute("select pg_advisory_xact_lock_shared(hashtext(%s))", (tasks.FILES_LOCK,))
+        tx.execute(
+            "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+            " release_version, values, submitted_by, idempotency_key) select id,"
+            " 'legal_dd_checklist', %s, 'zm:legal_dd_checklist', release_version,"
+            " jsonb_build_object(%s::text, jsonb_build_object('key', %s::text)), %s, %s"
+            " from app.cases where id = %s",
+            (stuck, field, held, world.users["legal1"], stuck, case["id"]),
+        )
+        thread = threading.Thread(target=cleaning)
+        thread.start()
+        thread.join(3)
+        assert thread.is_alive(), result  # waiting for the submit to finish recording
+        tx.commit()
+    thread.join(60)
+    assert "error" not in result and not thread.is_alive(), result
+    done = result["done"]
+    assert done["unclaimed"] >= 1 and done["orphans"] >= 1, done
+    unversioned = vault_sql("pilot", "select key from app.files where version is null")
+    assert unversioned == [(held,)] and stored(held)
+    assert not stored(fresh["key"]) and not stored(orphan)
+    vault_sql(
+        "pilot", "update app.submissions set status = 'failed' where idempotency_key = %s", stuck
+    )
+    assert clean(days=2)["unclaimed"] == 1 and not stored(held)
+    left = [
+        k for (k,) in vault_sql("pilot", "select key from app.files where case_id = %s", case["id"])
+    ]
+    assert sorted(left) == sorted(committed) and all(stored(k) for k in committed)
+
+    # delete the case as a whole: its process instance first, so none is left running
+    ((instance,),) = vault_sql(
+        "pilot", "select process_instance_id from app.cases where id = %s", case["id"]
+    )
+    with engine_client("pilot") as op:
+        assert op.delete(f"process-instance/{instance}").status_code in (204, 404)
+    vault_sql("pilot", "delete from app.cases where id = %s", case["id"])  # its rows cascade
+    assert clean(days=2)["orphans"] == len(committed)
+    listed = storage("POST", "object/list-v2/files", json={"prefix": f"cases/{case['code']}/"})
+    assert listed.status_code == 200 and listed.json()["objects"] == []
+    assert not any(stored(k) for k in committed)
+    assert not any(clean(days=2).values())  # safe to run again
