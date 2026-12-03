@@ -265,13 +265,20 @@ def main(argv: list[str] | None = None) -> None:
 
         storage_cleanup.main(args[1:])
         return
+    if args[:1] in (["rotate-service-account"], ["check-exposure"], ["reseal"]):  # #58
+        from zm_worker import security
+
+        security.cli(args[0], args[1:])
+        return
     if args:
         sys.exit(
             f"unknown command {args[0]!r}; usage: zm-worker"
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
             " | cleanup-storage [--client SLUG]"
-            " | reconcile | compat-live | deprovision SLUG --yes]"
+            " | reconcile | compat-live | deprovision SLUG --yes"
+            " | rotate-service-account SLUG | rotate-service-account --all"
+            " | check-exposure [--quiet] | reseal]"
         )
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

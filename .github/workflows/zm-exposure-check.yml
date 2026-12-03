@@ -1,0 +1,62 @@
+# Z-Matrix Data API exposure check (fork-only, S2-18 #58): `zm-worker check-exposure` against the
+# test environment, daily and on demand. It probes every ready test client's Supabase Data API with
+# its anon key, and marks an exposed client's `data_api_off` step failed so the owner console shows
+# it. It reads only the plain supabase_ref column (no sealed secret, so no SECRETS_ENCRYPTION_KEY
+# here) and the Management API. Its two secrets live in the GitHub environment `zm-test`, limited to
+# `main`; setup and the least-privilege database role: platform/docs/SECURITY.md. Until both
+# secrets exist, the job skips with a notice.
+name: Z-Matrix exposure check
+
+on:
+  schedule:
+    - cron: '17 3 * * *' # daily, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zm-exposure-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Data API off for every ready test client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: zm-test
+    steps:
+      - name: Secrets configured?
+        id: configured
+        env:
+          PLATFORM_DATABASE_URL: ${{ secrets.PLATFORM_DATABASE_URL }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -n "$PLATFORM_DATABASE_URL" ] && [ -n "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipped: set PLATFORM_DATABASE_URL and SUPABASE_ACCESS_TOKEN in environment zm-test (platform/docs/SECURITY.md)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.configured.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+      # no cache: this job holds secrets, so it restores nothing another workflow wrote
+      - uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v6.1.0
+        if: steps.configured.outputs.ok == 'true'
+        with:
+          enable-cache: false
+      - name: Install
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: uv sync --package zm-worker --frozen
+      - name: zm-worker check-exposure
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        env:
+          PLATFORM_DATABASE_URL: ${{ secrets.PLATFORM_DATABASE_URL }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        # --quiet: this fork is public, so the log carries only counts; which client and what
+        # answered go to its data_api_off step (owner console) instead
+        run: uv run --no-sync zm-worker check-exposure --quiet

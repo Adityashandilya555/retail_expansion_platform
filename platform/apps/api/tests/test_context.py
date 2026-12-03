@@ -216,6 +216,27 @@ def test_a_changed_row_gets_new_resources(registry: FakeRegistry) -> None:
     assert first.operaton.http.is_closed
 
 
+def test_a_rotated_service_password_reaches_the_api_without_a_restart(
+    registry: FakeRegistry,
+) -> None:
+    """`zm-worker rotate-service-account` (#58) reseals the password: once the cached row expires,
+    the API signs in to Operaton with the new one."""
+    now = [1000.0]
+    resolver = Resolver(registry, clock=lambda: now[0])
+    first = resolve(resolver, "pilot-local")
+    row = registry.rows["pilot-local"]
+    resealed = secrets.seal({**secrets.unseal(row.secrets), "service_account_password": "new-pw"})
+    registry.rows["pilot-local"] = replace(row, secrets=resealed)
+    now[0] += 61
+    second = resolve(resolver, "pilot-local")
+    with respx.mock:
+        route = respx.get(f"{PILOT_URL}/task/t1").respond(200, json={"id": "t1"})
+        asyncio.run(second.operaton.get_task("t1"))
+    expected = "Basic " + base64.b64encode(b"zm-service:new-pw").decode()
+    assert route.calls.last.request.headers["authorization"] == expected
+    assert first.operaton.http.is_closed
+
+
 def test_clients_beyond_the_cap_are_evicted_and_closed(registry: FakeRegistry) -> None:
     resolver = Resolver(registry, max_clients=1)
     pilot = resolve(resolver, "pilot-local")
