@@ -168,7 +168,7 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
 
 # --- reads -----------------------------------------------------------------------------------
 
-_COLUMNS = "id, code, flow_key as flow, release_version, process_instance_id, created_at"
+_COLUMNS = tasks._CASE_COLUMNS
 
 
 @dataclass

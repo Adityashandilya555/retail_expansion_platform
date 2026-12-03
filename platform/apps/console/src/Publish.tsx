@@ -1,7 +1,7 @@
-// The Publish dialog (#43, S2-09): what changes against the live release, what must be fixed first,
-// then the confirm. Publishing itself is S1-08b's endpoint; it checks the draft again, so a check
-// that couldn't run here doesn't block it.
-import { Button, Group, List, Modal, Stack, Text } from "@mantine/core";
+// The Publish dialog (#43, S2-09): what changes against the live release, the owner's migration decisions (#66),
+// what must be fixed first, then the confirm. Publishing itself is S1-08b's endpoint; it checks the draft again, so
+// a check that couldn't run here doesn't block it.
+import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { Notice, notifyInfo } from "@zm/ui";
@@ -10,6 +10,8 @@ import { api, must } from "./session";
 
 type DraftDiff = components["schemas"]["DraftDiff"];
 type KeyChanges = components["schemas"]["KeyChanges"];
+type FieldDecisionOut = components["schemas"]["FieldDecisionOut"];
+type Choice = NonNullable<FieldDecisionOut["choice"]>;
 
 function keyed(label: string, changes: KeyChanges): string[] {
   const parts = (["added", "changed", "removed"] as const)
@@ -28,6 +30,69 @@ export function summary(diff: DraftDiff): string[] {
     ...(diff.theme ? [`Theme: ${diff.theme.live ?? "none"} → ${diff.theme.draft ?? "none"}`] : []),
     ...(diff.accent ? [`Accent: ${diff.accent.live ?? "none"} → ${diff.accent.draft ?? "none"}`] : []),
   ];
+}
+
+/** The owner's decisions the draft asks for (#66): a type change to confirm, and who a newly required field binds. */
+function Decisions({ clientId, decisions, next }: { clientId: string; decisions: FieldDecisionOut[]; next: number }) {
+  const queries = useQueryClient();
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  async function decide(d: FieldDecisionOut, choice: Choice) {
+    setSaving(`${d.field}/${d.kind}`);
+    setFailed(null);
+    try {
+      await must(
+        api.PUT("/owner/clients/{client_id}/draft/decisions/{field}/{kind}", {
+          params: { path: { client_id: clientId, field: d.field, kind: d.kind } },
+          body: { choice },
+        }),
+      );
+      await Promise.all(["decisions", "validate"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+    } catch (e) {
+      setFailed(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save the decision.");
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  return (
+    <Stack gap="sm" role="group" aria-label="Migration decisions">
+      <Text size="sm" fw={600}>
+        Decide before publishing
+      </Text>
+      {decisions.map((d) =>
+        d.kind === "type" ? (
+          <Checkbox
+            key={`${d.field}/type`}
+            label={`Change ${d.label} from ${d.was} to ${d.now}`}
+            description="Stored values are kept as they were entered."
+            checked={d.choice === "keep_values"}
+            disabled={saving !== null || d.choice === "keep_values"}
+            onChange={(e) => e.currentTarget.checked && void decide(d, "keep_values")}
+          />
+        ) : (
+          <Radio.Group
+            key={`${d.field}/required`}
+            label={`${d.label} becomes required`}
+            description={`Sites started before v${next} that move to it later are asked for it only if it binds them too.`}
+            value={d.choice ?? d.default ?? "new_cases"}
+            onChange={(v) => void decide(d, v as Choice)}
+          >
+            <Group mt="xs">
+              <Radio value="new_cases" label="New sites only" disabled={saving !== null} />
+              <Radio value="running_cases" label="Running sites too" disabled={saving !== null} />
+            </Group>
+          </Radio.Group>
+        ),
+      )}
+      {failed && (
+        <Notice tone="error" title="Not saved">
+          <Text size="sm">{failed}</Text>
+        </Notice>
+      )}
+    </Stack>
+  );
 }
 
 export function PublishDialog({
@@ -57,13 +122,21 @@ export function PublishDialog({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/diff", path)),
     enabled: opened,
   });
+  const decisions = useQuery({
+    queryKey: ["decisions", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/decisions", path)),
+    enabled: opened,
+  });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const live = next - 1;
   const lines = diff.data ? summary(diff.data) : [];
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
-  const blocked = problems.isFetching || diff.isFetching || (problems.data?.length ?? 0) > 0;
+  const blocked = problems.isFetching || diff.isFetching || decisions.isFetching || (problems.data?.length ?? 0) > 0;
+  // a type change waiting for the owner is asked for above, not listed again as a problem
+  const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
+  const listed = (problems.data ?? []).filter((p) => !asked.has(p.path));
 
   function close() {
     setFailed(null);
@@ -75,7 +148,7 @@ export function PublishDialog({
     setFailed(null);
     try {
       const done = await must(api.POST("/owner/clients/{client_id}/publish", path));
-      await Promise.all(["client", "diff", "draft"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      await Promise.all(["client", "diff", "draft", "decisions", "migration"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
       close();
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.`);
       else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
@@ -91,7 +164,10 @@ export function PublishDialog({
     <Modal opened={opened} onClose={close} title={`Publish v${next}?`}>
       <Stack>
         <Text size="sm">The draft is compiled and deployed to {clientName}'s own Operaton as release v{next}.</Text>
-        <Text size="sm">Running sites stay on their release; new sites start on v{next}.</Text>
+        <Text size="sm">
+          Running sites stay on their release; new sites start on v{next}. Running sites can be moved to it afterwards, under
+          Running sites.
+        </Text>
 
         {diff.isError && (
           <Notice tone="warning" title="Couldn't load the changes">
@@ -114,10 +190,17 @@ export function PublishDialog({
             <Text size="sm">Publishing checks it again.</Text>
           </Notice>
         )}
-        {problems.data && problems.data.length > 0 && (
+        {decisions.data && decisions.data.length > 0 && <Decisions clientId={clientId} decisions={decisions.data} next={next} />}
+        {decisions.isError && (
+          <Notice tone="warning" title="Couldn't load the decisions">
+            <Text size="sm">Publishing checks them again.</Text>
+          </Notice>
+        )}
+
+        {listed.length > 0 && (
           <Notice tone="error" title="Fix these first">
             <List size="sm" aria-label="Fix before publishing">
-              {problems.data.map((p) => (
+              {listed.map((p) => (
                 <List.Item key={`${p.path} ${p.message}`}>{`${p.path}: ${p.message}`}</List.Item>
               ))}
             </List>

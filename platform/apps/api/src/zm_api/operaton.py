@@ -305,6 +305,58 @@ class OperatonClient:
         body = {"variables": variables(values)}
         await self._call("complete", "POST", f"task/{_id(task_id)}/complete", json=body)
 
+    async def activity_instances(self, instance_id: str) -> Json:
+        """`GET /process-instance/{id}/activity-instances`: the instance's activity tree, each
+        node with `activityId`, `activityName`, `activityType`, `childActivityInstances` and
+        `childTransitionInstances`."""
+        path = f"process-instance/{_id(instance_id)}/activity-instances"
+        return await self._call("activity_instances", "GET", path)
+
+    # Migration (#66): MigrationRestService.java:33-56, MigrationRestServiceImpl.java:51-138
+    async def definitions_in(self, deployment_id: str) -> list[Json]:
+        """Every process definition one deployment (a release) holds."""
+        params = {"deploymentId": deployment_id, "maxResults": 500}
+        return await self._call("definitions_in", "GET", "process-definition", params=params)
+
+    async def generate_migration(self, source_id: str, target_id: str) -> Json:
+        """`POST /migration/generate`: a plan mapping the activities with equal ids
+        (`mapEqualActivities`); gateways and events that hold no state aren't mapped."""
+        body = {
+            "sourceProcessDefinitionId": source_id,
+            "targetProcessDefinitionId": target_id,
+            "updateEventTriggers": False,
+        }
+        return await self._call("generate_migration", "POST", "migration/generate", json=body)
+
+    async def validate_migration(self, plan: Mapping[str, Any]) -> Json:
+        """`POST /migration/validate`: `{instructionReports: [{instruction, failures}],
+        variableReports}`, empty when the plan holds. It checks the plan against the two
+        definitions only: whether an instance's active activities are mapped is the caller's
+        to check (Operaton checks it only on execute)."""
+        return await self._call("validate_migration", "POST", "migration/validate", json=plan)
+
+    async def migrate_async(self, plan: Mapping[str, Any], instance_ids: list[str]) -> Json:
+        """`POST /migration/executeAsync`: a batch (`id`, `totalJobs`, ...) that migrates the
+        instances; listeners and IO mappings of the moved activities don't run again."""
+        body = {
+            "migrationPlan": dict(plan),
+            "processInstanceIds": instance_ids,
+            "skipCustomListeners": True,
+            "skipIoMappings": True,
+        }
+        return await self._call("migrate_async", "POST", "migration/executeAsync", json=body)
+
+    async def batch_statistics(self, batch_id: str) -> Json | None:
+        """`GET /batch/statistics?batchId=`: `remainingJobs`, `completedJobs`, `failedJobs`; None
+        once Operaton removed the finished batch (BatchMonitorJobHandler.java:47-53)."""
+        params = {"batchId": batch_id}
+        found = await self._call("batch_statistics", "GET", "batch/statistics", params=params)
+        return found[0] if found else None
+
+    async def historic_batch(self, batch_id: str) -> Json:
+        """`GET /history/batch/{id}`: a finished batch has `endTime`."""
+        return await self._call("historic_batch", "GET", f"history/batch/{_id(batch_id)}")
+
     # History
     async def history_task(self, task_id: str) -> list[Json]:
         return await self._call("history_task", "GET", "history/task", params={"taskId": task_id})

@@ -19,7 +19,7 @@ from typing import Any, get_args
 import jsonpatch
 import pytest
 
-from zm_api import drafts, releases
+from zm_api import decisions, drafts, releases
 from zm_api.agent import tools
 from zm_api.templates import load_templates
 from zm_schema.models import FieldType
@@ -567,11 +567,15 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def unpublished(_conn: Any) -> list[Doc]:
         return []
 
+    async def undecided(_conn: Any) -> dict[Any, Any]:
+        return {}
+
     monkeypatch.setattr(drafts, "_draft", draft)
     monkeypatch.setattr(drafts, "read", read)
     monkeypatch.setattr(drafts, "_log", log)
     monkeypatch.setattr(releases, "active_release", none)
     monkeypatch.setattr(releases, "published_fields", unpublished)
+    monkeypatch.setattr(decisions, "load", undecided)  # validate's migration decisions (#66)
     return state
 
 

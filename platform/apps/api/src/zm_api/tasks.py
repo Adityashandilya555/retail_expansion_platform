@@ -435,9 +435,14 @@ class Case:
     release_version: int
     process_instance_id: str
     created_at: datetime
+    started_version: int | None = None
+    """The release the case started on (0018); `release_version` moves when it is migrated (#66).
+    None where a caller built the case itself (preview)."""
 
 
-_CASE_COLUMNS = "id, code, flow_key as flow, release_version, process_instance_id, created_at"
+_CASE_COLUMNS = (
+    "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version"
+)
 
 
 async def _next_seq(ctx: ClientContext, pattern: str) -> int:
@@ -875,7 +880,27 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
+    form = binding(form, release.workflow.get("fields", {}), case.started_version)
     return TaskView(item, task, case, release, me, editable, key, form)
+
+
+def binding(
+    form: Mapping[str, Any], fields: Mapping[str, Any], started: int | None
+) -> dict[str, Any]:
+    """The form with only the requirements that bind a case started on release `started`: a field
+    required from a later release (`required_from_version`, S2-25) is optional for it. A case only
+    meets such a form once it is moved to a newer release (#66); the owner's "running sites too"
+    leaves the field unstamped, so it binds every case."""
+    schema = form["schema"]
+    later = {
+        k
+        for k in schema.get("required", [])
+        if started is not None and (fields.get(k) or {}).get("required_from_version", 0) > started
+    }
+    if not later:
+        return dict(form)
+    kept = [k for k in schema["required"] if k not in later]
+    return {**form, "schema": {**schema, "required": kept}}
 
 
 @dataclass(frozen=True)

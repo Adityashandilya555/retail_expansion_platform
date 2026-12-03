@@ -108,8 +108,22 @@ def resynced(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
     return seen
 
 
+@pytest.fixture
+def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's running case move, recorded once Operaton finished it (#66), instead of a
+    database."""
+    seen: list[str] = []
+
+    async def fake_settle(ctx: SimpleNamespace) -> bool:
+        seen.append(ctx.slug)
+        return False
+
+    monkeypatch.setattr(reconcile.migration, "settle", fake_settle)
+    return seen
+
+
 def test_one_clients_failure_doesnt_stop_the_others(
-    monkeypatch: pytest.MonkeyPatch, resynced: list[tuple[str, float]]
+    monkeypatch: pytest.MonkeyPatch, resynced: list[tuple[str, float]], settled: list[str]
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -137,10 +151,11 @@ def test_one_clients_failure_doesnt_stop_the_others(
         "qsr": Counter(mirrored=1),
     }
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
+    assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
     assert FakeResolver.closed
 
 
-@pytest.mark.usefixtures("resynced")
+@pytest.mark.usefixtures("resynced", "settled")
 def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
