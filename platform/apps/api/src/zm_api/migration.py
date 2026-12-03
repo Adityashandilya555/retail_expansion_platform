@@ -24,8 +24,10 @@ of an older release to the active one, from the console, in two steps:
 The move is recorded in `app.case_migrations` (0018). Reading it (`refresh`) asks Operaton how
 far the batches are; once none is left running, each case's main process tells which release it
 runs now, and `app.cases.release_version` follows: from then on the case shows the active
-release's forms, labels and stages. A requirement added later still binds only cases started
-from its release, unless the owner decided otherwise (`tasks.binding`).
+release's forms, labels and stages. The worker reads the running move each pass (`settle`), and
+so does the next move, so this happens with the console closed too. A requirement added later
+still binds only cases started from its release, unless the owner decided otherwise
+(`tasks.binding`).
 """
 
 import asyncio
@@ -204,19 +206,17 @@ async def _assess(
     old: ReleaseRow,
     new: ReleaseRow,
     case: _Case,
+    instance: Json,
     has: set[str],
     gate: asyncio.Semaphore,
-) -> Running | None:
-    """The case as it runs now, and whether it can move from `old` to `new`; None when it has
-    ended (nothing to move)."""
+) -> Running:
+    """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
+    from `old` to `new`."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {s["key"]: s.get("name", s["key"]) for s in flow.get("stages", [])}
     out = Running(case.code, case.flow)
     main_key = old.process_keys.get(case.flow)
     async with gate:
-        found = await operaton.process_instances([case.process_instance_id])
-        if not found:
-            return None
         children = await operaton.find_instances({"superProcessInstance": case.process_instance_id})
         trees = await asyncio.gather(
             operaton.activity_instances(case.process_instance_id),
@@ -224,6 +224,10 @@ async def _assess(
         )
     if main_key is None or main_key not in plans.target:
         out.problems.append(f"The {flow.get('name', case.flow)} flow isn't in v{new.version}")
+    if instance.get("definitionId") not in plans.key_of:  # moved, and not recorded yet
+        out.problems.append(
+            f"It doesn't run on v{old.version} any more; look again once the running move finished"
+        )
     out.instances[case.process_instance_id] = main_key or ""
     instances = [(case.process_instance_id, main_key, trees[0])]
     for child, tree in zip(children, trees[1:], strict=True):
@@ -297,8 +301,15 @@ async def impact(
         if new is None:
             return Impact(None, [])
         found = await _cases(conn, new.version, codes)
-        if from_version is not None:
-            found = [c for c in found if c.release_version == from_version]
+    if from_version is not None:
+        found = [c for c in found if c.release_version == from_version]
+    # app.cases doesn't know which cases ended: one Operaton call keeps the running ones
+    # ponytail: every older case's id in one body; add an ended mark to app.cases if that grows
+    # past what one query takes
+    running = await ctx.operaton.process_instances([c.process_instance_id for c in found])
+    instances = {i["id"]: i for i in running}
+    found = [c for c in found if c.process_instance_id in instances]
+    async with ctx.db.connect() as conn:
         olds = {v: await _release(conn, v) for v in sorted({c.release_version for c in found})}
         valued = await _valued(conn, [c.id for c in found])
     gate = asyncio.Semaphore(_PARALLEL)
@@ -308,13 +319,20 @@ async def impact(
         mine = [c for c in found if c.release_version == version]
         assessed = await asyncio.gather(
             *(
-                _assess(ctx.operaton, plans, old, new, c, valued.get(c.id, set()), gate)
+                _assess(
+                    ctx.operaton,
+                    plans,
+                    old,
+                    new,
+                    c,
+                    instances[c.process_instance_id],
+                    valued.get(c.id, set()),
+                    gate,
+                )
                 for c in mine
             )
         )
-        running = [r for r in assessed if r is not None]
-        if running:
-            out.append(FromRelease(version, running))
+        out.append(FromRelease(version, list(assessed)))
     return Impact(new.version, out)
 
 
@@ -380,7 +398,7 @@ async def start(ctx: ClientContext, from_version: int, codes: list[str], by: UUI
         await lock.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_migrate:{slug}"}
         )
-        if await _running(lock):
+        if await settle(ctx):
             raise Conflict("A move is still running; wait for it to finish")
         found = await impact(ctx, from_version=from_version, codes=codes)
         if found.to_version is None or found.to_version == from_version:
@@ -454,9 +472,23 @@ async def start(ctx: ClientContext, from_version: int, codes: list[str], by: UUI
     return _move(row)
 
 
-async def _running(conn: AsyncConnection) -> bool:
-    found = await conn.execute(text("select 1 from app.case_migrations where status = 'running'"))
-    return found.first() is not None
+async def settle(ctx: ClientContext) -> bool:
+    """Records the running move once Operaton finished it, as reading the moves does; True while
+    it still runs. The worker calls it each pass, so the moved cases' `release_version` follows
+    with the console closed."""
+    async with ctx.db.connect() as conn:
+        row = (
+            (
+                await conn.execute(
+                    text(
+                        f"select {_MOVE_COLUMNS} from app.case_migrations where status = 'running'"
+                    )
+                )
+            )
+            .mappings()
+            .one_or_none()  # one at most: case_migrations_one_running
+        )
+    return row is not None and (await refresh(ctx, _move(row))).status == "running"
 
 
 async def _poll(operaton: OperatonClient, batch: Batch) -> Batch:

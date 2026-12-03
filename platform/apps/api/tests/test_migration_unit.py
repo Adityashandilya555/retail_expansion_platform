@@ -166,9 +166,6 @@ class FakeOperaton:
     async def validate_migration(self, plan: dict[str, Any]) -> dict[str, Any]:
         return {"instructionReports": [], "variableReports": {}}
 
-    async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
-        return [{"id": i, "definitionId": f"{MAIN}:1"} for i in ids if i == "p1"]
-
     async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         return (
             [{"id": "s1", "definitionId": f"{STAGE}:1"}]
@@ -210,22 +207,26 @@ CASE = migration._Case(
 
 
 def assess(
-    operaton: FakeOperaton, new: ReleaseRow | None = None, has: set[str] | None = None
+    operaton: FakeOperaton,
+    new: ReleaseRow | None = None,
+    has: set[str] | None = None,
+    runs: str = f"{MAIN}:1",
 ) -> migration.Running:
+    """MX-1 assessed for a move from v1, its main instance p1 running definition `runs`."""
+
     async def run() -> migration.Running:
         old, target = release(1), new or release(2)
         plans = await migration.Plans.between(operaton, old, target)  # type: ignore[arg-type]
-        found = await migration._assess(
-            operaton,
+        return await migration._assess(
+            operaton,  # type: ignore[arg-type]
             plans,
             old,
             target,
             CASE,
+            {"id": "p1", "definitionId": runs},
             has or set(),
-            asyncio.Semaphore(2),  # type: ignore[arg-type]
+            asyncio.Semaphore(2),
         )
-        assert found is not None
-        return found
 
     return asyncio.run(run())
 
@@ -243,6 +244,16 @@ def test_a_removed_step_or_stage_stops_the_case() -> None:
     assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
     stage = "Stage Legal - Due diligence isn't in v2"
     assert assess(FakeOperaton(v2_stage=False)).problems == [stage]
+
+
+def test_a_case_whose_main_process_moved_already_isnt_offered_again() -> None:
+    """Its stage still runs v1, but its main process runs v2: a move not recorded yet. Offering
+    it would hand Operaton an instance the v1 → v2 plan doesn't start from."""
+    found = assess(FakeOperaton(), runs=f"{MAIN}:2")
+    assert not found.moves
+    assert found.problems == [
+        "It doesn't run on v1 any more; look again once the running move finished"
+    ]
 
 
 def test_a_field_required_of_running_sites_is_a_note() -> None:

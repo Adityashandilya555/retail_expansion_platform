@@ -99,17 +99,21 @@ def test_a_running_site_moves_to_the_newest_release_after_the_owners_decisions(
     assert case["notes"] == [f"{dd_notes} is now required: it is asked on its next form"]
 
     # the move
-    started = owner(s, "POST", "/migration", json={"from_version": 1, "codes": [old["code"]]})
+    body = {"from_version": 1, "codes": [old["code"]]}
+    started = owner(s, "POST", "/migration", json=body)
     assert started.status_code == 201, started.text
     assert started.json()["status"] == "running"
-    again = owner(s, "POST", "/migration", json={"from_version": 1, "codes": [old["code"]]})
-    assert again.status_code == 409  # one move at a time (or it isn't on v1 any more)
+    # nobody reads the moves: the next one records this one once Operaton's batches ran
     deadline = time.monotonic() + 90
     while True:
-        [move] = owner(s, "GET", "/migration/moves").json()
-        if move["status"] != "running" or time.monotonic() > deadline:
+        again = owner(s, "POST", "/migration", json=body)
+        assert again.status_code == 409, again.text  # one move at a time
+        if "still running" not in again.json()["detail"] or time.monotonic() > deadline:
             break
         time.sleep(2)
+    assert again.json()["detail"] == f"Not running on v1 any more: {old['code']}; look again"
+    assert vault_sql("pilot", "select status, moved from app.case_migrations") == [("done", 1)]
+    [move] = owner(s, "GET", "/migration/moves").json()
     assert (move["status"], move["moved"]) == ("done", 1), move
 
     sql = "select release_version, started_version from app.cases where code = %s"
