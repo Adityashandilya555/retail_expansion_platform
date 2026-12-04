@@ -191,8 +191,7 @@ def test_creates_the_service_with_env_and_deploys_it_once(fake: FakeRailway) -> 
     (update,) = fake.ops("serviceInstanceUpdate")
     assert update["input"] == {
         "source": {"image": IMAGE},
-        "region": "asia-southeast1-eqsg3a",
-        "numReplicas": 1,
+        "multiRegionConfig": {"asia-southeast1-eqsg3a": {"numReplicas": 1}},
         "healthcheckPath": "/health",
     }
     password = rec.secrets["service_account_password"]

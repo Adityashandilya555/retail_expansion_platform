@@ -181,8 +181,10 @@ def operaton_service(ctx: Context) -> None:
         e=env,
         input={
             "source": {"image": image},
-            "region": ctx.settings.railway_region,
-            "numReplicas": 1,
+            # Railway places a service by multiRegionConfig; its older `region` and `numReplicas`
+            # are accepted and ignored, which left the first cloud engine in the workspace's
+            # default region (sfo), away from its vault in Singapore (#183)
+            "multiRegionConfig": {ctx.settings.railway_region: {"numReplicas": 1}},
             "healthcheckPath": "/health",
         },
     )
