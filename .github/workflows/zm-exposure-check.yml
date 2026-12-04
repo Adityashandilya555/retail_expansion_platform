@@ -43,7 +43,7 @@ jobs:
         with:
           persist-credentials: false
       # no cache: this job holds secrets, so it restores nothing another workflow wrote
-      - uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v6.1.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         if: steps.configured.outputs.ok == 'true'
         with:
           enable-cache: false
