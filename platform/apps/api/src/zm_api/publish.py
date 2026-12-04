@@ -41,7 +41,9 @@ from zm_api import cr_review, decisions, drafts, releases, versioning
 from zm_api.clients import forget_overview
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import (
+    BadRequest,
     Conflict,
+    EngineMessage,
     NotFound,
     ServiceUnavailable,
     UnprocessableContent,
@@ -139,6 +141,21 @@ def release_values(
     }
 
 
+def engine_messages(details: dict[str, Any]) -> list[EngineMessage]:
+    """Operaton's parse report (engine-rest `ParseExceptionDto`), one entry per error (#213)."""
+    return [
+        EngineMessage(
+            resource=resource,
+            message=str(problem.get("message") or ""),
+            elements=[str(e) for e in problem.get("elementIds") or []],
+        )
+        for resource, report in details.items()
+        if isinstance(report, dict)
+        for problem in report.get("errors") or []
+        if isinstance(problem, dict)
+    ]
+
+
 async def _ensure_groups(ctx: ClientContext, release: Release) -> None:
     """Reads before it writes: creating a group twice is refused by Operaton (400 "The group
     already exists"; a true insert race can surface as another error). If our create is refused,
@@ -188,7 +205,14 @@ async def publish(
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}
-            deployment = await ctx.operaton.deploy(f"{slug}-release", files, source=SOURCE)
+            try:
+                deployment = await ctx.operaton.deploy(f"{slug}-release", files, source=SOURCE)
+            except OperatonError as e:
+                if e.details is None:
+                    raise
+                raise BadRequest(
+                    "The process engine refused the release", engine=engine_messages(e.details)
+                ) from None
             deployment_id = deployment["id"]
 
             row = await releases.release_by_deployment(conn, deployment_id)

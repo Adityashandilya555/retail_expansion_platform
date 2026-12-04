@@ -197,3 +197,15 @@ def test_unknown_form_and_show_field(minimal: dict[str, Any]) -> None:
 
 def test_group_id() -> None:
     assert group_id("legal", 2) == "legal__L2"
+
+
+def test_names_the_engine_evaluates_cannot_hold_an_expression(minimal: dict[str, Any]) -> None:
+    # Operaton evaluates a user task's name, and approval task names embed department names (#213)
+    minimal["flows"][0]["stages"][0]["tasks"][0]["name"] = "${1+1}"
+    minimal["org"]["departments"][0]["name"] = "BD #{x}"
+    minimal["org"]["departments"][0]["levels"][0]["name"] = "Exec ${y}"
+    assert sorted(e.path for e in validate(minimal)) == [
+        "flows[0].stages[0].tasks[0].name",
+        "org.departments[0].levels[0].name",
+        "org.departments[0].name",
+    ]

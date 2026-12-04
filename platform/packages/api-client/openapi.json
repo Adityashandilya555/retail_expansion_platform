@@ -1620,6 +1620,35 @@
         "title": "DraftOut",
         "type": "object"
       },
+      "EngineMessage": {
+        "description": "One reason the process engine refused a release's BPMN (#213): owner console only.",
+        "properties": {
+          "elements": {
+            "description": "BPMN element ids the message is about, e.g. `ma_note_gw`.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Elements",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "resource": {
+            "description": "The deployed file, e.g. `zm_pilot__store_launch__legal.bpmn`.",
+            "title": "Resource",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource",
+          "message",
+          "elements"
+        ],
+        "title": "EngineMessage",
+        "type": "object"
+      },
       "EventOut": {
         "properties": {
           "at": {
@@ -3098,6 +3127,21 @@
             ],
             "title": "Detail"
           },
+          "engine": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EngineMessage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the process engine refused a Publish, one entry per message (#213); otherwise null.",
+            "title": "Engine"
+          },
           "errors": {
             "anyOf": [
               {
@@ -3145,7 +3189,8 @@
           "detail",
           "request_id",
           "errors",
-          "code"
+          "code",
+          "engine"
         ],
         "title": "Problem",
         "type": "object"

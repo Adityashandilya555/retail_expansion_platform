@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "org": {
+    "departments": [
+      {"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]},
+      {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]}
+    ]
+  },
+  "flows": [
+    {
+      "key": "every",
+      "name": "Every construct",
+      "case_label": "Case",
+      "case_code": {"pattern": "EC-{seq:3}"},
+      "start": {"performers": [{"department": "bd", "level": 1, "or_above": true}], "form": "start"},
+      "stages": [
+        {
+          "key": "bd",
+          "name": "BD",
+          "department": "bd",
+          "tasks": [
+            {
+              "id": "bd_submit",
+              "name": "Prepare the site",
+              "performer": {"initiator": true},
+              "outcomes": [{"id": "submit", "label": "Submit for review"}]
+            },
+            {
+              "id": "bd_route",
+              "name": "Size the site",
+              "performer": {"department": "bd", "level": 1, "or_above": true},
+              "route": [{"when": "area > 100", "to": "bd_large", "label": "Large"}]
+            },
+            {
+              "id": "bd_small",
+              "name": "Small site check",
+              "performer": {"department": "bd", "level": 1},
+              "outcomes": [{"id": "done", "label": "Done", "to": "@end"}]
+            },
+            {
+              "id": "bd_large",
+              "name": "Large site check",
+              "performer": {"department": "bd", "level": 2},
+              "skip_if": "area > 1000"
+            },
+            {
+              "parallel": [
+                {"id": "bd_lane_a", "name": "Check A", "performer": {"department": "bd", "level": 1}},
+                {"id": "bd_lane_b", "name": "Check B", "performer": {"from_field": "site_owner"}}
+              ]
+            }
+          ]
+        },
+        {
+          "key": "legal",
+          "name": "Legal \\",
+          "department": "legal",
+          "after": ["bd"],
+          "tasks": [
+            {
+              "id": "legal_prep",
+              "name": "Prepare documents",
+              "performer": {"department": "legal", "level": 1, "or_above": true}
+            },
+            {
+              "id": "legal_draft",
+              "name": "Draft agreement",
+              "performer": {"department": "legal", "level": 1, "or_above": true},
+              "approval": {
+                "chain": [{"department": "legal", "level": 2}],
+                "send_back_to": ["legal_prep", "legal_draft"],
+                "allow_reject": true,
+                "reject_reasons": [{"id": "price", "label": "Price too high"}]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "site_name": {"type": "text", "label": "Site name", "required": true},
+    "area": {"type": "number", "label": "Area", "required": true},
+    "site_owner": {"type": "user", "label": "Site owner", "required": true}
+  },
+  "forms": {
+    "start": {
+      "sections": [
+        {
+          "key": "s",
+          "title": "Site",
+          "rows": [[{"field": "site_name"}], [{"field": "area"}], [{"field": "site_owner"}]]
+        }
+      ]
+    }
+  }
+}

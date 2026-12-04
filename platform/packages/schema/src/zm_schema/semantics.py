@@ -30,6 +30,9 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@close", "@end"}
+EXPRESSION = ("${", "#{")
+"""Operaton evaluates a user task's name (and the approval task names built from department
+names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
 
 
 def group_id(department: str, level: int) -> str:
@@ -88,10 +91,17 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
 
+    def check_text(text: str, path: str) -> None:
+        if any(e in text for e in EXPRESSION):
+            err(path, "must not contain ${ or #{: the engine would run it as an expression")
+
     # ── org ──
     levels: dict[str, set[int]] = {}
     for i, d in enumerate(doc.org.departments):
         p = join("org.departments", i)
+        check_text(d.name, join(p, "name"))
+        for li, lv in enumerate(d.levels):
+            check_text(lv.name, join(p, "levels", li, "name"))
         if d.key in levels:
             err(join(p, "key"), f"duplicate department key '{d.key}'")
             continue
@@ -286,6 +296,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
                     err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
                 else:
                     task_seen[t.id] = join(tp, "id")
+                check_text(t.name, join(tp, "name"))
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
                 filled_by_stage.setdefault(stage.key, set()).update(filled)

@@ -3,9 +3,11 @@
 Uses the service account and port overrides of docker-compose.yml, like infra/operaton/tests.
 """
 
+import json
 import os
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -16,6 +18,7 @@ from zm_compiler import Release, compile
 from .conftest import TWO_STAGE, doc, template
 
 pytestmark = pytest.mark.integration
+EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
 
 REST = f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', '8080')}/engine-rest"
 AUTH = (
@@ -103,3 +106,41 @@ def test_case_status_rejected_in_legal_and_completed(rest, deploy) -> None:
     deploy(release, "case-status-test")
     assert run_case(rest, release, "reject") == "closed:legal"
     assert run_case(rest, release, "approve") == "completed"
+
+
+def complete(rest: httpx.Client, business_key: str, task_key: str, **values: str) -> None:
+    tasks = rest.get(
+        "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": task_key}
+    ).json()
+    assert len(tasks) == 1, (task_key, tasks)
+    variables = {k: {"value": v, "type": "String"} for k, v in values.items()}
+    done = rest.post(f"/task/{tasks[0]['id']}/complete", json={"variables": variables})
+    assert done.status_code == 204, done.text
+
+
+def test_every_construct_deploys_and_runs(rest, deploy) -> None:
+    """Every construct the compiler emits, in one release (#213): each new construct adds to the
+    fixture, so a shape the engine refuses fails here, not on a client's Publish."""
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "every-construct-test")
+    business_key = f"EC-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['every']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "area": {"value": 50, "type": "Long"},
+                "site_owner": {"value": "someone", "type": "String"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")  # one button
+    complete(rest, business_key, "bd_route")  # area 50: otherwise, the next step
+    complete(rest, business_key, "bd_small", bd_small_outcome="done")  # @end: the stage is done
+    stage = rest.get(
+        "/history/variable-instance",
+        params={"processInstanceId": started.json()["id"], "variableName": "stage"},
+    ).json()
+    assert [v["value"] for v in stage] == ["Legal \\"]  # the backslash stayed in its literal

@@ -12,6 +12,7 @@ type DraftDiff = components["schemas"]["DraftDiff"];
 type KeyChanges = components["schemas"]["KeyChanges"];
 type FieldDecisionOut = components["schemas"]["FieldDecisionOut"];
 type Choice = NonNullable<FieldDecisionOut["choice"]>;
+type EngineMessage = components["schemas"]["EngineMessage"];
 
 function keyed(label: string, changes: KeyChanges): string[] {
   const parts = (["added", "changed", "removed"] as const)
@@ -129,6 +130,8 @@ export function PublishDialog({
   });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  // why the client's engine refused the release (#213): owner-only, never shown in the client app
+  const [engine, setEngine] = useState<EngineMessage[]>([]);
   const live = next - 1;
   const lines = diff.data ? summary(diff.data) : [];
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
@@ -140,14 +143,20 @@ export function PublishDialog({
 
   function close() {
     setFailed(null);
+    setEngine([]);
     onClose();
   }
 
   async function publish() {
     setBusy(true);
     setFailed(null);
+    setEngine([]);
     try {
-      const done = await must(api.POST("/owner/clients/{client_id}/publish", path));
+      const { data: done, error } = await api.POST("/owner/clients/{client_id}/publish", path);
+      if (done === undefined) {
+        setEngine(error?.engine ?? []);
+        throw new Error(error?.detail ?? "Request failed");
+      }
       await Promise.all(["client", "diff", "draft", "decisions", "migration"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
       close();
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.`);
@@ -210,6 +219,19 @@ export function PublishDialog({
         {failed && (
           <Notice tone="error" title="Not published">
             <Text size="sm">{failed}</Text>
+            {engine.length > 0 && (
+              <List size="sm" aria-label="Engine messages">
+                {engine.map((m, i) => (
+                  <List.Item key={i}>
+                    <Text size="sm" component="span" ff="monospace">
+                      {m.resource}
+                      {m.elements.length ? ` (${m.elements.join(", ")})` : ""}
+                    </Text>
+                    {`: ${m.message}`}
+                  </List.Item>
+                ))}
+              </List>
+            )}
           </Notice>
         )}
 

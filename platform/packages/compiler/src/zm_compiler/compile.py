@@ -7,7 +7,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 import re
 from collections.abc import Callable, Mapping
 
-from zm_compiler.bpmn import End, Proc, set_var
+from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, group_id, validate
@@ -38,10 +38,6 @@ APPROVAL_OUTCOMES = {
     "send_back": "Send back",
     "reject": "Reject",
 }
-
-
-class CompileError(ValueError):
-    pass
 
 
 def process_key(client_slug: str, flow_key: str) -> str:
@@ -281,6 +277,10 @@ class _Compiler:
         outs, routes = t.outcomes, t.route
         if not outs and not routes:
             p.flow(tid, after)
+        elif len(outs) == 1:
+            # one button: no gateway (a single conditional flow is refused by the engine, #213);
+            # the form still shows its label and sets `<task>_outcome`
+            p.flow(tid, target(outs[0].to), name=outs[0].label, hint=f"{tid}_{outs[0].id}")
         else:
             self.branches(p, t, after, target)
         if approval_ids:

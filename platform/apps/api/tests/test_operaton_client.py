@@ -351,3 +351,34 @@ def test_odd_answers_are_502_not_crashes(op: OperatonClient, answer: httpx.Respo
 def test_empty_success_is_none(op: OperatonClient) -> None:
     respx.post(f"{BASE}/task/t1/claim").respond(204)
     assert run(op.claim("t1", "u1")) is None
+
+
+PARSE_REFUSAL = {
+    "type": "ParseException",
+    "message": "ENGINE-09005 Could not parse BPMN process.",
+    "details": {
+        "zm_pilot__store_launch__legal.bpmn": {
+            "errors": [
+                {
+                    "message": "Exclusive Gateway 'ma_note_gw' has only one outgoing sequence flow"
+                    " ('f3'). This is not allowed to have a condition.",
+                    "line": 4,
+                    "column": 1,
+                    "mainElementId": "ma_note_gw",
+                    "elementIds": ["ma_note_gw"],
+                }
+            ],
+            "warnings": [],
+        }
+    },
+}
+
+
+@respx.mock
+def test_a_refused_deployment_keeps_the_engines_parse_report(op: OperatonClient) -> None:
+    respx.get(f"{BASE}/deployment").respond(200, json=[])
+    respx.post(f"{BASE}/deployment/create").respond(400, json=PARSE_REFUSAL)
+    with pytest.raises(OperatonError) as err:
+        run(op.deploy("pilot-release", {"a.bpmn": b"<x/>"}))
+    assert err.value.status == 400
+    assert err.value.details == PARSE_REFUSAL["details"]

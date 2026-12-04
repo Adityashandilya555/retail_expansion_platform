@@ -14,6 +14,10 @@ from xml.sax.saxutils import escape, quoteattr
 NAMESPACE = "https://z-matrix/workflow"
 
 
+class CompileError(ValueError):
+    pass
+
+
 @dataclass
 class End:
     """An end event created inline as a flow target."""
@@ -25,8 +29,13 @@ class End:
     """Variables set by a start listener on the end event, in order."""
 
 
+EXPRESSION = ("${", "#{")
+"""What makes Operaton evaluate a string (JUEL has no sandbox): never in an author's text (#213)."""
+
+
 def set_var(name: str, value: str) -> str:
-    escaped = str(value).replace("'", "\\'")
+    # JUEL string literal: escape the escape character first, then the quote
+    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
     return f"${{execution.setVariable('{name}', '{escaped}')}}"
 
 
@@ -53,6 +62,9 @@ class Proc:
             raise ValueError(f"duplicate BPMN node id {id_!r} in {self.pid}")
         if kw.get("form") and "${" in kw["form"]:
             raise ValueError(f"form key {kw['form']!r} must not contain an expression")
+        if kind == "task" and any(e in name for e in EXPRESSION):
+            # Operaton evaluates a user task's name when it creates the task (TaskDecorator)
+            raise ValueError(f"task name {name!r} of {id_} must not contain an expression")
         self.nodes[id_] = dict(kind=kind, name=name, **kw)
         return id_
 
@@ -77,6 +89,14 @@ class Proc:
         for f in self.flows:
             if f["src"] not in self.nodes or f["tgt"] not in self.nodes:
                 raise ValueError(f"dangling flow {f} in {self.pid}")
+        for gw, n in self.nodes.items():
+            outs = [f for f in self.flows if f["src"] == gw]
+            if n["kind"] == "xor" and len(outs) == 1 and outs[0]["cond"]:
+                # Operaton refuses it (BpmnParse validateExclusiveGateway, ENGINE-09005)
+                task = next((f["src"] for f in self.flows if f["tgt"] == gw), "?")
+                raise CompileError(
+                    f"gateway {gw} after {task} in {self.pid}: one outgoing flow with a condition"
+                )
         errors = sorted({n["error"] for n in self.nodes.values() if n.get("error")})
         body = [f'<bpmn:error id="Error_{c}" name="{c}" errorCode="{c}" />' for c in errors]
         attrs = f'id="{self.pid}" name={quoteattr(self.name)} isExecutable="true"'

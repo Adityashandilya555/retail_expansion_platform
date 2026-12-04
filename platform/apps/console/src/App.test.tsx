@@ -392,6 +392,35 @@ test("publishing an unchanged draft says so, not as an error", async () => {
   expect(screen.queryByText("Couldn't continue")).toBeNull();
 });
 
+test("when the engine refuses the release, the dialog lists each of its messages (#213)", async () => {
+  const message = "Exclusive Gateway 'ma_note_gw' has only one outgoing sequence flow ('f3').";
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone) })),
+    [`POST /owner/clients/${ID}/publish`]: () =>
+      json(
+        {
+          type: "about:blank",
+          title: "Bad Request",
+          status: 400,
+          detail: "The process engine refused the release",
+          request_id: "r",
+          errors: null,
+          code: null,
+          engine: [{ resource: "zm_pilot__store_launch__legal.bpmn", message, elements: ["ma_note_gw"] }],
+        },
+        400,
+      ),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Publish draft as v1" }));
+  const dialog = await screen.findByRole("dialog", { name: "Publish v1?" });
+  await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+  const list = await within(dialog).findByRole("list", { name: "Engine messages" });
+  expect(list.textContent).toBe(`zm_pilot__store_launch__legal.bpmn (ma_note_gw): ${message}`);
+  expect(within(dialog).getByText("The process engine refused the release")).toBeDefined();
+});
+
 // --- the Publish dialog (#43) ---------------------------------------------------------------
 
 const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };

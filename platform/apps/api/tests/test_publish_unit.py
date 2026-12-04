@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, publish, releases
 from zm_api.context import Resolver
-from zm_api.errors import NotFound, ServiceUnavailable, UnprocessableContent
+from zm_api.errors import EngineMessage, NotFound, ServiceUnavailable, UnprocessableContent
 from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
@@ -325,3 +325,44 @@ def test_a_database_failure_is_503_with_a_retry_hint() -> None:
     ctx = type("Ctx", (), {"db": Db(), "client": client})()
     with pytest.raises(ServiceUnavailable, match="publish again"):
         asyncio.run(publish.publish(ctx, None, None))  # type: ignore[arg-type]
+
+
+def test_an_engine_refusal_lists_each_message_with_its_resource() -> None:
+    from .test_operaton_client import PARSE_REFUSAL
+
+    assert publish.engine_messages(PARSE_REFUSAL["details"]) == [
+        EngineMessage(
+            resource="zm_pilot__store_launch__legal.bpmn",
+            message=PARSE_REFUSAL["details"]["zm_pilot__store_launch__legal.bpmn"]["errors"][0][
+                "message"
+            ],
+            elements=["ma_note_gw"],
+        )
+    ]
+
+
+def test_publish_answers_400_with_the_engines_reasons(
+    api: TestClient, rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_operaton_client import PARSE_REFUSAL
+
+    async def refused(*_: Any) -> Any:
+        raise publish.BadRequest(
+            "The process engine refused the release",
+            engine=publish.engine_messages(PARSE_REFUSAL["details"]),
+        )
+
+    async def context(_row: Client) -> Any:
+        return None
+
+    monkeypatch.setattr(publish, "publish", refused)
+    monkeypatch.setattr(api.app.state.resolver, "context", context)  # type: ignore[attr-defined]
+    response = api.post(
+        f"/owner/clients/{rows['pilot-local'].id}/publish",
+        headers=bearer(token("owner", client=None)),
+    )
+    assert response.status_code == 400, response.text
+    (message,) = response.json()["engine"]
+    assert message["resource"] == "zm_pilot__store_launch__legal.bpmn"
+    assert message["elements"] == ["ma_note_gw"]
+    assert "only one outgoing sequence flow" in message["message"]
