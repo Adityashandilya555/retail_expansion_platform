@@ -18,7 +18,7 @@ sets their department levels and deactivates them. They can't change the flow, f
 """
 
 import secrets as token_bytes
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -27,9 +27,16 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, secrets
+from zm_api import delegation, releases, secrets
 from zm_api.auth import Membership, _sha
-from zm_api.context import ClientContext, ClientCtx, UserId, client_context, owner_router
+from zm_api.context import (
+    ClientContext,
+    ClientCtx,
+    UserId,
+    client_context,
+    client_router,
+    owner_router,
+)
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_api.users import sync_user
@@ -58,6 +65,9 @@ class UserPatch(BaseModel):
     roles: list[str] | None = None
     """Replaces the roles held (keys of the active release's `org.roles`); leave out to keep."""
     status: Literal["active", "deactivated"] | None = None
+    open_steps: Literal["group"] | UUID | None = None
+    """Deactivating: where the person's open steps go, back to their group (`group`, the default)
+    or to this person."""
     """`active` reactivates (an invitee who never accepted goes back to `invited`)."""
 
 
@@ -349,6 +359,11 @@ async def update_user(
                 ),
                 {"id": user_id},
             )
+    if body.status == "deactivated":
+        # after the change (the last-admin rule may refuse it): sent again, this finishes the hand
+        # over an engine failure interrupted
+        to = None if body.open_steps in (None, "group") else body.open_steps
+        await delegation.hand_over(ctx, user_id, to, me)
     await sync_user(ctx, user_id)
     return await _user(ctx, user_id)
 
@@ -365,3 +380,49 @@ async def list_roles(ctx: ClientCtx) -> list[Role]:
     """What `roles` may name: the active release's roles."""
     async with ctx.db.connect() as conn:
         return await roles_of_release(conn)
+
+
+# --- out of office: /app/people/{id}/away ------------------------------------------------------
+
+people_routes = client_router()
+
+
+class AwayIn(BaseModel):
+    starts_on: date
+    ends_on: date
+    cover: UUID
+    """Who covers: they get the person's tasks and roles while the window lasts."""
+
+
+class AwayOut(AwayIn):
+    cover_name: str
+
+
+def _away(found: delegation.Away) -> AwayOut:
+    return AwayOut(
+        starts_on=found.starts_on,
+        ends_on=found.ends_on,
+        cover=found.cover,
+        cover_name=found.cover_name,
+    )
+
+
+@people_routes.get("/people/{person_id}/away")
+async def get_away(person_id: UUID, ctx: ClientCtx, uid: UserId) -> AwayOut | None:
+    """The person's out-of-office window, or null. The person or a client admin."""
+    found = await delegation.get_away(ctx, uid, person_id)
+    return _away(found) if found else None
+
+
+@people_routes.put("/people/{person_id}/away")
+async def put_away(person_id: UUID, body: AwayIn, ctx: ClientCtx, uid: UserId) -> AwayOut:
+    """Set the window (replacing any). The worker hands their tasks to the cover while it is
+    on and takes them back after."""
+    return _away(
+        await delegation.put_away(ctx, uid, person_id, body.starts_on, body.ends_on, body.cover)
+    )
+
+
+@people_routes.delete("/people/{person_id}/away", status_code=204)
+async def delete_away(person_id: UUID, ctx: ClientCtx, uid: UserId) -> None:
+    await delegation.delete_away(ctx, uid, person_id)

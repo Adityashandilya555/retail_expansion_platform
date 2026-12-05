@@ -1,0 +1,551 @@
+"""Taking and releasing a step, asking a colleague, being away, a leaver's steps (#232).
+
+- **Claim and unclaim** take a step for me and give it back to its group. Both call Operaton as
+  the service account and record a row in `app.task_reassignments` (`kind`, vault migration 0021)
+  after it answered.
+- **Ask a colleague** is Operaton's `delegate`: the holder stays the owner and the colleague is the
+  assignee. The colleague's submit stores their values in `app.task_delegations.values` and calls
+  `resolve`: nothing goes to `case_values` or the engine. The owner's form is prefilled from
+  them, and the owner's own submit is the normal one (the history credits the owner). A colleague
+  can't ask a third person (409), and an approval step goes only to someone who could do it.
+- **Away** (`app.away`): the worker's sweep (`sweep_away`) delegates the tasks of someone in an
+  active window to their cover, and resolves them back once it ends. The cover also holds the
+  absent person's roles meanwhile (`tasks.person`).
+- **Leaving**: deactivating someone sends their open steps back to their group, or to a person.
+- **Team**: the open steps of the departments where the user may reassign.
+
+The engine is called first and the row recorded after it answered; no transaction spans an engine
+call.
+"""
+
+import logging
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from zm_api import approvals, reassign, releases, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    Unauthorized,
+    UnprocessableContent,
+)
+
+_log = logging.getLogger(__name__)
+
+
+# --- take and release --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Held:
+    task_id: str
+    assignee: str | None
+    assignee_name: str | None
+
+
+async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
+    """Take the open step for me: 409 "With <name>" if someone else holds it, 403 if I couldn't
+    do it, 404 if I can't see it."""
+    view = await tasks.open_task(ctx, user_id, task_id)
+    holder = view.task.get("assignee")
+    if holder == str(user_id):
+        return Held(task_id, holder, view.assignee_name)  # mine already
+    tasks.refuse_if_with_another(view, user_id)
+    if not view.editable:
+        raise Forbidden("You can't take this step")
+    try:
+        await ctx.operaton.claim(task_id, str(user_id))
+    except ApiError as e:
+        if tasks._claimed(e):
+            raise Conflict("Someone else has taken this step") from e
+        raise
+    async with ctx.db.begin() as conn:
+        await reassign.record(
+            conn,
+            view,
+            view.task["taskDefinitionKey"],
+            task_id,
+            user_id,
+            to_user=user_id,
+            kind="claim",
+        )
+    return Held(task_id, str(user_id), await _name(ctx, user_id))
+
+
+async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
+    """Give the step back to its group: the holder, or someone who may reassign it (403)."""
+    view = await tasks.open_task(ctx, user_id, task_id)
+    holder = view.task.get("assignee")
+    if holder is None:
+        raise Conflict("Nobody holds this step")
+    if holder != str(user_id) and not await reassign.supervises(ctx, view):
+        raise Forbidden("Only whoever holds this step, or a supervisor, can release it")
+    group = ",".join(await reassign.groups_of(ctx, task_id)) or None
+    await ctx.operaton.unclaim(task_id)
+    async with ctx.db.begin() as conn:
+        await reassign.record(
+            conn,
+            view,
+            view.task["taskDefinitionKey"],
+            task_id,
+            user_id,
+            from_user=tasks._person_uuid(holder),
+            kind="unclaim",
+            to_group=group,
+        )
+    return Held(task_id, None, None)
+
+
+async def _name(ctx: ClientContext, user_id: UUID) -> str:
+    async with ctx.db.connect() as conn:
+        return (await tasks.names_of(conn, [user_id])).get(str(user_id), tasks.UNKNOWN_PERSON)
+
+
+# --- ask a colleague ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Pending:
+    """An unresolved delegation of a task."""
+
+    id: int
+    case_id: UUID
+    task_def_key: str
+    owner: UUID
+    delegate: UUID
+    kind: str
+
+
+_PENDING = (
+    "select id, case_id, task_def_key, owner, delegate, kind from app.task_delegations"
+    " where operaton_task_id = :t and resolved_at is null order by id desc limit 1"
+)
+
+
+async def pending(conn: AsyncConnection, task_id: str) -> Pending | None:
+    row = (await conn.execute(text(_PENDING), {"t": task_id})).first()
+    return Pending(**row._mapping) if row is not None else None
+
+
+@dataclass(frozen=True)
+class Delegated:
+    task_id: str
+    assignee: str
+    assignee_name: str
+
+
+def _task_def(view: tasks.TaskView) -> dict[str, Any]:
+    flow = tasks._flow(view.release.workflow, view.case.flow)
+    return (reassign._step_def(flow, view.task["taskDefinitionKey"]) if flow else None) or {}
+
+
+def _approval_link(view: tasks.TaskView) -> dict[str, Any] | None:
+    """The chain link an approval step is for; None for any other step."""
+    key = view.task["taskDefinitionKey"]
+    step = approvals.step_of(view.release.workflow, key)
+    return None if step is None else step.approval["chain"][step.ids.index(key)]
+
+
+def _cannot(message: str, path: str = "/to") -> UnprocessableContent:
+    return UnprocessableContent(message, errors=[FieldError(path=path, message=message)])
+
+
+async def delegate(
+    ctx: ClientContext, user_id: UUID, task_id: str, to: UUID, reason: str | None = None
+) -> Delegated:
+    """Ask `to` to help with the step I hold: they get the task, I stay its owner. 403 unless I
+    hold it, 409 if it is with someone else already (no chains), 422 if the step can't be
+    delegated or `to` couldn't do an approval step."""
+    view = await tasks.open_task(ctx, user_id, task_id)
+    holder = view.task.get("assignee")
+    if holder is None:
+        raise Conflict("Take this step first")
+    if holder != str(user_id):
+        raise Forbidden("Only whoever holds this step can ask a colleague")
+    if _task_def(view).get("delegable") is False:
+        raise _cannot("This step can't be delegated", "/")
+    async with ctx.db.connect() as conn:
+        waiting = await pending(conn, task_id)
+        names = await tasks.names_of(conn, [waiting.delegate] if waiting else [])
+        if waiting is None:
+            colleague = await _active(conn, to)
+    if waiting is not None:
+        raise Conflict(f"With {names.get(str(waiting.delegate), tasks.UNKNOWN_PERSON)}")
+    if to == user_id or colleague is None:
+        raise _cannot("Ask someone else, who is active here")
+    link = _approval_link(view)
+    # #217: separation of duties
+    if link is not None and colleague.levels.get(link["department"], 0) < link["level"]:
+        raise _cannot("This approval goes only to someone who could approve it")
+    await ctx.operaton.delegate(task_id, str(to))
+    try:
+        async with ctx.db.begin() as conn:
+            await _insert(conn, view, user_id, to, user_id, "ask", (reason or "").strip() or None)
+    except Exception:
+        try:  # the engine must not hold what the rows don't know
+            await ctx.operaton.resolve(task_id)
+        except Exception:
+            _log.exception("delegate: couldn't take task %s back", task_id)
+        raise
+    # #231: notify
+    return Delegated(task_id, str(to), (await _name(ctx, to)))
+
+
+async def colleagues(ctx: ClientContext, user_id: UUID, task_id: str) -> list[tasks.Candidate]:
+    """Whom the holder may ask about the step: the other active people, for an approval step only
+    those who could do it. 403 unless I hold it."""
+    view = await tasks.open_task(ctx, user_id, task_id)
+    if view.task.get("assignee") != str(user_id):
+        raise Forbidden("Only whoever holds this step can ask a colleague")
+    link = _approval_link(view)
+    return [
+        who
+        for uid, (who, levels, _) in (await reassign.people(ctx)).items()
+        if uid != user_id and (link is None or levels.get(link["department"], 0) >= link["level"])
+    ]
+
+
+async def _active(conn: AsyncConnection, user_id: UUID) -> tasks.Person | None:
+    try:
+        return await tasks.person(conn, user_id)
+    except Unauthorized:
+        return None
+
+
+async def _insert(
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    owner: UUID,
+    delegate_: UUID,
+    by: UUID,
+    kind: str,
+    reason: str | None,
+) -> None:
+    await conn.execute(
+        text(
+            "insert into app.task_delegations (case_id, operaton_task_id, task_def_key, owner,"
+            " delegate, by_user, kind, reason) values (:c, :t, :k, :o, :d, :by, :kind, :r)"
+        ),
+        {
+            "c": view.case.id,
+            "t": view.task["id"],
+            "k": view.task["taskDefinitionKey"],
+            "o": owner,
+            "d": delegate_,
+            "by": by,
+            "kind": kind,
+            "r": reason,
+        },
+    )
+
+
+@dataclass(frozen=True)
+class Resolved:
+    task_id: str
+
+
+async def submit_as_delegate(
+    ctx: ClientContext,
+    user_id: UUID,
+    task_id: str,
+    values: Mapping[str, Any],
+    *,
+    outcome: str | None = None,
+    comment: str | None = None,
+    reason: str | None = None,
+) -> Resolved | None:
+    """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
+    submit applies). Else the values are validated as for any submit, stored with the delegation
+    and the task goes back to its owner (`resolve`); nothing reaches `case_values` or the engine's
+    variables."""
+    view = await tasks.open_task(ctx, user_id, task_id)
+    async with ctx.db.connect() as conn:
+        waiting = await pending(conn, task_id)
+    if waiting is None or waiting.delegate != user_id or view.task.get("assignee") != str(user_id):
+        return None
+    merged, *_ = await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
+    save = text("update app.task_delegations set values = :v where id = :id").bindparams(
+        bindparam("v", type_=JSONB)
+    )
+    async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
+        await conn.execute(save, {"v": merged, "id": waiting.id})
+    await ctx.operaton.resolve(task_id)
+    async with ctx.db.begin() as conn:
+        await _resolved(conn, waiting.id)
+    return Resolved(task_id)
+
+
+async def _resolved(conn: AsyncConnection, delegation_id: int) -> None:
+    await conn.execute(
+        text("update app.task_delegations set resolved_at = now() where id = :id"),
+        {"id": delegation_id},
+    )
+
+
+@dataclass(frozen=True)
+class Delegation:
+    by_name: str
+    """The colleague asked."""
+    values: dict[str, Any] | None
+    resolved_at: datetime | None
+
+
+async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegation | None:
+    """The task's latest delegation, for the person who asked or the one asked; None for anyone
+    else or none."""
+    async with ctx.db.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "select d.owner, d.delegate, d.values, d.resolved_at, u.name from"
+                    " app.task_delegations d left join app.users u on u.id = d.delegate"
+                    " where d.operaton_task_id = :t order by d.id desc limit 1"
+                ),
+                {"t": task_id},
+            )
+        ).first()
+    if row is None or user_id not in (row.owner, row.delegate):
+        return None
+    return Delegation(row.name or tasks.UNKNOWN_PERSON, row.values, row.resolved_at)
+
+
+# --- out of office -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Away:
+    user_id: UUID
+    starts_on: date
+    ends_on: date
+    cover: UUID
+    cover_name: str
+
+
+async def _may_edit_away(ctx: ClientContext, by: UUID, person_id: UUID) -> None:
+    """404 for someone who isn't here, 403 unless it is me or I am a client admin."""
+    async with ctx.db.connect() as conn:
+        found = (
+            await conn.execute(text("select 1 from app.users where id = :id"), {"id": person_id})
+        ).first()
+        if found is None:
+            raise NotFound("No such person")
+        if by != person_id:
+            admin = (
+                await conn.execute(
+                    text("select is_client_admin from app.users where id = :id"), {"id": by}
+                )
+            ).scalar_one_or_none()
+            if not admin:
+                raise Forbidden("Only the person or a client admin can do this")
+
+
+async def get_away(ctx: ClientContext, by: UUID, person_id: UUID) -> Away | None:
+    await _may_edit_away(ctx, by, person_id)
+    async with ctx.db.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "select a.starts_on, a.ends_on, a.cover, c.name from app.away a"
+                    " join app.users c on c.id = a.cover where a.user_id = :id"
+                    " order by a.id desc limit 1"
+                ),
+                {"id": person_id},
+            )
+        ).first()
+    return Away(person_id, row.starts_on, row.ends_on, row.cover, row.name) if row else None
+
+
+async def put_away(
+    ctx: ClientContext,
+    by: UUID,
+    person_id: UUID,
+    starts_on: date,
+    ends_on: date,
+    cover: UUID,
+) -> Away:
+    """Set the person's out-of-office window (replacing any); the cover is someone else, active."""
+    await _may_edit_away(ctx, by, person_id)
+    if ends_on < starts_on:
+        raise _cannot("The window ends before it starts", "/ends_on")
+    if cover == person_id:
+        raise _cannot("Someone else must cover", "/cover")
+    async with ctx.db.begin() as conn:
+        covering = await _active(conn, cover)
+        if covering is None:
+            raise _cannot("The cover must be an active person", "/cover")
+        await conn.execute(text("delete from app.away where user_id = :id"), {"id": person_id})
+        await conn.execute(
+            text(
+                "insert into app.away (user_id, starts_on, ends_on, cover, by_user)"
+                " values (:id, :s, :e, :c, :by)"
+            ),
+            {"id": person_id, "s": starts_on, "e": ends_on, "c": cover, "by": by},
+        )
+        name = (await tasks.names_of(conn, [cover])).get(str(cover), tasks.UNKNOWN_PERSON)
+    return Away(person_id, starts_on, ends_on, cover, name)
+
+
+async def delete_away(ctx: ClientContext, by: UUID, person_id: UUID) -> None:
+    await _may_edit_away(ctx, by, person_id)
+    async with ctx.db.begin() as conn:
+        await conn.execute(text("delete from app.away where user_id = :id"), {"id": person_id})
+
+
+async def sweep_away(ctx: ClientContext) -> Counter[str]:
+    """One pass: while a window is active, each task held by the absent person, with no
+    delegation yet, goes to the cover (`kind='away'`); once none covers them, an `away`
+    delegation still pending is resolved back. Counts `delegated`, `returned` and `failed`."""
+    out: Counter[str] = Counter()
+    async with ctx.db.connect() as conn:
+        windows = (
+            await conn.execute(
+                text(
+                    "select user_id, cover, by_user from app.away"
+                    " where current_date between starts_on and ends_on"
+                )
+            )
+        ).all()
+        over = (
+            await conn.execute(
+                text(
+                    "select d.id, d.operaton_task_id from app.task_delegations d"
+                    " where d.kind = 'away' and d.resolved_at is null and not exists ("
+                    " select 1 from app.away a where a.user_id = d.owner and a.cover = d.delegate"
+                    " and current_date between a.starts_on and a.ends_on)"
+                )
+            )
+        ).all()
+    for w in windows:
+        await _hand_to_cover(ctx, w.user_id, w.cover, w.by_user, out)
+    for d in over:
+        try:
+            try:
+                await ctx.operaton.resolve(d.operaton_task_id)
+            except NotFound:  # done meanwhile: nothing left to give back
+                pass
+            async with ctx.db.begin() as conn:
+                await _resolved(conn, d.id)
+            out["returned"] += 1
+        except Exception:
+            _log.exception("away: couldn't return task %s", d.operaton_task_id)
+            out["failed"] += 1
+    return out
+
+
+async def _hand_to_cover(
+    ctx: ClientContext, user_id: UUID, cover: UUID, by: UUID, out: Counter[str]
+) -> None:
+    held = await ctx.operaton.all_tasks({"assignee": str(user_id)})
+    items = await tasks._items(ctx, held, None)
+    for item, case, _ in items:
+        try:
+            async with ctx.db.connect() as conn:
+                seen = (
+                    await conn.execute(
+                        text("select 1 from app.task_delegations where operaton_task_id = :t"),
+                        {"t": item.id},
+                    )
+                ).first()
+            if seen is not None:
+                continue
+            await ctx.operaton.delegate(item.id, str(cover))
+            task = next(t for t in held if t["id"] == item.id)
+            view = _Row(case, task)
+            async with ctx.db.begin() as conn:
+                await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
+            # #231: notify
+            out["delegated"] += 1
+        except Exception:
+            _log.exception("away: couldn't delegate task %s", item.id)
+            out["failed"] += 1
+
+
+@dataclass(frozen=True)
+class _Row:
+    """What `_insert` reads of a view: the case and the engine's task."""
+
+    case: Any
+    task: Mapping[str, Any]
+
+
+# --- a leaver's steps --------------------------------------------------------------------------
+
+
+async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID) -> int:
+    """Each open step personally assigned to `leaver` goes back to its group (`to` None) or to
+    `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated."""
+    held = await ctx.operaton.all_tasks({"assignee": str(leaver)})
+    moved = 0
+    for item, case, _ in await tasks._items(ctx, held, None):
+        task = next(t for t in held if t["id"] == item.id)
+        group = None
+        if to is None:
+            group = ",".join(await reassign.groups_of(ctx, item.id)) or None
+            await ctx.operaton.unclaim(item.id)
+        else:
+            await ctx.operaton.set_assignee(item.id, str(to))
+        async with ctx.db.begin() as conn:
+            await reassign.record(
+                conn,
+                _Row(case, task),  # type: ignore[arg-type]
+                task["taskDefinitionKey"],
+                item.id,
+                by,
+                from_user=leaver,
+                to_user=to,
+                kind="leave",
+                to_group=group,
+            )
+        moved += 1
+    return moved
+
+
+# --- the team's open steps ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TeamTask:
+    item: tasks.TaskItem
+    age_hours: int
+
+
+async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
+    """The open steps of the departments where the user is above level 1, those the flow's policy
+    lets them reassign, oldest first, with the holder and how long it has been open."""
+    async with ctx.db.connect() as conn:
+        me = await tasks.person(conn, user_id)
+        release = await releases.active_release(conn)
+    if release is None or not any(n >= 2 for n in me.levels.values()):
+        raise Forbidden("The team's steps are for level 2 and above")
+    found = await tasks.list_tasks(ctx, user_id, "team")
+    holders = {u for t in found if (u := tasks._person_uuid(t.assignee)) is not None}
+    levels = {h: await reassign._memberships(ctx, h) for h in holders}
+    workflow = release.workflow
+    now = datetime.now().astimezone()
+    out = []
+    for item in found:
+        flow = tasks._flow(workflow, item.flow)
+        key = _key_of(item, workflow)
+        held = levels.get(tasks._person_uuid(item.assignee) or me.id)
+        if key is not None and reassign.may_reassign(
+            workflow, flow, key, me.levels, me.roles, held
+        ):
+            out.append(TeamTask(item, max(0, int((now - item.created).total_seconds() // 3600))))
+    return out
+
+
+def _key_of(item: tasks.TaskItem, workflow: Mapping[str, Any]) -> str | None:
+    """The task definition key of a listed task: its form key is `zm:<key>`."""
+    return (item.form_key or "").removeprefix("zm:") or None

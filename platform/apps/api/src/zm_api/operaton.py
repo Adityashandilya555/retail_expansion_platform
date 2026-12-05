@@ -359,6 +359,17 @@ class OperatonClient:
     async def unclaim(self, task_id: str) -> None:
         await self._call("unclaim", "POST", f"task/{_id(task_id)}/unclaim")
 
+    async def delegate(self, task_id: str, user_id: str) -> None:
+        """`POST /task/{id}/delegate` (#232): ask `user_id` to help. The holder becomes the owner
+        and the task's assignee is `user_id`, with delegation state PENDING until `resolve`."""
+        path = f"task/{_id(task_id)}/delegate"
+        await self._call("delegate", "POST", path, json={"userId": user_id})
+
+    async def resolve(self, task_id: str) -> None:
+        """`POST /task/{id}/resolve` (#232): the delegate is done and the task goes back to its
+        owner. Sends no variables: only routing variables reach Operaton (D5)."""
+        await self._call("resolve", "POST", f"task/{_id(task_id)}/resolve", json={"variables": {}})
+
     async def complete(self, task_id: str, values: Mapping[str, Any]) -> None:
         body = {"variables": variables(values)}
         await self._call("complete", "POST", f"task/{_id(task_id)}/complete", json=body)
