@@ -128,8 +128,8 @@ def merge(
     last: dict[str, Any] = {}
     kept: list[FieldChange] = []
     for e in found:
-        if e.source == "engine" and e.field in last and last[e.field] == e.new:
-            continue  # a call activity's in/out copy of a value, across instances: no change
+        if last.get(e.field) == e.new:
+            continue  # same as before (unset is None), or a call activity's copy: no change
         e.old = last.get(e.field)
         last[e.field] = e.new
         kept.append(e)
