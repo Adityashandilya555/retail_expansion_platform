@@ -572,3 +572,34 @@ def test_after_a_rollback_to_v1_a_v2_site_and_v2s_fields_are_kept(
         assert [e.path for e in refused.value.errors or []] == ["fields.state.type"]
     finally:
         activate(2)
+
+
+def test_an_empty_visible_to_in_arrange_form_is_refused_or_kept() -> None:
+    """#194, pinning today's behaviour: arrange_form with `visible_to: []` (nobody) is REFUSED,
+    not kept. The tool's arguments accept the list, but the patched document fails validation
+    ("visible_to" must hold at least one entry), so the draft stays as it was. `None` (everyone,
+    as every DEMO_2 form sends) is kept."""
+    doc = matrix_retail()
+    t = tools.TOOLS["arrange_form"]
+    assert t.edit is not None
+
+    def arranged(visible_to: list[str] | None) -> Doc:
+        section = {
+            "key": "details",
+            "title": "Submit site details",
+            "hidden_below_level": None,
+            "visible_to": visible_to,
+            "rows": [[{"field": k, "span": 12}] for k in DETAILS_FORM],
+        }
+        args = t.args.model_validate(
+            sent("arrange_form", {"form": "bd_site_details", "sections": [section]})
+        )
+        return drafts.patched(doc, t.edit(doc, args), V1)[0]
+
+    kept = arranged(None)
+    assert kept["forms"]["bd_site_details"]["sections"][0].get("visible_to") is None
+    with pytest.raises((UnprocessableContent, ValueError)) as refused:
+        arranged([])
+    assert "visible_to" in str(refused.value) or "visible_to" in repr(
+        getattr(refused.value, "errors", "")
+    )

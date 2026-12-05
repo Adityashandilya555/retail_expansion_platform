@@ -355,3 +355,113 @@ def test_history_is_read_in_chunks_and_a_full_page_is_an_error() -> None:
     full = SimpleNamespace(operaton=FakeEngine(2))  # more rows than 1 name allows: not trusted
     with pytest.raises(RuntimeError, match="passed"):
         asyncio.run(cases.history_variables(full, ids[:10], ["x"]))  # type: ignore[arg-type]
+
+
+def test_department_list_makes_one_history_call_per_501_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194: a department viewer's reach reads history only for the cases that could have reached
+    them (the SQL pre-filter and the open tasks of their groups), at most one request per 501 of
+    those, and for a list only the newest 501 of them."""
+    import math
+    from types import SimpleNamespace
+
+    workflow = matrix_retail()
+    stage = next(s["key"] for s in STAGES if s["department"] == "legal")
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [
+        {
+            "id": uuid.uuid4(),
+            "code": f"MX-{i:04d}",
+            "flow": "store_launch",
+            "release_version": 1,
+            "process_instance_id": f"p{i}",
+            "created_at": created,
+            "started_version": 1,
+        }
+        for i in range(5000)
+    ]
+
+    class Conn:
+        asked: list[Any] = []
+
+        async def execute(self, sql: Any, params: Any = None) -> Any:
+            text = str(sql)
+            if "app.submissions s" in text and "join app.cases" in text:
+                return []  # nothing committed yet: every case needs its history read
+            self.asked.append(params)
+            n = params["n"] if params and params.get("n") else len(rows)
+            return SimpleNamespace(mappings=lambda: rows[:n])
+
+    class Engine:
+        def __init__(self) -> None:
+            self.history = 0
+            self.task_queries: list[Any] = []
+
+        async def list_tasks(self, query: Any, *, max_results: int) -> list[dict]:
+            self.task_queries.append((query, max_results))
+            return [{"id": f"t{i}", "processInstanceId": f"p{i}"} for i in range(len(rows))]
+
+        async def history_variables(
+            self, ids: list[str], names: list[str], *, max_results: int
+        ) -> list:
+            self.history += 1
+            return [{"processInstanceId": i, "name": f"m_{stage}", "value": "done"} for i in ids]
+
+    async def workflows(_: Any, versions: Any) -> dict:
+        return {1: workflow}
+
+    async def items(_: Any, found: list[dict], __: Any) -> list:
+        by = {r["process_instance_id"]: r["code"] for r in rows}
+        return [(SimpleNamespace(case_code=by[t["processInstanceId"]]), None, None) for t in found]
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(tasks, "_items", items)
+
+    def reach(limit: int | None) -> tuple[set[str], Engine]:
+        engine = Engine()
+        ctx = SimpleNamespace(operaton=engine)
+        found = asyncio.run(
+            cases._reached(ctx, Conn(), frozenset({"legal"}), None, {"legal__L2"}, limit)  # type: ignore[arg-type]
+        )
+        return found, engine
+
+    # a list: the newest 501 only (the SQL's `limit`), one history request
+    found, engine = reach(cases.MAX_CASES + 1)
+    assert len(found) == cases.MAX_CASES + 1
+    assert engine.history == 1
+    # one task query by the viewer's groups, up to 5000
+    assert engine.task_queries == [
+        ({"candidateGroups": ["legal__L2"], "includeAssignedTasks": True}, 5000)
+    ]
+    # nothing cut (a `?status=` list): one request per 501 cases looked at
+    found, engine = reach(None)
+    assert len(found) == 5000
+    assert engine.history <= math.ceil(len(found) / cases.HISTORY_CHUNK)
+    assert cases.HISTORY_CHUNK == 501
+
+
+def test_assignee_is_hidden_when_its_field_is() -> None:
+    """#194: an open step assigned from a `user` field shows its holder only to someone who may
+    see that field (the test `can_reassign` uses); a hidden field leaves `assignee` empty."""
+    workflow = matrix_retail()
+    flow = tasks._flow(workflow, "store_launch")
+    assert flow is not None
+    from types import SimpleNamespace
+
+    item = SimpleNamespace(form_key="zm:design_recce", assignee="asha-id")
+    group_task = SimpleNamespace(form_key="zm:design_recce_review", assignee="someone")
+    hidden = tasks.hidden_fields(_hide(workflow, "design_allocate", ["legal"]), {"design": 2})
+    shown = tasks.hidden_fields(workflow, {"design": 2})
+    assert hidden == {"design_exec"} and shown == set()
+    # assigned from design_exec: its holder only for someone who sees the field
+    assert cases._assignee_shown(flow, item, shown) == "asha-id"  # type: ignore[arg-type]
+    assert cases._assignee_shown(flow, item, hidden) is None  # type: ignore[arg-type]
+    # a group's step has no field behind it
+    assert cases._assignee_shown(flow, group_task, hidden) == "someone"  # type: ignore[arg-type]
+
+
+def _hide(workflow: dict[str, Any], form: str, visible_to: list[str]) -> dict[str, Any]:
+    out = copy.deepcopy(workflow)
+    out["forms"][form]["sections"][0]["visible_to"] = visible_to
+    return out

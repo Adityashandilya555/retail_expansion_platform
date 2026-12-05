@@ -502,3 +502,48 @@ def test_the_closed_case_activity_ends_with_its_stages_closed(world: World) -> N
     assert ("submitted", "legal_change_request") in seen
     assert {("stage_closed", "legal"), ("stage_closed", "finance")} <= set(seen)
     assert ("stage_done", "legal") not in seen
+
+
+def test_a_newer_release_hides_a_field_in_list_case_files_and_task(world: World) -> None:
+    """#194, like test_hidden_sections_are_masked_in_both_endpoints but for a rule only a NEWER
+    release has: v2 shows `deal_notes` to Legal only, in every section that places it. BD L2 saw
+    it on cases started on v1; now the list, the case page, its files and a task read on v1's form
+    all leave it out. Runs last: it publishes v2, which stays active for the module."""
+    a, b = world.codes["A"], world.codes["B"]
+    bd2 = "bd2"
+    assert rows(world, bd2)[a]["fields"]["deal_notes"] == "Rent can drop 5%"
+
+    def reading() -> dict[str, Any]:
+        """bd2 reads bd1's open bd_site_details task on B (a team task: they can't submit it)."""
+        task = next(
+            t
+            for t in world.get(bd2, "/app/tasks", scope="team", case=b)
+            if t["form_key"] == "zm:bd_site_details"
+        )
+        return world.get(bd2, f"/app/tasks/{task['id']}")
+
+    assert "deal_notes" in reading()["form"]["schema"]["properties"]
+
+    v2 = workflow()
+    for form, key in (("start", "deal"), ("bd_site_details", "deal_again")):
+        section = next(s for s in v2["forms"][form]["sections"] if s["key"] == key)
+        section.pop("hidden_below_level", None)
+        section["visible_to"] = ["legal"]
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb where id = 1", json.dumps(v2))
+
+    async def release() -> None:
+        async with Stack() as stack:
+            await publish(await stack.ctx(world.slug), stack.registry.engine(), None)
+
+    asyncio.run(release())
+    cache_clear()
+
+    assert "deal_notes" not in rows(world, bd2)[a]["fields"]  # the list
+    detail = world.get(bd2, f"/app/cases/{a}")  # the case page
+    assert "deal_notes" not in detail["fields"]
+    assert "deal" not in [s["key"] for s in detail["sections"]]
+    files = world.http.get(
+        f"/app/cases/{a}/files", params={"field": "deal_notes"}, headers=world.auth(bd2)
+    )
+    assert files.status_code in (404, 503), files.text  # its files: 404 (503 without Storage)
+    assert "deal_notes" not in reading()["form"]["schema"]["properties"]  # the task

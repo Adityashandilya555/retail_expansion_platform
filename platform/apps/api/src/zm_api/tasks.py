@@ -832,6 +832,9 @@ class TaskView:
     form_key: str
     form: dict[str, Any]
     """The form as this user sees it: `{schema, layout}`."""
+    hidden: frozenset[str] = frozenset()
+    """Fields hidden from this user by the task's release or the active one (`hidden_now`), read
+    once with the task so a route needn't fetch the active release again."""
 
 
 def may_open(
@@ -856,7 +859,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
-        newly = await hidden_now(conn, None, me.levels)  # the active release's own rules
+        active = await releases.active_release(conn)
+    newly = hidden_fields(active.workflow, me.levels) if active is not None else set()
     found = await _items(ctx, [task], None)
     if not found:
         raise NotFound("No such task")
@@ -881,7 +885,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
-    return TaskView(item, task, case, release, me, editable, key, form)
+    hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
+    return TaskView(item, task, case, release, me, editable, key, form, hidden)
 
 
 def binding(

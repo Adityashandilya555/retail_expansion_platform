@@ -122,13 +122,23 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
                 FieldError(path="/user_id", message="Not someone this step can be assigned to")
             ],
         )
-    done = _Done()
-    try:
-        async with ctx.db.begin() as conn:
-            await _reassign(ctx, conn, view, name, to, by, done)
-    except BaseException:
-        await _undo(ctx, name, done)
-        raise
+    # one reassignment of a case at a time: two at once would split its steps between people. A
+    # session-level lock on a connection of its own, so no transaction is open while the engine
+    # is called (a transaction-scoped lock would hold one across every HTTP call)
+    lock = f"zm_reassign:{view.case.id}"
+    async with ctx.db.connect() as held:
+        await held.execute(text("select pg_advisory_lock(hashtext(:k))"), {"k": lock})
+        await held.commit()  # the lock outlives the transaction that took it
+        try:
+            done = _Done()
+            try:
+                await _reassign(ctx, view, name, to, by, done)
+            except BaseException:
+                await _undo(ctx, name, done)
+                raise
+        finally:
+            await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
+            await held.commit()
     return Reassigned(task_id, picked.id, picked.name)
 
 
@@ -161,33 +171,31 @@ async def _undo(ctx: ClientContext, name: str, done: _Done) -> None:
 
 async def _reassign(
     ctx: ClientContext,
-    conn: Any,
     view: tasks.TaskView,
     name: str,
     to: UUID,
     by: UUID,
     done: _Done,
 ) -> None:
-    """The reassignment inside the caller's transaction; `done` records each change the engine
-    takes. Steps first (one completed meanwhile fails there, before anything changed), then the
-    field's variables, then the rows."""
+    """The reassignment, with the case's lock held by the caller; `done` records each change the
+    engine takes. A short transaction reads the field's value; every Operaton call runs with no
+    transaction open (steps first: one completed meanwhile fails there, before anything changed;
+    then the field's variables); one short transaction then writes the rows. An engine failure
+    writes nothing."""
     task_id, code, new = view.task["id"], view.case.code, str(to)
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
     whole = changes_the_field(workflow, flow, name, view.me.levels)
-    # one reassignment of a case at a time: two at once would split its steps between people
-    await conn.execute(
-        text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_reassign:{view.case.id}"}
-    )
-    latest = done.latest = (
-        await conn.execute(
-            text(
-                "select value from app.case_values where case_id = :c and field = :f"
-                " order by at desc, id desc limit 1"
-            ),
-            {"c": view.case.id, "f": name},
-        )
-    ).scalar_one_or_none()
+    async with ctx.db.connect() as conn:
+        latest = done.latest = (
+            await conn.execute(
+                text(
+                    "select value from app.case_values where case_id = :c and field = :f"
+                    " order by at desc, id desc limit 1"
+                ),
+                {"c": view.case.id, "f": name},
+            )
+        ).scalar_one_or_none()
     open_now = await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
     this = next((t for t in open_now if t["id"] == task_id), None)
     if this is None:
@@ -219,32 +227,35 @@ async def _reassign(
             before = await ctx.operaton.variable(instance["id"], name)
             await ctx.operaton.set_variables(instance["id"], {name: new})
             done.changed.append((instance["id"], before))
-        # the field's value from now on (the case's values show the person now holding it)
-        await conn.execute(
-            text(
-                "insert into app.case_values (case_id, field, value, release_version)"
-                " values (:c, :f, :v, :r)"
-            ).bindparams(bindparam("v", type_=JSONB)),
-            {"c": view.case.id, "f": name, "v": new, "r": view.case.release_version},
-        )
-    # the activity says who did it, from whom and to whom: the step's holder, or, when only the
-    # field changed (its holder already the new person), whom the field named before
-    if held or sets_field:
-        await conn.execute(
-            text(
-                "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id,"
-                " field, from_user, to_user, by_user) values (:c, :t, :o, :f, :fr, :to, :by)"
-            ),
-            {
-                "c": view.case.id,
-                "t": this["taskDefinitionKey"],
-                "o": task_id,
-                "f": name,
-                "fr": _uuid(holder if held else latest),
-                "to": to,
-                "by": by,
-            },
-        )
+    # the rows, in one short transaction once the engine has everything
+    async with ctx.db.begin() as conn:
+        if sets_field:
+            # the field's value from now on (the case's values show the person now holding it)
+            await conn.execute(
+                text(
+                    "insert into app.case_values (case_id, field, value, release_version)"
+                    " values (:c, :f, :v, :r)"
+                ).bindparams(bindparam("v", type_=JSONB)),
+                {"c": view.case.id, "f": name, "v": new, "r": view.case.release_version},
+            )
+        # the activity says who did it, from whom and to whom: the step's holder, or, when only
+        # the field changed (its holder already the new person), whom the field named before
+        if held or sets_field:
+            await conn.execute(
+                text(
+                    "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id,"
+                    " field, from_user, to_user, by_user) values (:c, :t, :o, :f, :fr, :to, :by)"
+                ),
+                {
+                    "c": view.case.id,
+                    "t": this["taskDefinitionKey"],
+                    "o": task_id,
+                    "f": name,
+                    "fr": _uuid(holder if held else latest),
+                    "to": to,
+                    "by": by,
+                },
+            )
 
 
 def _uuid(value: Any) -> UUID | None:

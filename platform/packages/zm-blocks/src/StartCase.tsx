@@ -17,6 +17,16 @@ export type StartCaseProps = Omit<ZmFormProps, "schema" | "layout" | "onSubmit">
 export const START_TIMEOUT_MS = 30_000;
 const NO_ANSWER = "The server didn't answer. Try again.";
 
+/** A short FNV-1a hash of a string, to tell one start-form schema from another. */
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
 /** "New <case>" (e.g. "New Site") and its start form, full screen below `sm`; nothing when the
  * flow has no start form. While a submit is in flight the modal can't be closed, so its answer
  * (the case page, or an error) never lands after the person thinks they cancelled.
@@ -41,6 +51,15 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
   const files = useMemo(() => fileApi(api, { flow: flow.key }), [api, flow.key]); // no case yet: no versions
   const loadPeople = useMemo(() => peopleLoader(api, { flow: flow.key }), [api, flow.key]);
   const start = flow.start_form;
+  // the whole start form (fields and layout), not just its property names: a type, label or layout
+  // change is a different form, and what was typed against the old one is not kept
+  const schemaKey = fnv1a(JSON.stringify(start ? [start.schema, start.layout] : null));
+  const [seenKey, setSeenKey] = useState(schemaKey);
+  if (seenKey !== schemaKey) {
+    // a new release changed the form: remount it empty, under a new Idempotency-Key
+    setSeenKey(schemaKey);
+    fresh();
+  }
   if (!start) return null;
 
   const title = `New ${flow.case_label}`;
@@ -99,7 +118,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
       >
         <ZmForm
           // a release that changes the start form starts a new one, rather than keep values for fields it dropped
-          key={`${form_.n}:${Object.keys((start.schema as FormSchema).properties).join()}`}
+          key={`${form_.n}:${schemaKey}`}
           caseLabel={flow.case_label}
           files={files}
           loadPeople={loadPeople}

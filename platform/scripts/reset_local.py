@@ -76,6 +76,18 @@ def is_local(url: str) -> bool:
 def clear_engine(http: httpx.Client) -> tuple[int, int]:
     """Delete every running instance (with its subprocesses), then every history instance.
     Returns (running, history) deleted."""
+    try:
+        return _clear_engine(http)
+    except (httpx.ConnectError, httpx.TimeoutException):
+        print(
+            f"Operaton isn't reachable at {http.base_url}: nothing was deleted. "
+            "Start it with scripts/local-run.sh.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+
+
+def _clear_engine(http: httpx.Client) -> tuple[int, int]:
     running = history = 0
     roots = {"maxResults": PAGE, "rootProcessInstances": "true"}
     while ids := [p["id"] for p in _ok(http.get("/process-instance", params=roots))]:
