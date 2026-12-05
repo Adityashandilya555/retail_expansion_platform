@@ -1,0 +1,15 @@
+id: 31-add-vendor-flow
+area: flow
+mode: configure
+start:
+  template: matrix-retail
+turns:
+- add a vendor onboarding flow that procurement L1 starts; cases are Vendors coded VN-0001
+expect:
+- path: flows[key~vendor]
+  count: 1
+- path: flows[key~vendor].start.performers[department=procurement&level=1]
+  count: 1
+- path: flows[key~vendor].case_code[pattern=VN-{seq:4}]
+  count: 1
+- valid: true

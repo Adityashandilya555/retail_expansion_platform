@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from zm_api import drafts, templates
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
+from zm_compiler import process_key
 from zm_schema import audience, catalogue
 from zm_schema.errors import loc_to_path
 from zm_schema.models import FieldType
@@ -87,6 +88,26 @@ class RenameDepartment(_Edit):
     name: str
 
 
+class NewRole(_Edit):
+    key: str
+    """Lowercase letters, digits and `_`, starting with a letter; it names the Operaton group
+    (`role__<key>`), so it never changes."""
+    name: str
+    department: str | None
+    """The department it sits in, shown only; null = none."""
+
+
+class RoleChanges(_Edit):
+    role: str
+    name: str
+    department: str | None
+    """Null = none."""
+
+
+class RoleRef(_Edit):
+    role: str
+
+
 class LevelIn(_Args):
     name: str
     scope: Literal["own", "department", "all"] | None
@@ -118,7 +139,12 @@ class FieldPerformer(_Args):
     """A user-type field filled earlier in the case."""
 
 
-Performer = LevelPerformer | InitiatorPerformer | FieldPerformer
+class RolePerformer(_Args):
+    role: str
+    """A role of the draft's `org.roles`: whoever holds it when the task is created."""
+
+
+Performer = LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer
 
 
 class NewTask(_Args):
@@ -142,6 +168,50 @@ class NewStage(_Edit):
     """Stage keys that must finish first; empty = it starts with the case."""
     tasks: list[NewTask]
     """At least one, in order."""
+
+
+StartPerformer = LevelPerformer | RolePerformer
+"""Who starts a case: a level only (an initiator or a field means nothing before it exists)."""
+
+
+class FirstStage(_Args):
+    key: str
+    name: str
+    department: str
+    tasks: list[NewTask]
+    """At least one, in order."""
+
+
+class NewFlow(_Edit):
+    key: str
+    name: str
+    case_label: str
+    case_code: str
+    """e.g. `VN-{seq:4}`; must contain `{seq:N}`."""
+    start_performers: list[StartPerformer]
+    start_form: str
+    """Key of the form that starts a case; a new key makes one titled with `case_label` that asks
+    for a Title, an existing one is used as it is."""
+    first_stage: FirstStage
+    """A flow needs a stage to be saved; add more with add_stage."""
+
+
+class FlowChanges(_Edit):
+    flow: str
+    name: str
+    case_label: str
+    case_code: str
+
+
+class FlowStart(_Edit):
+    flow: str
+    performers: list[StartPerformer]
+    form: str
+    """As `start_form` of add_flow."""
+
+
+class FlowRef(_Edit):
+    flow: str
 
 
 class StageAfter(_Edit):
@@ -495,6 +565,23 @@ def _department(doc: Doc, key: str) -> str:
     return _ptr("org", "departments", _index(doc["org"]["departments"], key, "department"))
 
 
+def _role_uses(doc: Doc) -> dict[str, list[str]]:
+    """Role key -> `start of <flow>` / `task <id>`, as `semantics.roles_used`, on the doc dict."""
+    out: dict[str, list[str]] = {}
+    for flow in doc["flows"]:
+        for p in flow["start"]["performers"]:
+            if "role" in p:
+                out.setdefault(p["role"], []).append(f"start of {flow['key']}")
+    for _, t in _tasks(doc):
+        if "role" in t["performer"]:
+            out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+    return out
+
+
+def _role(doc: Doc, key: str) -> str:
+    return _ptr("org", "roles", _index(doc["org"].get("roles", []), key, "role"))
+
+
 def _field(doc: Doc, key: str) -> str:
     if key not in doc.get("fields", {}):
         raise NotFound(f"No field '{key}'")
@@ -668,6 +755,36 @@ def _dept(doc: Doc, key: str) -> Doc:
     return doc["org"]["departments"][_index(doc["org"]["departments"], key, "department")]
 
 
+def add_role(doc: Doc, a: NewRole) -> Patch:
+    roles = doc["org"].get("roles", [])
+    if any(r["key"] == a.key for r in roles):
+        raise Conflict(f"Role '{a.key}' already exists")
+    value = {
+        "key": a.key,
+        "name": a.name,
+        **({} if a.department is None else {"department": a.department}),
+    }
+    if "roles" in doc["org"]:
+        return [{"op": "add", "path": "/org/roles/-", "value": value}]
+    return [{"op": "add", "path": "/org/roles", "value": [value]}]
+
+
+def update_role(doc: Doc, a: RoleChanges) -> Patch:
+    at = _role(doc, a.role)
+    current = JsonPointer(at).resolve(doc)
+    return [
+        {"op": "replace", "path": f"{at}/name", "value": a.name},
+        *_set(at, current, {"department": a.department}),
+    ]
+
+
+def remove_role(doc: Doc, a: RoleRef) -> Patch:
+    at = _role(doc, a.role)
+    if used := _role_uses(doc).get(a.role):
+        raise Conflict(f"Role '{a.role}' is used by: {', '.join(used)}")
+    return [{"op": "remove", "path": at}]
+
+
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
     dept = _dept(doc, a.department)
@@ -707,6 +824,78 @@ def set_levels(doc: Doc, a: Levels) -> Patch:
 def add_stage(doc: Doc, a: NewStage) -> Patch:
     value = a.model_dump(exclude={"flow"}, exclude_none=True)
     return [{"op": "add", "path": _ptr("flows", _flow(doc, a.flow), "stages", "-"), "value": value}]
+
+
+def _start_form(doc: Doc, form: str, label: str) -> Patch:
+    """What makes the start form `form` exist: nothing if it does; else a one-row form asking for
+    a Title (the field added too, unless the draft has one)."""
+    if form in doc.get("forms", {}):
+        return []
+    title = {"type": "text", "label": "Title", "required": True}
+    new = [] if "title" in doc.get("fields", {}) else _new_field(doc, "title", title)
+    value = {"sections": [{"key": "main", "title": label, "rows": [[{"field": "title"}]]}]}
+    return [*new, {"op": "add", "path": _ptr("forms", form), "value": value}]
+
+
+def add_flow(doc: Doc, a: NewFlow) -> Patch:
+    if a.key in [f["key"] for f in doc["flows"]]:
+        raise Conflict(f"Flow '{a.key}' already exists")
+    flow = {
+        "key": a.key,
+        "name": a.name,
+        "case_label": a.case_label,
+        "case_code": {"pattern": a.case_code},
+        "start": {
+            "performers": [p.model_dump() for p in a.start_performers],
+            "form": a.start_form,
+        },
+        "stages": [a.first_stage.model_dump(exclude_none=True)],
+    }
+    form = _start_form(doc, a.start_form, a.case_label)
+    return [*form, {"op": "add", "path": "/flows/-", "value": flow}]
+
+
+def update_flow(doc: Doc, a: FlowChanges) -> Patch:
+    at = _ptr("flows", _flow(doc, a.flow))
+    return [
+        {"op": "replace", "path": f"{at}/name", "value": a.name},
+        {"op": "replace", "path": f"{at}/case_label", "value": a.case_label},
+        {"op": "replace", "path": f"{at}/case_code", "value": {"pattern": a.case_code}},
+    ]
+
+
+def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
+    i = _flow(doc, a.flow)
+    start = {"performers": [p.model_dump() for p in a.performers], "form": a.form}
+    form = _start_form(doc, a.form, doc["flows"][i]["case_label"])
+    return [*form, {"op": "replace", "path": _ptr("flows", i, "start"), "value": start}]
+
+
+def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
+    """(index, kpi) of the KPIs measuring a stage only `flow` has: validation checks a KPI's
+    stages against every flow's, so removing the flow would leave them unknown."""
+    keep = {s["key"] for f in doc["flows"] if f["key"] != flow for s in f["stages"]}
+    gone = {s["key"] for f in doc["flows"] if f["key"] == flow for s in f["stages"]} - keep
+    return [
+        (n, k) for n, k in enumerate(doc.get("kpis", [])) if {k.get("from"), k.get("to")} & gone
+    ]
+
+
+def remove_flow(doc: Doc, a: FlowRef) -> Patch:
+    """The flow, every page bound to it (case or standard; no `remove_page` could clear one left
+    behind) and their menu items; each list's removes run last index first so the pointers hold."""
+    i = _flow(doc, a.flow)
+    apps = doc.get("apps", {})
+    pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
+    gone = {key for _, key in pages}
+    nav = [n for n, item in enumerate(apps.get("nav", [])) if item["page"] in gone]
+    kpis = _kpis_going(doc, a.flow)
+    return [
+        *({"op": "remove", "path": _ptr("kpis", n)} for n, _ in reversed(kpis)),
+        *({"op": "remove", "path": _ptr("apps", "nav", n)} for n in reversed(nav)),
+        *({"op": "remove", "path": _ptr("apps", "pages", n)} for n, _ in reversed(pages)),
+        {"op": "remove", "path": _ptr("flows", i)},
+    ]
 
 
 def set_after(doc: Doc, a: StageAfter) -> Patch:
@@ -1106,6 +1295,7 @@ def overview(doc: Doc) -> Doc:
     def brief(t: Doc) -> Doc:
         return {"id": t["id"], "name": t["name"]}
 
+    uses = _role_uses(doc)
     return {
         "pages": [
             {k: v for k, v in p.items() if k != "regions"}
@@ -1116,10 +1306,19 @@ def overview(doc: Doc) -> Doc:
             {"key": d["key"], "name": d["name"], "levels": [lv["name"] for lv in d["levels"]]}
             for d in doc["org"]["departments"]
         ],
+        "roles": [{**r, "used_by": uses.get(r["key"], [])} for r in doc["org"].get("roles", [])],
         "flows": [
             {
                 "key": f["key"],
                 "name": f["name"],
+                "case_label": f["case_label"],
+                "case_code": f["case_code"]["pattern"],
+                "starters": [
+                    f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
+                    if "department" in p
+                    else json.dumps(p, separators=(",", ":"))
+                    for p in f["start"]["performers"]
+                ],
                 "stages": [
                     {
                         "key": s["key"],
@@ -1236,6 +1435,49 @@ async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("The draft against the live release", found.model_dump())
 
 
+async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
+    n = await ctx.operaton.count_instances(process_key(ctx.client.slug, a.flow))
+    if n:
+        raise Conflict(f"Flow '{a.flow}' has {n} open cases; remove it once they close")
+    doc = (await _draft(ctx))[0]
+    gone = doc["flows"][_flow(doc, a.flow)]
+    rest = {"flows": [f for f in doc["flows"] if f is not gone]}
+    used = {f["start"]["form"] for f in rest["flows"]} | {
+        t["form"] for _, t in _tasks(rest) if t.get("form")
+    }
+    forms = {gone["start"]["form"]} | {
+        t["form"] for _, t in _tasks({"flows": [gone]}) if t.get("form")
+    }
+    unused = sorted(forms - used)
+    placed = {  # fields a remaining form places or a remaining task shows
+        c["field"]
+        for k, form in doc.get("forms", {}).items()
+        if k not in unused
+        for s in form["sections"]
+        for row in s["rows"]
+        for c in row
+    } | {x for _, t in _tasks(rest) for x in t.get("show", [])}
+    fields = sorted(
+        {
+            c["field"]
+            for k in unused
+            for s in doc["forms"][k]["sections"]
+            for row in s["rows"]
+            for c in row
+        }
+        - placed
+    )
+    notes = [f"forms {', '.join(unused)}"] if unused else []
+    if fields:
+        notes.append(
+            f"fields {', '.join(fields)} (not placed on any remaining form or shown by a task)"
+        )
+    parts = [f"Left unused (not removed): {'; '.join(notes)}"] if unused else []
+    if kpis := ", ".join(k["key"] for _, k in _kpis_going(doc, a.flow)):
+        parts.append(f"Removed KPIs on its stages: {kpis}")
+    return ". " + ". ".join(parts) if parts else ""
+
+
 # --- the registry --------------------------------------------------------------------------------
 
 
@@ -1249,13 +1491,15 @@ class Tool:
     """The change chip."""
     read: Callable[[ClientContext, Any], Awaitable[Result]] | None = None
     strict: bool = True
-    """Explicit. False for an edit taking a block's props (free-form, which a strict schema can't
-    hold, so the draft's validation checks them against the block's manifest) and for every edit
-    added since the 20 strict ones: the API caps strict tools, and `_call` validates the
-    arguments anyway, so a malformed call comes back as `ok: false` with errors."""
+    """False for an edit taking a block's props, or for one past the API's cap of 20 strict tools:
+    both are validated in `_call` (and the draft's validation checks a block's props against its
+    manifest)."""
     explain: Callable[[Doc, Any], str] | None = None
     """Reads the draft the summary is about: what the change touches there. Appended to the
     summary (`<summary> (<explain>)`) when it says anything."""
+    check: Callable[[ClientContext, Any], Awaitable[str]] | None = None
+    """Before an edit, once its arguments are valid: raises an ApiError to refuse; else returns a
+    note appended to the result's summary ("" = none). A read ignores it."""
 
 
 TOOLS: dict[str, Tool] = {
@@ -1310,6 +1554,29 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Removed department: {a.key}",
         strict=False,
     ),
+    "add_role": Tool(
+        "Add a role: a named position (e.g. CFO) a task can be given to. People are assigned to"
+        " roles on People by the client admin, never here.",
+        NewRole,
+        edit=add_role,
+        summary=lambda a: f"Added role: {a.name}",
+        strict=False,
+    ),
+    "update_role": Tool(
+        "Set a role's name and department, both of them (its key stays); a null department"
+        " clears it.",
+        RoleChanges,
+        edit=update_role,
+        summary=lambda a: f"Updated role: {a.role}",
+        strict=False,
+    ),
+    "remove_role": Tool(
+        "Remove a role no task or flow start uses.",
+        RoleRef,
+        edit=remove_role,
+        summary=lambda a: f"Removed role: {a.role}",
+        strict=False,
+    ),
     "set_levels": Tool(
         "Replace a department's level ladder: each level's name and which cases it sees.",
         Levels,
@@ -1349,6 +1616,50 @@ TOOLS: dict[str, Tool] = {
         StageRef,
         edit=remove_stage,
         summary=lambda a: f"Removed stage: {a.stage}",
+        strict=False,
+    ),
+    "add_flow": Tool(
+        "Add a flow (its own kind of case, case code and starters) with its first stage; add more"
+        " with add_stage.",
+        NewFlow,
+        edit=add_flow,
+        summary=lambda a: (
+            f'Added flow: {a.name}. Add its case page: set_page with layout "case"'
+            f' and flow "{a.key}"'
+        ),
+        strict=False,
+    ),
+    "update_flow": Tool(
+        "Set a flow's name, case label and case code, all of them (start from get_overview).",
+        FlowChanges,
+        edit=update_flow,
+        summary=lambda a: (
+            f"Updated flow: {a.flow} (a new case code applies to cases started after the next"
+            " publish)"
+        ),
+        strict=False,
+    ),
+    "set_flow_start": Tool(
+        "Set who starts a flow's cases (levels of a department) and the form they fill.",
+        FlowStart,
+        edit=set_flow_start,
+        summary=lambda a: (
+            f"{a.flow} is started by: "
+            + ", ".join(
+                f"{p.department} L{p.level}{'+' if p.or_above else ''}" for p in a.performers
+            )
+            + f" with form {a.form}"
+        ),
+        strict=False,
+    ),
+    "remove_flow": Tool(
+        "Remove a flow, its stages, tasks, every page bound to the flow (case or standard) and"
+        " their menu items, and the KPIs measuring its stages; refused while it has open cases."
+        " Confirm with the owner first.",
+        FlowRef,
+        edit=remove_flow,
+        summary=lambda a: f"Removed flow: {a.flow}",
+        check=_no_open_cases,
         strict=False,
     ),
     "set_after": Tool(
@@ -1632,6 +1943,7 @@ async def _call(
             doc, _ = await _draft(ctx)
             if found := tool.explain(doc, a):
                 summary = f"{summary} ({found})"
+        note = await tool.check(ctx, a) if tool.check else ""
         change = await drafts.apply_change(
             ctx,
             author,
@@ -1652,7 +1964,7 @@ async def _call(
         return {"ok": True, "summary": "Nothing changed", "draft_sha256": a.draft_sha256}
     return {
         "ok": True,
-        "summary": summary,
+        "summary": summary + note,
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }

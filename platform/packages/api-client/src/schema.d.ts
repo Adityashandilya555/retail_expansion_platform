@@ -110,6 +110,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Roles
+         * @description What `roles` may name: the active release's roles.
+         */
+        get: operations["list_roles_app_admin_roles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/users": {
         parameters: {
             query?: never;
@@ -2160,6 +2180,8 @@ export interface components {
             memberships: components["schemas"]["Membership"][];
             /** Name */
             name: string;
+            /** Roles */
+            roles: string[];
             /**
              * Status
              * @enum {string}
@@ -2559,6 +2581,12 @@ export interface components {
             sha256: string;
             /** Version */
             version: number;
+            /**
+             * Warnings
+             * @description Roles a flow uses that nobody holds yet; shown after Publish, never blocking.
+             * @default []
+             */
+            warnings: string[];
         };
         /** ReasonOut */
         ReasonOut: {
@@ -2739,6 +2767,21 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** Role */
+        Role: {
+            /**
+             * Department
+             * @description Display only: the department it sits in, if any.
+             */
+            department?: string | null;
+            /**
+             * Key
+             * @description Operaton group `role__<key>`.
+             */
+            key: string;
+            /** Name */
+            name: string;
         };
         /** RunningOut */
         RunningOut: {
@@ -3173,6 +3216,8 @@ export interface components {
             memberships: components["schemas"]["Membership"][];
             /** Name */
             name: string;
+            /** Roles */
+            roles: string[];
             /**
              * Status
              * @enum {string}
@@ -3183,6 +3228,8 @@ export interface components {
         UserPatch: {
             /** Memberships */
             memberships?: components["schemas"]["Membership"][] | null;
+            /** Roles */
+            roles?: string[] | null;
             /** Status */
             status?: ("active" | "deactivated") | null;
         };
@@ -3392,6 +3439,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Department"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_roles_app_admin_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

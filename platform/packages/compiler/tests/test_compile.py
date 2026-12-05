@@ -238,3 +238,30 @@ def test_a_lane_task_with_a_skip_rule_enters_and_leaves_through_gateways() -> No
         "bd_lane_a",
         "bd_lane_a_skip",
     ]
+
+
+def _with_cfo(two_stage: dict[str, Any]) -> dict[str, Any]:
+    two_stage["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    return two_stage
+
+
+def test_a_role_performer_gets_its_role_group(two_stage: dict[str, Any]) -> None:
+    _with_cfo(two_stage)
+    task = two_stage["flows"][0]["stages"][0]["tasks"][0]
+    task["performer"] = {"role": "cfo"}
+    r = compile(doc(two_stage), "qsr")
+    t = tasks(r.bpmn["zm_qsr__store_launch__bd.bpmn"])[task["id"]]
+    assert t.get(f"{OP}candidateGroups") == "role__cfo"
+
+
+def test_role_starters_are_candidate_starter_groups(two_stage: dict[str, Any]) -> None:
+    _with_cfo(two_stage)
+    two_stage["flows"][0]["start"]["performers"].append({"role": "cfo"})
+    xml = compile(doc(two_stage), "qsr").bpmn["zm_qsr__store_launch.bpmn"].decode()
+    assert re.search(r'candidateStarterGroups="[^"]*role__cfo"', xml)
+
+
+def test_every_role_is_a_release_group(two_stage: dict[str, Any]) -> None:
+    _with_cfo(two_stage)
+    r = compile(doc(two_stage), "qsr")
+    assert [(g.id, g.name) for g in r.groups][-1] == ("role__cfo", "CFO")

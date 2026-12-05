@@ -72,8 +72,17 @@ class Department(_Model):
     """Contiguous from 1 (L1 = most junior)."""
 
 
+class Role(_Model):
+    key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+    """Operaton group `role__<key>`."""
+    name: Text
+    department: str | None = None
+    """Display only: the department it sits in, if any."""
+
+
 class Org(_Model):
     departments: list[Department] = Field(min_length=1)
+    roles: list[Role] = []
 
 
 class DeptLevel(_Model):
@@ -101,6 +110,11 @@ class FieldPerformer(_Model):
     """A `user`-type field filled earlier in the case."""
 
 
+class RolePerformer(_Model):
+    role: str
+    """A role of org.roles: whoever holds it when the task is created."""
+
+
 def _performer_tag(v: Any) -> str | None:
     keys = (
         set(v)
@@ -113,6 +127,8 @@ def _performer_tag(v: Any) -> str | None:
         return "InitiatorPerformer"
     if "from_field" in keys:
         return "FieldPerformer"
+    if "role" in keys:
+        return "RolePerformer"
     if "department" in keys:
         return "LevelPerformer"
     return None
@@ -121,13 +137,14 @@ def _performer_tag(v: Any) -> str | None:
 Performer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
     | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")]
-    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    | Annotated[FieldPerformer, Tag("FieldPerformer")]
+    | Annotated[RolePerformer, Tag("RolePerformer")],
     Discriminator(
         _performer_tag,
         custom_error_type="performer",
         custom_error_message=(
             "performer must be {department, level[, or_above]}, {initiator: true} "
-            "or {from_field: <user field>}"
+            "{from_field: <user field>} or {role: <key>}"
         ),
     ),
 ]

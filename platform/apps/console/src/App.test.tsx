@@ -392,6 +392,38 @@ test("publishing an unchanged draft says so, not as an error", async () => {
   expect(screen.queryByText("Couldn't continue")).toBeNull();
 });
 
+test("a publish that leaves a used role unheld shows the warnings, and still succeeds (#230)", async () => {
+  const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  const warning = 'Nobody holds the role "CFO" (cfo), used by task a; its steps reach no one until a client admin assigns it on People';
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [v1] })),
+    [`POST /owner/clients/${ID}/publish`]: () => json({ version: 3, deployment_id: "dep-3", created: true, sha256: "y", warnings: [warning] }),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
+  const dialog = await screen.findByRole("dialog", { name: "Published v3" });
+  expect(within(dialog).getByText(warning)).toBeDefined();
+  await user.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Published v3" })).toBeNull());
+});
+
+test("an unchanged publish with role warnings says nothing was published (#230)", async () => {
+  const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [v1] })),
+    [`POST /owner/clients/${ID}/publish`]: () => json({ version: 1, deployment_id: "dep-1", created: false, sha256: "x", warnings: ["Nobody holds the role"] }),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
+  const dialog = await screen.findByRole("dialog", { name: "No new release" });
+  expect(within(dialog).getByText("Nobody holds the role")).toBeDefined();
+  expect(screen.queryByText(/Published v/)).toBeNull();
+});
+
 test("when the engine refuses the release, the dialog lists each of its messages (#213)", async () => {
   const message = "Exclusive Gateway 'ma_note_gw' has only one outgoing sequence flow ('f3').";
   signedInApi({

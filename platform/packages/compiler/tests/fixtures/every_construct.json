@@ -4,7 +4,8 @@
     "departments": [
       {"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]},
       {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]}
-    ]
+    ],
+    "roles": [{"key": "cfo", "name": "CFO"}]
   },
   "flows": [
     {
@@ -72,6 +73,11 @@
                 "allow_reject": true,
                 "reject_reasons": [{"id": "price", "label": "Price too high"}]
               }
+            },
+            {
+              "id": "legal_sign",
+              "name": "Sign off",
+              "performer": {"role": "cfo"}
             }
           ]
         }
