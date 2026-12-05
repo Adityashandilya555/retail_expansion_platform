@@ -1,7 +1,7 @@
 """Which cases a user sees (#56, S3-D4): their level's `scope`.
 
-- `own`: cases they started, submitted a step in, or have an open task in (theirs or their
-  groups' unclaimed one, as their inbox lists it).
+- `own`: cases they started, committed a step in (a pending or refused submission doesn't
+  count), or have an open task in (theirs or their groups' unclaimed one, as their inbox lists it).
 - `department`: own, plus every case that has reached a stage of one of their departments (a
   task of that department, open or done).
 - `all`: every case of the client.
@@ -79,10 +79,11 @@ class Viewer:
         return self.scope == "all" or code in self.seen
 
 
-async def viewer(
-    conn: AsyncConnection, user_id: UUID, levels: Mapping[str, int], open_codes: Iterable[str]
-) -> Viewer:
-    """`open_codes`: the case codes of the user's inbox (`tasks.list_tasks(..., "mine")`)."""
+async def user_scope(
+    conn: AsyncConnection, user_id: UUID, levels: Mapping[str, int]
+) -> tuple[Scope, Mapping[str, Any] | None]:
+    """The user's scope and the active release's workflow it came from: two small reads, no
+    submissions and no tasks."""
     release = await releases.active_release(conn)
     admin = (
         await conn.execute(
@@ -90,7 +91,14 @@ async def viewer(
         )
     ).scalar_one_or_none()
     workflow = release.workflow if release else None
-    scope = scope_of(workflow, levels, bool(admin))
+    return scope_of(workflow, levels, bool(admin)), workflow
+
+
+async def viewer(
+    conn: AsyncConnection, user_id: UUID, levels: Mapping[str, int], open_codes: Iterable[str]
+) -> Viewer:
+    """`open_codes`: the case codes of the user's inbox (`tasks.list_tasks(..., "mine")`)."""
+    scope, workflow = await user_scope(conn, user_id, levels)
     if scope == "all":
         return Viewer("all")
     # department reach only where their level there has it: Legal L1 (`own`) who is also Ops L2
@@ -104,7 +112,7 @@ async def viewer(
         text(
             "select code from app.cases where created_by = :u union select c.code from"
             " app.cases c join app.submissions s on s.case_id = c.id"
-            " where s.submitted_by = :u and s.status <> 'failed'"  # a refused one did nothing
+            " where s.submitted_by = :u and s.status = 'committed'"  # as `cases._reached`
         ),
         {"u": user_id},
     )

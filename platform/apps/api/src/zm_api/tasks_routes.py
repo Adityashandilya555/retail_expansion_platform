@@ -209,11 +209,12 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view, made_up = preview.open_task(await preview.draft_release(ctx), uid, task_id)
     else:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
-    if made_up is None:  # the task's release's rules and the active one's (#56)
-        async with ctx.db.connect() as conn:
-            hidden = await tasks.hidden_now(conn, view.release.workflow, view.me.levels)
-    else:
-        hidden = tasks.hidden_fields(view.release.workflow, view.me.levels)
+    # the task's release's rules and the active one's (#56), read once with the task
+    hidden = (
+        view.hidden
+        if made_up is None
+        else tasks.hidden_fields(view.release.workflow, view.me.levels)
+    )
     fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in hidden]
     defs = view.release.workflow.get("fields", {})
     show = (

@@ -146,6 +146,36 @@ def test_a_section_only_readers_miss_is_allowed() -> None:
     assert validate(doc) == []
 
 
+def test_a_required_comment_in_a_hidden_section_is_refused(minimal: dict[str, Any]) -> None:
+    """An outcome with `comment_required` compiles to a required `<task>_comment` (`then.required`).
+    If a field of that name sits only in a section the performer can't see, they could never
+    submit the outcome: refused, with the path of the outcome."""
+    minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Lead"})
+    task = minimal["flows"][0]["stages"][0]["tasks"][0]  # bd_qualify, BD L1 (the initiator)
+    task["outcomes"] = [
+        {"id": "approve", "label": "Approve"},
+        {"id": "decline", "label": "Decline", "comment_required": True},
+    ]
+    minimal["fields"]["bd_qualify_comment"] = {"type": "textarea", "label": "Why"}
+    minimal["forms"]["qualify"]["sections"].append(
+        {
+            "key": "why",
+            "title": "Why",
+            "visible_to": ["bd:2"],
+            "rows": [[{"field": "bd_qualify_comment"}]],
+        }
+    )
+    errors = {e.path: e.message for e in validate(minimal)}
+    path = "flows[0].stages[0].tasks[0].outcomes[1].comment_required"
+    assert errors == {
+        path: "outcome 'decline' requires 'bd_qualify_comment', but bd L1 fills this form and "
+        "can't see the section holding it"
+    }
+    # visible to the performer: valid again
+    minimal["forms"]["qualify"]["sections"][-1]["visible_to"] = ["bd"]
+    assert validate(minimal) == []
+
+
 def _role_doc() -> dict[str, Any]:
     doc = matrix()
     doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]

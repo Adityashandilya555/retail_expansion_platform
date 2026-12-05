@@ -25,10 +25,11 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, reassign, scope, tasks
+from zm_api import approvals, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_schema import group_id
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -269,7 +270,10 @@ async def list_cases(
     inbox = await tasks.list_tasks(ctx, user_id, "mine")
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
-    who = await viewer(ctx, user_id, me.levels, inbox)
+    # without `?status=` the list shows the newest MAX_CASES + 1: no more are looked up
+    who = await viewer(
+        ctx, user_id, me.levels, inbox, limit=None if status else MAX_CASES + 1, flow=flow
+    )
     async with ctx.db.connect() as conn:
         rows = (
             (
@@ -376,36 +380,129 @@ async def viewer(
     levels: Mapping[str, int],
     inbox: Iterable[tasks.TaskItem],
     only: tasks.Case | None = None,
+    limit: int | None = None,
+    flow: str | None = None,
 ) -> scope.Viewer:
     """The user's scope (#56) with the codes it admits: their own (`inbox`: their open tasks)
     and, for `department`, the cases that reached one of their departments (`_reached`), every
-    case's or `only`'s. One rule for the case list, the case page, files and tasks."""
+    case's or `only`'s. One rule for the case list, the case page, files and tasks. `limit`: for
+    a list that shows the newest `limit` cases, only that many of the reached ones are looked up
+    (the newest of them, which is all the list can show); `flow` narrows them first."""
     async with ctx.db.connect() as conn:
         who = await scope.viewer(conn, user_id, levels, {t.case_code for t in inbox})
         if who.scope != "department":
             return who
-        return replace(who, reached=frozenset(await _reached(ctx, conn, who.departments, only)))
+        found = await _reached(ctx, conn, who.departments, only, limit, flow)
+        return replace(who, reached=frozenset(found))
 
 
 async def _reached(
-    ctx: ClientContext, conn: AsyncConnection, departments: frozenset[str], only: tasks.Case | None
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    departments: frozenset[str],
+    only: tasks.Case | None,
+    limit: int | None = None,
+    flow: str | None = None,
 ) -> set[str]:
     """Codes of the cases (all, or `only`) that reached a stage of `departments`: the stage has
     started (its `m_<stage>`, read from history for just those stages) or a step there was
     committed, which a stage a close forced back to `queued` still counts.
-    shortcut: one history request per HISTORY_CHUNK cases on each list; keep the reached stages
-    in the vault (set on commit) if lists get slow."""
+    For every case, only those that could have are looked at: a case with a committed submission
+    of a step in a stage of `departments`, in a stage downstream of it or in a stage parallel to
+    it (a close from a sibling stage ends the department's open one), or an open task of such a
+    stage (or one offered to a level group of `departments`): the open tasks are paged through
+    `all_tasks`, so no case is skipped for being late in the queue. Those candidates, newest
+    first, go to history one HISTORY_CHUNK at a time until `limit` of them are found to have
+    reached (the later ones can't be among a list's newest `limit`) or they run out.
+    shortcut: keep the reached stages in the vault (set on commit) if lists get slow."""
     if not departments:
         return set()
-    rows = (
-        await conn.execute(
-            text(
-                f"select {_COLUMNS} from app.cases" + ("" if only is None else " where id = :only")
-            ),
-            {"only": only.id if only else None},
+    if only is not None:
+        rows = await conn.execute(
+            text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
         )
-    ).mappings()
-    found = [tasks.Case(**r) for r in rows]
+    else:
+        every = await tasks._workflows(
+            conn, (await conn.execute(text("select version from app.releases"))).scalars()
+        )
+        # the steps of the departments' stages, of every stage downstream of them or parallel to
+        # them (any stage that isn't strictly before one), in any release
+        keys: set[str] = set()
+        past: set[str] = set()  # the stages at and after theirs, for the stage imports
+        groups: set[str] = set()
+        for wf in every.values():
+            for fl in wf["flows"]:
+                mine = {st["key"] for st in fl["stages"] if st["department"] in departments}
+                for k in list(mine):
+                    mine |= _after(fl["stages"], k)
+                past |= mine
+                dept = {st["key"] for st in fl["stages"] if st["department"] in departments}
+                for st in fl["stages"]:
+                    before = st["key"] not in dept and _after(fl["stages"], st["key"]) & dept
+                    if not before:
+                        keys |= {t["id"] for it in st["tasks"] for t in it.get("parallel", [it])}
+            for d in wf["org"]["departments"]:
+                if d["key"] in departments:
+                    groups |= {group_id(d["key"], lv["n"]) for lv in d["levels"]}
+        open_codes: set[str] = set()
+        queries = [
+            q
+            for q in (
+                {"taskDefinitionKeyIn": sorted(keys)} if keys else None,
+                # an approval step: its key is `<task>__appr_<dept>_L<n>`, matched by group
+                {"candidateGroups": sorted(groups), "includeAssignedTasks": True}
+                if groups
+                else None,
+            )
+            if q
+        ]
+        for q in queries:
+            open_now = await ctx.operaton.all_tasks(q)
+            open_codes |= {item.case_code for item, _, _ in await tasks._items(ctx, open_now, None)}
+        # a site imported at a stage (#258, `app.case_stage_imports`) is past it too; the table
+        # may not exist yet
+        imports = ""
+        if (
+            await conn.execute(text("select to_regclass('app.case_stage_imports') is not null"))
+        ).scalar():
+            imports = (
+                " or exists (select 1 from app.case_stage_imports i"
+                " where i.case_id = app.cases.id and i.stage = any(:past))"
+            )
+        # a submission counts by its step's stage in the release, not by who sent it
+        rows = await conn.execute(
+            text(
+                f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
+                " or flow_key = :f) and (code = any(:open) or exists (select 1"
+                " from app.submissions s where s.case_id = app.cases.id"
+                " and s.status = 'committed'"
+                " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
+                + imports
+                + ") order by created_at desc, code desc"
+            ),
+            {
+                "open": sorted(open_codes),
+                "keys": sorted(keys),
+                "f": flow,
+                **({"past": sorted(past)} if imports else {}),
+            },
+        )
+    candidates = [tasks.Case(**r) for r in rows.mappings()]
+    out: set[str] = set()
+    for i in range(0, len(candidates), HISTORY_CHUNK):
+        out |= await _reach_of(ctx, conn, departments, candidates[i : i + HISTORY_CHUNK])
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
+async def _reach_of(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    departments: frozenset[str],
+    found: list[tasks.Case],
+) -> set[str]:
+    """Which of `found` reached a stage of `departments` (the rule `_reached` describes)."""
     workflows = await tasks._workflows(conn, {c.release_version for c in found})
 
     def ours(c: tasks.Case) -> set[str]:  # the case's stages in `departments`
@@ -418,9 +515,9 @@ async def _reached(
         text(
             "select distinct c.code, c.release_version, s.task_def_key from app.submissions s"
             " join app.cases c on c.id = s.case_id where s.status = 'committed'"
-            + ("" if only is None else " and c.id = :only")
+            " and c.id = any(:ids)"
         ),
-        {"only": only.id if only else None},
+        {"ids": [c.id for c in found]},
     )
     for r in submitted:
         stage = tasks.stage_of(workflows.get(r.release_version) or {"flows": []}, r.task_def_key)
@@ -498,7 +595,11 @@ async def visible(
     ctx: ClientContext, user_id: UUID, case: tasks.Case, levels: Mapping[str, int]
 ) -> bool:
     """Whether one case is in the user's scope (#56), for routes that name it without reading it
-    whole (its files, a task). Only a restricted scope costs anything."""
+    whole (its files, a task). Only a restricted scope costs anything: `all` is told from the
+    user and the release alone, with no submissions or task queries."""
+    async with ctx.db.connect() as conn:
+        if (await scope.user_scope(conn, user_id, levels))[0] == "all":
+            return True
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=case.code)
     return (await viewer(ctx, user_id, levels, mine, case)).admits(case.code)
 
@@ -676,6 +777,19 @@ def sections(
     return out
 
 
+def _assigned_from(flow_def: Mapping[str, Any], t: tasks.TaskItem) -> str | None:
+    """The `user` field the open task is assigned from; form keys are `zm:<task id>`."""
+    return reassign.assigned_from(flow_def, (t.form_key or "").removeprefix("zm:"))
+
+
+def _assignee_shown(
+    flow_def: Mapping[str, Any], t: tasks.TaskItem, hidden: Iterable[str]
+) -> str | None:
+    """Who holds the open task, unless it is assigned from a field the viewer can't see: the
+    holder is that field's value (the same test as `can_reassign`)."""
+    return None if _assigned_from(flow_def, t) in set(hidden) else t.assignee
+
+
 async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     """One case: values by start-form section, stages with times, the open tasks the user can
     see, its decisions and its activity. Another client's code doesn't exist here: 404, like an
@@ -697,7 +811,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     async with ctx.db.connect() as conn:
         release = (
             await conn.execute(
-                text("select workflow, forms from app.releases where version = :v"),
+                text("select workflow, forms, active from app.releases where version = :v"),
                 {"v": case.release_version},
             )
         ).one()
@@ -708,7 +822,16 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one_or_none()
         values = (await _start_values(conn, [case.id])).get(case.id, {})
-        newly = await tasks.hidden_now(conn, None, me.levels)  # the active release's rules too
+        # the active release's rules too, from the rows already read: the case's own release when
+        # it is the active one, `newer` when one is, else (a rollback) the one fetch
+        active: Any
+        if release.active:
+            active = release
+        elif newer is not None:
+            active = newer
+        else:
+            active = await releases.active_release(conn)
+        newly = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
         defs = release.workflow.get("fields", {})  # the case's release recorded the values
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
         decisions = (
@@ -757,7 +880,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).all()
     workflow, forms = release.workflow, release.forms
-    hidden = tasks.hidden_fields(workflow, me.levels)
+    hidden = tasks.hidden_fields(workflow, me.levels) | newly  # the active release's rules too
     flow_def = tasks._flow(workflow, case.flow)
     if flow_def is None:
         raise NotFound("No such case")
@@ -809,15 +932,13 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             t.id,
             t.name,
             t.stage,
-            t.assignee,
+            _assignee_shown(flow_def, t, hidden),
             t.id in mine_ids,
             # form keys are `zm:<task id>` (the compiler's)
             reassign.may_reassign(
                 workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels
             )
-            # who holds it is the field's value: not for someone the field is hidden from
-            and reassign.assigned_from(flow_def, (t.form_key or "").removeprefix("zm:"))
-            not in hidden,
+            and _assigned_from(flow_def, t) not in hidden,
         )
         for t in seen.values()
     ]
@@ -828,7 +949,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         row=row,
         can_repair=repair.may_repair(workflow, case.flow, me.levels),
         sections=sections(
-            tasks.visible_form(now.forms[key], me.levels),
+            # `newly` also when `now` is the case's own release: a field the active release hides is
+            # dropped from the layout, not drawn blank
+            tasks.visible_form(now.forms[key], me.levels, newly),
             shown,
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),

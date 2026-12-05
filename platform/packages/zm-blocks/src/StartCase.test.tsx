@@ -1,9 +1,14 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { expectNoAxeViolations } from "@zm/ui/test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
+import { useState } from "react";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import type { UiPage } from ".";
-import { problem, sampleCases, startableUi } from "./test";
+import { BlocksApi } from "./api";
+import { StartCase } from "./StartCase";
+import { fixtureApi, problem, sampleCases, startableUi } from "./test";
 import { drawPage, location } from "./test/render";
 import { START_TIMEOUT_MS } from "./StartCase";
 
@@ -361,4 +366,88 @@ test("Discard after a send with no answer warns the site may already exist (S3-1
   await waitFor(() => expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Discard" }).disabled).toBe(false));
   await user.click(within(dialog).getByRole("button", { name: "Discard" }));
   expect(await screen.findByText("The earlier send may still have started it")).toBeDefined();
+});
+
+type Schema = { properties: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+
+/** `StartCase` for the first flow, with a handle to swap its start form as a new release would. */
+function drawStart(routes: Parameters<typeof fixtureApi>[0]) {
+  const { api, calls } = fixtureApi(routes);
+  const flow = startableUi.flows[0];
+  const form = flow?.start_form;
+  if (!flow || !form) throw new Error("the sample UI has no start form");
+  let swap: (edit: (schema: Schema) => Schema) => void = () => undefined;
+  const Harness = () => {
+    const [schema, setSchema] = useState<Schema>(form.schema as Schema);
+    swap = (edit) => setSchema((s) => edit(s));
+    return <StartCase flow={{ ...flow, start_form: { ...form, schema } }} />;
+  };
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient()}>
+      <BlocksApi value={api}>
+        <MemoryRouter>
+          <Harness />
+        </MemoryRouter>
+      </BlocksApi>
+    </QueryClientProvider>,
+  );
+  return { calls, swap: (edit: (schema: Schema) => Schema) => act(() => swap(edit)) };
+}
+
+const typeSite = async (user: UserEvent, dialog: HTMLElement, text: string) => {
+  await user.click(within(dialog).getByLabelText(/Site name/));
+  await user.paste(text);
+};
+
+test("a schema change remounts with a fresh Idempotency-Key", async () => {
+  const { calls, swap } = drawStart({ "POST /app/cases": () => problem(503) });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
+
+  // a new release relabels a field: same property names, different form
+  swap((s) => ({ ...s, properties: { ...s.properties, site_name: { ...s.properties.site_name, title: "Site title" } } }));
+  const next = await screen.findByRole("dialog", { name: "New Site" });
+  expect(within(next).getByLabelText<HTMLInputElement>(/Site title/).value).toBe("");
+  await user.click(within(next).getByLabelText(/Site title/));
+  await user.paste(START.site_name);
+  await user.click(within(next).getByLabelText(/City/));
+  await user.paste(START.city);
+  await user.click(within(next).getByLabelText(/Address/));
+  await user.paste(START.address);
+  await user.click(within(next).getByLabelText(/Store model/, { selector: "input" }));
+  await user.click(await screen.findByRole("option", { name: "Kiosk" }));
+  await user.click(within(next).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(2));
+  const [first, second] = sent(calls, "POST /app/cases");
+  expect(keyOf(second)).not.toBe(keyOf(first));
+});
+
+test("a type-only change remounts the form", async () => {
+  const { swap } = drawStart({});
+  const { user, dialog } = await openStart();
+  await typeSite(user, dialog, "Indiranagar");
+  expect(within(dialog).getByLabelText<HTMLInputElement>(/Site name/).value).toBe("Indiranagar");
+  // the same property names; city goes from a one-line text to a text area
+  swap((s) => ({ ...s, properties: { ...s.properties, city: { ...s.properties.city, "x-zm-type": "textarea" } } }));
+  const next = await screen.findByRole("dialog", { name: "New Site" });
+  expect(within(next).getByLabelText<HTMLInputElement>(/Site name/).value).toBe("");
+});
+
+test("a schema change under a send in flight waits for the answer: the key stays", async () => {
+  let answer: (r: Response) => void = () => undefined;
+  const { calls, swap } = drawStart({ "POST /app/cases": () => new Promise<Response>((resolve) => (answer = resolve)) });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
+
+  swap((s) => ({ ...s, properties: { ...s.properties, site_name: { ...s.properties.site_name, title: "Site title" } } }));
+  // not remounted: what was typed stays (the label follows the new schema)
+  expect(within(screen.getByRole("dialog", { name: "New Site" })).getByLabelText<HTMLInputElement>(/Site title/).value).toBe(START.site_name);
+  await act(async () => answer(problem(503)));
+  // once the answer is in, the new release's form replaces it (empty, under its own key)
+  const next = await screen.findByRole("dialog", { name: "New Site" });
+  await waitFor(() => expect(within(next).getByLabelText<HTMLInputElement>(/Site title/).value).toBe(""));
 });

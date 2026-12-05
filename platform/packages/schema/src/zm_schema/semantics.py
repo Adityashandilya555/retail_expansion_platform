@@ -511,6 +511,32 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
     reported: set[str] = set()
 
+    def check_comment(task: Task, tp: str, who: list[dict[str, int]]) -> None:
+        """An outcome that needs a comment compiles to a required `<task id>_comment` (the
+        form's `then.required`): a field of that name placed only in sections hidden from a
+        performer leaves them unable to submit the outcome."""
+        form = doc.forms.get(task.form or "")
+        comment = f"{task.id}_comment"
+        if form is None or comment not in doc.fields:
+            return
+        for oi, o in enumerate(task.outcomes):
+            path = join(tp, "outcomes", oi, "comment_required")
+            if not o.comment_required or path in reported:
+                continue
+            for lv in who:
+                placing = [
+                    s for s in form.sections for row in s.rows for c in row if c.field == comment
+                ]
+                if placing and all(hides(s, lv) for s in placing):
+                    reported.add(path)
+                    [(d, n)] = lv.items()
+                    err(
+                        path,
+                        f"outcome '{o.id}' requires '{comment}', but {d} L{n} fills this form "
+                        "and can't see the section holding it",
+                    )
+                    break
+
     def check_fillers(
         form_id: str | None, who: list[dict[str, int]], *, role: bool = False
     ) -> None:
@@ -556,18 +582,24 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         f"'{needed[0]}' is required, but {d} L{n} fills this form and can't see it",
                     )
 
-    for flow in doc.flows:
-        steps = [(st, t) for st in flow.stages for t, _, _ in stage_tasks(st, "")]
+    for fi, flow in enumerate(doc.flows):
+        steps = [
+            (st, t, tp)
+            for si, st in enumerate(flow.stages)
+            for t, tp, _ in stage_tasks(st, join("flows", fi, "stages", si))
+        ]
         picker: dict[str, str] = {}
-        for st, t in steps:
+        for st, t, _ in steps:
             if isinstance(t.performer, FieldPerformer):
                 picker.setdefault(t.performer.from_field, st.department)
         starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
         check_fillers(flow.start.form, starters)
         if any(isinstance(p, RolePerformer) for p in flow.start.performers):
             check_fillers(flow.start.form, [], role=True)
-        for _, t in steps:
-            check_fillers(t.form, fillers(t.performer, picker, starters))
+        for _, t, tp in steps:
+            who = fillers(t.performer, picker, starters)
+            check_fillers(t.form, who)
+            check_comment(t, tp, who)
             if isinstance(t.performer, RolePerformer):
                 check_fillers(t.form, [], role=True)
 
