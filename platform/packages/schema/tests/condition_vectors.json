@@ -1084,6 +1084,40 @@
         }
       },
       "expected": true
+    },
+    {
+      "name": "document empty string is not uploaded",
+      "condition": {
+        "field": "lease",
+        "op": "is_uploaded"
+      },
+      "values": {
+        "lease": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "date empty string before is false",
+      "condition": {
+        "field": "opened",
+        "op": "before",
+        "value": "2026-01-01"
+      },
+      "values": {
+        "opened": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "checklist nothing answered is empty",
+      "condition": {
+        "field": "docs",
+        "op": "is_empty"
+      },
+      "values": {
+        "docs": {}
+      },
+      "expected": true
     }
   ]
 }

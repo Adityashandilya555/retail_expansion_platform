@@ -7,7 +7,9 @@ holds the cases all of them must agree on. The meaning:
 - A comparison on an unset field (or against an unset `{field}`) is false, `ne` and `not_in`
   included: only `is_empty` and `not` are true for a value nobody filled.
 - Text, select, date and user values count as unset when empty (""), lists when they have no
-  items. A number or yes_no never holds "" (see `BLANKABLE`).
+  items. A number or yes_no never holds "" (the form schema refuses it), so what a rule says of
+  one is undefined: the JUEL has no `''` guard there (it would coerce '' to 0, or to false for
+  `is_false`), and `evaluate` just calls it unset rather than fail.
 - multi_select and checklist reach the engine as comma-wrapped strings (`,a,b,`, see
   `engine_value`), as `initiator_groups` does: the engine takes no lists (D5).
 """
@@ -34,9 +36,6 @@ from zm_schema.models import (
 NUMBER = {"number", "currency", "percent", "rating", "computed"}
 TEXT = {"text", "textarea"}
 LIST = {"multi_select", "checklist"}
-BLANKABLE = TEXT | {"select", "date", "user"}
-"""Types whose "" counts as unset. A number or yes_no never holds "" (the form schema refuses
-it, and JUEL would coerce it to 0 / false): what a rule says of one is left undefined."""
 
 OPS: dict[str, tuple[str, ...]] = {
     **{t: ("eq", "ne", "gt", "gte", "lt", "lte", "between", "is_set", "is_empty") for t in NUMBER},
@@ -143,7 +142,7 @@ def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
     v, op = values.get(c.field), c.op
     if ftype in LIST:
         v = _items(v)
-    elif v == "" and ftype in BLANKABLE:
+    elif v == "":
         v = None  # "" is unset (the JUEL guards `f != ''` too)
     if op in ("is_set", "is_uploaded"):
         return _set(v)
@@ -154,7 +153,7 @@ def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
     x: Any = c.value
     if isinstance(x, FieldRef):
         x = values.get(x.field)
-        x = None if x == "" and ftype in BLANKABLE else x
+        x = None if x == "" else x
     if v is None or x is None:
         return False
     match op:
@@ -294,11 +293,26 @@ def from_v1(rule: str, fields: Mapping[str, Mapping[str, Any]]) -> dict[str, Any
         tokens = _tokens(rule)
         parser = _Parser(tokens, fields)
         cond = parser.expr()
-        if parser.pos != len(tokens):
+        if parser.pos != len(tokens) or _nesting(cond) > MAX_MIGRATED_DEPTH:
             raise _Untyped(rule)
         return cond
     except (_Untyped, RecursionError):  # a rule nested past Python's stack stays as written
         return {"legacy": rule}
+
+
+MAX_MIGRATED_DEPTH = 64
+"""Deeper, the model's own recursion guard refuses the condition: such a rule stays legacy."""
+
+
+def _nesting(cond: dict[str, Any]) -> int:
+    deepest, stack = 0, [(cond, 1)]
+    while stack:
+        c, d = stack.pop()
+        deepest = max(deepest, d)
+        stack += [(x, d + 1) for x in c.get("all", []) + c.get("any", [])]
+        if "not" in c:
+            stack.append((c["not"], d + 1))
+    return deepest
 
 
 def _tokens(rule: str) -> list[tuple[str, str]]:

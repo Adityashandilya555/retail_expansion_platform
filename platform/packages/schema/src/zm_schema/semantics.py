@@ -277,6 +277,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
+            elif rules and perf.from_field in EL_RESERVED:  # the assignee is `${<from_field>}`
+                msg = f"'{perf.from_field}' is an EL word: rename the field to assign from it"
+                err(join(path, "from_field"), msg)
 
     outcomes_of = {
         t.id: {o.id for o in t.outcomes}
@@ -336,12 +339,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(path, "op"), f"'{c.op}' doesn't suit a {f.type} field: use {', '.join(ops)}")
             return
         options = [o.id for o in f.options or []]
-        # only a field a rule reads reaches the engine (routing vars): only then do these matter
+        # a field a rule reads reaches the engine as a variable (so does a performer's from_field,
+        # checked there); a field no rule reads never does, so these don't concern it
         if c.field in EL_RESERVED:
             err(join(path, "field"), f"'{c.field}' is an EL word: rename the field to test it")
         # a list reaches the engine as `,a,b,` (D5): an id with a comma would read as two
-        if f.type in LIST and any("," in x for x in options):
-            msg = f"an option id of '{c.field}' has a comma: a rule can't test it"
+        if comma := next((x for x in options if "," in x), None) if f.type in LIST else None:
+            msg = f"option '{comma}' of '{c.field}' has a comma: a rule can't test this field"
             err(join(path, "field"), msg)
         if problem := value_problem(c, f.type, options):
             err(join(path, "value"), problem)

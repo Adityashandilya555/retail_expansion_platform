@@ -85,6 +85,7 @@ AT = "flows[0].stages[0].tasks[0].skip_if"
         ({"field": "city", "op": "eq", "value": "delhi"}, f"{AT}.value", "not an option"),
         ({"field": "site_name", "op": "eq", "value": ""}, f"{AT}.value", "isn't empty"),
         ({"field": "site_name", "op": "eq", "value": "a\nb"}, f"{AT}.value", "control"),
+        ({"field": "site_name", "op": "eq", "value": "a\uffff"}, f"{AT}.value", "control"),
         ({"field": "opened", "op": "before", "value": "2026-13-45"}, f"{AT}.value", "a date"),
         ({"field": "city", "op": "in", "value": []}, f"{AT}.value", "list of options"),
         ({"field": "city", "op": "eq", "value": {"field": "site_name"}}, f"{AT}.value", "literal"),
@@ -212,8 +213,40 @@ def test_a_field_a_rule_could_not_read_is_refused_only_when_a_rule_reads_it(
     }
     assert [(e.path, e.message) for e in validate(doc)] == [
         (f"{AT}.all[0].field", "'empty' is an EL word: rename the field to test it"),
-        (f"{AT}.all[1].field", "an option id of 'tags' has a comma: a rule can't test it"),
+        (
+            f"{AT}.all[1].field",
+            "option 'Delhi, NCR' of 'tags' has a comma: a rule can't test this field",
+        ),
     ]
+
+
+def test_a_performer_field_named_as_an_el_word_is_refused(minimal: dict[str, Any]) -> None:
+    """The assignee compiles to `${<from_field>}`: `${null}` or `${empty}` can't name anyone."""
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["null"] = {"type": "user", "label": "Owner"}
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "null"}]]
+    task = doc["flows"][0]["stages"][0]["tasks"][0]
+    task["performer"] = {"from_field": "null"}
+    path = "flows[0].stages[0].tasks[0].performer.from_field"
+    assert [e.path for e in validate(doc)] == [path]
+    assert validate(doc, rules=False) == []  # a live release that had it deployed before
+
+
+def test_a_live_v1_doc_with_list_rules_and_comma_options_passes_the_gate(
+    minimal: dict[str, Any],
+) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["schema_version"] = 1
+    doc["fields"]["tags"] = {
+        "type": "multi_select",
+        "label": "Tags",
+        "options": [{"id": "Delhi, NCR", "label": "Delhi NCR"}],
+    }
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "tags"}]]
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = "empty tags"
+    up = upgrade(doc)
+    assert up["flows"][0]["stages"][0]["tasks"][0]["skip_if"] == {"legacy": "empty tags"}
+    assert validate(up, rules=False) == []
 
 
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
@@ -303,6 +336,7 @@ def test_a_v1_rule_in_the_typed_subset_becomes_a_condition(rule: str, cond: Any)
         "dt > '2026-13-45'",  # not a date
         "div > 1",  # an EL word as a field key
         "empty tags",  # nothing picked reaches EL as ",,": `empty` says false
+        "!" * 300 + "y",  # deeper than the model's recursion guard takes
         "!" * 5000 + "y",  # nested past Python's stack
     ],
 )
