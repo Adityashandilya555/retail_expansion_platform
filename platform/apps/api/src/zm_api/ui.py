@@ -141,11 +141,13 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
 
     def exits(use: str) -> list[str]:
         inner = [s for s in flat if s["via"] == use]
-        return [s["key"] for s in inner if not any(s["key"] in o["after"] for o in inner)]
+        return [s["key"] for s in inner if not any(s["key"] in o.get("after", []) for o in inner)]
 
     out = []
     for s in flat:
-        after = s["after"] if s["after"] or not s["via"] else uses[s["via"]].get("after", [])
+        after = s.get("after", [])
+        if not after and s["via"]:
+            after = uses[s["via"]].get("after", [])
         resolved = [k for a in after for k in (exits(a) if a in uses else [a])]
         out.append(
             UiStage(

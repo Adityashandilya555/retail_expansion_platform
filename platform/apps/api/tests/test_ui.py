@@ -427,3 +427,25 @@ def test_a_sub_flow_use_moves_its_arrows_to_the_stages() -> None:
         ("b", ["a"], "kyc_step", "KYC"),
         ("last", ["b"], None, None),
     ]
+
+
+def test_stages_without_an_after_key_are_roots() -> None:
+    """Stored workflows omit `after` when it is empty."""
+    workflow = {
+        "subflows": {
+            "kyc": {"name": "KYC", "stages": [{"key": "a", "name": "A", "department": "bd"}]}
+        },
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {"key": "first", "name": "F", "department": "bd"},
+                    {"use": "kyc", "key": "kyc_step"},
+                ],
+            }
+        ],
+    }
+    found = ui.ui_stages(workflow, workflow["flows"][0])
+    assert [(s.key, s.after, s.via) for s in found] == [("first", [], None), ("a", [], "kyc_step")]
+    plain = {"flows": [{"key": "f", "stages": [{"key": "x", "name": "X", "department": "bd"}]}]}
+    assert ui.ui_stages(plain, plain["flows"][0])[0].after == []
