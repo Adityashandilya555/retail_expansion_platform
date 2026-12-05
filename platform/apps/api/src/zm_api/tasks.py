@@ -419,6 +419,8 @@ def routing_values(names: Iterable[str], values: Mapping[str, Any]) -> dict[str,
             continue
         value = engine_value(values[name])
         if isinstance(value, str) and len(value) > MAX_ENGINE_TEXT:
+            # shortcut: the engine reads such a value as unset while `evaluate` sees it in full;
+            # rules test short values (options, numbers), so a rule on a 4000+ char text differs
             value = None
         out[name] = value
     return out

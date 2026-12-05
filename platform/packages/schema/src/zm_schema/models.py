@@ -10,6 +10,7 @@ Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has pas
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AllowInfNan,
     BaseModel,
     ConfigDict,
     Discriminator,
@@ -165,7 +166,7 @@ Op = Literal[
     "on_or_after",
     "is_uploaded",
 ]
-Number = StrictInt | StrictFloat
+Number = StrictInt | Annotated[StrictFloat, AllowInfNan(False)]
 
 
 class FieldRef(_Model):

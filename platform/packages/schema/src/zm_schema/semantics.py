@@ -12,6 +12,8 @@ from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula
 from zm_schema.conditions import (
+    EL_RESERVED,
+    LIST,
     MAX_DEPTH,
     MAX_LEAVES,
     NUMBER,
@@ -160,12 +162,17 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
             err(p, "'sum' is reserved: formulas use it")
+        elif rules and key in EL_RESERVED:
+            err(p, f"'{key}' is reserved: rules couldn't read a field named so")
         if f.type in {"select", "multi_select", "checklist"} and not f.options:
             err(join(p, "options"), f"a {f.type} field needs options")
         ids = [o.id for o in f.options or []]
         dupes = sorted({x for x in ids if ids.count(x) > 1})
         if dupes:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
+        # a list reaches the engine as `,a,b,` (D5): an id with a comma would read as two
+        if rules and f.type in LIST and any("," in x for x in ids):
+            err(join(p, "options"), "an option id of a list field can't contain a comma")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         # #53: line items' starting rows, computed formulas
@@ -285,11 +292,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
     def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
-        before the rule runs (`before`); every outcome it reads is of a task decided by then."""
+        before the rule runs (`before`); every outcome it reads is of a task decided by then.
+        Without `rules` (a live release's deploy gate) only what the compiler needs is checked:
+        a migrated v1 rule ran before, and a field filled later reads null, as it always did."""
         depth, count = depth_and_leaves(cond)
-        if depth > MAX_DEPTH:
+        if rules and depth > MAX_DEPTH:
             err(path, f"nests {depth} levels deep: {MAX_DEPTH} at most")
-        if count > MAX_LEAVES:
+        if rules and count > MAX_LEAVES:
             err(path, f"has {count} conditions: {MAX_LEAVES} at most")
         check_condition(cond, path, before, decided)
 
@@ -309,7 +318,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             task, outcome = c.outcome.task, c.outcome.is_
             if task not in outcomes_of:
                 err(join(path, "outcome.task"), f"unknown task '{task}'")
-            elif task not in decided:
+            elif rules and task not in decided:
                 err(join(path, "outcome.task"), f"task '{task}' is not decided before this point")
             elif outcome not in outcomes_of[task]:
                 err(join(path, "outcome.is"), f"'{outcome}' is not an outcome of task '{task}'")
@@ -341,9 +350,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "value.field"), f"unknown field '{c.value.field}'")
             elif other.type not in group:
                 err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
-            elif c.value.field not in before:
+            elif rules and c.value.field not in before:
                 err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")
-        if c.field not in before:
+        if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
 
     # ── flows ──

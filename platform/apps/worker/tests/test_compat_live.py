@@ -83,6 +83,18 @@ def test_a_live_v1_rule_outside_the_typed_subset_warns_but_doesnt_block_the_depl
     assert "flows[0].stages[0].tasks[0].skip_if" in caplog.text
 
 
+def test_a_live_v1_rule_reading_a_field_filled_later_still_deploys(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#214 review: v1 let a rule read a field filled later (it read null). The migration types
+    it, and the gate checks only what the compiler needs, so it warns instead of blocking."""
+    doc = json.loads((PLATFORM / "tests/compat/two-flows-hidden-section.json").read_text())
+    tasks = {t["id"]: t for f in doc["flows"] for s in f["stages"] for t in s["tasks"] if "id" in t}
+    tasks["bd_review_draft"]["skip_if"] = "carpet_area > 100"
+    assert compat_live.check([client("pilot")], load=lambda dsn: (3, doc)) == []
+    assert "'carpet_area' is filled after this point" in caplog.text
+
+
 def test_a_stamped_release_still_validates() -> None:
     """Releases after the first carry S2-25's stamps (`since`, `required_from_version`)."""
     v1 = template()

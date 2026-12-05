@@ -6,13 +6,16 @@ emits (`zm_compiler.conditions`), and #221's TypeScript evaluator. `tests/condit
 holds the cases all of them must agree on. The meaning:
 - A comparison on an unset field (or against an unset `{field}`) is false, `ne` and `not_in`
   included: only `is_empty` and `not` are true for a value nobody filled.
-- Text, date and user values count as unset when empty (""), lists when they have no items.
+- Text, select, date and user values count as unset when empty (""), lists when they have no
+  items. (A number field never holds "": JUEL would coerce it to 0.)
 - multi_select and checklist reach the engine as comma-wrapped strings (`,a,b,`, see
   `engine_value`), as `initiator_groups` does: the engine takes no lists (D5).
 """
 
+import math
 import re
 from collections.abc import Iterable, Mapping
+from datetime import date
 from typing import Any
 
 from zm_schema.models import (
@@ -49,6 +52,12 @@ CHOICES = {"in", "not_in", "contains_any", "contains_all"}
 MAX_DEPTH = 4
 MAX_LEAVES = 20
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+EL_RESERVED = frozenset(
+    "and or not eq ne lt gt le ge true false null empty div mod instanceof".split()
+)
+"""EL's reserved words (JSR-245 1.17): a field so named can't be a rule variable."""
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+"""Control characters: XML 1.0 refuses most, and the BPMN carries rule values as XML text."""
 CHECKED = "yes"
 """A checklist item counts as ticked when its answer is `yes` (`no` and `na` don't)."""
 
@@ -130,6 +139,8 @@ def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
     v, op = values.get(c.field), c.op
     if ftype in LIST:
         v = _items(v)
+    elif v == "":
+        v = None  # "" is unset (the JUEL guards `f != ''` too)
     if op in ("is_set", "is_uploaded"):
         return _set(v)
     if op == "is_empty":
@@ -139,6 +150,7 @@ def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
     x: Any = c.value
     if isinstance(x, FieldRef):
         x = values.get(x.field)
+        x = None if x == "" else x
     if v is None or x is None:
         return False
     match op:
@@ -203,6 +215,8 @@ def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | No
     if isinstance(x, FieldRef):
         refs = ftype in NUMBER | {"date"} or (ftype in TEXT and op in ("eq", "ne"))
         return None if refs and op != "between" else f"'{op}' takes a literal, not {{field}}"
+    if any(isinstance(w, str) and CONTROL.search(w) for w in (x if isinstance(x, list) else [x])):
+        return "a rule value can't hold control characters (line breaks, tabs)"
     if op == "between":
         ok = isinstance(x, list) and len(x) == 2 and all(_number(n) for n in x)
         if not ok:
@@ -210,11 +224,12 @@ def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | No
         return None if x[0] <= x[1] else "'between' needs low <= high"
     if ftype in NUMBER:
         return None if _number(x) else f"'{op}' on a number field needs a number"
+    if x == "" or (isinstance(x, list) and "" in x):
+        return f"'{op}' needs a value that isn't empty: use is_set or is_empty for that"
     if ftype in TEXT:
         return None if isinstance(x, str) else f"'{op}' on a text field needs text"
     if ftype == "date":
-        ok = isinstance(x, str) and ISO_DATE.match(x)
-        return None if ok else f"'{op}' on a date field needs a date as YYYY-MM-DD"
+        return None if _date(x) else f"'{op}' on a date field needs a date as YYYY-MM-DD"
     # select, multi_select, checklist: option ids
     wanted = x if op in CHOICES else [x]
     if op in CHOICES and (not isinstance(x, list) or not x):
@@ -222,13 +237,29 @@ def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | No
     for w in wanted:
         if not isinstance(w, str) or w not in options:
             return f"{w!r} is not an option of this field"
-        if ftype in LIST and "," in w:
-            return f"option {w!r} has a comma: a rule can't test it"
     return None
 
 
 def _number(x: Any) -> bool:
-    return isinstance(x, int | float) and not isinstance(x, bool)
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _option_ids(f: Mapping[str, Any]) -> list[Any]:
+    options = f.get("options")
+    if not isinstance(options, list):
+        return []
+    return [o.get("id") for o in options if isinstance(o, dict)]
+
+
+def _date(x: Any) -> bool:
+    """A real calendar date as YYYY-MM-DD (`2026-13-45` matches the pattern but isn't one)."""
+    if not isinstance(x, str) or not ISO_DATE.match(x):
+        return False
+    try:
+        date.fromisoformat(x)
+    except ValueError:
+        return False
+    return True
 
 
 # ── v1 → v2: text rules become conditions ────────────────────────────────────
@@ -252,7 +283,9 @@ class _Untyped(ValueError):
 def from_v1(rule: str, fields: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """A schema v1 text rule as a v2 condition (plain JSON), or `{legacy: rule}` when it uses
     anything outside the typed subset: comparisons of a field with a literal or another field,
-    `&& || !` (and their words), brackets, a bare yes_no field (`x` is `is_true`) and `empty`."""
+    `&& || !` (and their words), brackets, a bare yes_no field (`x` is `is_true`) and `empty`.
+    Whatever EL could read otherwise stays legacy: a null on both sides (`a == b`, `a <= b`), ""
+    (`name == null`), `!` before a comparison."""
     try:
         tokens = _tokens(rule)
         parser = _Parser(tokens, fields)
@@ -312,9 +345,17 @@ class _Parser:
 
     def unary(self) -> dict[str, Any]:
         t = self.peek()
+        if t in (("op", "!"), ("name", "empty"), ("op", "(")):
+            return self.primary()
+        return self.comparison()
+
+    def primary(self) -> dict[str, Any]:
+        """What `!` and `empty` bind to: in EL they bind tighter than a comparison, so
+        `!ok == false` is `(!ok) == false`. A comparison after one leaves tokens over: legacy."""
+        t = self.peek()
         if t == ("op", "!"):
             self.take()
-            return {"not": self.unary()}
+            return {"not": self.primary()}
         if t == ("name", "empty"):
             self.take()
             key = self.field()
@@ -326,11 +367,14 @@ class _Parser:
             inner = self.expr()
             self.take(")")
             return inner
-        return self.comparison()
+        key = self.field()
+        if self.fields[key].get("type") != "yes_no":
+            raise _Untyped(key)
+        return {"field": key, "op": "is_true"}  # a bare yes_no field: JUEL truthiness
 
     def field(self) -> str:
         kind, tok = self.take()
-        if kind != "name" or tok not in self.fields:
+        if kind != "name" or tok not in self.fields or tok in EL_RESERVED:
             raise _Untyped(tok)
         return tok
 
@@ -344,7 +388,7 @@ class _Parser:
             return "lit", tok == "true"
         if kind == "name" and tok == "null":
             return "null", None
-        if kind == "name" and tok in self.fields:
+        if kind == "name" and tok in self.fields and tok not in EL_RESERVED:
             return "field", tok
         raise _Untyped(tok)
 
@@ -367,20 +411,34 @@ class _Parser:
         return self.leaf(left[1], op, right)
 
     def leaf(self, key: str, op: str, right: tuple[str, Any]) -> dict[str, Any]:
+        cond = self.typed(key, op, right)
+        leaf = cond.get("not", cond)
+        if "value" in leaf and not isinstance(leaf["value"], dict):
+            f = self.fields[key]
+            options = _option_ids(f)
+            c = FieldCondition.model_validate(leaf)
+            if value_problem(c, f.get("type", ""), options):
+                raise _Untyped(key)  # `name == ''`, a bad date: the strict check would refuse it
+        return cond
+
+    def typed(self, key: str, op: str, right: tuple[str, Any]) -> dict[str, Any]:
         f = self.fields[key]
         ftype = f.get("type", "")
         kind, x = right
         if kind == "null":
-            if op != "==" or ftype not in NUMBER | TEXT | {"date", "user"}:
+            # only a number has no "" besides null: `name == null` is false for "" in v1
+            if op != "==" or ftype not in NUMBER:
                 raise _Untyped(key)
             set_op = {"field": key, "op": "is_set"}  # `x == null` (`!=` came wrapped in not)
             return {"not": set_op}
         if kind == "field":
+            # `==` `<=` `>=` are true in EL when both sides are null, never in a condition
+            if op not in (">", "<"):
+                raise _Untyped(key)
             other = self.fields[x].get("type", "")
-            same = (ftype in NUMBER and other in NUMBER) or (ftype in TEXT and other in TEXT)
-            if ftype == "date" and other == "date" and op in _DATE_OPS:
+            if ftype == "date" and other == "date":
                 return {"field": key, "op": _DATE_OPS[op], "value": {"field": x}}
-            if not same or (ftype in TEXT and op != "=="):
+            if ftype not in NUMBER or other not in NUMBER:
                 raise _Untyped(key)
             return {"field": key, "op": _NUMERIC_OPS[op], "value": {"field": x}}
         if ftype == "yes_no" and isinstance(x, bool) and op == "==":
@@ -390,7 +448,7 @@ class _Parser:
         if ftype in TEXT and isinstance(x, str) and op == "==":
             return {"field": key, "op": _NUMERIC_OPS[op], "value": x}
         if ftype == "select" and isinstance(x, str) and op == "==":
-            if x not in [o.get("id") for o in f.get("options") or []]:
+            if x not in _option_ids(f):
                 raise _Untyped(key)
             return {"field": key, "op": _NUMERIC_OPS[op], "value": x}
         if ftype == "date" and isinstance(x, str) and ISO_DATE.match(x) and op in _DATE_OPS:

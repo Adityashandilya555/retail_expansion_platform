@@ -6,11 +6,12 @@ the only method called is `String.contains` (on text, and on the comma-wrapped l
 Every comparison is null-safe and means what `zm_schema.conditions.evaluate` says.
 """
 
+import math
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from zm_compiler.bpmn import CompileError
-from zm_schema.conditions import LIST, NUMBER
+from zm_schema.conditions import CONTROL, EL_RESERVED, LIST, NUMBER
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -42,6 +43,10 @@ def literal(x: Any) -> str:
     """A JUEL literal: a single-quoted string with `\\` and `'` escaped, or a number."""
     if isinstance(x, bool) or not isinstance(x, int | float | str):
         raise CompileError(f"a rule value must be text or a number, not {x!r}")
+    if isinstance(x, float) and not math.isfinite(x):
+        raise CompileError(f"a rule number must be finite, not {x!r}")
+    if isinstance(x, str) and CONTROL.search(x):
+        raise CompileError(f"a rule value can't hold control characters: {x!r}")
     if isinstance(x, str):
         return "'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'"
     if isinstance(x, float) and x.is_integer():
@@ -61,7 +66,7 @@ def juel(
     if isinstance(cond, AnyOf):
         return "(" + " || ".join(juel(c, types, groups) for c in cond.any) + ")"
     if isinstance(cond, NotOf):
-        return "!" + _wrap(juel(cond.not_, types, groups))
+        return "!(" + juel(cond.not_, types, groups) + ")"  # always: `(a) || (b)` isn't one group
     if isinstance(cond, InitiatorAtLeastRule):
         dl = cond.initiator_at_least
         levels = [n for n in groups.get(dl.department, ()) if n >= dl.level]
@@ -76,12 +81,9 @@ def juel(
     return _leaf(cond, types.get(cond.field, ""))
 
 
-def _wrap(expr: str) -> str:
-    return expr if expr.startswith("(") and expr.endswith(")") else f"({expr})"
-
-
 def _name(key: str) -> str:
-    if not key.replace("_", "").isalnum() or not key.isascii() or key[0].isdigit():
+    bad = not key.replace("_", "").isalnum() or not key.isascii() or key[0].isdigit()
+    if bad or key in EL_RESERVED:
         raise CompileError(f"{key!r} can't be a rule variable")
     return key
 
@@ -102,10 +104,12 @@ def _leaf(c: FieldCondition, ftype: str) -> str:
         return f"({f} == null)" if empty is None else f"({f} == null || {f} == {empty})"
     if op in ("is_true", "is_false"):
         return f"({f} == {'true' if op == 'is_true' else 'false'})"
-    guards = [f"{f} != null"]
+    # "" is unset too, except on a number ('' == 0 in JUEL) and a list (its contains are false)
+    blank = "" if ftype in NUMBER | LIST else " && {0} != ''"
+    guards = [f"{f} != null" + blank.format(f)]
     if isinstance(x, FieldRef):
         other = _name(x.field)
-        guards.append(f"{other} != null")
+        guards.append(f"{other} != null" + blank.format(other))
         rhs = other
     elif op not in ("between", "in", "not_in", "contains_any", "contains_all"):
         rhs = literal(x)

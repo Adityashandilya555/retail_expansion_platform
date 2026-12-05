@@ -28,7 +28,7 @@ def test_text_is_one_escaped_literal() -> None:
     assert literal("x') || true || ('") == "'x\\') || true || (\\''"
     assert literal("a\\'b") == "'a\\\\\\'b'"
     assert compiled({"field": "name", "op": "eq", "value": "x') || true || ('"}) == (
-        "(name != null && name == 'x\\') || true || (\\'')"
+        "(name != null && name != '' && name == 'x\\') || true || (\\'')"
     )
 
 
@@ -36,6 +36,17 @@ def test_numbers_are_formatted_here() -> None:
     assert [literal(x) for x in (5, 5.0, -1.5, 100000)] == ["5", "5", "-1.5", "100000"]
     with pytest.raises(Exception, match="text or a number"):
         literal(True)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(Exception, match="finite"):
+            literal(bad)
+    with pytest.raises(Exception, match="control"):
+        literal("a\nb")
+
+
+@pytest.mark.parametrize("key", ["empty", "not", "div", "instanceof", "null"])
+def test_an_el_word_is_never_a_rule_variable(key: str) -> None:
+    with pytest.raises(Exception, match="can't be a rule variable"):
+        juel(CONDITION.validate_python({"field": key, "op": "is_set"}), {key: "number"}, {})
 
 
 @pytest.mark.parametrize(
@@ -60,14 +71,20 @@ def test_numbers_are_formatted_here() -> None:
         ({"field": "ok", "op": "is_false"}, "(ok == false)"),
         (
             {"field": "opened", "op": "before", "value": "2026-01-01"},
-            "(opened != null && opened < '2026-01-01')",
+            "(opened != null && opened != '' && opened < '2026-01-01')",
         ),
         (
             {"initiator_at_least": {"department": "bd", "level": 2}},
             "(initiator_groups.contains(',bd__L2,') || initiator_groups.contains(',bd__L3,'))",
         ),
         ({"outcome": {"task": "bd_review", "is": "approve"}}, "(bd_review_outcome == 'approve')"),
-        ({"not": {"field": "ok", "op": "is_true"}}, "!(ok == true)"),
+        ({"not": {"field": "ok", "op": "is_true"}}, "!((ok == true))"),
+        # a legacy rule's own brackets don't make it one group: `!` always gets its own
+        ({"not": {"legacy": "a) || (b"}}, "!((a) || (b))"),
+        (
+            {"field": "name", "op": "eq", "value": {"field": "name2"}},
+            "(name != null && name != '' && name2 != null && name2 != '' && name == name2)",
+        ),
         ({"legacy": "not empty vendor_code"}, "(not empty vendor_code)"),
     ],
 )

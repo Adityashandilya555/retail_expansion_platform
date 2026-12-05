@@ -53,13 +53,15 @@ def _with_rule(minimal: dict[str, Any], *, skip_if: Any = None, when: Any = None
     doc["fields"]["tags"] = {
         "type": "multi_select",
         "label": "Tags",
-        "options": [{"id": "x", "label": "X"}, {"id": "y,z", "label": "Odd"}],
+        "options": [{"id": "x", "label": "X"}, {"id": "y", "label": "Y"}],
     }
     doc["fields"]["area"] = {"type": "number", "label": "Area"}
+    doc["fields"]["opened"] = {"type": "date", "label": "Opened"}
     doc["forms"]["site_start"]["sections"][0]["rows"] += [
         [{"field": "city"}],
         [{"field": "tags"}],
         [{"field": "area"}],
+        [{"field": "opened"}],
     ]
     task = doc["flows"][0]["stages"][0]["tasks"][0]
     if skip_if is not None:
@@ -81,7 +83,9 @@ AT = "flows[0].stages[0].tasks[0].skip_if"
         ({"field": "area", "op": "between", "value": [5, 1]}, f"{AT}.value", "low <="),
         ({"field": "site_name", "op": "is_set", "value": "x"}, f"{AT}.value", "takes no value"),
         ({"field": "city", "op": "eq", "value": "delhi"}, f"{AT}.value", "not an option"),
-        ({"field": "tags", "op": "contains", "value": "y,z"}, f"{AT}.value", "has a comma"),
+        ({"field": "site_name", "op": "eq", "value": ""}, f"{AT}.value", "isn't empty"),
+        ({"field": "site_name", "op": "eq", "value": "a\nb"}, f"{AT}.value", "control"),
+        ({"field": "opened", "op": "before", "value": "2026-13-45"}, f"{AT}.value", "a date"),
         ({"field": "city", "op": "in", "value": []}, f"{AT}.value", "list of options"),
         ({"field": "city", "op": "eq", "value": {"field": "site_name"}}, f"{AT}.value", "literal"),
         ({"initiator_in": "legal"}, f"{AT}.initiator_in", "unknown department 'legal'"),
@@ -179,6 +183,40 @@ def test_a_legacy_rule_passes_only_for_a_live_release(minimal: dict[str, Any]) -
     migrate(doc, rules=False)
 
 
+def test_the_deploy_gate_checks_only_what_the_compiler_needs(minimal: dict[str, Any]) -> None:
+    """A live v1 rule that read a field filled later just read null: the gate (`rules=False`)
+    lets it, and a deep or wide one, through; a draft or Publish refuses them."""
+    doc = copy.deepcopy(minimal)
+    later = {"field": "monthly_rent", "op": "gt", "value": 100}
+    leaf = {"field": "site_name", "op": "is_set"}
+    for rule in (later, {"not": {"not": {"not": {"not": leaf}}}}, {"all": [leaf] * 21}):
+        doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = rule
+        assert [e.path for e in validate(doc)] != []
+        assert validate(doc, rules=False) == []
+
+
+def test_a_field_a_rule_could_not_read_is_refused(minimal: dict[str, Any]) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["empty"] = {"type": "number", "label": "Empty"}
+    doc["fields"]["tags"] = {
+        "type": "multi_select",
+        "label": "Tags",
+        "options": [{"id": "a,b", "label": "Odd"}],
+    }
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "empty"}], [{"field": "tags"}]]
+    assert [(e.path, e.message) for e in validate(doc)] == [
+        ("fields.empty", "'empty' is reserved: rules couldn't read a field named so"),
+        ("fields.tags.options", "an option id of a list field can't contain a comma"),
+    ]
+    assert validate(doc, rules=False) == []  # a live release with them still deploys
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_a_rule_number_is_finite(bad: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        CONDITION.validate_python({"field": "area", "op": "gt", "value": bad})
+
+
 def test_a_rule_must_be_a_condition_in_v2(minimal: dict[str, Any]) -> None:
     doc = copy.deepcopy(minimal)
     doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = "site_name != null"
@@ -195,6 +233,8 @@ FIELDS = {
     "s": {"type": "select", "options": [{"id": "x", "label": "X"}]},
     "d": {"type": "document"},
     "dt": {"type": "date"},
+    "dt2": {"type": "date"},
+    "div": {"type": "number"},
 }
 
 
@@ -209,8 +249,9 @@ FIELDS = {
         ("y", {"field": "y", "op": "is_true"}),
         ("!y", {"not": {"field": "y", "op": "is_true"}}),
         ("y == false", {"field": "y", "op": "is_false"}),
-        ("t == null", {"not": {"field": "t", "op": "is_set"}}),
-        ("t != null", {"field": "t", "op": "is_set"}),
+        ("a == null", {"not": {"field": "a", "op": "is_set"}}),
+        ("a != null", {"field": "a", "op": "is_set"}),
+        ("dt < dt2", {"field": "dt", "op": "before", "value": {"field": "dt2"}}),
         ("empty t", {"field": "t", "op": "is_empty"}),
         ("s == 'x'", {"field": "s", "op": "eq", "value": "x"}),
         ("dt >= '2026-01-01'", {"field": "dt", "op": "on_or_after", "value": "2026-01-01"}),
@@ -245,6 +286,16 @@ def test_a_v1_rule_in_the_typed_subset_becomes_a_condition(rule: str, cond: Any)
         "t > 'x'",
         "(a > 1",
         "a > 1)",
+        # EL reads these otherwise than a condition would:
+        "t == null",  # false for "" in EL, a condition counts "" as unset
+        "t == ''",
+        "a == b",  # true in EL when both are null
+        "a <= b",
+        "dt >= dt2",
+        "!y == false",  # EL: (!y) == false
+        "!a > 1",
+        "dt > '2026-13-45'",  # not a date
+        "div > 1",  # an EL word as a field key
     ],
 )
 def test_any_other_v1_rule_is_kept_as_legacy(rule: str) -> None:

@@ -49,6 +49,9 @@
     },
     "lease": {
       "type": "document"
+    },
+    "name2": {
+      "type": "text"
     }
   },
   "levels": {
@@ -883,6 +886,190 @@
         "bd_review_outcome": null
       },
       "expected": false
+    },
+    {
+      "name": "text empty is unset for eq",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "Andheri"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is unset for ne",
+      "condition": {
+        "field": "name",
+        "op": "ne",
+        "value": "Andheri"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is not set",
+      "condition": {
+        "field": "name",
+        "op": "is_set"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is empty",
+      "condition": {
+        "field": "name",
+        "op": "is_empty"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "text empty contains is false",
+      "condition": {
+        "field": "name",
+        "op": "contains",
+        "value": "a"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "select empty is unset for ne",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": "pune"
+      },
+      "values": {
+        "city": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "select empty not_in is false",
+      "condition": {
+        "field": "city",
+        "op": "not_in",
+        "value": [
+          "pune"
+        ]
+      },
+      "values": {
+        "city": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "user empty is not set",
+      "condition": {
+        "field": "owner",
+        "op": "is_set"
+      },
+      "values": {
+        "owner": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "ref both unset eq is false",
+      "condition": {
+        "field": "area",
+        "op": "eq",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "area": null,
+        "budget": null
+      },
+      "expected": false
+    },
+    {
+      "name": "ref both unset gte is false",
+      "condition": {
+        "field": "area",
+        "op": "gte",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "area": null,
+        "budget": null
+      },
+      "expected": false
+    },
+    {
+      "name": "date ref both unset on_or_before is false",
+      "condition": {
+        "field": "opened",
+        "op": "on_or_before",
+        "value": {
+          "field": "due"
+        }
+      },
+      "values": {
+        "opened": null,
+        "due": null
+      },
+      "expected": false
+    },
+    {
+      "name": "text ref empty eq is false",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": {
+          "field": "name2"
+        }
+      },
+      "values": {
+        "name": "",
+        "name2": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text ref eq true",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": {
+          "field": "name2"
+        }
+      },
+      "values": {
+        "name": "x",
+        "name2": "x"
+      },
+      "expected": true
+    },
+    {
+      "name": "not of a text ne on empty is true",
+      "condition": {
+        "not": {
+          "field": "name",
+          "op": "ne",
+          "value": "Andheri"
+        }
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": true
     }
   ]
 }
