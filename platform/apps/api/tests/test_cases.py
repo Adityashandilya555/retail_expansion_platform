@@ -387,6 +387,8 @@ def test_department_list_makes_one_history_call_per_501_cases(
 
         async def execute(self, sql: Any, params: Any = None) -> Any:
             text = str(sql)
+            if "select version from app.releases" in text:
+                return SimpleNamespace(scalars=lambda: [1])
             if "app.submissions s" in text and "join app.cases" in text:
                 return []  # nothing committed yet: every case needs its history read
             self.asked.append(params)
@@ -422,7 +424,7 @@ def test_department_list_makes_one_history_call_per_501_cases(
         engine = Engine()
         ctx = SimpleNamespace(operaton=engine)
         found = asyncio.run(
-            cases._reached(ctx, Conn(), frozenset({"legal"}), None, {"legal__L2"}, limit)  # type: ignore[arg-type]
+            cases._reached(ctx, Conn(), frozenset({"legal"}), None, limit)  # type: ignore[arg-type]
         )
         return found, engine
 
@@ -430,10 +432,33 @@ def test_department_list_makes_one_history_call_per_501_cases(
     found, engine = reach(cases.MAX_CASES + 1)
     assert len(found) == cases.MAX_CASES + 1
     assert engine.history == 1
-    # one task query by the viewer's groups, up to 5000
-    assert engine.task_queries == [
-        ({"candidateGroups": ["legal__L2"], "includeAssignedTasks": True}, 5000)
-    ]
+    # #194 regression: the pre-filter is a superset of the reach, not of the viewer's own level.
+    # A case waiting at Legal L1's step (MX-0001 for a Legal L2 viewer, or a step assigned from a
+    # field, which has no group) or with a step committed by anyone (a BD user) in a Legal stage
+    # must pass: tasks by every Legal level group and by the Legal stages' steps, and
+    # submissions by those steps, whoever sent them.
+    legal_steps = {
+        t["id"]
+        for fl in workflow["flows"]
+        for st in fl["stages"]
+        if st["department"] == "legal"
+        for it in st["tasks"]
+        for t in it.get("parallel", [it])
+    }
+    by_key, by_group = engine.task_queries
+    assert by_key == ({"taskDefinitionKeyIn": sorted(legal_steps)}, 5000)
+    legal_levels = {
+        f"legal__L{lv['n']}"
+        for d in workflow["org"]["departments"]
+        if d["key"] == "legal"
+        for lv in d["levels"]
+    }
+    assert len(legal_levels) > 1
+    assert by_group == (
+        {"candidateGroups": sorted(legal_levels), "includeAssignedTasks": True},
+        5000,
+    )
+    assert all(a["keys"] == sorted(legal_steps) and "d" not in a for a in Conn.asked)
     # nothing cut (a `?status=` list): one request per 501 cases looked at
     found, engine = reach(None)
     assert len(found) == 5000

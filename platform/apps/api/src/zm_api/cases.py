@@ -16,7 +16,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -368,8 +368,7 @@ async def viewer(
         who = await scope.viewer(conn, user_id, levels, {t.case_code for t in inbox})
         if who.scope != "department":
             return who
-        groups = {group_id(d, n) for d, n in levels.items() if d in who.departments}
-        found = await _reached(ctx, conn, who.departments, only, groups, limit)
+        found = await _reached(ctx, conn, who.departments, only, limit)
         return replace(who, reached=frozenset(found))
 
 
@@ -378,16 +377,16 @@ async def _reached(
     conn: AsyncConnection,
     departments: frozenset[str],
     only: tasks.Case | None,
-    groups: Collection[str] = (),
     limit: int | None = None,
 ) -> set[str]:
     """Codes of the cases (all, or `only`) that reached a stage of `departments`: the stage has
     started (its `m_<stage>`, read from history for just those stages) or a step there was
     committed, which a stage a close forced back to `queued` still counts.
-    For every case, only the likely ones are looked at (and at most the newest `limit`): those
-    with a committed submission by a member of `departments`, or an open task whose candidate
-    group is one of `groups` (one Operaton task query, up to 5000). History then costs one
-    request per HISTORY_CHUNK of them.
+    For every case, only those that could have are looked at (at most the newest `limit`): a
+    case with a committed submission of a step in a stage of `departments`, or an open task of
+    such a stage (a step of it, or one offered to a level group of `departments`: two Operaton
+    task queries, up to 5000 each). It never skips a case with either, whoever submitted or
+    holds it. History then costs one request per HISTORY_CHUNK of them.
     shortcut: keep the reached stages in the vault (set on commit) if lists get slow."""
     if not departments:
         return set()
@@ -396,20 +395,43 @@ async def _reached(
             text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
         )
     else:
+        every = await tasks._workflows(
+            conn, (await conn.execute(text("select version from app.releases"))).scalars()
+        )
+        keys: set[str] = set()  # the steps of the departments' stages, in any release
+        groups: set[str] = set()
+        for wf in every.values():
+            for fl in wf["flows"]:
+                for st in fl["stages"]:
+                    if st["department"] in departments:
+                        keys |= {t["id"] for it in st["tasks"] for t in it.get("parallel", [it])}
+            for d in wf["org"]["departments"]:
+                if d["key"] in departments:
+                    groups |= {group_id(d["key"], lv["n"]) for lv in d["levels"]}
         open_codes: set[str] = set()
-        if groups:  # an empty candidateGroups list is an error in Operaton
-            open_now = await ctx.operaton.list_tasks(
-                {"candidateGroups": sorted(groups), "includeAssignedTasks": True}, max_results=5000
+        queries = [
+            q
+            for q in (
+                {"taskDefinitionKeyIn": sorted(keys)} if keys else None,
+                # an approval step: its key is `<task>__appr_<dept>_L<n>`, matched by group
+                {"candidateGroups": sorted(groups), "includeAssignedTasks": True}
+                if groups
+                else None,
             )
-            open_codes = {item.case_code for item, _, _ in await tasks._items(ctx, open_now, None)}
+            if q
+        ]
+        for q in queries:
+            open_now = await ctx.operaton.list_tasks(q, max_results=5000)
+            open_codes |= {item.case_code for item, _, _ in await tasks._items(ctx, open_now, None)}
         rows = await conn.execute(
             text(
                 f"select {_COLUMNS} from app.cases where code = any(:open) or exists (select 1"
-                " from app.submissions s join app.memberships m on m.user_id = s.submitted_by"
-                " where s.case_id = app.cases.id and s.status = 'committed'"
-                " and m.department = any(:d)) order by created_at desc, code desc limit :n"
+                " from app.submissions s where s.case_id = app.cases.id"
+                " and s.status = 'committed'"
+                " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
+                " order by created_at desc, code desc limit :n"
             ),
-            {"open": sorted(open_codes), "d": sorted(departments), "n": limit},
+            {"open": sorted(open_codes), "keys": sorted(keys), "n": limit},
         )
     found = [tasks.Case(**r) for r in rows.mappings()]
     workflows = await tasks._workflows(conn, {c.release_version for c in found})
