@@ -731,7 +731,9 @@ REPAIR = "/clients/{client_id}/cases/{code}/repair"
 
 
 @routes.get(REPAIR + "/stages")
-async def get_repair_stages(client_id: UUID, code: str, ctx: OwnedClient) -> list[repair.StageOut]:
+async def get_repair_stages(
+    client_id: UUID, code: str, ctx: OwnedClient
+) -> list[repair.RepairStageOut]:
     """The stages of the case's own release: what an owner can repair it at."""
     return await repair.stages(ctx, code)
 

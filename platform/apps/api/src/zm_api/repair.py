@@ -76,7 +76,7 @@ class RepairPreviewOut(BaseModel):
     """The stages that would start."""
 
 
-class StageOut(BaseModel):
+class RepairStageOut(BaseModel):
     key: str
     name: str
 
@@ -340,7 +340,7 @@ async def _case_for(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> t
     return case
 
 
-async def stages(ctx: ClientContext, code: str) -> list[StageOut]:
+async def stages(ctx: ClientContext, code: str) -> list[RepairStageOut]:
     """The stages of the case's own release (not the draft's or the active one's), for an owner
     picking one to repair at. 404 for another client's case."""
     async with ctx.db.connect() as conn:
@@ -351,7 +351,7 @@ async def stages(ctx: ClientContext, code: str) -> list[StageOut]:
     flow = tasks._flow(workflow, case.flow)
     if flow is None:
         raise NotFound("No such case")
-    return [StageOut(key=s["key"], name=s["name"]) for s in flow["stages"]]
+    return [RepairStageOut(key=s["key"], name=s["name"]) for s in flow["stages"]]
 
 
 async def preview(

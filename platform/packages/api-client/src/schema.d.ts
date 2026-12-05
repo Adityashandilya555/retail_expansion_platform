@@ -941,6 +941,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/cases/{code}/repair/stages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Stages
+         * @description The stages of the case's own release: what an owner can repair it at.
+         */
+        get: operations["get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/client-admin": {
         parameters: {
             query?: never;
@@ -2777,6 +2797,13 @@ export interface components {
              * @description The stages that would start.
              */
             starts: string[];
+        };
+        /** RepairStageOut */
+        RepairStageOut: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
         };
         /** ReviewDetail */
         ReviewDetail: {
@@ -4979,6 +5006,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairStageOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

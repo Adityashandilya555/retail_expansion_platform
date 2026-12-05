@@ -3541,6 +3541,24 @@
         "title": "RepairPreviewOut",
         "type": "object"
       },
+      "RepairStageOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "RepairStageOut",
+        "type": "object"
+      },
       "ReviewDetail": {
         "properties": {
           "client_id": {
@@ -7487,6 +7505,63 @@
           }
         },
         "summary": "Get Repair Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair/stages": {
+      "get": {
+        "description": "The stages of the case's own release: what an owner can repair it at.",
+        "operationId": "get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RepairStageOut"
+                  },
+                  "title": "Response Get Repair Stages Owner Clients  Client Id  Cases  Code  Repair Stages Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Stages",
         "tags": [
           "owner"
         ]

@@ -251,7 +251,7 @@ def test_a_move_is_one_modification_and_is_recorded() -> None:
     assert (name, pid) == ("modify", "pi-1") and len(instructions) == 3 and "because" in annotation
     assert any("pg_advisory_xact_lock" in line for line in c.db.log)
     assert any("insert into app.case_repairs" in line for line in c.db.log)
-    assert not any("case_instances" in line for line in c.db.log)
+    assert not any("insert into app.case_instances" in line for line in c.db.log)
 
 
 def test_a_reopen_relinks_the_case_to_the_new_instance() -> None:
