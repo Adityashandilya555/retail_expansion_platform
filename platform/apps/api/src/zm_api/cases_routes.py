@@ -5,9 +5,9 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Query, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
-from zm_api import cases, preview, repair
+from zm_api import cases, field_history, preview, repair
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
 routes = client_router()
@@ -193,3 +193,35 @@ async def post_repair(
     the case's activity shows. 422 with the engine's message when it refuses, and nothing is
     recorded."""
     return await repair.repair(ctx, uid, "client", code, body)
+
+
+class FieldChangeOut(_Model):
+    field: str
+    label: str
+    at: datetime
+    old: JsonValue | None
+    """The value before (raw JSON); null for the first."""
+    new: JsonValue | None
+    by: UUID | None
+    by_name: str | None
+    step: str | None
+    """The task def key of the step that made the change."""
+    step_name: str | None
+    source: Literal["start", "submission", "reassign", "correction", "engine"]
+
+
+class FieldHistoryOut(_Model):
+    entries: list[FieldChangeOut]
+    """Newest first, at most 500."""
+
+
+@routes.get("/cases/{code}/history")
+async def get_history(
+    code: str, ctx: ClientCtx, uid: Viewer, field: str | None = None
+) -> FieldHistoryOut:
+    """Who changed `field`, from what and when; without `field`, every field the user can see,
+    merged by time. 404 out of the user's scope, 403 for a field hidden from them."""
+    if isinstance(uid, Preview):
+        return FieldHistoryOut(entries=[])
+    found = await field_history.history(ctx, uid, code, field)
+    return FieldHistoryOut(entries=[FieldChangeOut(**e.__dict__) for e in found])

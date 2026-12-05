@@ -14,6 +14,7 @@ export type CaseRow = components["schemas"]["CaseRow"];
 export type CaseDetail = components["schemas"]["CaseDetail"];
 type StageOut = components["schemas"]["StageOut"];
 type Flow = AppUi["flows"][number];
+export type FlowOf = Flow | undefined;
 
 /** The page's flow (or the release's first), and what it calls a case, e.g. "Site". */
 export function flowOf(ui: AppUi, key: string | null | undefined): Flow | undefined {

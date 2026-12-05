@@ -4,6 +4,7 @@ import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill } from 
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { flowOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -112,16 +113,20 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
-                {fields.map((key) => (
+                {fields.map((key) => {
+                  const label = flow?.start_fields.find((f) => f.key === key)?.label ?? key;
+                  return (
                   <Group key={key} gap={6} wrap="nowrap">
                     <Text component="dt" size="sm" c="dimmed">
-                      {flow?.start_fields.find((f) => f.key === key)?.label ?? key}
+                      {label}
                     </Text>
-                    <Text component="dd" size="sm" m={0}>
-                      {startFieldText(flow, key, c.fields[key])}
-                    </Text>
+                    <Group component="dd" gap={4} m={0} wrap="nowrap">
+                      <Text size="sm">{startFieldText(flow, key, c.fields[key])}</Text>
+                      <FieldHistory code={c.code} field={key} label={label} flow={flow} />
+                    </Group>
                   </Group>
-                ))}
+                  );
+                })}
               </Group>
             )}
             <StageTracker stages={trackerStages(c.stages)} label={`${label} stages`} />

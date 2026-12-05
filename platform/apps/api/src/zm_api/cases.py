@@ -146,6 +146,17 @@ def title(workflow: Mapping[str, Any], flow: Mapping[str, Any], values: Mapping[
     return ""
 
 
+def hidden_start_fields(
+    start_form: Mapping[str, Any] | None, levels: Mapping[str, int]
+) -> set[str]:
+    """Start-form fields the user may not see: those `tasks.visible_form` leaves out of the form as
+    it shows it to them, even where a task form places them in a visible section."""
+    if start_form is None:
+        return set()
+    props = set(start_form["schema"].get("properties", {}))
+    return props - set(tasks.visible_form(start_form, levels)["schema"].get("properties", {}))
+
+
 def masked_start_values(
     start_form: Mapping[str, Any] | None, values: Mapping[str, Any], levels: Mapping[str, int]
 ) -> dict[str, Any]:
@@ -153,8 +164,9 @@ def masked_start_values(
     shows it to them, so `fields` and `sections` always agree."""
     if start_form is None:
         return {}
-    shown = set(tasks.visible_form(start_form, levels)["schema"].get("properties", {}))
-    return {k: v for k, v in values.items() if k in shown}
+    hidden = hidden_start_fields(start_form, levels)
+    props = start_form["schema"].get("properties", {})
+    return {k: v for k, v in values.items() if k in props and k not in hidden}
 
 
 def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:

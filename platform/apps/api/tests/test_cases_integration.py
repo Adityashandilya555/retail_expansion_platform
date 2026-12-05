@@ -363,6 +363,28 @@ def test_hidden_sections_are_masked_in_both_endpoints(world: World) -> None:
     assert deal["fields"][0]["value"] == "Rent can drop 5%"
 
 
+def test_field_history_hidden_from_legal_l1_is_403_and_absent_from_all(world: World) -> None:
+    """#251: `deal_notes` is in a section hidden below BD L2. Legal L1 gets 403 for its timeline
+    and no entry of it in the all-fields form; BD L2 sees who set it."""
+    code = world.codes["A"]
+    path = f"/app/cases/{code}/history"
+    refused = world.http.get(path, params={"field": "deal_notes"}, headers=world.auth("legal1"))
+    assert refused.status_code == 403, refused.text
+    everything = world.get("legal1", path)["entries"]
+    assert "deal_notes" not in {e["field"] for e in everything}
+    assert "site_name" in {e["field"] for e in everything}
+    mine = world.get("bd2", path, field="deal_notes")["entries"]
+    assert [(e["new"], e["old"], e["source"], e["by"], e["step"]) for e in mine] == [
+        ("Rent can drop 5%", None, "start", str(world.users["bd2"]), "start")
+    ]
+    assert (
+        world.http.get(
+            f"/app/cases/{world.codes['B']}/history", headers=world.auth("legal1")
+        ).status_code
+        == 404
+    )
+
+
 def test_a_section_visible_to_legal_l2_is_masked_for_legal_l1(world: World) -> None:
     """#56: `visible_to: ["bd", "legal:2"]` on a start section: Legal L1 gets neither the
     section nor its value, in the list or the case; Legal L2 and BD get both."""
@@ -668,3 +690,21 @@ def test_a_refused_modification_changes_nothing(
     assert (_open_keys(code), _stage_states(world, code)) == before
     assert _events(world, code, "repaired") == []
     assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
+
+
+def test_field_history_of_monthly_rent_has_its_step_and_no_engine_copies(world: World) -> None:
+    """#251 acceptance: `monthly_rent` is set at `bd_site_details`, by BD L1; a stage's variable
+    copies (`in`/`out variables="all"`) are no changes: no entry repeats its field's value."""
+    path = f"/app/cases/{world.codes['A']}/history"
+    rent = world.get("bd2", path, field="monthly_rent")["entries"]
+    assert [(e["old"], e["source"], e["step"], e["by"]) for e in rent] == [
+        (None, "submission", "bd_site_details", str(world.users["bd1"]))
+    ]
+    every = world.get("bd2", path)["entries"]
+    for name in {e["field"] for e in every}:
+        mine = [e for e in every if e["field"] == name]
+        assert all(e["old"] != e["new"] for e in mine), (name, mine)
+    assert (
+        world.http.get(path, params={"field": "initiator"}, headers=world.auth("bd2")).status_code
+        == 404
+    )

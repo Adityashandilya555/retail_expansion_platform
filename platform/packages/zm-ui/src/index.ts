@@ -36,3 +36,4 @@ export {
   type AppearanceChange,
   type ZmClientLook,
 } from "./ZmProvider";
+export { History as HistoryIcon } from "lucide-react";

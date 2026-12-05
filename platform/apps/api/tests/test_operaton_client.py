@@ -410,3 +410,19 @@ def test_modify_and_restart_send_the_instructions(op: OperatonClient) -> None:
         "skipIoMappings": False,
         "withoutBusinessKey": False,
     }
+
+
+@respx.mock
+def test_history_detail_asks_for_variable_updates_of_one_instance(op: OperatonClient) -> None:
+    route = respx.get(f"{BASE}/history/detail").respond(200, json=[{"variableName": "rent"}])
+    assert run(op.history_detail("pi-1", "rent")) == [{"variableName": "rent"}]
+    assert dict(sent(route).url.params) == {
+        "variableUpdates": "true",
+        "processInstanceId": "pi-1",
+        "variableName": "rent",
+        "deserializeValues": "false",
+        "sortBy": "time",
+        "sortOrder": "asc",
+    }
+    run(op.history_detail("pi-1"))
+    assert "variableName" not in sent(route).url.params
