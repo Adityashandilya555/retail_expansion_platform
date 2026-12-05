@@ -523,7 +523,7 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     async def publish_roles() -> None:
         doc = workflow()
         doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
-        doc["flows"][0]["stages"][0]["tasks"].append(
+        doc["flows"][0]["stages"][0]["tasks"][0]["parallel"].append(  # open from the start
             {"id": "ppl_cfo", "name": "CFO sign-off", "performer": {"role": "cfo"}}
         )
         vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
@@ -542,10 +542,24 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     held = world.http.patch(priya, json={"roles": ["cfo"]}, headers=admin)
     assert held.status_code == 200 and held.json()["roles"] == ["cfo"]
     assert "role__cfo" in world.groups(PRIYA)
+
+    # a case started now: the role's step is in the holder's list and absent for a non-holder
+    start = {"flow": "store_launch", "values": {"store_name": "Indiranagar", "city": "Bengaluru"}}
+    assert world.http.post("/app/cases", json=start, headers=world.access[PRIYA]).status_code == 201
+    assert "zm:ppl_cfo" in world.tasks(PRIYA)
+    assert "zm:ppl_cfo" not in world.tasks(ADMIN)
+
+    # moved: the next lookups follow, for the open case and for one started after the move
     moved = world.http.patch(boss, json={"roles": ["cfo"]}, headers=admin)
     assert moved.status_code == 200
     assert world.http.patch(priya, json={"roles": []}, headers=admin).json()["roles"] == []
     assert "role__cfo" not in world.groups(PRIYA) and "role__cfo" in world.groups(ADMIN)
+    assert "zm:ppl_cfo" in world.tasks(ADMIN)
+    assert "zm:ppl_cfo" not in world.tasks(PRIYA)
+    again = {**start, "values": {**start["values"], "store_name": "Jayanagar"}}
+    assert world.http.post("/app/cases", json=again, headers=world.access[PRIYA]).status_code == 201
+    cfo_tasks = world.http.get("/app/tasks", headers=world.access[ADMIN]).json()
+    assert [t["form_key"] for t in cfo_tasks].count("zm:ppl_cfo") == 2
 
 
 def test_the_owner_hands_ana_the_link_the_invite_answered_and_it_works_once(world: World) -> None:
