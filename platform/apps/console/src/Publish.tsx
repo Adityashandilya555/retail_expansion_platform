@@ -134,6 +134,7 @@ export function PublishDialog({
   const [engine, setEngine] = useState<EngineMessage[]>([]);
   // roles a flow uses that nobody holds: the publish went through, so the dialog stays open to say so
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [published, setPublished] = useState<{ version: number; created: boolean } | null>(null);
   const live = next - 1;
   const lines = diff.data ? summary(diff.data) : [];
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
@@ -147,6 +148,7 @@ export function PublishDialog({
     setFailed(null);
     setEngine([]);
     setWarnings([]);
+    setPublished(null);
     onClose();
   }
 
@@ -163,7 +165,10 @@ export function PublishDialog({
       await Promise.all(["client", "diff", "draft", "decisions", "migration"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.`);
       else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
-      if (done.warnings?.length) setWarnings(done.warnings);
+      if (done.warnings?.length) {
+        setPublished({ version: done.version, created: done.created });
+        setWarnings(done.warnings);
+      }
       else close();
     } catch (e) {
       // the dialog stays open with the reason; the active release is unchanged (S1-08b writes nothing on failure)
@@ -175,9 +180,9 @@ export function PublishDialog({
 
   if (warnings.length > 0)
     return (
-      <Modal opened={opened} onClose={close} title={`Published v${next}`}>
+      <Modal opened={opened} onClose={close} title={published?.created === false ? "No new release" : `Published v${published?.version ?? next}`}>
         <Stack>
-          <Notice tone="warning" title="Published, with warnings">
+          <Notice tone="warning" title={published?.created === false ? `Nothing changed since v${published.version}, but:` : "Published, with warnings"}>
             <List size="sm" aria-label="Publish warnings">
               {warnings.map((w) => (
                 <List.Item key={w}>{w}</List.Item>
