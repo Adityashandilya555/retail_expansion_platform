@@ -47,6 +47,8 @@ class TaskItem(_Model):
     assignee: str | None
     form_key: str | None
     """Operaton's form key, `zm:<task id>`."""
+    due: datetime | None = None
+    """When the task is due (its SLA); null without one."""
 
 
 class FormOut(_Model):

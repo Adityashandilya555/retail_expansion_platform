@@ -41,7 +41,7 @@ from zm_api.errors import (
     ServiceUnavailable,
     Unauthorized,
 )
-from zm_api.operaton import Json, OperatonError, time_of
+from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
@@ -761,6 +761,8 @@ class TaskItem:
     created: datetime
     assignee: str | None
     form_key: str | None
+    due: datetime | None = None
+    """When the task is due (its SLA, #219); None without one."""
 
 
 def _form_key(task: Mapping[str, Any]) -> str:
@@ -797,6 +799,7 @@ async def _items(
             created=time_of(t["created"]),
             assignee=t.get("assignee"),
             form_key=t.get("formKey"),
+            due=time_or_none(t.get("due")),
         )
         out.append((item, case, stage))
     return out

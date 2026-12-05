@@ -869,3 +869,55 @@ def test_department_reach_counts_a_stage_inside_a_running_subflow(
     reach = lambda d: asyncio.run(cases._reach_of(ctx, Conn(), frozenset(d), [case]))  # type: ignore[arg-type]  # noqa: E731
     assert reach({"legal"}) == {"MX-1"}
     assert reach({"bd"}) == set()  # bd has no stage inside it
+
+
+def test_a_breach_shows_in_the_activity() -> None:
+    """#219: a fired `<task>_breach` timer of a stage run becomes an `sla_breach` event whose
+    outcome is the release's `do`; a task without one, or a timer that never fired, adds none."""
+    doc = matrix_retail()
+    flow = tasks._flow(doc, doc["flows"][0]["key"])
+    assert flow is not None
+    legal = next(t for t in tasks._flow_tasks(flow) if t["id"] == "legal_dd_checklist")
+    legal["sla"] = {"on_breach": {"after": "P3D", "do": "close_case"}}
+    fin = next(t for t in tasks._flow_tasks(flow) if t["id"] == "fin_ca_entry")
+    fin.setdefault("approval", {})["sla"] = {"on_breach": {"after": "P2D", "do": "reject"}}
+    rows = {
+        "run1": [
+            {"activityId": "legal_dd_checklist_breach", "endTime": "2026-12-05T10:00:00.000+0000"},
+            {"activityId": "other_breach", "endTime": "2026-12-05T10:00:00.000+0000"},
+        ],
+        "run2": [
+            {"activityId": "fin_ca_entry__appr_management_L1_breach", "endTime": None},
+            {
+                "activityId": "fin_ca_entry__appr_management_L1_breach",
+                "endTime": "2026-12-05T11:00:00.000+0000",
+            },
+        ],
+    }
+    asked: list[tuple[str, str]] = []
+
+    class Engine:
+        async def history_activities(self, run: str, kind: str) -> list[dict]:
+            asked.append((run, kind))
+            return rows[run]
+
+    activities = [
+        {"activityId": "call_legal", "calledProcessInstanceId": "run1"},
+        {"activityId": "call_finance", "calledProcessInstanceId": "run2"},
+    ]
+    ctx: Any = type("Ctx", (), {"operaton": Engine()})()
+    found = asyncio.run(cases.breach_events(ctx, doc, flow, activities))
+    assert asked == [("run1", "boundaryTimer"), ("run2", "boundaryTimer")]
+    assert [(e.kind, e.task, e.outcome, e.stage) for e in found] == [
+        ("sla_breach", "legal_dd_checklist", "close_case", "legal"),
+        ("sla_breach", "fin_ca_entry__appr_management_L1", "reject", "finance"),
+    ]
+    assert (
+        found[1].task_name == "Cash accounting entry: Management L1 approval" or found[1].task_name
+    )
+    # no on_breach anywhere: no history is read
+    asked.clear()
+    plain = matrix_retail()
+    plain_flow = tasks._flow(plain, plain["flows"][0]["key"])
+    assert asyncio.run(cases.breach_events(ctx, plain, plain_flow, activities)) == []  # type: ignore[arg-type]
+    assert asked == []

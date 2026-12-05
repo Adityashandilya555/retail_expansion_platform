@@ -111,6 +111,8 @@ class EventOut(_Model):
     """`repaired`: what was done; `stage` is its target."""
     reason: str | None = None
     """`repaired`: why."""
+    outcome: Literal["approve", "reject", "send_back", "close_case"] | None = None
+    """`sla_breach`: what the breach did."""
 
 
 class CaseDetail(CaseRow):

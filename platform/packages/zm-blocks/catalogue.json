@@ -354,6 +354,7 @@
                   "task",
                   "stage",
                   "created",
+                  "due",
                   "assignee"
                 ]
               }
