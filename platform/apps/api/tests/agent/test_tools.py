@@ -22,6 +22,8 @@ import pytest
 from zm_api import decisions, drafts, releases
 from zm_api.agent import tools
 from zm_api.templates import load_templates
+from zm_compiler import compile as compile_release
+from zm_schema import migrate
 from zm_schema.models import FieldType
 
 from ..test_catalogue import manifests
@@ -135,6 +137,49 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: (stage(d, "handover")["after"], stage(d, "handover")["tasks"][0]["performer"]),
         (["closure"], MANAGER),
+    ),
+    (
+        "add_flow",
+        {
+            "key": "vendor_onboarding",
+            "name": "Vendor onboarding",
+            "case_label": "Vendor",
+            "case_code": "VN-{seq:4}",
+            "start_performers": [MANAGER],
+            "start_form": "vendor_start",
+            "first_stage": {
+                "key": "vetting",
+                "name": "Vetting",
+                "department": "management",
+                "tasks": [
+                    {
+                        "id": "vet_vendor",
+                        "name": "Vet the vendor",
+                        "performer": MANAGER,
+                        "form": None,
+                        "show": [],
+                    }
+                ],
+            },
+        },
+        lambda d: (d["flows"][1]["key"], d["flows"][1]["start"], d["flows"][1]["case_code"]),
+        (
+            "vendor_onboarding",
+            {"performers": [MANAGER], "form": "vendor_start"},
+            {"pattern": "VN-{seq:4}"},
+        ),
+    ),
+    (
+        "update_flow",
+        {"flow": "store_launch", "name": "Sites", "case_label": "Plot", "case_code": "PL-{seq:3}"},
+        lambda d: [d["flows"][0][k] for k in ("name", "case_label", "case_code")],
+        ["Sites", "Plot", {"pattern": "PL-{seq:3}"}],
+    ),
+    (
+        "set_flow_start",
+        {"flow": "store_launch", "performers": [MANAGER], "form": "start"},  # its fields stay
+        lambda d: d["flows"][0]["start"],
+        {"performers": [MANAGER], "form": "start"},
     ),
     (
         "set_after",
@@ -424,6 +469,8 @@ ARGS |= {  # edits that need a role the template doesn't have: test_add_update_r
     ),
     "remove_role": sent("remove_role", {"role": "cfo"}),
 }
+# not in EDITS: removing the only flow is refused, so it has no row that applies on its own
+ARGS["remove_flow"] = sent("remove_flow", {"flow": "store_launch"})
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
 BAD: Doc = {
@@ -474,6 +521,10 @@ BAD: Doc = {
         "place_block": {**ARGS["place_block"], "region": "sidebar"},  # standard has none
         "update_block": {**ARGS["update_block"], "props": {"scope": "all"}},
         "remove_block": {**ARGS["remove_block"], "index": 2},
+        "add_flow": {**ARGS["add_flow"], "key": "store_launch"},  # taken
+        "update_flow": {**ARGS["update_flow"], "flow": "nope"},
+        "set_flow_start": {**ARGS["set_flow_start"], "flow": "nope"},
+        "remove_flow": {"flow": "nope"},
         "set_nav": {"items": [{"page": "nope", "label": "Nope", "visible_to": ["*"]}]},
     }.items()
 }
@@ -560,7 +611,16 @@ class FakeDb:
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`drafts.apply_change` runs as it is, on a draft and log kept here."""
-    state = SimpleNamespace(doc=matrix_retail(), log=[], ctx=SimpleNamespace(db=FakeDb()))
+    state = SimpleNamespace(doc=matrix_retail(), log=[], open={})  # open: process key -> cases
+
+    async def count_instances(key: str) -> int:
+        return state.open.get(key, 0)
+
+    state.ctx = SimpleNamespace(
+        db=FakeDb(),
+        client=SimpleNamespace(slug="held"),
+        operaton=SimpleNamespace(count_instances=count_instances),
+    )
 
     async def draft(_conn: Any, *, lock: bool = False) -> Doc:
         return state.doc
@@ -1065,3 +1125,209 @@ def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
     }
     with pytest.raises(UnprocessableContent, match="id of 1-80"):
         tools.set_approval_chain(matrix_retail(), tools.ApprovalChain.model_validate(args))
+
+
+# --- flows as first-class (#222) -----------------------------------------------------------------
+
+
+def flow_args(**more: Any) -> Doc:
+    return {**ARGS["add_flow"], **more}
+
+
+def test_add_flow_adds_the_flow_its_first_stage_and_a_start_form(held: SimpleNamespace) -> None:
+    result = call(held, "add_flow", flow_args())
+    assert result["ok"], result
+    assert result["summary"] == (
+        'Added flow: Vendor onboarding. Add its case page: set_page with layout "case"'
+        ' and flow "vendor_onboarding"'
+    )
+    flow = held.doc["flows"][1]
+    assert [s["key"] for s in flow["stages"]] == ["vetting"]
+    assert flow["stages"][0]["tasks"][0]["id"] == "vet_vendor"
+    assert held.doc["fields"]["title"] == {"type": "text", "label": "Title", "required": True}
+    assert held.doc["forms"]["vendor_start"] == {
+        "sections": [{"key": "main", "title": "Vendor", "rows": [[{"field": "title"}]]}]
+    }
+
+
+def test_add_flow_reuses_an_existing_form_and_title_field(held: SimpleNamespace) -> None:
+    before = held.doc["forms"]["start"]
+    assert call(held, "add_flow", flow_args(start_form="start"))["ok"]
+    assert held.doc["forms"]["start"] == before
+    assert "title" not in held.doc["fields"]
+    assert call(held, "add_field", ARGS["add_field"] | {"key": "title", "label": "Mine"})["ok"]
+    stage = {
+        **ARGS["add_flow"]["first_stage"],
+        "tasks": [{**ARGS["add_flow"]["first_stage"]["tasks"][0], "id": "t2"}],
+    }
+    assert call(
+        held, "add_flow", flow_args(key="other", start_form="other_start", first_stage=stage)
+    )["ok"]
+    assert held.doc["fields"]["title"]["label"] == "Mine"
+    assert held.doc["forms"]["other_start"]["sections"][0]["rows"] == [[{"field": "title"}]]
+
+
+def test_add_flow_refuses_a_taken_key(held: SimpleNamespace) -> None:
+    result = call(held, "add_flow", flow_args(key="store_launch"))
+    assert result["ok"] is False and result["summary"] == "Flow 'store_launch' already exists"
+    assert held.doc == matrix_retail() and held.log == []
+
+
+def test_update_flow_sets_name_label_and_code(held: SimpleNamespace) -> None:
+    result = call(held, "update_flow", ARGS["update_flow"])
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Updated flow: store_launch (a new case code applies to cases started after the next"
+        " publish)"
+    )
+    flow = held.doc["flows"][0]
+    assert (flow["name"], flow["case_label"], flow["case_code"]) == (
+        "Sites",
+        "Plot",
+        {"pattern": "PL-{seq:3}"},
+    )
+
+
+def test_set_flow_start_replaces_performers_and_form(held: SimpleNamespace) -> None:
+    assert call(held, "add_flow", flow_args())["ok"]
+    buyer = {"department": "bd", "level": 2, "or_above": True}
+    args = {"flow": "vendor_onboarding", "performers": [buyer, MANAGER], "form": "intake"}
+    result = call(held, "set_flow_start", sent("set_flow_start", args))
+    assert result["ok"], result
+    assert result["summary"] == (
+        "vendor_onboarding is started by: bd L2+, management L1 with form intake"
+    )
+    assert held.doc["flows"][1]["start"] == {"performers": [buyer, MANAGER], "form": "intake"}
+    assert held.doc["forms"]["intake"]["sections"][0]["title"] == "Vendor"
+
+
+def with_vendor_flow(held: SimpleNamespace) -> None:
+    """The vendor flow, with a case page, a list page and a menu item for the list."""
+    pages = [
+        {"key": "vendor", "layout": "case", "department": None, "flow": "vendor_onboarding"},
+        {"key": "vendors", "layout": "standard", "department": None, "flow": "vendor_onboarding"},
+    ]
+    nav = [*held.doc["apps"]["nav"], {"page": "vendors", "label": "Vendors", "visible_to": ["*"]}]
+    calls = [("add_flow", flow_args())]
+    calls += [("set_page", {**ARGS["set_page"], **p}) for p in pages]
+    calls.append(("set_nav", sent("set_nav", {"items": nav})))
+    for tool, args in calls:
+        assert (r := call(held, tool, args))["ok"], r
+
+
+def test_remove_flow_with_open_cases_is_refused_with_the_count_and_the_draft_is_unchanged(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    held.open["zm_held__vendor_onboarding"] = 3
+    before, logged = copy.deepcopy(held.doc), len(held.log)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"] is False
+    assert (
+        result["summary"] == "Flow 'vendor_onboarding' has 3 open cases; remove it once they close"
+    )
+    assert sha(held.doc) == sha(before) and len(held.log) == logged
+
+
+def test_remove_flow_removes_its_pages_and_nav_and_reports_unused_forms_and_fields(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Removed flow: vendor_onboarding. Left unused (not removed): forms vendor_start;"
+        " fields title (not placed on any remaining form or shown by a task)"
+    )
+    assert [f["key"] for f in held.doc["flows"]] == ["store_launch"]
+    assert not [p for p in held.doc["apps"]["pages"] if p.get("flow") == "vendor_onboarding"]
+    assert [n["page"] for n in held.doc["apps"]["nav"]] == [
+        n["page"] for n in matrix_retail()["apps"]["nav"]
+    ]
+    assert held.log[-1]["tool"] == "remove_flow"
+    assert "vendor_start" in held.doc["forms"] and "title" in held.doc["fields"]
+
+
+def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamespace) -> None:
+    flow = tools.overview(held.doc)["flows"][0]
+    assert (flow["case_label"], flow["case_code"], flow["starters"]) == (
+        "Site",
+        "MX-{seq:4}",
+        ["bd L1+"],
+    )
+    assert tools.overview(
+        {
+            **held.doc,
+            "flows": [
+                {
+                    **held.doc["flows"][0],
+                    "start": {
+                        "performers": [
+                            {"department": "bd", "level": 2, "or_above": False},
+                            {"initiator": True},
+                        ],
+                        "form": "start",
+                    },
+                }
+            ],
+        }
+    )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
+
+
+def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
+    held: SimpleNamespace,
+) -> None:
+    buyers = {"key": "procurement", "name": "Procurement", "levels": ["Buyer", "Head"]}
+    assert call(held, "add_department", sent("add_department", buyers))["ok"]
+    buyer = {"department": "procurement", "level": 1, "or_above": False}
+    assert call(held, "add_flow", flow_args(start_performers=[buyer]))["ok"]
+    release = compile_release(migrate(held.doc), "held")
+    key = release.process_keys["vendor_onboarding"]
+    assert key == "zm_held__vendor_onboarding"
+    xml = release.bpmn[f"{key}.bpmn"].decode()
+    (process,) = re.findall(r"<bpmn:process\b[^>]*>", xml)
+    assert re.findall(r'candidateStarterGroups="([^"]*)"', process) == ["procurement__L1"]
+    assert "bd__" not in process
+
+
+def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNamespace) -> None:
+    assert call(held, "add_flow", flow_args())["ok"]
+    shared = {  # a stage key store_launch has too
+        **ARGS["add_stage"],
+        "flow": "vendor_onboarding",
+        "key": "closure",
+        "after": ["vetting"],
+        "tasks": [{**ARGS["add_stage"]["tasks"][0], "id": "close_vendor"}],
+    }
+    assert call(held, "add_stage", shared)["ok"]
+    kpis = [
+        {
+            "key": "k_vet",
+            "label": "Vetting",
+            "type": "duration",
+            "from": "vetting",
+            "to": "closure",
+        },
+        {"key": "k_keep", "label": "Closure", "type": "count", "from": "closure", "to": None},
+        {"key": "k_to", "label": "To vet", "type": "duration", "from": None, "to": "vetting"},
+    ]
+    held.doc["kpis"] = [*held.doc.get("kpis", []), *kpis]
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"], result
+    assert result["summary"].endswith(". Removed KPIs on its stages: k_vet, k_to")
+    assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
+
+
+def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    block = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+    block = {**block, "props": {"flow": "vendor_onboarding"}, "index": None}
+    assert (r := call(held, "place_block", block))["ok"], r
+    before, logged = copy.deepcopy(held.doc), len(held.log)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"] is False
+    messages = [e["message"] for e in result["errors"]]
+    assert any("page 'home'" in m and "block 'case_table'" in m for m in messages), messages
+    assert held.doc == before and len(held.log) == logged
