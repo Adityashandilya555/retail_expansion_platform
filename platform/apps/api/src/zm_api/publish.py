@@ -141,6 +141,18 @@ def release_values(
     }
 
 
+async def _deploy(operaton: Any, slug: str, files: dict[str, str]) -> dict[str, Any]:
+    """Deploy the release; the engine's parse report becomes a 400 that lists its messages."""
+    try:
+        return await operaton.deploy(f"{slug}-release", files, source=SOURCE)
+    except OperatonError as e:
+        if e.details is None:
+            raise
+        raise BadRequest(
+            "The process engine refused the release", engine=engine_messages(e.details)
+        ) from None
+
+
 def engine_messages(details: dict[str, Any]) -> list[EngineMessage]:
     """Operaton's parse report (engine-rest `ParseExceptionDto`), one entry per error (#213)."""
     return [
@@ -205,14 +217,7 @@ async def publish(
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}
-            try:
-                deployment = await ctx.operaton.deploy(f"{slug}-release", files, source=SOURCE)
-            except OperatonError as e:
-                if e.details is None:
-                    raise
-                raise BadRequest(
-                    "The process engine refused the release", engine=engine_messages(e.details)
-                ) from None
+            deployment = await _deploy(ctx.operaton, slug, files)
             deployment_id = deployment["id"]
 
             row = await releases.release_by_deployment(conn, deployment_id)

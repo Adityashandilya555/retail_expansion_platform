@@ -366,3 +366,40 @@ def test_publish_answers_400_with_the_engines_reasons(
     assert message["resource"] == "zm_pilot__store_launch__legal.bpmn"
     assert message["elements"] == ["ma_note_gw"]
     assert "only one outgoing sequence flow" in message["message"]
+
+
+class _Engine:
+    def __init__(self, error: Exception | None) -> None:
+        self.error = error
+
+    async def deploy(self, name: str, files: dict[str, str], source: str) -> dict[str, Any]:
+        if self.error:
+            raise self.error
+        return {"id": f"{name}:{source}:{len(files)}"}
+
+
+def test_deploy_turns_the_engines_parse_report_into_a_400_and_passes_other_errors_on() -> None:
+    from zm_api.operaton import OperatonError
+
+    from .test_operaton_client import PARSE_REFUSAL
+
+    files = {"a.bpmn": "<x/>"}
+    assert (
+        asyncio.run(publish._deploy(_Engine(None), "c", files))["id"]
+        == f"c-release:{publish.SOURCE}:1"
+    )
+
+    with pytest.raises(publish.BadRequest) as refused:
+        asyncio.run(
+            publish._deploy(
+                _Engine(OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])),
+                "c",
+                files,
+            )
+        )
+    assert refused.value.engine == publish.engine_messages(PARSE_REFUSAL["details"])
+
+    down = OperatonError("deploy", 503, None)
+    with pytest.raises(OperatonError) as passed:
+        asyncio.run(publish._deploy(_Engine(down), "c", files))
+    assert passed.value is down
