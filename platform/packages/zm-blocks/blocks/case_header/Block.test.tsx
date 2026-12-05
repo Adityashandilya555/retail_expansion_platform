@@ -73,3 +73,43 @@ test("a select's value reads as its option's label, here and in the case's field
   expect(await screen.findAllByText("Kiosk")).toHaveLength(2);
   expect(screen.queryByText("kiosk")).toBeNull();
 });
+
+test("S3-45: Repair shows what will be cancelled and needs a reason", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true }),
+      "GET /app/cases/MX-0001/repair/preview": () => ({
+        cancels: [{ task_id: "t-dd", name: "Fill DD checklist", stage: "legal" }],
+        starts: ["design"],
+      }),
+      "POST /app/cases/MX-0001/repair": (req) => {
+        sent.push(req);
+        return { id: 1, case_code: "MX-0001", process_instance_id: "pi-2" };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Repair" }));
+  expect(screen.queryByRole("menuitem", { name: "Reopen" })).toBeNull(); // only a closed case reopens
+  await user.click(await screen.findByRole("menuitem", { name: "Move to stage" }));
+  const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Design" }));
+  expect(await within(dialog).findByText("Fill DD checklist (Legal)")).toBeDefined();
+  expect(within(dialog).getByRole("list", { name: "Started stages" }).textContent).toBe("Design");
+  const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+  expect(confirm.hasAttribute("disabled")).toBe(true); // no reason yet
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Sent on by mistake");
+  await user.click(confirm);
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ action: "move", stage: "design", reason: "Sent on by mistake" });
+});
+
+test("without can_repair there is no Repair menu", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  await screen.findByRole("heading", { level: 1, name: "Indiranagar" });
+  expect(screen.queryByRole("button", { name: "Repair" })).toBeNull();
+});
