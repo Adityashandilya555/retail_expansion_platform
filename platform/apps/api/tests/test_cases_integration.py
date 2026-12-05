@@ -693,12 +693,13 @@ def test_a_refused_modification_changes_nothing(
 
 
 def test_field_history_of_monthly_rent_has_its_step_and_no_engine_copies(world: World) -> None:
-    """#251 acceptance: `monthly_rent` is set at `bd_site_details`, by BD L1; a stage's variable
-    copies (`in`/`out variables="all"`) are no changes: no entry repeats its field's value."""
+    """#251 acceptance: `monthly_rent` is set at `bd_site_details`, by BD L2 (drives A); a
+    stage's variable copies (`in`/`out variables="all"`) are no changes: no entry repeats its
+    field's value."""
     path = f"/app/cases/{world.codes['A']}/history"
     rent = world.get("bd2", path, field="monthly_rent")["entries"]
     assert [(e["old"], e["source"], e["step"], e["by"]) for e in rent] == [
-        (None, "submission", "bd_site_details", str(world.users["bd1"]))
+        (None, "submission", "bd_site_details", str(world.users["bd2"]))
     ]
     every = world.get("bd2", path)["entries"]
     for name in {e["field"] for e in every}:
