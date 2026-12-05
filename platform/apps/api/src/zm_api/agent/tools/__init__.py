@@ -148,6 +148,34 @@ class RolePerformer(_Args):
 Performer = LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer
 
 
+class ReassignPolicy(_Args):
+    by: Literal["level_above", "same_or_above"] | list[LevelPerformer | RolePerformer]
+    """`level_above`: a member of the stage's department above the step's level;
+    `same_or_above`: at its level or above; a list: anyone it names (a department level and
+    above, or a role's holders)."""
+    reason_required: bool
+
+
+class FlowPolicy(_Edit):
+    """Only the keys you give change; a key given as null is removed (back to its default)."""
+
+    flow: str
+    repair_by: list[LevelPerformer] | None = None
+    """Who may repair a case: a user at or above an entry's level; unset: the top level of
+    `management`."""
+    reassign: ReassignPolicy | None = None
+    """Who may reassign or delegate its steps; unset: `level_above`, with a reason."""
+    correct_by: list[LevelPerformer | RolePerformer] | None = None
+    """Who may correct a submitted value; unset: client admins only."""
+
+
+class Delegable(_Edit):
+    flow: str
+    task: str
+    delegable: bool
+    """False: nobody may ask a colleague to help with this step."""
+
+
 class NewTask(_Args):
     id: str
     """Unique in the draft: a letter, then letters, digits or `_`."""
@@ -1005,6 +1033,39 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
         *({"op": "remove", "path": _ptr("apps", "pages", n)} for n, _ in reversed(pages)),
         {"op": "remove", "path": _ptr("flows", i)},
     ]
+
+
+def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
+    """Each key given sets the flow's member (null removes it, if there); the others stay."""
+    at = _ptr("flows", _flow(doc, a.flow))
+    current = doc["flows"][_flow(doc, a.flow)]
+    patch: Patch = []
+    for key in sorted(a.model_fields_set - {"flow", "draft_sha256"}):
+        value = getattr(a, key)
+        if value is not None:
+            dumped = (
+                value.model_dump()
+                if isinstance(value, BaseModel)
+                else [v.model_dump() for v in value]
+            )
+            patch.append({"op": "add", "path": f"{at}/{key}", "value": dumped})
+        elif key in current:
+            patch.append({"op": "remove", "path": f"{at}/{key}"})
+    return patch
+
+
+def set_delegable(doc: Doc, a: Delegable) -> Patch:
+    fi = _flow(doc, a.flow)
+    prefixes = (_ptr("flows", fi) + "/",) + tuple(  # its own tasks and those of its sub-flows
+        _ptr("subflows", e["use"]) + "/" for e in doc["flows"][fi]["stages"] if "use" in e
+    )
+    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == a.task), None)
+    if found is None or not found[0].startswith(prefixes):
+        raise NotFound(f"No task '{a.task}' in flow '{a.flow}'")
+    at, task = found
+    if a.delegable:  # the default: the member goes
+        return [{"op": "remove", "path": f"{at}/delegable"}] if "delegable" in task else []
+    return [{"op": "add", "path": f"{at}/delegable", "value": False}]
 
 
 def _subflow(doc: Doc, key: str) -> str:
@@ -2110,6 +2171,25 @@ TOOLS: dict[str, Tool] = {
         ShowIn,
         edit=set_show,
         summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
+        strict=False,
+    ),
+    "set_flow_policy": Tool(
+        "Set who may repair a flow's cases (repair_by), reassign or delegate its steps"
+        " (reassign) and correct submitted values (correct_by). Give only the keys to change; a"
+        " key given as null is removed (its default applies).",
+        FlowPolicy,
+        edit=set_flow_policy,
+        summary=lambda a: (
+            "Set flow "
+            f"{a.flow}'s policy: {', '.join(sorted(a.model_fields_set - {'flow', 'draft_sha256'}))}"
+        ),
+        strict=False,
+    ),
+    "set_delegable": Tool(
+        "Allow or forbid asking a colleague to help with one task (allowed by default).",
+        Delegable,
+        edit=set_delegable,
+        summary=lambda a: f"Task {a.task} {'can' if a.delegable else 'cannot'} be delegated",
         strict=False,
     ),
     "set_performer": Tool(

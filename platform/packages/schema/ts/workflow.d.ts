@@ -82,6 +82,14 @@ export interface Flow {
    * `management` department; without that department, only platform owners.
    */
   repair_by?: LevelPerformer[] | null;
+  /**
+   * Who may reassign or delegate this flow's steps (#232). Unset: `level_above`.
+   */
+  reassign?: ReassignPolicy | null;
+  /**
+   * Who may correct a submitted value (#260). Unset: client admins only.
+   */
+  correct_by?: (LevelPerformer | RolePerformer)[] | null;
 }
 export interface CaseCode {
   /**
@@ -159,6 +167,10 @@ export interface Task {
    * Due date, reminders, escalation and breach of the performer's step (#219).
    */
   sla?: Sla | null;
+  /**
+   * False: nobody may ask a colleague to help with this step (#232).
+   */
+  delegable?: boolean;
 }
 export interface Outcome {
   id: string;
@@ -265,6 +277,10 @@ export interface SubflowUse {
    * Stage keys of the flow that must finish before the sub-flow starts.
    */
   after?: string[];
+}
+export interface ReassignPolicy {
+  by?: ("level_above" | "same_or_above") | (LevelPerformer | RolePerformer)[];
+  reason_required?: boolean;
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.

@@ -65,6 +65,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         files.routes,
         ui.routes,
         people.routes,
+        people.people_routes,
         people.owner_routes,
         owner_tokens.routes,
         change_requests.routes,
