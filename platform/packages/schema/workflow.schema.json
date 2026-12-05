@@ -392,7 +392,14 @@
         },
         "stages": {
           "items": {
-            "$ref": "#/$defs/Stage"
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Stage"
+              },
+              {
+                "$ref": "#/$defs/SubflowUse"
+              }
+            ]
           },
           "minItems": 1,
           "type": "array"
@@ -997,6 +1004,59 @@
       "title": "Start",
       "type": "object"
     },
+    "Subflow": {
+      "additionalProperties": false,
+      "description": "A set of stages several flows use (S3-54); one process, called by each user.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "stages": {
+          "description": "Their `after` names stages of this sub-flow only.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "stages"
+      ],
+      "title": "Subflow",
+      "type": "object"
+    },
+    "SubflowUse": {
+      "additionalProperties": false,
+      "properties": {
+        "use": {
+          "description": "The key of a `subflows` entry.",
+          "type": "string"
+        },
+        "key": {
+          "description": "What the flow's other stages put in `after`; also its call activity's name.",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "after": {
+          "default": [],
+          "description": "Stage keys of the flow that must finish before the sub-flow starts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "use",
+        "key"
+      ],
+      "title": "SubflowUse",
+      "type": "object"
+    },
     "Task": {
       "additionalProperties": false,
       "properties": {
@@ -1110,6 +1170,15 @@
       },
       "minItems": 1,
       "type": "array"
+    },
+    "subflows": {
+      "default": {},
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Subflow"
+        }
+      },
+      "type": "object"
     },
     "fields": {
       "additionalProperties": {

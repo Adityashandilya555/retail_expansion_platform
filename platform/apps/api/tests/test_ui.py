@@ -108,6 +108,8 @@ def test_client_look_release_version_and_flows() -> None:
         "department": "bd",
         "sla_days": None,
         "after": [],
+        "via": None,
+        "via_name": None,
     }
     assert [s.department for s in flow.stages][:4] == ["bd", "bd", "legal", "bd"]
     # #53: the flow map's arrows, and the document checklist's slots (none hidden from BD L1)
@@ -399,3 +401,51 @@ def test_hidden_now_adds_the_active_releases_rules(monkeypatch: pytest.MonkeyPat
     hidden = asyncio.run(tasks.hidden_now(None, matrix_retail(), {"legal": 1}))  # type: ignore[arg-type]
     assert start_fields <= hidden
     assert not start_fields & asyncio.run(tasks.hidden_now(None, matrix_retail(), {"legal": 2}))  # type: ignore[arg-type]
+
+
+def test_a_sub_flow_use_moves_its_arrows_to_the_stages() -> None:
+    def stage(key: str, after: list[str]) -> dict[str, Any]:
+        return {"key": key, "name": key, "department": "bd", "after": after}
+
+    workflow = {
+        "subflows": {"kyc": {"name": "KYC", "stages": [stage("a", []), stage("b", ["a"])]}},
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    stage("first", []),
+                    {"use": "kyc", "key": "kyc_step", "after": ["first"]},
+                    stage("last", ["kyc_step"]),
+                ],
+            }
+        ],
+    }
+    found = ui.ui_stages(workflow, workflow["flows"][0])
+    assert [(s.key, s.after, s.via, s.via_name) for s in found] == [
+        ("first", [], None, None),
+        ("a", ["first"], "kyc_step", "KYC"),
+        ("b", ["a"], "kyc_step", "KYC"),
+        ("last", ["b"], None, None),
+    ]
+
+
+def test_stages_without_an_after_key_are_roots() -> None:
+    """Stored workflows omit `after` when it is empty."""
+    workflow = {
+        "subflows": {
+            "kyc": {"name": "KYC", "stages": [{"key": "a", "name": "A", "department": "bd"}]}
+        },
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {"key": "first", "name": "F", "department": "bd"},
+                    {"use": "kyc", "key": "kyc_step"},
+                ],
+            }
+        ],
+    }
+    found = ui.ui_stages(workflow, workflow["flows"][0])
+    assert [(s.key, s.after, s.via) for s in found] == [("first", [], None), ("a", [], "kyc_step")]
+    plain = {"flows": [{"key": "f", "stages": [{"key": "x", "name": "X", "department": "bd"}]}]}
+    assert ui.ui_stages(plain, plain["flows"][0])[0].after == []
