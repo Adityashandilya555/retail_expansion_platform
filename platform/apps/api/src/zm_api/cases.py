@@ -962,7 +962,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         moves = (
             await conn.execute(
                 text(
-                    "select r.task_def_key, r.field, r.at, r.by_user, b.name as by_name,"
+                    "select r.task_def_key, r.field, r.at, r.by_user, r.reason, b.name as by_name,"
                     " f.name as from_name, t.name as to_name from app.task_reassignments r"
                     " left join app.users b on b.id = r.by_user"
                     " left join app.users f on f.id = r.from_user"
@@ -1052,7 +1052,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             t.id in mine_ids,
             # form keys are `zm:<task id>` (the compiler's)
             reassign.may_reassign(
-                workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels
+                workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels, me.roles
             )
             and _assigned_from(flow_def, t) not in hidden,
         )
@@ -1116,6 +1116,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     task_name=task_name(workflow, m.task_def_key),
                     by=m.by_user,
                     by_name=m.by_name,
+                    reason=m.reason,
                     from_name=None if m.field in hidden else m.from_name,
                     to_name=None if m.field in hidden else m.to_name,
                 )

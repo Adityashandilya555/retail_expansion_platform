@@ -109,6 +109,50 @@ def test_case_status_rejected_in_legal_and_completed(rest, deploy) -> None:
     assert run_case(rest, release, "approve") == "completed"
 
 
+def test_delegate_resolve_complete_on_the_engine(rest, deploy) -> None:
+    """#232: the holder asks a colleague (`delegate`: the colleague is the assignee, the holder the
+    owner, state PENDING); `resolve` sends it back with no variables; the owner completes it."""
+    release = compile(doc(TWO_STAGE), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "delegation-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    found = rest.get(
+        "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_task"}
+    ).json()
+    assert len(found) == 1
+    task_id = found[0]["id"]
+
+    def task() -> dict[str, Any]:
+        return rest.get(f"/task/{task_id}").json()
+
+    # the initiator's step starts assigned, so `claim` would be refused (500): set the assignee
+    assert rest.post(f"/task/{task_id}/assignee", json={"userId": "asha"}).status_code == 204
+    assert rest.post(f"/task/{task_id}/delegate", json={"userId": "bob"}).status_code == 204
+    asked = task()
+    assert (asked["assignee"], asked["owner"], asked["delegationState"]) == (
+        "bob",
+        "asha",
+        "PENDING",
+    )
+    assert rest.post(f"/task/{task_id}/resolve", json={"variables": {}}).status_code == 204
+    back = task()
+    assert (back["assignee"], back["delegationState"]) == ("asha", "RESOLVED")
+    done = rest.post(f"/task/{task_id}/complete", json={"variables": {}})
+    assert done.status_code == 204, done.text
+    after = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "legal_review"},
+    ).json()
+    assert len(after) == 1  # the case moved on to Legal
+
+
 def complete(rest: httpx.Client, business_key: str, task_key: str, **values: str) -> None:
     tasks = rest.get(
         "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": task_key}

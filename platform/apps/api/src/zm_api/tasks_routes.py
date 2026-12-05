@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Header, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import approvals, preview, reassign, releases, tasks
+from zm_api import approvals, delegation, preview, reassign, releases, tasks
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
@@ -47,6 +47,8 @@ class TaskItem(_Model):
     assignee: str | None
     form_key: str | None
     """Operaton's form key, `zm:<task id>`."""
+    assignee_name: str | None = None
+    """Who holds it, by name (S3-34)."""
 
 
 class FormOut(_Model):
@@ -100,6 +102,9 @@ class TaskDetail(_Model):
     rows the case recorded for that field, when the user may see it."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
+    delegation: "DelegationOut | None" = None
+    """The colleague asked about this step and their answers, for whoever asked or was asked
+    (S3-34); the form is prefilled from the answers."""
 
 
 class SubmitIn(_Model):
@@ -112,12 +117,20 @@ class SubmitIn(_Model):
     with `reject`."""
 
 
+class DelegationOut(_Model):
+    by_name: str
+    """The colleague asked."""
+    values: dict[str, Any] | None
+    resolved_at: datetime | None
+
+
 class SubmitOut(_Model):
-    submission_id: UUID
-    status: Literal["pending", "completed", "committed", "failed"]
+    submission_id: UUID | None
+    """Null when a colleague's answer went back to the step's owner (`resolved`)."""
+    status: Literal["pending", "completed", "committed", "failed", "resolved"]
     """`committed` normally; `pending`/`completed` while a repeated request's first is running."""
-    case_id: UUID
-    release_version: int
+    case_id: UUID | None
+    release_version: int | None
 
 
 class PersonOut(_Model):
@@ -231,6 +244,12 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if seeds and made_up is None:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
+    asked = None
+    if made_up is None:
+        asked = await delegation.for_task(ctx, uid, view.task["id"])
+        if asked is not None and asked.values:
+            props = view.form["schema"].get("properties", {})
+            prefill |= {k: v for k, v in asked.values.items() if k in props and k not in hidden}
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -257,6 +276,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         show_labels=tasks.field_labels(view.release.workflow, fields),
         prefill=prefill,
         approval=approval,
+        delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
     )
 
 
@@ -297,6 +317,17 @@ async def submit_task(
     first result instead of submitting again."""
     if not idempotency_key or len(idempotency_key) > 200:
         raise BadRequest("Send an Idempotency-Key header (up to 200 characters)")
+    resolved = await delegation.submit_as_delegate(
+        ctx,
+        uid,
+        task_id,
+        body.values,
+        outcome=body.outcome,
+        comment=body.comment,
+        reason=body.reason,
+    )
+    if resolved is not None:  # a colleague's answer: it goes back to the owner, nothing is booked
+        return SubmitOut(submission_id=None, status="resolved", case_id=None, release_version=None)
     sub = await tasks.submit(
         ctx,
         uid,
@@ -316,14 +347,19 @@ async def submit_task(
 
 
 class ReassignIn(_Model):
-    user_id: UUID
-    """Who takes the step: someone its person field could pick."""
+    user_id: UUID | None = None
+    """Who takes the step: someone who could do it. Leave out with `to_group`."""
+    to_group: bool | None = None
+    """Send the step back to its group (not for a step assigned from a person field)."""
+    reason: str | None = None
+    """Required unless the flow's policy says otherwise."""
 
 
 class ReassignOut(_Model):
     task_id: str
-    assignee: UUID
-    assignee_name: str
+    assignee: UUID | None
+    """Null: it went back to its group."""
+    assignee_name: str | None
 
 
 class CandidatesOut(PeopleOut):
@@ -332,13 +368,17 @@ class CandidatesOut(PeopleOut):
     moves_field: bool
     """True: the field changes for the whole case, so its later steps (and the holder's other
     open ones) follow. False: only this step moves."""
+    reason_required: bool = True
+    """The flow's policy asks for a reason."""
+    has_group: bool = False
+    """True: the step can go back to its group."""
 
 
 @routes.get("/tasks/{task_id}/assignee/candidates")
 async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> CandidatesOut:
-    """Who an open step assigned from a person field may be handed to (S3-12): the people that
-    field could pick. Only a level-2 member of the step's stage department (403); a step not
-    assigned from a field is 409; one the user can't see is 404."""
+    """Who an open step may be handed to: the people its person field could pick, or those who
+    could do it. Whoever the flow's policy lets reassign it (403); one the user can't see is
+    404."""
     found = await reassign.candidates(ctx, uid, task_id)
     return CandidatesOut(
         department=found.pickable.department,
@@ -347,16 +387,84 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         ],
         holder_name=found.holder_name,
         moves_field=found.moves_field,
+        reason_required=found.reason_required,
+        has_group=found.has_group,
     )
 
 
 @routes.post("/tasks/{task_id}/assignee")
 async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
-    """Hand an open step assigned from a person field to someone else (S3-12): it leaves the
-    current person's inbox and enters theirs, the field now names them (so the later steps it
-    assigns follow), and the case's activity records who did it. Someone the field couldn't
-    pick is 422; access as for the candidates."""
-    done = await reassign.reassign(ctx, uid, task_id, body.user_id)
+    """Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+    current person's inbox and the case's activity records who did it and why. A step assigned
+    from a person field also changes the field (so the later steps it assigns follow). Someone
+    who couldn't do it is 422; access as for the candidates."""
+    done = await reassign.reassign(
+        ctx, uid, task_id, body.user_id, to_group=bool(body.to_group), reason=body.reason
+    )
     return ReassignOut(
+        task_id=done.task_id,
+        assignee=UUID(done.assignee) if done.assignee else None,
+        assignee_name=done.assignee_name,
+    )
+
+
+class HeldOut(_Model):
+    task_id: str
+    assignee: UUID | None
+    assignee_name: str | None
+
+
+@routes.post("/tasks/{task_id}/claim")
+async def claim_task(task_id: str, ctx: ClientCtx, uid: UserId) -> HeldOut:
+    """Take the step for me; 409 "With <name>" if someone else holds it."""
+    done = await delegation.claim(ctx, uid, task_id)
+    return HeldOut(
+        task_id=done.task_id,
+        assignee=UUID(done.assignee) if done.assignee else None,
+        assignee_name=done.assignee_name,
+    )
+
+
+@routes.post("/tasks/{task_id}/unclaim")
+async def unclaim_task(task_id: str, ctx: ClientCtx, uid: UserId) -> HeldOut:
+    """Give the step back to its group: the holder, or someone who may reassign it."""
+    done = await delegation.unclaim(ctx, uid, task_id)
+    return HeldOut(task_id=done.task_id, assignee=None, assignee_name=None)
+
+
+class DelegateIn(_Model):
+    to: UUID
+    reason: str | None = None
+
+
+@routes.post("/tasks/{task_id}/delegate")
+async def delegate_task(task_id: str, body: DelegateIn, ctx: ClientCtx, uid: UserId) -> HeldOut:
+    """Ask a colleague to help with the step I hold: they get the task, I stay its owner and
+    submit it after their answer."""
+    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason)
+    return HeldOut(
         task_id=done.task_id, assignee=UUID(done.assignee), assignee_name=done.assignee_name
     )
+
+
+@routes.get("/tasks/{task_id}/colleagues")
+async def colleagues(task_id: str, ctx: ClientCtx, uid: UserId) -> list[PersonOut]:
+    """Whom I may ask about the step I hold, by name (for an approval step, only those who could
+    do it); 403 unless I hold it."""
+    found = await delegation.colleagues(ctx, uid, task_id)
+    return [PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found]
+
+
+class TeamTaskOut(TaskItem):
+    age_hours: int
+    """How long the step has been open."""
+
+
+@routes.get("/team/tasks")
+async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
+    """The open steps of the departments where I am above level 1 and may reassign, with their
+    holder, age and stage."""
+    return [
+        TeamTaskOut(**t.item.__dict__, age_hours=t.age_hours)
+        for t in await delegation.team_tasks(ctx, uid)
+    ]
