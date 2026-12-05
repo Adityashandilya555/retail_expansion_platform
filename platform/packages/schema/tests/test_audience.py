@@ -192,14 +192,17 @@ def test_a_role_starter_is_checked_as_the_most_restricted_viewer() -> None:
     assert errors[0].message.startswith("a role holder may not see required field '")
 
 
-def test_a_group_listed_twice_is_an_error_on_a_menu_item_a_page_and_a_section() -> None:
+def test_a_group_listed_twice_is_accepted_and_collapsed_on_a_menu_item_a_page_and_a_section() -> (
+    None
+):
+    from zm_schema.models import WorkflowV1
+
     doc = matrix()
-    doc["apps"]["nav"][0]["visible_to"] = ["bd", "bd"]
+    doc["apps"]["nav"][0]["visible_to"] = ["bd", "bd", "legal"]
     doc["apps"]["pages"][0]["visible_to"] = ["bd", "*", "bd"]
     section(doc, "start")["visible_to"] = ["bd", "bd"]
-    found = {(e.path, e.message) for e in validate(doc) if "twice" in e.message}
-    assert found == {
-        ("apps.nav[0].visible_to[1]", "'bd' is listed twice"),
-        ("apps.pages[0].visible_to[2]", "'bd' is listed twice"),
-        ("forms.start.sections[0].visible_to[1]", "'bd' is listed twice"),
-    }
+    assert validate(doc) == []
+    wf = WorkflowV1.model_validate(doc)
+    assert wf.apps.nav[0].visible_to == ["bd", "legal"]
+    assert wf.apps.pages[0].visible_to == ["bd", "*"]
+    assert wf.forms["start"].sections[0].visible_to == ["bd"]
