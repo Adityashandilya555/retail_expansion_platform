@@ -367,8 +367,8 @@ def test_field_history_hidden_from_legal_l1_is_403_and_absent_from_all(world: Wo
     assert "deal_notes" not in {e["field"] for e in everything}
     assert "site_name" in {e["field"] for e in everything}
     mine = world.get("bd2", path, field="deal_notes")["entries"]
-    assert [(e["new"], e["old"], e["source"]) for e in mine] == [
-        ("Rent can drop 5%", None, "correction")
+    assert [(e["new"], e["old"], e["source"], e["by"], e["step"]) for e in mine] == [
+        ("Rent can drop 5%", None, "start", str(world.users["bd2"]), "start")
     ]
     assert (
         world.http.get(
