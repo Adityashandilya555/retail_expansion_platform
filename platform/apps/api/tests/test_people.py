@@ -37,7 +37,7 @@ from zm_api.releases import cache_clear
 from zm_api.users import create_owner
 from zm_worker import invites
 
-from .conftest import bearer, token
+from .conftest import bearer, eventually, token
 from .test_publish import INI, VAULTS, engine_client, platform_sql, register, vault_sql
 from .test_tasks import Stack, env_vars
 
@@ -261,7 +261,7 @@ def test_the_admin_invites_priya_legal_l1_who_then_sees_legal_tasks(world: World
     start = {"flow": "store_launch", "values": {"store_name": "Koramangala", "city": "Bengaluru"}}
     started = world.http.post("/app/cases", json=start, headers=world.access[PRIYA])
     assert started.status_code == 201, started.text
-    assert world.tasks(PRIYA) == {"zm:ppl_l1"}
+    assert eventually(lambda: world.tasks(PRIYA)) == {"zm:ppl_l1"}
 
 
 def test_listing_filters_by_status_and_never_shows_an_invite_token(

@@ -32,6 +32,7 @@ from zm_compiler import compile
 from zm_schema import Error, migrate
 
 from .agent.test_tools import agent, held, sent  # noqa: F401 (held: the draft kept in memory)
+from .conftest import eventually
 from .test_cases_integration import DOMAIN, World, clear, engine_client, env, env_vars  # noqa: F401
 from .test_draft import live
 from .test_publish import INI, platform_sql, register, vault_sql
@@ -396,11 +397,13 @@ def _start(w: World, values: Doc) -> str:
 
 def _submit_details(w: World, case: str) -> httpx.Response:
     """bd_site_details without the landlord PAN, which v2 made required."""
-    [task] = [
-        t
-        for t in w.get("bd2", "/app/tasks", scope="mine", case=case)
-        if t["form_key"] == "zm:bd_site_details"
-    ]
+    [task] = eventually(
+        lambda: [
+            t
+            for t in w.get("bd2", "/app/tasks", scope="mine", case=case)
+            if t["form_key"] == "zm:bd_site_details"
+        ]
+    )
     headers = {**w.auth("bd2"), "Idempotency-Key": str(uuid.uuid4())}
     return w.http.post(f"/app/tasks/{task['id']}/submit", json={"values": DETAILS}, headers=headers)
 

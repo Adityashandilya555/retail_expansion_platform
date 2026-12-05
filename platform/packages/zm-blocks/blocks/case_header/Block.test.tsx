@@ -74,7 +74,7 @@ test("a select's value reads as its option's label, here and in the case's field
   expect(screen.queryByText("kiosk")).toBeNull();
 });
 
-test("#261: between stages the header says where the case is moving, or that it's stuck", async () => {
+test("issue 261: between stages the header says where the case is moving, or that it's stuck", async () => {
   let n = 0;
   drawPage(header({}), {
     path: PATH,

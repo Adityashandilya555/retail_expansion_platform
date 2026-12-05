@@ -455,7 +455,7 @@
           },
           "starting": {
             "default": [],
-            "description": "Stages the case is moving to (#261): the step before them is done, and the engine starts\nthem within seconds. Show \"Moving to <name>\u2026\"; `stuck`, \"waiting for the owner\".",
+            "description": "Stages the case is moving to (issue 261): the step before them is done, and the engine starts\nthem within seconds. Show \"Moving to <name>\u2026\"; `stuck`, \"waiting for the owner\".",
             "items": {
               "$ref": "#/components/schemas/StartingOut"
             },
@@ -3886,7 +3886,7 @@
           },
           "stuck": {
             "default": false,
-            "description": "The stage's start failed every retry: it waits for the owner (#261).",
+            "description": "The stage's start failed every retry: it waits for the owner (issue 261).",
             "title": "Stuck",
             "type": "boolean"
           }

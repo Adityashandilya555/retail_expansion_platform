@@ -14,6 +14,7 @@ from GitHub at the tag, and probed against the operaton/operaton:2.1.5 image):
   `TaskAlreadyClaimedException` (also a 500), for callers that handle it.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -258,7 +259,15 @@ class OperatonClient:
     async def delete_process_instance(self, instance_id: str) -> None:
         path = f"process-instance/{_id(instance_id)}"
         params = {"skipCustomListeners": "true"}
-        await self._call("delete_process_instance", "DELETE", path, params=params)
+        for attempt in range(5):
+            try:
+                await self._call("delete_process_instance", "DELETE", path, params=params)
+                return
+            except OperatonError as e:
+                # a stage start runs as a job (#261): the job executor may hold the instance's row
+                if e.upstream_type != "OptimisticLockingException" or attempt == 4:
+                    raise
+                await asyncio.sleep(0.2 * (attempt + 1))
 
     async def list_tasks(
         self, query: Mapping[str, Any], *, first: int = 0, max_results: int = 200

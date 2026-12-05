@@ -1440,7 +1440,7 @@ export interface components {
             stages: components["schemas"]["StageOut"][];
             /**
              * Starting
-             * @description Stages the case is moving to (#261): the step before them is done, and the engine starts
+             * @description Stages the case is moving to (issue 261): the step before them is done, and the engine starts
              *     them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner".
              * @default []
              */
@@ -2852,7 +2852,7 @@ export interface components {
             stage: string;
             /**
              * Stuck
-             * @description The stage's start failed every retry: it waits for the owner (#261).
+             * @description The stage's start failed every retry: it waits for the owner (issue 261).
              * @default false
              */
             stuck: boolean;

@@ -24,14 +24,16 @@ The compiler emits these attributes (`zm_compiler.compile`, `bpmn.RETRY_CYCLE`).
   before `call_<stage>`. That stage's start listeners haven't run yet, so it still reads as `queued`. `GET
   /app/cases/{code}` lists such stages in `starting`. The case header shows "Moving to <stage>…" and reads the case again
   every 3 s until the stage has started.
-- **A failure becomes an incident instead of a rollback.** A job that fails is retried 3 times, one minute apart. After
-  that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for the
+- **A failure becomes an incident instead of a rollback.** A job that fails runs 3 times in all, one minute apart
+  (about 2 minutes). After that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for the
   owner". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
   The owner fixes the cause and resets the job's retries (`PUT /job/{id}/retries`). The integration test
   `test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback` walks through this.
 - **Migration (#66).** A case parked at an async point has a transition instance, not a task. `migration.activities`
   already walks transition instances, so the parked stage needs an instruction like a running one. The case moves
   cleanly, or the impact lists it as not movable.
+- **Deleting a just-started instance** (the duplicate-start cleanup) can race the job executor and hit an optimistic
+  lock; `delete_process_instance` tries again a few times.
 - **Tests.** Anything that reads "the next task" right after a start or a complete has to wait for it. The tests use
   `eventually(...)`. Production code never assumes the next task exists at once.
 

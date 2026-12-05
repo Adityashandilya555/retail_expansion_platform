@@ -108,7 +108,7 @@ class StartingOut(_Model):
     stage: str
     name: str
     stuck: bool = False
-    """The stage's start failed every retry: it waits for the owner (#261)."""
+    """The stage's start failed every retry: it waits for the owner (issue 261)."""
 
 
 class CaseDetail(CaseRow):
@@ -123,7 +123,7 @@ class CaseDetail(CaseRow):
     """The case's activity (S2-29): created first, then each stage run's start and end and each
     submission, oldest first. No values: only what, which stage or task, who and when."""
     starting: list[StartingOut] = []
-    """Stages the case is moving to (#261): the step before them is done, and the engine starts
+    """Stages the case is moving to (issue 261): the step before them is done, and the engine starts
     them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner"."""
 
 

@@ -17,8 +17,9 @@ from fastapi.testclient import TestClient
 
 from zm_api import cases, cases_routes, tasks
 from zm_api.context import Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
-from zm_api.operaton import OperatonClient, OperatonError, time_of
+from zm_api.operaton import OperatonClient, time_of
 from zm_api.registry import Client
 from zm_api.templates import load_templates
 
@@ -364,10 +365,11 @@ class FakeStarting:
 
     async def activity_instances(self, instance: str) -> dict[str, Any]:
         if self.gone:
-            raise OperatonError("activity_instances", 404, None, "gone")
+            raise NotFound("Not found")  # what OperatonClient raises on a 404
         return self.tree
 
     async def incidents(self, instance: str) -> list[dict[str, Any]]:
+        self.asked = True
         return self.found
 
 
@@ -388,3 +390,5 @@ def test_a_case_between_stages_is_moving_to_the_next_and_stuck_once_retries_ran_
     stuck = [{"activityId": "call_legal", "incidentMessage": "Unknown property"}]
     assert run(FakeStarting(tree, stuck)) == [cases.Starting("legal", legal, stuck=True)]
     assert run(FakeStarting({}, [], gone=True)) == []  # it ended meanwhile
+    idle = FakeStarting({"childActivityInstances": [{"activityId": "call_legal"}]}, stuck)
+    assert run(idle) == [] and not hasattr(idle, "asked")  # nothing starting: no incident call

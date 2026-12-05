@@ -140,7 +140,7 @@ export function useCase() {
       if (!data) throw new Error(`GET /app/cases/${code} answered ${response.status}`);
       return data;
     },
-    // #261: the next stage starts seconds after the step before it; look again until it has
+    // issue 261: the next stage starts seconds after the step before it; look again until it has
     refetchInterval: (query) => (query.state.data?.starting?.some((s) => !s.stuck) ? 3000 : false),
   });
 }

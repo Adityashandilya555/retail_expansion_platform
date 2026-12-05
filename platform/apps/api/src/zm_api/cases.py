@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, reassign, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
-from zm_api.operaton import Json, OperatonError, time_of, time_or_none
+from zm_api.operaton import Json, time_of, time_or_none
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -612,22 +612,22 @@ async def starting(
     """The stages a running case is moving to: the main process's asynchronous continuations
     before `call_<stage>` (transition instances, not yet started), and whether one is stuck."""
     try:
-        tree, incidents = await asyncio.gather(
-            ctx.operaton.activity_instances(instance_id), ctx.operaton.incidents(instance_id)
-        )
-    except OperatonError as e:
-        if e.upstream_status == 404:  # ended between reading its status and now
-            return []
-        raise
+        tree = await ctx.operaton.activity_instances(instance_id)
+    except NotFound:  # ended (or was deleted) between reading its status and now
+        return []
     names = {s["key"]: s["name"] for s in stages}
-    failed = {i.get("activityId") for i in incidents}
-    out: list[Starting] = []
-    for t in tree.get("childTransitionInstances") or []:
-        activity = str(t.get("activityId", ""))
-        key = activity.removeprefix("call_")
-        if activity.startswith("call_") and key in names:
-            out.append(Starting(key, names[key], activity in failed))
-    return out
+    waiting = [
+        a
+        for t in tree.get("childTransitionInstances") or []
+        if (a := str(t.get("activityId", ""))).startswith("call_") and a[5:] in names
+    ]
+    if not waiting:  # the usual case: no stage start pending, so no incident to look for
+        return []
+    try:
+        failed = {i.get("activityId") for i in await ctx.operaton.incidents(instance_id)}
+    except NotFound:
+        return []
+    return [Starting(a[5:], names[a[5:]], a in failed) for a in waiting]
 
 
 def sections(

@@ -150,6 +150,9 @@ def test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback(rest,
     fix = {"value": "in progress", "type": "String"}
     assert rest.put(f"/process-instance/{main_id}/variables/fix_me", json=fix).status_code == 204
     assert rest.put(f"/job/{failed['id']}/retries", json={"retries": 1}).status_code == 204
+    assert not rest.get("/incident", params={"processInstanceId": main_id}).json()
+    # the failure moved the job's due date a minute on: run it now rather than wait
+    assert rest.post(f"/job/{failed['id']}/execute").status_code == 204
     complete(rest, business_key, "legal_review", legal_review_outcome="approve")
 
 
