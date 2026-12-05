@@ -244,7 +244,7 @@ def run_timers(rest: httpx.Client, task_key: str, business_key: str, kind: str) 
     ran = 0
     for job in jobs:
         definition = rest.get(f"/job-definition/{job['jobDefinitionId']}").json()
-        if definition["jobConfiguration"] == kind:
+        if definition["jobType"] == kind:
             done = rest.post(f"/job/{job['id']}/execute")
             assert done.status_code == 204, done.text
             ran += 1
