@@ -380,6 +380,25 @@ def test_a_submit_that_is_not_a_delegates_is_left_to_the_normal_one(
     assert engine.calls == []
 
 
+def test_an_away_covers_submit_completes_the_step_as_a_normal_submit(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """The cover is doing the step, not answering the absent owner: the row is closed, the
+    engine's `resolve` is not called and the normal submit (None) books the values."""
+    db, engine = Db(), Engine()
+    db.answer("resolved_at is null order by id", [waiting(kind="away")])
+
+    async def check(*_: Any) -> tuple:
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    assert run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {})) is None
+    assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    assert engine.calls == []
+    assert not db.ran("update app.task_delegations set values")
+
+
 def test_a_failed_resolve_keeps_the_answers_to_send_again(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:

@@ -219,14 +219,19 @@ class Reassignable:
     pickable: tasks.Pickable
 
 
-async def reassignable(ctx: ClientContext, user_id: UUID, task_id: str) -> Reassignable:
+async def reassignable(
+    ctx: ClientContext, user_id: UUID, task_id: str, to: UUID | None = None
+) -> Reassignable:
     """The open step and who it may go to. 404 if the user can't see it (as opening it would
-    be), 403 unless the flow's policy lets them reassign it."""
+    be), 403 unless the flow's policy lets them reassign it. `to` is who it is being handed to:
+    a step the engine already moved there (a retry of a cut-short reassignment) needs no check
+    of the new holder's level."""
     view = await tasks.open_task(ctx, user_id, task_id)
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow)
     key = view.task["taskDefinitionKey"]
-    if flow is None or not await supervises(ctx, view):
+    already = to is not None and view.task.get("assignee") == str(to)
+    if flow is None or not (already or await supervises(ctx, view)):
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
@@ -266,7 +271,7 @@ async def reassign(
     """Hand the open step to `to`, who must be someone who could do it (else 422), or, with
     `to_group`, back to its group (a step assigned from a field has none: 409). The reason is
     required unless the flow's policy says otherwise (422)."""
-    found = await reassignable(ctx, by, task_id)
+    found = await reassignable(ctx, by, task_id, None if to_group else to)
     view, name = found.view, found.field
     workflow = view.release.workflow
     if reason_required(tasks._flow(workflow, view.case.flow)) and not (reason or "").strip():

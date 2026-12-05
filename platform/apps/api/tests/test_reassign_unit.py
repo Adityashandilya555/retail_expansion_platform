@@ -578,6 +578,28 @@ def test_finance_l1_reassigning_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
         asyncio.run(reassign.reassign(ctx, uuid.uuid4(), "t1", uuid.UUID(BOB), reason="x"))
 
 
+def test_a_step_the_engine_already_moved_to_the_target_needs_no_supervisor_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry of a cut-short reassignment: the holder is already `to`, so the caller (now
+    only level 1 over the new holder) isn't refused (403) but meets the no-op."""
+    view = open_view({"finance": 1}, assignee=BOB)
+
+    async def open_task(*_: Any) -> Any:
+        return view
+
+    async def eligible(*_: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(reassign, "eligible", eligible)
+    ctx: Any = SimpleNamespace(db=FakeDb(), operaton=RecordingEngine(FakeDb(), {}))
+    with pytest.raises(Forbidden):
+        asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t1", uuid.UUID(ASHA)))
+    found = asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t1", uuid.UUID(BOB)))
+    assert found.view is view
+
+
 class Rows:
     def __init__(self, rows: list[Any]) -> None:
         self.rows = rows

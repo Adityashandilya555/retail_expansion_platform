@@ -599,7 +599,8 @@ def test_a_submission_operaton_refuses_is_failed(
     # claimed by someone else now: bd2 may read it, not submit it
     detail = world.http.get(f"/app/tasks/{task['id']}", headers=world.auth("bd2")).json()
     assert detail["editable"] is False
-    assert world.submit("bd2", task["id"], outcome="approve").status_code == 404
+    # a step held by someone else is refused with "With <name>" (S3-34), not hidden
+    assert world.submit("bd2", task["id"], outcome="approve").status_code == 409
     with op("pilot") as client:
         client.post(f"task/{task['id']}/unclaim")
 

@@ -131,7 +131,8 @@ def test_delegate_resolve_complete_on_the_engine(rest, deploy) -> None:
     def task() -> dict[str, Any]:
         return rest.get(f"/task/{task_id}").json()
 
-    assert rest.post(f"/task/{task_id}/claim", json={"userId": "asha"}).status_code == 204
+    # the initiator's step starts assigned, so `claim` would be refused (500): set the assignee
+    assert rest.post(f"/task/{task_id}/assignee", json={"userId": "asha"}).status_code == 204
     assert rest.post(f"/task/{task_id}/delegate", json={"userId": "bob"}).status_code == 204
     asked = task()
     assert (asked["assignee"], asked["owner"], asked["delegationState"]) == (

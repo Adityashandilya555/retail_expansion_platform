@@ -197,7 +197,7 @@ async def delegate(
         try:  # the engine must not hold what the rows don't know
             await ctx.operaton.resolve(task_id)
         except Exception:
-            _log.exception("delegate: couldn't take task %s back", task_id)
+            _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
         raise
     # #231: notify
     return Delegated(task_id, str(to), (await _name(ctx, to)))
@@ -270,12 +270,18 @@ async def submit_as_delegate(
     submit applies). Else the values are validated as for any submit, stored with the delegation
     and the task goes back to its owner (`resolve`); nothing reaches `case_values` or the engine's
     variables."""
-    view = await tasks.open_task(ctx, user_id, task_id)
-    async with ctx.db.connect() as conn:
+    async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
         waiting = await pending(conn, task_id)
-    if waiting is None or waiting.delegate != user_id or view.task.get("assignee") != str(user_id):
+    if waiting is None or waiting.delegate != user_id:
+        return None
+    view = await tasks.open_task(ctx, user_id, task_id)
+    if view.task.get("assignee") != str(user_id):
         return None
     merged, *_ = await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
+    if waiting.kind == "away":  # a cover does the step itself: the normal submit completes it
+        async with ctx.db.begin() as conn:
+            await _resolved(conn, waiting.id)
+        return None
     save = text("update app.task_delegations set values = :v where id = :id").bindparams(
         bindparam("v", type_=JSONB)
     )

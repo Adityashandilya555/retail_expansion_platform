@@ -875,6 +875,8 @@ def may_open(
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
+    if task.get("owner") == str(me.id):  # asked a colleague: theirs again once it is resolved
+        return task.get("delegationState") != "PENDING"
     if candidates & me.groups:
         return assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
@@ -900,7 +902,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
     editable = may_open(me, task, candidates, stage["department"] if stage else None)
-    if not editable:
+    if not editable and task.get("owner") != str(user_id):
         # one they may submit is theirs; one they may only read needs its case in their scope
         # (#56), here so that every route opening a task (read, files, reassign) checks it
         from zm_api import cases  # cases imports this module
