@@ -587,6 +587,6 @@ def test_the_stage_imports_clause_is_skipped_when_the_table_is_missing(
     _, sql = _prefilter(monkeypatch, imports_table=False)
     assert "case_stage_imports" not in sql[0][0] and "past" not in sql[0][1]
     _, sql = _prefilter(monkeypatch, imports_table=True)
-    assert "app.case_stage_imports" in sql[0][0]
+    assert "app.case_stage_imports" in sql[0][0] and "i.stage = any(:past)" in sql[0][0]
     past = set(sql[0][1]["past"])
     assert "legal" in past and "design" in past and "bd_qualification" not in past

@@ -438,7 +438,7 @@ async def _reached(
         ).scalar():
             imports = (
                 " or exists (select 1 from app.case_stage_imports i"
-                " where i.case_id = app.cases.id and i.stage_key = any(:past))"
+                " where i.case_id = app.cases.id and i.stage = any(:past))"
             )
         rows = await conn.execute(
             text(
