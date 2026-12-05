@@ -500,6 +500,7 @@ def test_the_activity_is_created_then_stage_runs_and_submissions_in_order(world:
     assert times == sorted(times)
     # no values: what legal1 can't see on the case page can't leak through the timeline
     keys = {"kind", "at", "stage", "task", "task_name", "by", "by_name", "from_name", "to_name"}
+    keys |= {"action", "reason"}  # repair events (#243): always present, null on the others
     assert all(set(e) == keys for e in a["events"])
 
 
