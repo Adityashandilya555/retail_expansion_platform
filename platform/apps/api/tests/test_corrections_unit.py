@@ -385,3 +385,40 @@ def test_a_value_query_is_json(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(UnprocessableContent) as refused:
         corrections.parse_value("{nope")
     assert [e.path for e in refused.value.errors] == ["/value"]
+
+
+def test_the_routes_pass_the_actor_kind_and_a_parsed_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    from zm_api import cases_routes, migration
+
+    seen: list[tuple[Any, ...]] = []
+
+    async def fake_preview(*a: Any) -> str:
+        seen.append(("preview", *a))
+        return "p"
+
+    async def fake_correct(*a: Any) -> str:
+        seen.append(("correct", *a))
+        return "c"
+
+    monkeypatch.setattr(corrections, "preview", fake_preview)
+    monkeypatch.setattr(corrections, "correct", fake_correct)
+    ctx: Any = object()
+    body = corrections.CorrectionIn(value=3, reason="r")
+    owner: Any = SimpleNamespace(owner_id=ASHA)
+    cid = uuid.uuid4()
+
+    async def go() -> list[Any]:
+        return [
+            await cases_routes.preview_correction("MX", "rent", ctx, ASHA, "[1]"),
+            await cases_routes.post_correction("MX", "rent", body, ctx, ASHA),
+            await migration.get_correction_preview(cid, "MX", "rent", ctx, owner, '"x"'),
+            await migration.post_correction(cid, "MX", "rent", body, ctx, owner),
+        ]
+
+    assert asyncio.run(go()) == ["p", "c", "p", "c"]
+    assert seen == [
+        ("preview", ctx, ASHA, "client", "MX", "rent", [1]),
+        ("correct", ctx, ASHA, "client", "MX", "rent", body),
+        ("preview", ctx, ASHA, "owner", "MX", "rent", "x"),
+        ("correct", ctx, ASHA, "owner", "MX", "rent", body),
+    ]
