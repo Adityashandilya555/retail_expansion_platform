@@ -1,6 +1,6 @@
-import { Accordion, Button, Group, Modal, Select, Stack, Text, Title } from "@mantine/core";
+import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { components } from "@zm/api-client";
+import type { components, Problem } from "@zm/api-client";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
 import { useMemo, useState } from "react";
@@ -12,13 +12,15 @@ import type { BlockProps } from "../../src/registry";
 type Decision = CaseDetail["history"][number];
 type OpenTask = CaseDetail["tasks"][number];
 
-/** S3-12: hand an open step assigned from a person field to someone else that field could pick;
- * offered to the step's stage level 2 (`can_reassign`). */
-function Reassign({ task }: { task: OpenTask }) {
+/** S3-12 and S3-34: hand an open step to someone who could do it (the person its field could pick,
+ * or a member of its group), or back to its group; offered to whoever the flow's policy lets
+ * (`can_reassign`), with the reason the policy asks for. */
+export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assignee"> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   const people = useQuery({
     queryKey: ["app", "task", task.id, "assignee-candidates"],
@@ -30,19 +32,24 @@ function Reassign({ task }: { task: OpenTask }) {
     },
   });
   const now = people.data?.holder_name;
-  const send = async () => {
-    if (!picked || sending) return;
+  const reasoned = !people.data?.reason_required || reason.trim() !== "";
+  const send = async (toGroup: boolean) => {
+    if ((!toGroup && !picked) || !reasoned || sending) return;
     setSending(true);
     try {
-      const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", { params: { path: { task_id: task.id } }, body: { user_id: picked } });
+      const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
+        params: { path: { task_id: task.id } },
+        body: { ...(toGroup ? { to_group: true } : { user_id: picked }), ...(reason.trim() && { reason: reason.trim() }) },
+      });
       if (!data) {
         notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't reassign this step.");
         return;
       }
-      notifyInfo("Reassigned", `${task.name} is now ${data.assignee_name}'s.`);
+      notifyInfo("Reassigned", data.assignee_name ? `${task.name} is now ${data.assignee_name}'s.` : `${task.name} is back with its group.`);
       setOpened(false);
       setPicked(null);
-      await Promise.all([queries.invalidateQueries({ queryKey: ["app", "case"] }), queries.invalidateQueries({ queryKey: ["app", "tasks"] })]);
+      setReason("");
+      await Promise.all(["case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
     } finally {
       setSending(false);
     }
@@ -82,8 +89,20 @@ function Reassign({ task }: { task: OpenTask }) {
                     : "Only this step moves: the later steps stay with whoever the case names for them."}
                 </Text>
               )}
+              <Textarea
+                label={people.data?.reason_required ? "Why" : "Why (optional)"}
+                value={reason}
+                onChange={(e) => setReason(e.currentTarget.value)}
+                autosize
+                minRows={2}
+              />
               <Group justify="flex-end">
-                <Button onClick={() => void send()} disabled={!picked} loading={sending}>
+                {people.data?.has_group && (
+                  <Button variant="default" onClick={() => void send(true)} disabled={!reasoned} loading={sending}>
+                    Back to its group
+                  </Button>
+                )}
+                <Button onClick={() => void send(false)} disabled={!picked || !reasoned} loading={sending}>
                   Reassign
                 </Button>
               </Group>
@@ -92,6 +111,104 @@ function Reassign({ task }: { task: OpenTask }) {
         </Stack>
       </Modal>
     </>
+  );
+}
+
+type TaskDetail = components["schemas"]["TaskDetail"];
+
+/** S3-34: take an unassigned step, give back one I hold, ask a colleague about it, and who has it
+ * when it isn't me. The answers of a colleague asked arrive prefilled in the form. */
+function TaskActions({ detail }: { detail: TaskDetail }) {
+  const api = useBlocksApi();
+  const queries = useQueryClient();
+  const [asking, setAsking] = useState(false);
+  const [colleague, setColleague] = useState<string | null>(null);
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const id = detail.task.id;
+  const held = detail.editable && detail.task.assignee !== null;
+  const delegation = detail.delegation ?? null;
+  const asked = held && delegation !== null && delegation.resolved_at === null; // I am the colleague
+  const colleagues = useQuery({
+    queryKey: ["app", "task", id, "colleagues"],
+    enabled: asking,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/app/tasks/{task_id}/colleagues", { params: { path: { task_id: id } } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't load your colleagues.");
+      return data;
+    },
+  });
+  const refresh = () =>
+    Promise.all(["task", "case", "tasks"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+  async function run(call: Promise<{ error?: Problem; data?: unknown }>, done: string) {
+    setBusy(true);
+    try {
+      const { data, error } = await call;
+      if (data === undefined) return notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't do that.");
+      notifyInfo(done, detail.task.name);
+      setAsking(false);
+      setColleague(null);
+      setWhy("");
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  const path = { params: { path: { task_id: id } } };
+  return (
+    <Stack gap="xs">
+      {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
+      {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
+      {delegation?.resolved_at && (
+        <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
+      )}
+      <Group gap="xs">
+        {detail.editable && detail.task.assignee === null && (
+          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
+            Take
+          </Button>
+        )}
+        {held && !asked && (
+          <>
+            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
+              Release
+            </Button>
+            <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
+              Ask a colleague
+            </Button>
+          </>
+        )}
+      </Group>
+      <Modal opened={asking} onClose={() => !busy && setAsking(false)} title={`Ask a colleague about ${detail.task.name}`} closeButtonProps={{ "aria-label": "Close" }}>
+        <Stack gap="sm">
+          {colleagues.isError ? (
+            <Failed message={colleagues.error.message} onRetry={() => void colleagues.refetch()} />
+          ) : (
+            <>
+              <Select
+                label="Colleague"
+                placeholder={colleagues.isPending ? "Loading…" : "Pick a person"}
+                searchable
+                data={(colleagues.data ?? []).map((p) => ({ value: p.id, label: `${p.name} · ${p.email}` }))}
+                value={colleague}
+                onChange={setColleague}
+                disabled={colleagues.isPending}
+              />
+              <Textarea label="What do you need? (optional)" value={why} onChange={(e) => setWhy(e.currentTarget.value)} autosize minRows={2} />
+              <Group justify="flex-end">
+                <Button
+                  disabled={!colleague}
+                  loading={busy}
+                  onClick={() => colleague && void run(api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }) } }), "Asked")}
+                >
+                  Ask
+                </Button>
+              </Group>
+            </>
+          )}
+        </Stack>
+      </Modal>
+    </Stack>
   );
 }
 
@@ -141,6 +258,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   };
   return (
     <Stack gap="sm">
+      <TaskActions detail={t} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
       <ZmForm
         key={id}
