@@ -622,6 +622,16 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
     return [*form, {"op": "replace", "path": _ptr("flows", i, "start"), "value": start}]
 
 
+def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
+    """(index, kpi) of the KPIs measuring a stage only `flow` has: validation checks a KPI's
+    stages against every flow's, so removing the flow would leave them unknown."""
+    keep = {s["key"] for f in doc["flows"] if f["key"] != flow for s in f["stages"]}
+    gone = {s["key"] for f in doc["flows"] if f["key"] == flow for s in f["stages"]} - keep
+    return [
+        (n, k) for n, k in enumerate(doc.get("kpis", [])) if {k.get("from"), k.get("to")} & gone
+    ]
+
+
 def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     """The flow, its pages and their menu items (no `remove_page` could clear a `case` page left
     behind); each list's removes run last index first so the pointers hold."""
@@ -630,7 +640,9 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
     gone = {key for _, key in pages}
     nav = [n for n, item in enumerate(apps.get("nav", [])) if item["page"] in gone]
+    kpis = _kpis_going(doc, a.flow)
     return [
+        *({"op": "remove", "path": _ptr("kpis", n)} for n, _ in reversed(kpis)),
         *({"op": "remove", "path": _ptr("apps", "nav", n)} for n in reversed(nav)),
         *({"op": "remove", "path": _ptr("apps", "pages", n)} for n, _ in reversed(pages)),
         {"op": "remove", "path": _ptr("flows", i)},
@@ -957,7 +969,9 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
         for what, found in (("forms", unused), ("fields", fields))
         if found
     ]
-    return f" Left unused (not removed): {'; '.join(notes)}" if unused else ""
+    left = f" Left unused (not removed): {'; '.join(notes)}" if unused else ""
+    kpis = ", ".join(k["key"] for _, k in _kpis_going(doc, a.flow))
+    return left + (f" Removed KPIs on its stages: {kpis}" if kpis else "")
 
 
 # --- the registry --------------------------------------------------------------------------------
@@ -1071,7 +1085,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_flow": Tool(
-        "Remove a flow, its stages, tasks and case pages; refused while it has open cases."
+        "Remove a flow, its stages, tasks, case pages and the KPIs measuring its stages; refused"
+        " while it has open cases."
         " Confirm with the owner first.",
         FlowRef,
         edit=remove_flow,

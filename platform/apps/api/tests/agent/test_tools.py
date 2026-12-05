@@ -1238,3 +1238,31 @@ def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
     assert (
         'candidateStarterGroups="procurement__L1"' in xml and "bd__" not in xml.split(">")[0:3][-1]
     )
+
+
+def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNamespace) -> None:
+    assert call(held, "add_flow", flow_args())["ok"]
+    shared = {  # a stage key store_launch has too
+        **ARGS["add_stage"],
+        "flow": "vendor_onboarding",
+        "key": "closure",
+        "after": ["vetting"],
+        "tasks": [{**ARGS["add_stage"]["tasks"][0], "id": "close_vendor"}],
+    }
+    assert call(held, "add_stage", shared)["ok"]
+    kpis = [
+        {
+            "key": "k_vet",
+            "label": "Vetting",
+            "type": "duration",
+            "from": "vetting",
+            "to": "closure",
+        },
+        {"key": "k_keep", "label": "Closure", "type": "count", "from": "closure", "to": None},
+        {"key": "k_to", "label": "To vet", "type": "duration", "from": None, "to": "vetting"},
+    ]
+    held.doc["kpis"] = [*held.doc.get("kpis", []), *kpis]
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"], result
+    assert result["summary"].endswith("Removed KPIs on its stages: k_vet, k_to")
+    assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
