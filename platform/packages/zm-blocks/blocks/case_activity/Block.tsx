@@ -7,6 +7,8 @@ import type { BlockProps } from "../../src/registry";
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
 
+const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at" } as const;
+
 /** "Changes" (S3-53): who changed which field and at which step, without values. */
 function Changes({ code }: { code: string }) {
   const found = useFieldHistory(code, undefined);
@@ -36,6 +38,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
     if (e.kind === "submitted") return `${e.task_name ?? e.task} submitted`;
     // S3-12: names only when the user may see the person field; else just that it moved
     if (e.kind === "reassigned") return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}`;
+    if (e.kind === "repaired") return `${REPAIRS[e.action ?? "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;
   };
   const [view, setView] = useState<"All" | "Changes">("All");

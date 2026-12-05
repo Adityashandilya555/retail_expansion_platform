@@ -1,0 +1,437 @@
+"""#243 repair.plan and repair.repair against a fake database and a fake engine."""
+
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import cases, repair, tasks
+from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
+from zm_api.operaton import OperatonError
+from zm_compiler import compile
+from zm_schema import migrate
+
+from .test_tasks_unit import matrix_retail
+
+DOC = matrix_retail()
+FLOW = DOC["flows"][0]["key"]
+CASE = tasks.Case(
+    id=uuid.uuid4(),
+    code="MX-0001",
+    flow=FLOW,
+    release_version=1,
+    process_instance_id="pi-1",
+    created_at=None,  # type: ignore[arg-type]
+)
+
+
+LOCK_PARAMS: list[Any] = []
+ROUTING = compile(migrate(DOC), "pilot-local").routing_vars
+
+
+class Result:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+
+    def __iter__(self) -> Any:
+        return iter(self.rows)
+
+    def scalar_one(self) -> Any:
+        return self.rows[0]
+
+
+class FakeConn:
+    def __init__(self, repairs: list[Any], log: list[str]) -> None:
+        self.repairs, self.log = repairs, log
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
+        sql = str(stmt)
+        if "routing_vars" in sql:
+            return Result([ROUTING])
+        if "from app.releases" in sql:
+            return Result([SimpleNamespace(version=1, workflow=DOC)])
+        if "select cancelled" in sql:
+            return Result([SimpleNamespace(cancelled=c) for c in self.repairs])
+        self.log.append(sql)
+        if "pg_advisory" in sql:
+            self.log.append(f"lock {params}")
+            LOCK_PARAMS.append(params)
+        if "insert into app.case_repairs" in sql:
+            self.log.append(f"repair {params}")
+            return Result([7])
+        return Result([])
+
+
+class FakeDb:
+    def __init__(self, repairs: list[Any] | None = None) -> None:
+        self.log: list[str] = []
+        self.repairs = repairs or []
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield FakeConn(self.repairs, self.log)
+
+    begin = connect
+
+
+class Engine:
+    def __init__(
+        self,
+        *,
+        status: str = "open",
+        running: tuple[str, ...] = ("legal", "finance"),
+        history: list[dict] | None = None,
+    ) -> None:
+        self.status, self.running, self.history = status, running, history or []
+        self.calls: list[tuple] = []
+        self.restarted = False
+
+    async def history_variables(self, ids: list[str], names: list[str], **_: Any) -> list[dict]:
+        return [{"processInstanceId": ids[0], "name": "case_status", "value": self.status}]
+
+    async def activity_instances(self, pid: str) -> dict:
+        kids = [{"id": f"call_{k}:1", "activityId": f"call_{k}"} for k in self.running]
+        return {
+            "childActivityInstances": [
+                {"id": "x", "activityId": "other", "childActivityInstances": kids}
+            ]
+        }
+
+    async def all_tasks(self, query: dict) -> list[dict]:
+        return [
+            {"id": "t-dd", "name": "DD checklist", "taskDefinitionKey": "legal_dd_checklist"},
+            {"id": "t-ca", "name": "CA entry", "taskDefinitionKey": "fin_ca_entry"},
+        ]
+
+    async def history_activities(self, pid: str) -> list[dict]:
+        return self.history
+
+    async def modify(self, pid: str, instructions: list, annotation: str) -> None:
+        self.calls.append(("modify", pid, instructions, annotation))
+
+    async def restart(self, definition: str, ids: list[str], instructions: list) -> None:
+        self.calls.append(("restart", definition, ids, instructions))
+        self.restarted = True
+
+    async def find_instances(self, query: dict) -> list[dict]:
+        self.calls.append(("find", query))
+        return [{"id": "pi-2"}] if self.restarted else []  # the closed pi-1 isn't running
+
+    async def variable_names(self, pid: str) -> set[str]:
+        return {"initiator", "bd_review_draft_outcome"}  # kept by the restart; no lic_* among them
+
+    async def set_variables(self, pid: str, values: dict) -> None:
+        self.calls.append(("vars", pid, values))
+
+
+def ctx(engine: Engine, repairs: list[Any] | None = None) -> Any:
+    return SimpleNamespace(db=FakeDb(repairs), operaton=engine)
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def plan(engine: Engine, action: str, stage: str, branches: list[str] | None = None, **kw: Any):
+    return run(repair.plan(ctx(engine, **kw), CASE, action, stage, branches))  # type: ignore[arg-type]
+
+
+def test_move_cancels_every_running_stage_and_starts_the_target() -> None:
+    found = plan(Engine(), "move", "design")
+    assert found.starts == ["design"]
+    assert found.instructions == [
+        {"type": "cancel", "activityInstanceId": "call_legal:1"},
+        {"type": "cancel", "activityInstanceId": "call_finance:1"},
+        {"type": "startBeforeActivity", "activityId": "call_design"},
+    ]
+    assert {(c.task_id, c.stage) for c in found.cancels} == {("t-dd", "legal"), ("t-ca", "finance")}
+    assert found.cancelled[0]["task_ids"] == ["t-dd"]
+
+
+def test_move_with_branches_cancels_only_those() -> None:
+    found = plan(Engine(), "move", "design", ["legal"])
+    assert [i.get("activityInstanceId") for i in found.instructions[:-1]] == ["call_legal:1"]
+    assert [c.stage for c in found.cancels] == ["legal"]
+
+
+def test_move_guards() -> None:
+    with pytest.raises(UnprocessableContent):
+        plan(Engine(), "move", "nowhere")
+    with pytest.raises(UnprocessableContent):
+        plan(Engine(), "move", "design", ["closure"])  # not running
+    with pytest.raises(Conflict):
+        plan(Engine(running=("legal",)), "move", "legal")  # the only one: nothing changes
+    with pytest.raises(Conflict):
+        plan(Engine(running=()), "move", "design")
+    with pytest.raises(Conflict):
+        plan(Engine(), "move", "legal", ["finance"])  # running, and not cancelled
+    with pytest.raises(Conflict):
+        plan(Engine(status="closed"), "move", "design")
+
+
+def test_skip_cancels_the_stage_and_continues_after_it() -> None:
+    found = plan(Engine(), "skip", "legal")
+    assert found.instructions == [
+        {"type": "cancel", "activityInstanceId": "call_legal:1"},
+        {"type": "startAfterActivity", "activityId": "call_legal"},
+    ]
+    assert found.starts == ["design"]
+    with pytest.raises(Conflict):
+        plan(Engine(), "skip", "design")  # not running
+
+
+def call(stage: str, i: str, canceled: bool = True) -> dict:
+    return {
+        "id": i,
+        "activityId": f"call_{stage}",
+        "canceled": canceled,
+        "processDefinitionId": "def-1",
+    }
+
+
+CLOSED = [
+    call("bd_qualification", "a0", False),
+    call("bd_loi", "a1", False),
+    call("legal", "a2"),
+    call("finance", "a3"),
+]
+
+
+def test_reopen_restarts_at_the_stage_with_the_parallel_branches() -> None:
+    found = plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal")
+    assert found.definition_id == "def-1"
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        {"type": "startBeforeActivity", "activityId": "call_finance"},
+    ]
+    assert found.starts == ["legal", "finance"]
+    assert {c["activity_instance_id"] for c in found.cancelled} == {"a2", "a3"}
+    # an earlier repair's cancelled run isn't the close's
+    earlier = plan(
+        Engine(status="closed:legal", history=CLOSED),
+        "reopen",
+        "legal",
+        repairs=[[{"activity_instance_id": "a3", "stage": "finance", "task_ids": []}]],
+    )
+    assert earlier.starts == ["legal"]
+
+
+def test_reopen_guards() -> None:
+    with pytest.raises(Conflict):
+        plan(Engine(status="open"), "reopen", "legal")
+    with pytest.raises(Conflict):
+        plan(Engine(status="closed:legal", history=[]), "reopen", "legal")
+
+
+def body(action: str, stage: str, **kw: Any) -> repair.RepairIn:
+    return repair.RepairIn(action=action, stage=stage, reason="because", **kw)  # type: ignore[arg-type]
+
+
+def do(engine: Engine, action: str, stage: str, kind: str = "client") -> tuple[Any, Any]:
+    c = ctx(engine)
+    out = run(repair.repair(c, uuid.uuid4(), kind, "MX-0001", body(action, stage)))  # type: ignore[arg-type]
+    return out, c
+
+
+@pytest.fixture(autouse=True)
+def case_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def by_code(conn: Any, codes: Any) -> dict:
+        return {"MX-0001": CASE}
+
+    async def person(conn: Any, uid: Any) -> Any:
+        return SimpleNamespace(levels=LEVELS["now"])
+
+    async def visible(*_: Any) -> bool:
+        return VISIBLE["now"]
+
+    LEVELS["now"], VISIBLE["now"] = {"management": 1}, True
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(cases, "visible", visible)
+
+
+LEVELS: dict[str, dict[str, int]] = {}
+VISIBLE: dict[str, bool] = {}
+
+
+def test_a_move_is_one_modification_and_is_recorded() -> None:
+    engine = Engine()
+    out, c = do(engine, "move", "design")
+    assert out.id == 7 and out.process_instance_id == "pi-1"
+    (name, pid, instructions, annotation) = engine.calls[0]
+    assert (name, pid) == ("modify", "pi-1") and len(instructions) == 3 and "because" in annotation
+    assert any("pg_advisory_xact_lock" in line for line in c.db.log)
+    assert any("insert into app.case_repairs" in line for line in c.db.log)
+    assert not any("insert into app.case_instances" in line for line in c.db.log)
+
+
+def test_a_reopen_relinks_the_case_to_the_new_instance() -> None:
+    engine = Engine(status="closed:legal", history=CLOSED)
+    out, c = do(engine, "reopen", "legal")
+    assert out.process_instance_id == "pi-2"
+    assert [x[0] for x in engine.calls] == ["find", "restart", "find", "vars", "find", "vars"]
+    assert engine.calls[3] == ("vars", "pi-2", {"case_status": "open"})
+    # #243: the reopened instance gets the start's null seeds, but not over what it kept
+    seeded = engine.calls[5][2]
+    assert engine.calls[5][1] == "pi-2" and seeded["lic_fssai"] is None
+    assert "bd_review_draft_outcome" not in seeded and set(seeded.values()) == {None}
+    assert any("insert into app.case_instances" in line for line in c.db.log)
+    assert any("update app.cases set process_instance_id" in line for line in c.db.log)
+
+
+def test_a_reopen_whose_new_instance_cannot_be_found_is_422() -> None:
+    engine = Engine(status="closed:legal", history=CLOSED)
+
+    async def only_old(query: dict) -> list[dict]:
+        return []
+
+    engine.find_instances = only_old  # type: ignore[method-assign]
+    with pytest.raises(UnprocessableContent):
+        do(engine, "reopen", "legal")
+
+
+def test_the_owner_path_skips_the_user_checks() -> None:
+    LEVELS["now"], VISIBLE["now"] = {}, False  # nobody, out of scope: an owner is still allowed
+    out, _ = do(Engine(), "skip", "legal", kind="owner")
+    assert out.case_code == "MX-0001"
+    previewed = run(
+        repair.preview(ctx(Engine()), uuid.uuid4(), "owner", "MX-0001", "skip", "legal")  # type: ignore[arg-type]
+    )
+    assert previewed.starts == ["design"] and previewed.cancels[0].task_id == "t-dd"
+
+
+def test_a_client_is_404_out_of_scope_before_403_and_403_without_the_right() -> None:
+    VISIBLE["now"] = False
+    with pytest.raises(NotFound):
+        do(Engine(), "skip", "legal")
+    VISIBLE["now"], LEVELS["now"] = True, {"bd": 2}
+    with pytest.raises(Forbidden):
+        do(Engine(), "skip", "legal")
+
+
+def test_an_unknown_case_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def none(conn: Any, codes: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", none)
+    with pytest.raises(NotFound):
+        do(Engine(), "skip", "legal")
+
+
+def test_repaired_states_map_each_cancelled_run() -> None:
+    rows = [
+        SimpleNamespace(action="skip", cancelled=[{"activity_instance_id": "a"}]),
+        SimpleNamespace(action="move", cancelled=[{"activity_instance_id": "b"}]),
+    ]
+    assert repair.repaired_states(rows) == {"a": "skipped", "b": "queued"}
+
+
+def test_a_case_lists_its_earlier_instances_before_the_current() -> None:
+    class Conn(FakeConn):
+        async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
+            return Result(
+                [SimpleNamespace(instance_id="old-1"), SimpleNamespace(instance_id="old-2")]
+            )
+
+    found = run(cases.instances(Conn([], []), CASE))  # type: ignore[arg-type]
+    assert found == ["old-1", "old-2", "pi-1"]
+
+
+def start_join(k: str = "design") -> dict:
+    return {"type": "startBeforeActivity", "activityId": f"join_{k}"}
+
+
+def done(stage: str, i: str) -> dict:
+    return call(stage, i, False) | {"endTime": "2026-12-01T10:00:00.000+0000"}
+
+
+def test_a_move_back_gives_the_join_the_token_of_a_branch_that_is_done() -> None:
+    """C1: design is `after: [legal, finance]`; finance finished, design is running. Moving to
+    legal restarts legal only, so the join needs finance's token as well."""
+    history = [done("bd_loi", "h0"), done("legal", "h1"), done("finance", "h2")]
+    found = plan(Engine(running=("design",), history=history), "move", "legal")
+    assert found.instructions == [
+        {"type": "cancel", "activityInstanceId": "call_design:1"},
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        start_join(),
+    ]
+    # finance still running: it sends its own token
+    open_finance = Engine(running=("legal", "finance"), history=[done("bd_loi", "h0")])
+    assert start_join() not in plan(open_finance, "move", "design").instructions
+
+
+def test_a_reopen_gives_the_join_the_token_of_a_branch_that_finished_before_the_close() -> None:
+    history = [done("bd_loi", "a1"), done("finance", "a3"), call("legal", "a2")]
+    found = plan(Engine(status="closed:legal", history=history), "reopen", "legal")
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        start_join(),
+    ]
+    assert found.starts == ["legal"]
+    # finance was cut short with legal: it restarts, so no token for it
+    cut = plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal")
+    assert start_join() not in cut.instructions
+
+
+def test_a_reopen_is_refused_while_the_case_has_a_running_instance() -> None:
+    engine = Engine(status="closed:legal", history=CLOSED)
+    engine.restarted = True  # an instance with the business key is running
+    with pytest.raises(Conflict):
+        plan(engine, "reopen", "legal")
+
+
+def test_a_repair_takes_the_case_lock_and_reads_the_case_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """I1: a double submit: the second plans from the case row as the first left it."""
+    engine = Engine(status="closed:legal", history=CLOSED)
+    c = ctx(engine)
+    moved = SimpleNamespace(**{**CASE.__dict__, "process_instance_id": "pi-2"})
+
+    async def by_code(conn: Any, codes: Any) -> dict:
+        c.db.log.append("read case")
+        return {"MX-0001": moved}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    seen: list[str] = []
+
+    async def fake_plan(_: Any, case: Any, *a: Any) -> repair.Plan:
+        seen.append(case.process_instance_id)
+        raise Conflict("Only a closed case can be reopened")
+
+    monkeypatch.setattr(repair, "plan", fake_plan)
+    with pytest.raises(Conflict):
+        run(repair.repair(c, uuid.uuid4(), "owner", "MX-0001", body("reopen", "legal")))
+    assert seen == ["pi-2"]
+    lock = next(i for i, line in enumerate(c.db.log) if "pg_advisory_xact_lock" in line)
+    assert lock < c.db.log.index("read case", lock)
+
+
+def test_the_relink_is_written_before_the_variables_are_set() -> None:
+    engine = Engine(status="closed:legal", history=CLOSED)
+
+    async def failing(pid: str, values: dict) -> None:
+        raise OperatonError("set_variables", 500, "X")
+
+    engine.set_variables = failing  # type: ignore[method-assign]
+    c = ctx(engine)
+    with pytest.raises(UnprocessableContent):
+        run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
+    assert any("update app.cases set process_instance_id" in line for line in c.db.log)
+    assert not any("insert into app.case_repairs" in line for line in c.db.log)
+
+
+def test_a_blank_reason_is_refused() -> None:
+    for reason in ("", "   \n"):
+        with pytest.raises(ValueError):
+            repair.RepairIn(action="skip", stage="legal", reason=reason)
+    assert repair.RepairIn(action="skip", stage="legal", reason="  why ").reason == "why"
+
+
+def test_the_repair_lock_binds_the_case_id_as_text() -> None:
+    LOCK_PARAMS.clear()
+    do(Engine(), "skip", "legal")
+    assert [type(p["c"]) for p in LOCK_PARAMS] == [str]

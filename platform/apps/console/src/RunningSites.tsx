@@ -1,10 +1,10 @@
 // Running sites on older releases (#66, blueprint §11): the impact screen, then the owner's confirmed move to the
 // active release. Nothing moves until the owner confirms; Operaton runs the move in batches, and this polls the move
 // until it finished (reading it records the cases that moved).
-import { Button, Checkbox, Group, List, Modal, Stack, Text, Title } from "@mantine/core";
+import { Button, Checkbox, Group, List, Menu, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, Notice, notifyError, notifyInfo, StatusPill } from "@zm/ui";
+import { DataTable, Notice, notifyError, notifyInfo, RepairDialog, StatusPill } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
@@ -22,6 +22,99 @@ export function moveLine(m: MoveOut): string {
   }
   if (m.status === "failed") return `Move ${what} stopped: ${m.moved ?? 0} moved; Operaton kept the jobs it couldn't run`;
   return `Moved ${what}: ${m.moved ?? 0} on v${m.to_version} now`;
+}
+
+type RepairAction = "move" | "skip" | "reopen";
+const REPAIRS: Record<RepairAction, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
+
+/** repair a case as an owner (always allowed): move it to a stage, skip one, reopen a closed one. The stages are
+ * those of the case's own release (not the draft's), so any case can be repaired, closed or on the active release. */
+function RepairSite({ clientId, code, label = "Repair", disabled = false }: { clientId: string; code: string; label?: string; disabled?: boolean }) {
+  const queries = useQueryClient();
+  const [action, setAction] = useState<RepairAction | null>(null);
+  const [stage, setStage] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string | undefined>();
+  const path = { client_id: clientId, code };
+  const found = useQuery({
+    queryKey: ["repair-stages", clientId, code],
+    enabled: action !== null,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/stages", { params: { path } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't read this case's stages.");
+      return data;
+    },
+  });
+  const stages = (found.data ?? []).map((st) => ({ value: st.key, label: st.name }));
+  const preview = useQuery({
+    queryKey: ["repair", clientId, code, action, stage],
+    enabled: action !== null && stage !== null,
+    retry: false,
+    queryFn: async () => {
+      if (!action || !stage) throw new Error("nothing picked");
+      const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/preview", { params: { path, query: { action, stage } } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't check this repair.");
+      return data;
+    },
+  });
+  const close = () => {
+    setAction(null);
+    setStage(null);
+    setRefused(undefined);
+  };
+  async function send(reason: string) {
+    if (!action || !stage || sending) return;
+    setSending(true);
+    setRefused(undefined);
+    try {
+      const { data, error } = await api.POST("/owner/clients/{client_id}/cases/{code}/repair", { params: { path }, body: { action, stage, reason } });
+      if (!data) {
+        const message = error?.detail ?? "Couldn't repair this site.";
+        setRefused(message);
+        notifyError(message);
+        return;
+      }
+      notifyInfo("Repaired", `${code}: ${REPAIRS[action].toLowerCase()} done.`);
+      close();
+      await queries.invalidateQueries({ queryKey: ["migration", clientId] });
+    } finally {
+      setSending(false);
+    }
+  }
+  const pick = (a: RepairAction) => {
+    setAction(a);
+    setStage(null);
+  };
+  return (
+    <>
+      <Menu position="bottom-end">
+        <Menu.Target>
+          <Button variant="default" size="compact-sm" aria-label={label === "Repair" ? `Repair ${code}` : label} disabled={disabled}>
+            {label}
+          </Button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          <Menu.Item onClick={() => pick("move")}>{REPAIRS.move}</Menu.Item>
+          <Menu.Item onClick={() => pick("skip")}>{REPAIRS.skip}</Menu.Item>
+          <Menu.Item onClick={() => pick("reopen")}>{REPAIRS.reopen}</Menu.Item>
+        </Menu.Dropdown>
+      </Menu>
+      <RepairDialog
+        opened={action !== null}
+        onClose={close}
+        title={action ? `${REPAIRS[action]}: ${code}` : "Repair"}
+        stages={stages}
+        stage={stage}
+        onStage={setStage}
+        preview={preview.data}
+        previewLoading={preview.isFetching}
+        error={refused ?? (found.isError ? found.error.message : preview.isError ? preview.error.message : undefined)}
+        busy={sending}
+        onConfirm={(reason) => void send(reason)}
+      />
+    </>
+  );
 }
 
 function FromRelease({ clientId, group, to, busy }: { clientId: string; group: FromReleaseOut; to: number; busy: boolean }) {
@@ -86,6 +179,7 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
               />
             ),
           },
+          { key: "repair", header: "Repair", render: (c) => <RepairSite clientId={clientId} code={c.code} /> },
           { key: "code", header: "Site" },
           { key: "stages", header: "Stage", render: (c) => c.stages.join(", ") || "—" },
           { key: "open_steps", header: "Open steps", render: (c) => c.open_steps.join(", ") || "—" },
@@ -136,6 +230,18 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
   );
 }
 
+/** Any case by its code: closed ones and ones on the active release are not in the older-release table below. */
+function RepairByCode({ clientId }: { clientId: string }) {
+  const [code, setCode] = useState("");
+  const shown = code.trim();
+  return (
+    <Group align="flex-end" gap="xs">
+      <TextInput label="Case code" placeholder="MX-0001" value={code} onChange={(e) => setCode(e.currentTarget.value)} />
+      <RepairSite key={shown} clientId={clientId} code={shown} label="Repair a case by code" disabled={shown === ""} />
+    </Group>
+  );
+}
+
 export function RunningSites({ clientId }: { clientId: string }) {
   const queries = useQueryClient();
   const path = { params: { path: { client_id: clientId } } };
@@ -171,6 +277,7 @@ export function RunningSites({ clientId }: { clientId: string }) {
         Running sites finish on the release they started on. Sites that move continue on the active release; the check below
         says, per site, whether its stage and open steps are still in it.
       </Text>
+      <RepairByCode clientId={clientId} />
       {latest &&
         (latest.status === "failed" ? (
           <Notice tone="error" title="Last move stopped">
