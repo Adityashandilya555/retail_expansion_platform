@@ -514,10 +514,12 @@ def test_a_newer_release_hides_a_field_in_list_case_files_and_task(world: World)
     assert rows(world, bd2)[a]["fields"]["deal_notes"] == "Rent can drop 5%"
 
     def reading() -> dict[str, Any]:
-        """bd2 reads bd1's open bd_site_details task on B (a team task: they can't submit it)."""
+        """bd2 reads bd1's open bd_site_details task on B. It is assigned to bd1 (the initiator)
+        with no candidate group, so the team list doesn't carry it: bd1 names it, and bd2, level 2
+        of its stage's department, opens it read-only."""
         task = next(
             t
-            for t in world.get(bd2, "/app/tasks", scope="team", case=b)
+            for t in world.get("bd1", "/app/tasks", scope="mine", case=b)
             if t["form_key"] == "zm:bd_site_details"
         )
         return world.get(bd2, f"/app/tasks/{task['id']}")
