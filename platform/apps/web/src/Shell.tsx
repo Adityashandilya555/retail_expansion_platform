@@ -4,16 +4,20 @@ import { Alert, Anchor, Box, Button, Center, Loader, Menu, Stack, Text, Title } 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
-import { FilePen, LogOut, Users } from "lucide-react";
+import { FilePen, LogOut, UsersRound, Users } from "lucide-react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
+import { Team } from "./Team";
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, currentUser, forget, loadUi, signOut, type AppUi, type Workspace } from "./session";
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const PEOPLE = "admin/people";
 const CHANGES = "admin/change-requests";
+// the lead's page (S3-34): level 2 and above anywhere
+const TEAM = "team";
+const TEAM_NAV = { key: TEAM, label: "Team", icon: UsersRound };
 const ADMIN_NAV = [
   { key: PEOPLE, label: "People", icon: Users },
   { key: CHANGES, label: "Change requests", icon: FilePen },
@@ -92,6 +96,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     const release = ui.data;
     const home = release?.nav[0]?.page;
     const admin = me.data.is_client_admin;
+    const lead = !me.data.preview && me.data.memberships.some((m) => m.level >= 2);
     // a department page's badge: the user's open tasks whose stage is in that department
     const department = (flow: string, stage: string | null) =>
       release?.flows.find((f) => f.key === flow)?.stages.find((s) => s.key === stage)?.department;
@@ -103,8 +108,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     body = (
       <AppFrame
         clientName={release?.client.name ?? me.data.client.name}
-        nav={admin ? [...nav, ...ADMIN_NAV] : nav}
-        activeKey={path === PEOPLE || path === CHANGES ? path : (section ?? home)}
+        nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(admin ? ADMIN_NAV : [])]}
+        activeKey={path === PEOPLE || path === CHANGES || path === TEAM ? path : (section ?? home)}
         onNavigate={(key) => navigate(`/app/${key}`)}
         user={{ name: me.data.name, email: me.data.email }}
         userMenu={
@@ -131,7 +136,11 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
             </Notice>
           </Box>
         )}
-        {admin && path === PEOPLE ? (
+        {lead && path === TEAM ? (
+          <BlocksApi value={api}>
+            <Team />
+          </BlocksApi>
+        ) : admin && path === PEOPLE ? (
           <People selfId={me.data.id} />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />

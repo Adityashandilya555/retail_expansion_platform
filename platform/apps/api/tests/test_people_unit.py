@@ -228,3 +228,50 @@ def test_set_roles_keeps_or_drops_a_held_role_the_release_no_longer_has(
     assert len(dropped.sql) == 2  # dropped: read, delete
     with pytest.raises(UnprocessableContent):  # but never newly given
         asyncio.run(people._set_roles(_Conn(held=["old"]), uid, ["old", "new"]))  # type: ignore[arg-type]
+
+
+def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#232: deactivating hands the person's open steps to their group (the default) or to a
+    person; an active person's change touches none."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from zm_api import delegation
+
+    admin, leaver, heir = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    handed: list[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID]] = []
+
+    class Conn:
+        async def execute(self, statement: Any, _params: Any = None) -> Any:
+            return SimpleNamespace(
+                scalars=lambda: [admin, leaver], first=lambda: (1,), scalar_one_or_none=lambda: 1
+            )
+
+    class Db:
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield Conn()
+
+    async def hand_over(ctx: Any, who: uuid.UUID, to: uuid.UUID | None, by: uuid.UUID) -> int:
+        handed.append((who, to, by))
+        return 1
+
+    async def sync(ctx: Any, user_id: uuid.UUID) -> None:
+        return None
+
+    async def user(ctx: Any, user_id: uuid.UUID) -> str:
+        return "done"
+
+    monkeypatch.setattr(delegation, "hand_over", hand_over)
+    monkeypatch.setattr(people, "sync_user", sync)
+    monkeypatch.setattr(people, "_user", user)
+    ctx: Any = SimpleNamespace(db=Db())
+
+    def patch(**body: Any) -> Any:
+        return asyncio.run(people.update_user(leaver, people.UserPatch(**body), ctx, admin))
+
+    assert patch(status="deactivated") == "done"
+    assert patch(status="deactivated", open_steps=str(heir)) == "done"
+    assert patch(status="active") == "done"  # no hand over
+    assert handed == [(leaver, None, admin), (leaver, heir, admin)]
+    assert people.UserPatch().open_steps is None  # the group
