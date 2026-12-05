@@ -126,6 +126,20 @@ async def _instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
     return [case.process_instance_id]
 
 
+async def hidden_for(
+    conn: AsyncConnection,
+    workflow: Mapping[str, Any],
+    forms: Mapping[str, Any],
+    flow: str,
+    levels: Mapping[str, int],
+) -> set[str]:
+    """The fields hidden from a viewer, as `cases.get_case` hides values: those the case's start
+    form hides, those its release or the active one hides (`tasks.hidden_now`)."""
+    return cases.hidden_start_fields(forms.get(f"start:{flow}"), levels) | await tasks.hidden_now(
+        conn, workflow, levels
+    )
+
+
 async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -> list[FieldChange]:
     """`field`'s changes, or every field's the viewer can see. Out of scope: 404, as `get_case`;
     a `field` hidden from the viewer: 403 (dropped silently without `field`)."""
@@ -140,14 +154,12 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
     async with ctx.db.connect() as conn:
         release = (
             await conn.execute(
-                text("select workflow from app.releases where version = :v"),
+                text("select workflow, forms from app.releases where version = :v"),
                 {"v": case.release_version},
             )
         ).one()
         workflow = release.workflow
-        hidden = tasks.hidden_fields(workflow, me.levels) | await tasks.hidden_now(
-            conn, workflow, me.levels
-        )
+        hidden = await hidden_for(conn, workflow, release.forms, case.flow, me.levels)
         if field is not None and field in hidden:
             raise Forbidden("You can't see this field")
         where = " and field = :f" if field is not None else ""

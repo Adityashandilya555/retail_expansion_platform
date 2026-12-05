@@ -68,3 +68,33 @@ def test_start_form_rows_are_start_by_the_creator() -> None:
     assert (e.source, e.by, e.step, e.step_name) == ("start", BD, "start", "Start")
     (late,) = merge(rows, {}, [], [], LABELS, STEPS, Start(T0 - timedelta(minutes=1), BD))
     assert late.source == "correction"
+
+
+def test_a_field_the_start_form_hides_is_hidden_even_if_a_task_form_shows_it() -> None:
+    """The bug behind #266's 403: `deal_notes` is placed in a visible task section, so only the
+    start form's own section hides it, which `tasks.hidden_fields` alone never sees."""
+    from zm_api import cases, tasks
+    from zm_compiler import compile
+    from zm_schema import migrate
+
+    from .test_tasks_unit import matrix_retail
+
+    doc = matrix_retail()
+    doc["fields"]["deal_notes"] = {"type": "textarea", "label": "Deal notes"}
+    doc["forms"]["start"]["sections"].append(
+        {
+            "key": "deal",
+            "title": "Deal",
+            "hidden_below_level": {"department": "bd", "level": 2},
+            "rows": [[{"field": "deal_notes"}]],
+        }
+    )
+    doc["forms"]["bd_site_details"]["sections"].append(
+        {"key": "deal_again", "title": "Deal", "rows": [[{"field": "deal_notes"}]]}
+    )
+    spec = compile(migrate(doc), "pilot-local").forms["start:store_launch"]
+    form = {"schema": spec.schema, "layout": spec.layout}
+    assert "deal_notes" not in tasks.hidden_fields({"forms": doc["forms"]}, {"legal": 1})
+    assert "deal_notes" in cases.hidden_start_fields(form, {"legal": 1})
+    assert "deal_notes" not in cases.hidden_start_fields(form, {"bd": 2})
+    assert cases.hidden_start_fields(None, {"legal": 1}) == set()
