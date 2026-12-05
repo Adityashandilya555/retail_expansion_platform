@@ -355,3 +355,51 @@ def test_history_is_read_in_chunks_and_a_full_page_is_an_error() -> None:
     full = SimpleNamespace(operaton=FakeEngine(2))  # more rows than 1 name allows: not trusted
     with pytest.raises(RuntimeError, match="passed"):
         asyncio.run(cases.history_variables(full, ids[:10], ["x"]))  # type: ignore[arg-type]
+
+
+def test_a_skipped_stage_reads_skipped_and_a_moved_one_queued() -> None:
+    """#243: a cancelled run a repair recorded reads the repair's state, not `closed`."""
+    t = "2026-10-26T10:00:00.000+0000"
+    activities = [
+        {**call("bd_qualification", t, t), "id": "a0"},
+        {**call("bd_loi", t, t), "id": "a1"},
+        {**call("legal", t, t, canceled=True), "id": "a2"},
+        {**call("finance", t, t, canceled=True), "id": "a3"},
+    ]
+    found = cases.stage_states(
+        STAGES,
+        {"case_status": "open"},
+        activities,
+        repaired={"a2": "skipped", "a3": "queued"},
+    )
+    assert states(found)["legal"] == "skipped"
+    assert states(found)["finance"] == "queued"
+    assert states(found)["bd_loi"] == "done"
+    # a cancelled run no repair recorded is still a close's
+    assert states(cases.stage_states(STAGES, {"case_status": "open"}, activities))["legal"] == (
+        "closed"
+    )
+
+
+def test_stage_states_merge_instances_so_earlier_stages_stay_done() -> None:
+    """#243: after a reopen the activities are the old instance's, then the new one's: stages
+    done before the restart stay done and the last run of a stage wins."""
+    t = "2026-10-26T10:00:00.000+0000"
+    old = [
+        {**call("bd_qualification", t, t), "id": "o0"},
+        {**call("bd_loi", t, t), "id": "o1"},
+        {**call("legal", t, t, canceled=True), "id": "o2"},
+        {**call("finance", t, t, canceled=True), "id": "o3"},
+    ]
+    new = [{**call("legal", t), "id": "n0"}, {**call("finance", t), "id": "n1"}]
+    found = states(
+        cases.stage_states(
+            STAGES,
+            {"case_status": "open"},
+            [*old, *new],
+            repaired={"o2": "queued", "o3": "queued"},
+        )
+    )
+    assert found["bd_qualification"] == found["bd_loi"] == "done"
+    assert found["legal"] == found["finance"] == "open"
+    assert found["design"] == "queued"

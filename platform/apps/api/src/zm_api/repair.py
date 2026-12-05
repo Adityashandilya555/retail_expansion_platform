@@ -1,0 +1,399 @@
+"""Repair a case (#243): move it to a stage, skip a stage, or reopen a closed one.
+
+All three act on the case's main process instance, as the service account, through Operaton's
+process instance modification (`POST /process-instance/{id}/modification`) and restart
+(`POST /process-definition/{id}/restart`), on the release the case runs. Neither skips listeners
+or IO mappings. The stages are `call_<stage>` call activities of the main process:
+
+- **move** cancels the running stages (all, or `branches`) and starts the target stage;
+- **skip** cancels a running stage and continues after it;
+- **reopen** restarts a closed case's main process (a new instance with the same business key
+  and last variables) at the stage, with the parallel branches the close cancelled.
+
+A move or skip is one modification: refused, it changes nothing. A reopen starts a new instance,
+so the old one is kept in `app.case_instances` and `app.cases.process_instance_id` follows. The
+engine is called first and the repair is recorded (`app.case_repairs`, vault migration 0019)
+only after it succeeded: no database transaction is open across the engine calls.
+
+Who may repair is the flow's `repair_by` (any member at or above an entry's level), by default
+the top level of the `management` department; a platform owner always may, through the console.
+"""
+
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+
+from zm_api import cases, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
+from zm_api.operaton import Json, OperatonError
+
+_log = logging.getLogger(__name__)
+
+Action = Literal["move", "skip", "reopen"]
+Kind = Literal["client", "owner"]
+MANAGEMENT = "management"
+
+
+class RepairIn(BaseModel):
+    action: Action
+    stage: str
+    """The stage to move to, skip or reopen at."""
+    branches: list[str] | None = None
+    """move: cancel only these running stages; none: every running one."""
+    reason: str = Field(min_length=1)
+    """Shown in the case's activity."""
+
+
+class RepairOut(BaseModel):
+    id: int
+    case_code: str
+    process_instance_id: str
+    """The case's main process instance now: a reopen's is a new one."""
+
+
+class CancelOut(BaseModel):
+    task_id: str
+    name: str
+    stage: str
+
+
+class RepairPreviewOut(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    cancels: list[CancelOut]
+    """The open tasks the repair would cancel."""
+    starts: list[str]
+    """The stages that would start."""
+
+
+# --- who may repair (pure) ---------------------------------------------------------------------
+
+
+def may_repair(workflow: Mapping[str, Any], flow_key: str, memberships: Mapping[str, int]) -> bool:
+    """True if a user with `memberships` (department → level) may repair cases of the flow: some
+    entry of its `repair_by` is met (same department, level at least the entry's, as
+    `reassign.may_reassign`); unset, the top level of the `management` department, and without
+    that department nobody (only platform owners)."""
+    flow = tasks._flow(workflow, flow_key) or {}
+    entries = flow.get("repair_by")
+    if entries is None:
+        levels = [
+            lv["n"]
+            for d in workflow["org"]["departments"]
+            if d["key"] == MANAGEMENT
+            for lv in d["levels"]
+        ]
+        entries = [{"department": MANAGEMENT, "level": max(levels)}] if levels else []
+    return any(memberships.get(e["department"], 0) >= e["level"] for e in entries)
+
+
+def require(workflow: Mapping[str, Any], flow_key: str, memberships: Mapping[str, int]) -> None:
+    """403 unless `may_repair`."""
+    if not may_repair(workflow, flow_key, memberships):
+        raise Forbidden("You can't repair this case")
+
+
+# --- the plan ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Plan:
+    action: Action
+    stage: str
+    instance_id: str
+    """The main process instance the repair acts on."""
+    definition_id: str | None
+    """reopen: the definition to restart."""
+    instructions: list[Json]
+    cancelled: list[dict[str, Any]]
+    """`{activity_instance_id, stage, task_ids}` per stage run cancelled (recorded)."""
+    cancels: list[CancelOut]
+    starts: list[str]
+
+
+def _stage_key(activity_id: str) -> str:
+    return activity_id.removeprefix("call_")
+
+
+def _running(node: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(activity instance id, stage) of the running stage call activities in an activity tree."""
+    out: list[tuple[str, str]] = []
+    for child in node.get("childActivityInstances", []):
+        if str(child.get("activityId", "")).startswith("call_"):
+            out.append((child["id"], _stage_key(child["activityId"])))
+        out += _running(child)
+    return out
+
+
+def _before(stages: list[Mapping[str, Any]], key: str) -> set[str]:
+    """Every stage that runs before `key`."""
+    return {s["key"] for s in stages if key in cases._after(stages, s["key"])}
+
+
+def _start(stage: str) -> Json:
+    return {"type": "startBeforeActivity", "activityId": f"call_{stage}"}
+
+
+async def _status(ctx: ClientContext, case: tasks.Case) -> cases.CaseStatus:
+    found = await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
+    return cases.case_status(cases._by_instance(found).get(case.process_instance_id, {}))
+
+
+async def plan(
+    ctx: ClientContext,
+    case: tasks.Case,
+    action: Action,
+    stage: str,
+    branches: list[str] | None = None,
+) -> Plan:
+    """What the repair would do, from the engine's state now; changes nothing. 422 for a stage the
+    flow doesn't have, 409 when the case or the stage isn't in a state the action needs."""
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+        earlier = await _repaired_ids(conn, case.id)
+    flow = tasks._flow(workflow, case.flow)
+    if flow is None:
+        raise NotFound("No such case")
+    stages: list[Mapping[str, Any]] = flow["stages"]
+    if stage not in {s["key"] for s in stages}:
+        raise UnprocessableContent(
+            "No such stage", errors=[FieldError(path="/stage", message="Not a stage of this flow")]
+        )
+    status = await _status(ctx, case)
+    if action == "reopen":
+        return await _plan_reopen(ctx, case, stages, stage, status, earlier)
+    if status != "open":
+        raise Conflict("Only an open case can be moved or have a stage skipped")
+    tree = await ctx.operaton.activity_instances(case.process_instance_id)
+    running = _running(tree)
+    on = {k for _, k in running}
+    open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+    if action == "skip":
+        if stage not in on:
+            raise Conflict("That stage isn't running, so it can't be skipped")
+        cut = [r for r in running if r[1] == stage]
+        starts = [s["key"] for s in stages if stage in s.get("after", [])]
+        instructions: list[Json] = [
+            *[{"type": "cancel", "activityInstanceId": i} for i, _ in cut],
+            {"type": "startAfterActivity", "activityId": f"call_{stage}"},
+        ]
+    else:
+        if not running:
+            raise Conflict("No stage is running")
+        if branches is not None and (unknown := set(branches) - on):
+            raise UnprocessableContent(
+                "Some of those stages aren't running",
+                errors=[
+                    FieldError(path="/branches", message=f"{k} isn't running")
+                    for k in sorted(unknown)
+                ],
+            )
+        if on == {stage}:
+            raise Conflict("That stage is the only one running: nothing would change")
+        cut = [r for r in running if branches is None or r[1] in branches]
+        if stage in on and stage not in {k for _, k in cut}:
+            raise Conflict("That stage is running and isn't among the ones to cancel")
+        starts = [stage]
+        instructions = [
+            *[{"type": "cancel", "activityInstanceId": i} for i, _ in cut],
+            _start(stage),
+        ]
+    cut_stages = {k for _, k in cut}
+    by_stage: dict[str, list[Json]] = {}
+    for t in open_tasks:
+        k = (tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}).get("key")
+        if k in cut_stages:
+            by_stage.setdefault(k, []).append(t)
+    return Plan(
+        action,
+        stage,
+        case.process_instance_id,
+        None,
+        instructions,
+        [
+            {
+                "activity_instance_id": i,
+                "stage": k,
+                "task_ids": [t["id"] for t in by_stage.get(k, [])],
+            }
+            for i, k in cut
+        ],
+        [
+            CancelOut(task_id=t["id"], name=t["name"], stage=k)
+            for k, ts in by_stage.items()
+            for t in ts
+        ],
+        starts,
+    )
+
+
+async def _plan_reopen(
+    ctx: ClientContext,
+    case: tasks.Case,
+    stages: list[Mapping[str, Any]],
+    stage: str,
+    status: cases.CaseStatus,
+    earlier: set[str],
+) -> Plan:
+    if status != "closed":
+        raise Conflict("Only a closed case can be reopened")
+    found = await ctx.operaton.history_activities(case.process_instance_id)
+    if not found:
+        raise Conflict("The case has no history to reopen from")
+    last: dict[str, Json] = {}
+    for a in found:  # sorted by start: the last run of a stage wins
+        last[_stage_key(str(a.get("activityId", "")))] = a
+    # the runs the close cut short (not those an earlier repair cancelled)
+    closed = {k: a for k, a in last.items() if a.get("canceled") and a["id"] not in earlier}
+    # parallel branches resume with it: neither before the stage nor after it
+    apart = set(closed) - {stage} - _before(stages, stage) - cases._after(stages, stage)
+    others = [s["key"] for s in stages if s["key"] in apart]
+    return Plan(
+        "reopen",
+        stage,
+        case.process_instance_id,
+        found[0]["processDefinitionId"],
+        [_start(stage), *[_start(k) for k in others]],
+        [{"activity_instance_id": a["id"], "stage": k, "task_ids": []} for k, a in closed.items()],
+        [],
+        [stage, *others],
+    )
+
+
+async def _repaired_ids(conn: Any, case_id: UUID) -> set[str]:
+    rows = await conn.execute(
+        text("select cancelled from app.case_repairs where case_id = :c"), {"c": case_id}
+    )
+    return {c["activity_instance_id"] for r in rows for c in r.cancelled}
+
+
+# --- the repair --------------------------------------------------------------------------------
+
+
+async def _case_for(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> tasks.Case:
+    """The case, for someone who may repair it: another client's or an out-of-scope case is 404
+    before any 403. A platform owner (kind `owner`) is always allowed."""
+    async with ctx.db.connect() as conn:
+        case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            raise NotFound("No such case")
+        if kind == "owner":
+            return case
+        me = await tasks.person(conn, actor)
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    if not await cases.visible(ctx, actor, case, me.levels):
+        raise NotFound("No such case")
+    require(workflow, case.flow, me.levels)
+    return case
+
+
+async def preview(
+    ctx: ClientContext,
+    actor: UUID,
+    kind: Kind,
+    code: str,
+    action: Action,
+    stage: str,
+    branches: list[str] | None = None,
+) -> RepairPreviewOut:
+    """The confirmation screen: what would be cancelled and started. Changes nothing."""
+    case = await _case_for(ctx, actor, kind, code)
+    found = await plan(ctx, case, action, stage, branches)
+    return RepairPreviewOut(cancels=found.cancels, starts=found.starts)
+
+
+async def repair(
+    ctx: ClientContext, actor: UUID, kind: Kind, code: str, body: RepairIn
+) -> RepairOut:
+    """Do the repair: 404/403/409/422 as `plan` and `_case_for`; the engine refusing it is 422
+    with its message and nothing recorded."""
+    case = await _case_for(ctx, actor, kind, code)
+    found = await plan(ctx, case, body.action, body.stage, body.branches)
+    annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
+    now = case.process_instance_id
+    try:
+        if found.action == "reopen":
+            now = await _reopen(ctx, case, found)
+        else:
+            await ctx.operaton.modify(found.instance_id, found.instructions, annotation)
+    except OperatonError as e:
+        raise UnprocessableContent(
+            f"The process engine refused the repair: {e.upstream_message or e.upstream_type}"
+        ) from e
+    row = await _record(ctx, case, found, body, actor, kind, now)
+    # #231: notify
+    return RepairOut(id=row, case_code=case.code, process_instance_id=now)
+
+
+async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
+    """Restart the closed instance, and return the new one (`case_status` open again)."""
+    assert found.definition_id is not None
+    await ctx.operaton.restart(found.definition_id, [found.instance_id], found.instructions)
+    # restart answers nothing: the new instance is the case's main process instance now running
+    running = await ctx.operaton.find_instances(
+        {"businessKey": case.code, "processDefinitionId": found.definition_id}
+    )
+    new = next((i["id"] for i in running if i["id"] != found.instance_id), None)
+    if new is None:
+        raise UnprocessableContent("The process engine didn't start the case again")
+    await ctx.operaton.set_variables(new, {"case_status": "open"})
+    return new
+
+
+async def _record(
+    ctx: ClientContext,
+    case: tasks.Case,
+    found: Plan,
+    body: RepairIn,
+    actor: UUID,
+    kind: Kind,
+    instance_id: str,
+) -> int:
+    """The repair's rows, in one transaction, once the engine took it; a reopen also keeps the
+    old instance and points the case at the new one."""
+    async with ctx.db.begin() as conn:
+        if found.action == "reopen":
+            await conn.execute(
+                text("insert into app.case_instances (case_id, instance_id) values (:c, :i)"),
+                {"c": case.id, "i": found.instance_id},
+            )
+            await conn.execute(
+                text("update app.cases set process_instance_id = :i where id = :c"),
+                {"c": case.id, "i": instance_id},
+            )
+        return (
+            await conn.execute(
+                text(
+                    "insert into app.case_repairs (case_id, action, stage, reason, by_user,"
+                    " by_kind, cancelled) values (:c, :a, :s, :r, :u, :k, :x) returning id"
+                ).bindparams(bindparam("x", type_=JSONB)),
+                {
+                    "c": case.id,
+                    "a": found.action,
+                    "s": found.stage,
+                    "r": body.reason,
+                    "u": actor,
+                    "k": kind,
+                    "x": found.cancelled,
+                },
+            )
+        ).scalar_one()
+
+
+def repaired_states(
+    rows: list[Any],
+) -> dict[str, Literal["skipped", "queued"]]:
+    """Cancelled stage run (activity instance id) → the state it reads: a skipped stage
+    `skipped`, one a move or reopen cancelled `queued` (`cases.stage_states`)."""
+    return {
+        c["activity_instance_id"]: "skipped" if r.action == "skip" else "queued"
+        for r in rows
+        for c in r.cancelled
+    }

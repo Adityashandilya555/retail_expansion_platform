@@ -44,7 +44,13 @@ pytestmark = pytest.mark.integration
 
 KEY = Fernet.generate_key().decode()
 DOMAIN = "cases.test"
-USERS = {"bd1": ("bd", 1), "bd2": ("bd", 2), "legal1": ("legal", 1), "legal2": ("legal", 2)}
+USERS = {
+    "bd1": ("bd", 1),
+    "bd2": ("bd", 2),
+    "legal1": ("legal", 1),
+    "legal2": ("legal", 2),
+    "mgr": ("management", 1),
+}
 START = {
     "site_name": "Indiranagar",
     "city": "Bengaluru",
@@ -502,3 +508,76 @@ def test_the_closed_case_activity_ends_with_its_stages_closed(world: World) -> N
     assert ("submitted", "legal_change_request") in seen
     assert {("stage_closed", "legal"), ("stage_closed", "finance")} <= set(seen)
     assert ("stage_done", "legal") not in seen
+
+
+# --- #243: repair a case ------------------------------------------------------------------------
+
+
+def _repair(w: World, user: str, code: str, **body: Any) -> httpx.Response:
+    return w.http.post(
+        f"/app/cases/{code}/repair", json={"reason": "Wrong stage", **body}, headers=w.auth(user)
+    )
+
+
+def _case_at_legal(w: World, name: str) -> str:
+    code = _start(w, "bd1", {**START, "site_name": name})
+    for user, task, body in TO_LEGAL_FROM_L1:
+        w.do(user, task, code, **body)
+    return code
+
+
+def _events(w: World, code: str, kind: str) -> list[dict[str, Any]]:
+    found = w.get("legal1", f"/app/cases/{code}")["events"]
+    return [e for e in found if e["kind"] == kind]
+
+
+def test_reopen_a_case_closed_in_legal(world: World) -> None:
+    """AC1: the same code is open in Legal again, the earlier stages stay done, and the activity
+    says who reopened it, why and when."""
+    code = _case_at_legal(world, "Reopen Nagar")
+    world.do("legal1", "legal_dd_checklist", code)
+    world.do("legal2", "legal_dd_verdict", code, outcome="negative")
+    world.do("bd2", "legal_change_request", code, outcome="accept")
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
+    assert _repair(world, "bd2", code, action="reopen", stage="legal").status_code == 403
+    done = _repair(world, "mgr", code, action="reopen", stage="legal")
+    assert done.status_code == 200, done.text
+    case = world.get("bd1", f"/app/cases/{code}")
+    found = {s["key"]: s["state"] for s in case["stages"]}
+    assert case["status"] == "open" and found["legal"] == "open"
+    assert found["bd_qualification"] == found["bd_loi"] == "done"
+    (event,) = _events(world, code, "repaired")
+    assert (event["action"], event["stage"], event["reason"]) == ("reopen", "legal", "Wrong stage")
+    assert event["by_name"] == "Mgr" and event["at"]
+
+
+def test_move_back_from_design_to_legal(world: World) -> None:
+    """AC2: a case moved back to Legal has Legal open and the cancelled steps gone."""
+    code = _case_at_legal(world, "Move Nagar")
+    for user, task, body in (
+        ("legal1", "legal_dd_checklist", {}),
+        ("legal2", "legal_dd_verdict", {"outcome": "positive"}),
+    ):
+        world.do(user, task, code, **body)
+    preview = world.http.get(
+        f"/app/cases/{code}/repair/preview",
+        params={"action": "move", "stage": "legal"},
+        headers=world.auth("mgr"),
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["starts"] == ["legal"]
+    done = _repair(world, "mgr", code, action="move", stage="legal")
+    assert done.status_code == 200, done.text
+    found = {s["key"]: s["state"] for s in world.get("bd1", f"/app/cases/{code}")["stages"]}
+    assert found["legal"] == "open"
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
+
+
+def test_skip_a_stuck_stage(world: World) -> None:
+    """AC3: skipping a running stage continues after it, and the tracker reads it `skipped`."""
+    code = _case_at_legal(world, "Skip Nagar")
+    assert _repair(world, "mgr", code, action="skip", stage="design").status_code == 409
+    done = _repair(world, "mgr", code, action="skip", stage="finance")
+    assert done.status_code == 200, done.text
+    found = {s["key"]: s["state"] for s in world.get("bd1", f"/app/cases/{code}")["stages"]}
+    assert found["finance"] == "skipped"

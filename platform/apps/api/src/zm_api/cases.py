@@ -32,7 +32,7 @@ from zm_api.operaton import Json, time_of, time_or_none
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
-StageState = Literal["queued", "open", "done", "closed"]
+StageState = Literal["queued", "open", "done", "closed", "skipped"]
 CaseStatus = Literal["open", "completed", "closed"]
 MAX_CASES = 500  # shortcut: the newest 500 (after ?status=); paging comes with #92
 
@@ -75,6 +75,7 @@ def stage_states(
     variables: Mapping[str, Any],
     activities: list[Json] | None = None,
     started: Mapping[str, Any] | None = None,
+    repaired: Mapping[str, StageState] | None = None,
 ) -> list[Stage]:
     """Each stage's state from the main process's history.
 
@@ -82,7 +83,12 @@ def stage_states(
     closed:<k>` makes `k` closed and the stages after it queued. With the call activities'
     history (`activities`), cancelled ones are closed (a parallel stage the close ended) and the
     times are filled in. Without it, a stage started when its `m_<stage>` was first set: `started`
-    holds each variable's history `createTime`, which updates don't change (S2-29)."""
+    holds each variable's history `createTime`, which updates don't change (S2-29).
+
+    `activities` are every main instance's call activities, the case's earlier instances first
+    (a reopen restarts the process, #243), so the last run of a stage wins and a stage done before
+    a restart stays done. A cancelled run whose activity instance id is in `repaired` reads that
+    state instead of `closed`: `skipped` for a skip, `queued` for a move or reopen."""
     status = str(variables.get("case_status") or "")
     closing = status.removeprefix("closed:") if status.startswith("closed:") else None
     later = _after(stages, closing) if closing else set()
@@ -97,7 +103,7 @@ def stage_states(
             if a is None:
                 state: StageState = "queued"
             elif a.get("canceled"):
-                state = "closed"
+                state = (repaired or {}).get(str(a.get("id")), "closed")
             else:
                 state = "done" if a.get("endTime") else "open"
         else:
@@ -303,6 +309,9 @@ async def list_cases(
         ]
         names = await tasks.names_of(conn, set().union(*ids))
     closed = [c for c in picked if case_status(history.get(c.process_instance_id, {})) == "closed"]
+    # shortcut (#243): the list reads the current instance only; a reopened case is open, so its
+    # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
+    # instance's activities.
     activities = await _closed_activities(ctx, closed)
     open_counts = await _task_counts(ctx, [c.code for c in picked])
     mine: dict[str, int] = {}
@@ -549,7 +558,7 @@ class Decision:
 
 
 EventKind = Literal[
-    "created", "stage_started", "stage_done", "stage_closed", "submitted", "reassigned"
+    "created", "stage_started", "stage_done", "stage_closed", "submitted", "reassigned", "repaired"
 ]
 
 
@@ -568,6 +577,10 @@ class Event:
     """`reassigned`: who held the step before (null if nobody did)."""
     to_name: str | None = None
     """`reassigned`: who holds it now."""
+    action: str | None = None
+    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
+    reason: str | None = None
+    """`repaired`: why, as the person wrote it."""
 
 
 def events(created: Event, activities: list[Json], submitted: Iterable[Event]) -> list[Event]:
@@ -592,6 +605,18 @@ class CaseDetail:
     open_tasks: list[OpenTask] = field(default_factory=list)
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
+    can_repair: bool = False
+    """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
+
+
+async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
+    """The case's main process instances: earlier ones (a reopen starts a new one, #243), oldest
+    first, then the current."""
+    rows = await conn.execute(
+        text("select instance_id from app.case_instances where case_id = :c order by id"),
+        {"c": case.id},
+    )
+    return [*[r.instance_id for r in rows], case.process_instance_id]
 
 
 def sections(
@@ -640,6 +665,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     The sections follow the start form of the newer of the active release and the case's own
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
+    # repair imports this module; the other way round is a call-time import
+    from zm_api import repair
+
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
@@ -698,6 +726,18 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).one()
+        ids = await instances(conn, case)
+        repairs = (
+            await conn.execute(
+                text(
+                    "select r.action, r.stage, r.reason, r.by_user, r.cancelled, r.at,"
+                    " b.name as by_name from app.case_repairs r"
+                    " left join app.users b on b.id = r.by_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
     workflow, forms = release.workflow, release.forms
     hidden = tasks.hidden_fields(workflow, me.levels)
     flow_def = tasks._flow(workflow, case.flow)
@@ -706,7 +746,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     variables = _by_instance(
         await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
     ).get(case.process_instance_id, {})
-    activities = await ctx.operaton.history_activities(case.process_instance_id)
+    activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
     key = f"start:{case.flow}"
     start = forms.get(key)
     shown = tasks.named(
@@ -722,7 +762,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         flow=case.flow,
         title=title(workflow, flow_def, shown) or case.code,
         status=case_status(variables),
-        stages=stage_states(flow_def["stages"], variables, activities),
+        stages=stage_states(
+            flow_def["stages"], variables, activities, repaired=repair.repaired_states(repairs)
+        ),
         fields=shown,
         open_tasks=0,
         my_tasks=0,
@@ -767,6 +809,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
 
     return CaseDetail(
         row=row,
+        can_repair=repair.may_repair(workflow, case.flow, me.levels),
         sections=sections(
             tasks.visible_form(now.forms[key], me.levels),
             shown,
@@ -821,6 +864,18 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     to_name=None if m.field in hidden else m.to_name,
                 )
                 for m in moves
+            ]
+            + [
+                Event(
+                    "repaired",
+                    r.at,
+                    stage=r.stage,
+                    by=r.by_user,
+                    by_name=r.by_name,
+                    action=r.action,
+                    reason=r.reason,
+                )
+                for r in repairs
             ],
         ),
     )

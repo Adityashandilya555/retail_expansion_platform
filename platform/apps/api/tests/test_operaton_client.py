@@ -382,3 +382,31 @@ def test_a_refused_deployment_keeps_the_engines_parse_report(op: OperatonClient)
         run(op.deploy("pilot-release", {"a.bpmn": b"<x/>"}))
     assert err.value.status == 400
     assert err.value.details == PARSE_REFUSAL["details"]
+
+
+@respx.mock
+def test_modify_and_restart_send_the_instructions(op: OperatonClient) -> None:
+    modify = respx.post(f"{BASE}/process-instance/pi-1/modification").respond(204)
+    restart = respx.post(f"{BASE}/process-definition/def-1/restart").respond(204)
+    cancel = {"type": "cancel", "activityInstanceId": "call_legal:1"}
+    start = {"type": "startBeforeActivity", "activityId": "call_design"}
+
+    async def go() -> None:
+        await op.modify("pi-1", [cancel, start], "why")
+        await op.restart("def-1", ["pi-1"], [start])
+
+    run(go())
+    assert body(modify) == {
+        "skipCustomListeners": False,
+        "skipIoMappings": False,
+        "instructions": [cancel, start],
+        "annotation": "why",
+    }
+    assert body(restart) == {
+        "processInstanceIds": ["pi-1"],
+        "instructions": [start],
+        "initialVariables": False,
+        "skipCustomListeners": False,
+        "skipIoMappings": False,
+        "withoutBusinessKey": False,
+    }
