@@ -1759,6 +1759,114 @@
         "title": "EventOut",
         "type": "object"
       },
+      "FieldChangeOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "old": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The value before (raw JSON); null for the first."
+          },
+          "source": {
+            "enum": [
+              "submission",
+              "reassign",
+              "correction",
+              "engine"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task def key of the step that made the change.",
+            "title": "Step"
+          },
+          "step_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Name"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "at",
+          "old",
+          "new",
+          "by",
+          "by_name",
+          "step",
+          "step_name",
+          "source"
+        ],
+        "title": "FieldChangeOut",
+        "type": "object"
+      },
       "FieldDecisionIn": {
         "properties": {
           "choice": {
@@ -1893,6 +2001,23 @@
           "message"
         ],
         "title": "FieldError",
+        "type": "object"
+      },
+      "FieldHistoryOut": {
+        "properties": {
+          "entries": {
+            "description": "Newest first, at most 500.",
+            "items": {
+              "$ref": "#/components/schemas/FieldChangeOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "FieldHistoryOut",
         "type": "object"
       },
       "FieldOut": {
@@ -2226,6 +2351,7 @@
         "title": "InviteOut",
         "type": "object"
       },
+      "JsonValue": {},
       "KeyChanges": {
         "properties": {
           "added": {
@@ -5470,6 +5596,65 @@
           }
         },
         "summary": "List Case Files",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/history": {
+      "get": {
+        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them.",
+        "operationId": "get_history_app_cases__code__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "field",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Field"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldHistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get History",
         "tags": [
           "app"
         ]

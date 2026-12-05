@@ -221,6 +221,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get History
+         * @description Who changed `field`, from what and when; without `field`, every field the user can see,
+         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them.
+         */
+        get: operations["get_history_app_cases__code__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/fields/{field}/people": {
         parameters: {
             query?: never;
@@ -1973,6 +1994,37 @@ export interface components {
              */
             to_name?: string | null;
         };
+        /** FieldChangeOut */
+        FieldChangeOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By */
+            by: string | null;
+            /** By Name */
+            by_name: string | null;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            new: components["schemas"]["JsonValue"] | null;
+            /** @description The value before (raw JSON); null for the first. */
+            old: components["schemas"]["JsonValue"] | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "submission" | "reassign" | "correction" | "engine";
+            /**
+             * Step
+             * @description The task def key of the step that made the change.
+             */
+            step: string | null;
+            /** Step Name */
+            step_name: string | null;
+        };
         /** FieldDecisionIn */
         FieldDecisionIn: {
             /**
@@ -2022,6 +2074,14 @@ export interface components {
              *     `flows[0].stages[1].after[0]`.
              */
             path: string;
+        };
+        /** FieldHistoryOut */
+        FieldHistoryOut: {
+            /**
+             * Entries
+             * @description Newest first, at most 500.
+             */
+            entries: components["schemas"]["FieldChangeOut"][];
         };
         /** FieldOut */
         FieldOut: {
@@ -2166,6 +2226,7 @@ export interface components {
              */
             status: "invited" | "active" | "deactivated";
         };
+        JsonValue: unknown;
         /** KeyChanges */
         KeyChanges: {
             /** Added */
@@ -3635,6 +3696,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_history_app_cases__code__history_get: {
+        parameters: {
+            query?: {
+                field?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldHistoryOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
