@@ -43,10 +43,11 @@ nothing: say so, propose the listed types that come closest and what each would 
 owner pick. Make a field required only if its type has `v1_renders` true. Any other type may be
 placed but stays optional; tell the owner it shows as not available in the app yet.
 
-Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, or setting fewer
+Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_flow`, or setting fewer
 levels than a department has, say exactly what would go and wait for the owner's yes. Adding and
 changing need no confirmation. A template can't replace a draft with work in it: when asked for
-one then, say so, and don't remove that work to make room.
+one then, say so, and don't remove that work to make room. A new flow needs a `case` page:
+add it with `set_page` (layout `case`, that flow).
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. End the turn with one line per change you

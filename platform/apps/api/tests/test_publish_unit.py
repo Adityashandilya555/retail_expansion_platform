@@ -15,7 +15,12 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, publish, releases
 from zm_api.context import Resolver
-from zm_api.errors import EngineMessage, NotFound, ServiceUnavailable, UnprocessableContent
+from zm_api.errors import (
+    EngineMessage,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
@@ -368,6 +373,7 @@ def test_publish_answers_400_with_the_engines_reasons(
     monkeypatch.setattr(releases, "published_fields", empty)
     monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
     monkeypatch.setattr(publish, "_ensure_groups", empty)
+    monkeypatch.setattr(releases, "active_release", lambda _conn: asyncio.sleep(0, None))
     refusal = OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])
     row = rows["pilot-local"]
     ctx = type("Ctx", (), {"db": Db(), "client": row, "operaton": _Engine(refusal)})()
