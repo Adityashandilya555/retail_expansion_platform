@@ -85,10 +85,10 @@ def merge(
     def entry(
         field: str, at: datetime, new: Any, by: UUID | None, step: str | None, source: Source
     ) -> FieldChange:
+        name = "Start" if source == "start" else step_names.get(step, step) if step else None
         return FieldChange(
-            field, field_labels.get(field, field), at, None, new, by, None, step,
-            "Start" if step == "start" and source == "start" else step_names.get(step, step) if step else None, source,
-        )  # fmt: skip
+            field, field_labels.get(field, field), at, None, new, by, None, step, name, source
+        )
 
     found: list[FieldChange] = []
     for r in values_rows:
