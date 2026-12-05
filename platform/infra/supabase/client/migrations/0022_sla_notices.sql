@@ -1,4 +1,4 @@
--- 0021: due-soon reminders already sent (#219). The worker claims (Operaton task id, `remind:<window>`)
+-- 0022: due-soon reminders already sent (#219). The worker claims (Operaton task id, `remind:<window>`)
 -- here before it emails, and deletes the claim when the send fails, so each reminder goes out once.
 -- Operaton task ids aren't foreign keys (the engine is another database); a finished task's rows
 -- are small and harmless.
