@@ -1207,7 +1207,7 @@ def test_a_document_slot_with_no_section_lands_in_documents_with_no_audience(
         "title": "Documents",
         "rows": [[{"field": "lease_copy"}]],
     }
-    assert result["summary"].endswith("in section Documents, visible to everyone")
+    assert result["summary"].endswith("(in section Documents, visible to everyone)")
     # the next slot goes in the same section; a section that isn't there is a 422
     again = {**args, "key": "deed_copy", "label": "Deed copy"}
     assert call(held, "add_document_slot", sent("add_document_slot", again))["ok"]
@@ -1221,7 +1221,9 @@ def test_a_document_slot_can_name_its_section(held: SimpleNamespace) -> None:
     result = call(
         held, "add_document_slot", sent("add_document_slot", {**args, "section": "details"})
     )
-    assert result["ok"] and result["summary"].endswith("in section Upload LOI, visible to everyone")
+    assert result["ok"] and result["summary"].endswith(
+        "(in section Upload LOI, visible to everyone)"
+    )
     assert held.doc["forms"]["bd_upload_loi"]["sections"][0]["rows"][-1] == [
         {"field": "lease_copy"}
     ]

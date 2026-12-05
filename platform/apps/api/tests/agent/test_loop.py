@@ -338,7 +338,7 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
             "change",
             {
                 "change_id": 1,
-                "summary": "Added: Fire NOC upload. in section Documents, visible to everyone",
+                "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
             },
         ),
         ("tool_call", {"name": "set_approval_chain"}),
@@ -973,7 +973,7 @@ def test_the_console_gets_the_turn_as_server_sent_events(
     ]
     assert events[3][1] == {
         "change_id": 1,
-        "summary": "Added: Fire NOC upload. in section Documents, visible to everyone",
+        "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
     }
     assert events[-1][1]["usage"]["output_tokens"] == 1200
     # another owner's conversation is as missing as one that doesn't exist
@@ -1024,7 +1024,7 @@ def test_the_dock_reads_a_conversation_back_as_it_streamed(
         {
             "kind": "change",
             "change_id": 1,
-            "summary": "Added: Fire NOC upload. in section Documents, visible to everyone",
+            "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
         },
         {"kind": "change", "change_id": 2, "summary": "Approval of legal_licensing: legal L2"},
         {"kind": "agent", "text": "Done: Fire NOC upload with Legal L2 approval."},
@@ -1137,7 +1137,10 @@ def test_a_turn_edits_the_vaults_draft_and_stores_the_conversation(
         "pilot", "select id, conversation_id::text from app.draft_changes order by id"
     )
     assert [d for n, d in events if n == "change"] == [
-        {"change_id": changes[0][0], "summary": "Added: Fire NOC upload"},
+        {
+            "change_id": changes[0][0],
+            "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
+        },
         {"change_id": changes[1][0], "summary": "Approval of legal_licensing: legal L2"},
     ]
     assert {c for _, c in changes} == {cid}
@@ -1240,7 +1243,7 @@ def test_the_dock_lists_an_owners_conversations_and_reads_one_back(agent_vault: 
     entries = read.json()["entries"]
     assert entries[0] == asked(FIRE_NOC)
     assert [(e["change_id"], e["summary"]) for e in entries if e["kind"] == "change"] == [
-        (changes[0][0], "Added: Fire NOC upload"),
+        (changes[0][0], "Added: Fire NOC upload (in section Documents, visible to everyone)"),
         (changes[1][0], "Approval of legal_licensing: legal L2"),
     ]
     assert read.json()["usage"]["output_tokens"] == 1200
@@ -1277,7 +1280,11 @@ def test_the_edit_of_a_turn_stopped_mid_reply_reads_back_where_it_happened(
     assert read.json()["entries"] == [
         asked(FIRE_NOC),
         {"kind": "agent", "text": "Adding the upload."},
-        {"kind": "change", "change_id": change, "summary": "Added: Fire NOC upload"},
+        {
+            "kind": "change",
+            "change_id": change,
+            "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
+        },
         asked("Thanks"),
         {"kind": "agent", "text": "Anything else?"},
     ]

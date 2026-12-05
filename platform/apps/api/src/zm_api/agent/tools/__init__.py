@@ -1255,7 +1255,7 @@ class Tool:
     arguments anyway, so a malformed call comes back as `ok: false` with errors."""
     explain: Callable[[Doc, Any], str] | None = None
     """Reads the draft the summary is about: what the change touches there. Appended to the
-    summary (`<summary>. <explain>`) when it says anything."""
+    summary (`<summary> (<explain>)`) when it says anything."""
 
 
 TOOLS: dict[str, Tool] = {
@@ -1631,7 +1631,7 @@ async def _call(
             # the draft as it is now; apply_change refuses it if another is there by then
             doc, _ = await _draft(ctx)
             if found := tool.explain(doc, a):
-                summary = f"{summary}. {found}"
+                summary = f"{summary} ({found})"
         change = await drafts.apply_change(
             ctx,
             author,
