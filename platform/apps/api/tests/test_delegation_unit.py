@@ -1,0 +1,754 @@
+"""#232 without the stack: taking and releasing a step, asking a colleague, being away, leaving."""
+
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import delegation, reassign, releases, tasks
+from zm_api.errors import (
+    Conflict,
+    Forbidden,
+    NotFound,
+    Unauthorized,
+    UnprocessableContent,
+)
+from zm_api.operaton import OperatonError
+
+from .test_reassign_unit import finance
+
+ASHA, BOB, CAT = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+
+
+# --- fakes ---------------------------------------------------------------------------------------
+
+
+class Result:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+
+    def first(self) -> Any:
+        return self.rows[0] if self.rows else None
+
+    def all(self) -> list[Any]:
+        return self.rows
+
+    def scalar_one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
+    def __iter__(self) -> Any:
+        return iter(self.rows)
+
+
+class Conn:
+    def __init__(self, db: "Db") -> None:
+        self.db = db
+
+    async def execute(self, sql: Any, params: Any = None) -> Result:
+        text_ = str(sql)
+        self.db.log.append((" ".join(text_.split()), params))
+        return Result(next((r for k, r in self.db.answers.items() if k in text_), []))
+
+
+class Db:
+    """Answers a statement by a fragment of its text, and keeps every one with its parameters."""
+
+    def __init__(self, answers: dict[str, list[Any]] | None = None) -> None:
+        self.answers = dict(answers or {})
+        self.log: list[tuple[str, Any]] = []
+
+    def answer(self, fragment: str, rows: list[Any]) -> None:
+        self.answers[fragment] = rows
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield Conn(self)
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield Conn(self)
+
+    def ran(self, fragment: str) -> list[Any]:
+        return [p for s, p in self.log if fragment in s]
+
+
+class Engine:
+    """Records each call; `fail` names calls that raise, `links` are a task's identity links."""
+
+    def __init__(self, held: list[dict] | None = None, fail: dict[str, Exception] | None = None):
+        self.calls: list[tuple] = []
+        self.held = held or []
+        self.fail = fail or {}
+        self.links: list[dict] = [{"groupId": "finance__L1"}]
+
+    def _do(self, *call: Any) -> None:
+        self.calls.append(call)
+        if call[0] in self.fail:
+            raise self.fail[call[0]]
+
+    async def claim(self, task_id: str, user_id: str) -> None:
+        self._do("claim", task_id, user_id)
+
+    async def unclaim(self, task_id: str) -> None:
+        self._do("unclaim", task_id)
+
+    async def delegate(self, task_id: str, user_id: str) -> None:
+        self._do("delegate", task_id, user_id)
+
+    async def resolve(self, task_id: str) -> None:
+        self._do("resolve", task_id)
+
+    async def complete(self, task_id: str, values: Any) -> None:
+        self._do("complete", task_id)
+
+    async def set_assignee(self, task_id: str, user_id: str | None) -> None:
+        self._do("assignee", task_id, user_id)
+
+    async def all_tasks(self, query: Any) -> list[dict]:
+        return self.held
+
+    async def identity_links(self, task_id: str) -> list[dict]:
+        return self.links
+
+
+def view(
+    assignee: uuid.UUID | None = None,
+    me: uuid.UUID = ASHA,
+    key: str = "fin_check",
+    levels: dict[str, int] | None = None,
+    editable: bool = True,
+    name: str | None = None,
+) -> Any:
+    return SimpleNamespace(
+        task={
+            "id": "t1",
+            "taskDefinitionKey": key,
+            "assignee": str(assignee) if assignee else None,
+        },
+        case=SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend"),
+        release=SimpleNamespace(workflow=approval_workflow()),
+        me=SimpleNamespace(id=me, levels=levels or {"finance": 1}, roles=frozenset()),
+        editable=editable,
+        assignee_name=name,
+        form_key=key,
+        form={"schema": {"properties": {"note": {}}}},
+        hidden=frozenset(),
+    )
+
+
+def approval_workflow() -> dict[str, Any]:
+    doc = finance()
+    tasks_ = doc["flows"][0]["stages"][0]["tasks"]
+    tasks_.append(
+        {
+            "id": "fin_appr",
+            "performer": {"department": "finance", "level": 1},
+            "approval": {"chain": [{"department": "finance", "level": 2}]},
+        }
+    )
+    tasks_.append(
+        {"id": "fin_solo", "performer": {"department": "finance", "level": 1}, "delegable": False}
+    )
+    return doc
+
+
+def ctx_of(db: Db, engine: Engine) -> Any:
+    return SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="x"))
+
+
+@pytest.fixture
+def people(monkeypatch: pytest.MonkeyPatch) -> dict[uuid.UUID, tasks.Person]:
+    """Who `tasks.person` finds (anyone else is deactivated), and names for `names_of`."""
+    found = {BOB: tasks.Person(BOB, {"finance": 1}), CAT: tasks.Person(CAT, {"finance": 2})}
+
+    async def person(conn: Any, user_id: uuid.UUID) -> tasks.Person:
+        if user_id not in found:
+            raise Unauthorized()
+        return found[user_id]
+
+    async def names_of(conn: Any, ids: Any) -> dict[str, str]:
+        known = {ASHA: "Asha", BOB: "Bob", CAT: "Cat"}
+        return {str(i): known[i] for i in ids if i in known}
+
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "names_of", names_of)
+    return found
+
+
+def opens(monkeypatch: pytest.MonkeyPatch, shown: Any) -> None:
+    async def open_task(ctx: Any, user_id: uuid.UUID, task_id: str) -> Any:
+        return shown
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+
+
+def waiting(**changes: Any) -> Any:
+    """A row of `pending`'s query, as SQLAlchemy gives it (`_mapping`)."""
+    fields: dict[str, Any] = {
+        "id": 7,
+        "case_id": uuid.uuid4(),
+        "task_def_key": "fin_check",
+        "owner": ASHA,
+        "delegate": BOB,
+        "kind": "ask",
+    } | changes
+    return SimpleNamespace(**fields, _mapping=fields)
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+# --- take and release ----------------------------------------------------------------------------
+
+
+def test_a_taken_step_reads_with_a_and_b_cannot_submit(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """AC3: the list names the holder; B's submit is 409 "With Asha" before anything else."""
+    held = [
+        {
+            "id": "t1",
+            "taskDefinitionKey": "fin_check",
+            "processInstanceId": "p1",
+            "assignee": str(ASHA),
+            "created": "2026-12-01T09:00:00.000+0000",
+        },
+        {
+            "id": "t2",
+            "taskDefinitionKey": "fin_check",
+            "processInstanceId": "p1",
+            "created": "2026-12-01T09:00:00.000+0000",
+        },
+    ]
+    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
+
+    async def instances(ids: Any) -> list[dict]:
+        return [{"id": "p1", "businessKey": "SP-0001"}]
+
+    async def cases_by_code(conn: Any, codes: Any) -> dict:
+        return {"SP-0001": case}
+
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: finance()}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    ctx: Any = SimpleNamespace(db=Db(), operaton=SimpleNamespace(process_instances=instances))
+    found = run(tasks._items(ctx, held, None))
+    assert [(i.assignee_name, i.stage) for i, _, _ in found] == [("Asha", "pay"), (None, "pay")]
+
+    async def no_prior(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "_submission", no_prior)
+    opens(monkeypatch, view(assignee=ASHA, me=BOB, editable=False, name="Asha"))
+    with pytest.raises(Conflict, match="With Asha") as refused:
+        run(tasks.submit(ctx, BOB, "t1", {}, idempotency_key="k"))
+    assert refused.value.status == 409
+    # the holder passes the guard, so does anyone when nobody holds it
+    shown = view(assignee=ASHA, me=ASHA, name="Asha")
+    tasks.refuse_if_with_another(shown, ASHA)
+    tasks.refuse_if_with_another(view(), BOB)
+    with pytest.raises(Conflict, match="With Unknown person"):
+        tasks.refuse_if_with_another(view(assignee=ASHA), BOB)
+
+
+def test_claim_takes_an_unassigned_step_and_records_it(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db, engine = Db(), Engine()
+    opens(monkeypatch, view())
+    done = run(delegation.claim(ctx_of(db, engine), ASHA, "t1"))
+    assert engine.calls == [("claim", "t1", str(ASHA))]
+    assert (done.assignee, done.assignee_name) == (str(ASHA), "Asha")
+    row = db.ran("insert into app.task_reassignments")[0]
+    assert row["k"] == "claim" and row["to"] == ASHA and row["by"] == ASHA
+
+
+def test_claim_is_409_with_another_403_when_unable_and_a_no_op_for_the_holder(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db, engine = Db(), Engine()
+    ctx = ctx_of(db, engine)
+    opens(monkeypatch, view(assignee=BOB, name="Bob"))
+    with pytest.raises(Conflict, match="With Bob"):
+        run(delegation.claim(ctx, ASHA, "t1"))
+    opens(monkeypatch, view(editable=False))
+    with pytest.raises(Forbidden):
+        run(delegation.claim(ctx, ASHA, "t1"))
+    opens(monkeypatch, view(assignee=ASHA, name="Asha"))
+    assert run(delegation.claim(ctx, ASHA, "t1")).assignee == str(ASHA)
+    assert engine.calls == [] and db.log == []
+
+
+def test_a_claim_lost_to_someone_else_is_409(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
+    taken = OperatonError("claim", 400, "TaskAlreadyClaimedException")
+    engine = Engine(fail={"claim": taken})
+    opens(monkeypatch, view())
+    with pytest.raises(Conflict, match="Someone else"):
+        run(delegation.claim(ctx_of(Db(), engine), ASHA, "t1"))
+    other = Engine(fail={"claim": OperatonError("claim", 500, None)})
+    with pytest.raises(OperatonError):
+        run(delegation.claim(ctx_of(Db(), other), ASHA, "t1"))
+
+
+def test_unclaim_gives_the_step_back_to_its_group(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db, engine = Db(), Engine()
+    opens(monkeypatch, view(assignee=ASHA))
+    done = run(delegation.unclaim(ctx_of(db, engine), ASHA, "t1"))
+    assert engine.calls == [("unclaim", "t1")] and done.assignee is None
+    row = db.ran("insert into app.task_reassignments")[0]
+    assert row["k"] == "unclaim" and row["fr"] == ASHA and row["g"] == "finance__L1"
+
+
+def test_unclaim_by_a_supervisor_but_not_by_anyone_else(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db, engine = Db(), Engine()
+    ctx = ctx_of(db, engine)
+    opens(monkeypatch, view(assignee=BOB, me=ASHA, levels={"finance": 3}))
+    run(delegation.unclaim(ctx, ASHA, "t1"))  # level 3 is above a level-1 step
+    assert engine.calls == [("unclaim", "t1")]
+    opens(monkeypatch, view(assignee=BOB, me=ASHA, levels={"finance": 1}))
+    with pytest.raises(Forbidden):
+        run(delegation.unclaim(ctx, ASHA, "t1"))
+    opens(monkeypatch, view())
+    with pytest.raises(Conflict, match="Nobody"):
+        run(delegation.unclaim(ctx, ASHA, "t1"))
+
+
+# --- ask a colleague -----------------------------------------------------------------------------
+
+
+def test_delegate_submit_resolves_and_owner_submit_completes(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """AC4: Asha asks Bob; Bob's answers wait with the delegation and the task goes back; Asha's
+    submit is then the normal one (nothing about the delegation stops it)."""
+    db, engine = Db(), Engine()
+    ctx = ctx_of(db, engine)
+    opens(monkeypatch, view(assignee=ASHA, name="Asha"))
+    asked = run(delegation.delegate(ctx, ASHA, "t1", BOB, " please check "))
+    assert engine.calls == [("delegate", "t1", str(BOB))]
+    assert (asked.assignee, asked.assignee_name) == (str(BOB), "Bob")
+    row = db.ran("insert into app.task_delegations")[0]
+    assert (row["o"], row["d"], row["kind"], row["r"]) == (ASHA, BOB, "ask", "please check")
+
+    # while it is with Bob, Asha is refused and Bob's submit is the delegate's
+    pending = waiting()
+    db.answer("resolved_at is null order by id", [pending])
+    with pytest.raises(Conflict, match="With Bob"):
+        tasks.refuse_if_with_another(view(assignee=BOB, me=ASHA, name="Bob"), ASHA)
+    stored: list[Any] = []
+
+    async def check(ctx_: Any, v: Any, uid: Any, values: Any, outcome: Any, comment: Any, why: Any):
+        stored.append(values)
+        return {**values, "total": 3}, outcome, comment, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB, name="Bob"))
+    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}))
+    assert done == delegation.Resolved("t1")
+    assert engine.calls[-1] == ("resolve", "t1") and ("complete", "t1") not in engine.calls
+    assert db.ran("update app.task_delegations set values")[0] == {
+        "v": {"note": "ok", "total": 3},
+        "id": 7,
+    }
+    assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    assert not db.ran("insert into app.case_values")  # nothing is booked
+    # the task is Asha's again: her submit meets no refusal
+    tasks.refuse_if_with_another(view(assignee=ASHA, me=ASHA, name="Asha"), ASHA)
+
+
+def test_a_submit_that_is_not_a_delegates_is_left_to_the_normal_one(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db, engine = Db(), Engine()
+    ctx = ctx_of(db, engine)
+    opens(monkeypatch, view(assignee=ASHA))
+    assert run(delegation.submit_as_delegate(ctx, ASHA, "t1", {})) is None  # nothing pending
+    pending = waiting(id=1)
+    db.answer("resolved_at is null order by id", [pending])
+    assert run(delegation.submit_as_delegate(ctx, ASHA, "t1", {})) is None  # the owner's own
+    assert engine.calls == []
+
+
+def test_an_away_covers_submit_completes_the_step_as_a_normal_submit(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """The cover is doing the step, not answering the absent owner: the row is closed, the
+    engine's `resolve` is not called and the normal submit (None) books the values."""
+    db, engine = Db(), Engine()
+    db.answer("resolved_at is null order by id", [waiting(kind="away")])
+
+    async def check(*_: Any) -> tuple:
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    assert run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {})) is None
+    assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    assert engine.calls == []
+    assert not db.ran("update app.task_delegations set values")
+
+
+def test_a_failed_resolve_keeps_the_answers_to_send_again(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    pending = waiting()
+    db = Db()
+    db.answer("resolved_at is null order by id", [pending])
+    engine = Engine(fail={"resolve": OperatonError("resolve", 500, None)})
+
+    async def check(*_: Any) -> tuple:
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    with pytest.raises(OperatonError):
+        run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {}))
+    assert db.ran("update app.task_delegations set values")
+    assert not db.ran("set resolved_at = now()")
+
+
+def test_an_l2_approval_cannot_go_to_l1(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
+    """AC5: the approval step needs someone who could approve it (level 2 in finance)."""
+    db, engine = Db(), Engine()
+    ctx = ctx_of(db, engine)
+    key = "fin_appr__appr_finance_L2"
+    opens(monkeypatch, view(assignee=ASHA, key=key))
+    with pytest.raises(UnprocessableContent) as refused:
+        run(delegation.delegate(ctx, ASHA, "t1", BOB))  # Bob is level 1
+    assert refused.value.status == 422 and refused.value.errors[0].path == "/to"
+    assert engine.calls == [] and not db.ran("insert into app.task_delegations")
+    run(delegation.delegate(ctx, ASHA, "t1", CAT))  # Cat is level 2
+    assert engine.calls == [("delegate", "t1", str(CAT))]
+
+
+def test_not_delegable_is_422(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
+    db, engine = Db(), Engine()
+    opens(monkeypatch, view(assignee=ASHA, key="fin_solo"))
+    with pytest.raises(UnprocessableContent, match="can't be delegated"):
+        run(delegation.delegate(ctx_of(db, engine), ASHA, "t1", BOB))
+    assert engine.calls == []
+
+
+def test_delegating_needs_the_holder_and_no_chains(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db, engine = Db(), Engine()
+    ctx = ctx_of(db, engine)
+    opens(monkeypatch, view())
+    with pytest.raises(Conflict, match="Take this step"):
+        run(delegation.delegate(ctx, ASHA, "t1", BOB))
+    opens(monkeypatch, view(assignee=BOB))
+    with pytest.raises(Forbidden):
+        run(delegation.delegate(ctx, ASHA, "t1", CAT))
+    opens(monkeypatch, view(assignee=ASHA))
+    for to in (ASHA, uuid.uuid4()):  # myself, or someone who isn't active here
+        with pytest.raises(UnprocessableContent):
+            run(delegation.delegate(ctx, ASHA, "t1", to))
+    pending = waiting()
+    db.answer("resolved_at is null order by id", [pending])
+    with pytest.raises(Conflict, match="With Bob"):  # a delegate asking a third person: 409
+        run(delegation.delegate(ctx, ASHA, "t1", CAT))
+    assert engine.calls == []
+
+
+def test_a_row_that_cannot_be_written_takes_the_task_back(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    class Failing(Db):
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            raise RuntimeError("db down")
+            yield  # pragma: no cover
+
+    engine = Engine()
+    opens(monkeypatch, view(assignee=ASHA))
+    with pytest.raises(RuntimeError):
+        run(delegation.delegate(ctx_of(Failing(), engine), ASHA, "t1", BOB))
+    assert engine.calls == [("delegate", "t1", str(BOB)), ("resolve", "t1")]
+    stuck = Engine(fail={"resolve": RuntimeError("engine down")})  # the undo failing is logged
+    with pytest.raises(RuntimeError, match="db down"):
+        run(delegation.delegate(ctx_of(Failing(), stuck), ASHA, "t1", BOB))
+
+
+def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:
+    when = datetime(2026, 12, 5, tzinfo=UTC)
+    row = SimpleNamespace(
+        owner=ASHA, delegate=BOB, values={"note": "ok"}, resolved_at=when, name="Bob"
+    )
+    db = Db({"from app.task_delegations d": [row]})
+    ctx = ctx_of(db, Engine())
+    found = run(delegation.for_task(ctx, ASHA, "t1"))
+    assert found == delegation.Delegation("Bob", {"note": "ok"}, when)
+    assert run(delegation.for_task(ctx, BOB, "t1")) == found
+    assert run(delegation.for_task(ctx, CAT, "t1")) is None  # anyone else
+    assert run(delegation.for_task(ctx_of(Db(), Engine()), ASHA, "t1")) is None
+    row.name = None
+    assert run(delegation.for_task(ctx, ASHA, "t1")).by_name == tasks.UNKNOWN_PERSON  # type: ignore[union-attr]
+
+
+# --- away ----------------------------------------------------------------------------------------
+
+TODAY = date(2026, 12, 5)
+
+
+def test_an_away_window_is_for_the_person_or_a_client_admin(people: dict) -> None:
+    db = Db({"select 1 from app.users": [1], "select is_client_admin": [False]})
+    ctx = ctx_of(db, Engine())
+    window = (TODAY, TODAY + timedelta(days=5), CAT)
+    put = run(delegation.put_away(ctx, ASHA, ASHA, *window))  # myself
+    assert (put.cover, put.cover_name) == (CAT, "Cat")
+    assert db.ran("delete from app.away") == [{"id": ASHA}]  # one window at a time
+    assert db.ran("insert into app.away")[0]["by"] == ASHA
+    with pytest.raises(Forbidden):  # someone else's, and not an admin
+        run(delegation.put_away(ctx, BOB, ASHA, *window))
+    db.answer("select is_client_admin", [True])
+    run(delegation.put_away(ctx, BOB, ASHA, *window))  # a client admin
+    db.answer("select 1 from app.users", [])
+    with pytest.raises(NotFound):
+        run(delegation.put_away(ctx, BOB, ASHA, *window))
+
+
+def test_an_away_window_must_make_sense(people: dict) -> None:
+    ctx = ctx_of(Db({"select 1 from app.users": [1]}), Engine())
+    for args, path in (
+        ((TODAY, TODAY - timedelta(days=1), CAT), "/ends_on"),
+        ((TODAY, TODAY, ASHA), "/cover"),  # covering myself
+        ((TODAY, TODAY, uuid.uuid4()), "/cover"),  # not active here
+    ):
+        with pytest.raises(UnprocessableContent) as refused:
+            run(delegation.put_away(ctx, ASHA, ASHA, *args))
+        assert refused.value.errors[0].path == path
+
+
+def test_an_away_window_is_read_and_removed(people: dict) -> None:
+    row = SimpleNamespace(starts_on=TODAY, ends_on=TODAY, cover=CAT, name="Cat")
+    db = Db({"select 1 from app.users": [1], "from app.away a": [row]})
+    ctx = ctx_of(db, Engine())
+    assert run(delegation.get_away(ctx, ASHA, ASHA)) == delegation.Away(
+        ASHA, TODAY, TODAY, CAT, "Cat"
+    )
+    run(delegation.delete_away(ctx, ASHA, ASHA))
+    assert db.ran("delete from app.away") == [{"id": ASHA}]
+    assert (
+        run(delegation.get_away(ctx_of(Db({"select 1 from app.users": [1]}), Engine()), ASHA, ASHA))
+        is None
+    )
+
+
+def task_row(task_id: str) -> dict[str, Any]:
+    return {"id": task_id, "taskDefinitionKey": "fin_check", "assignee": str(ASHA)}
+
+
+def sweep_world(monkeypatch: pytest.MonkeyPatch, db: Db, engine: Engine, ids: list[str]) -> Any:
+    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend")
+
+    async def items(ctx: Any, found: list, flow: Any) -> list:
+        return [(SimpleNamespace(id=t["id"]), case, None) for t in found]
+
+    monkeypatch.setattr(tasks, "_items", items)
+    engine.held = [task_row(i) for i in ids]
+    return ctx_of(db, engine)
+
+
+def test_away_sweep_delegates_then_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC6: in the window, Asha's tasks without a delegation go to Cat (`away`); after it, the
+    pending away delegation is resolved back."""
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db = Db({"select user_id, cover, by_user": [window]})
+    engine = Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1", "t2"])
+    # t2 was delegated before (asked, or resolved by the cover): left alone
+    seen = {"t1": [], "t2": [1]}
+
+    class Seen(Conn):
+        async def execute(self, sql: Any, params: Any = None) -> Result:
+            if "select 1 from app.task_delegations" in str(sql):
+                return Result(seen[params["t"]])
+            return await super().execute(sql, params)
+
+    db.connect = lambda: _conn(Seen(db))  # type: ignore[method-assign]
+    out = run(delegation.sweep_away(ctx))
+    assert out == {"delegated": 1}
+    assert engine.calls == [("delegate", "t1", str(CAT))]
+    row = db.ran("insert into app.task_delegations")[0]
+    assert (row["o"], row["d"], row["kind"], row["t"]) == (ASHA, CAT, "away", "t1")
+
+    # the window is over: the away delegation still pending goes back
+    db2 = Db({"d.kind = 'away'": [SimpleNamespace(id=5, operaton_task_id="t1")]})
+    engine2 = Engine()
+    out = run(delegation.sweep_away(ctx_of(db2, engine2)))
+    assert out == {"returned": 1} and engine2.calls == [("resolve", "t1")]
+    assert db2.ran("set resolved_at = now()") == [{"id": 5}]
+
+
+@asynccontextmanager
+async def _conn(conn: Any) -> Any:
+    yield conn
+
+
+def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    over = [
+        SimpleNamespace(id=1, operaton_task_id="gone"),
+        SimpleNamespace(id=2, operaton_task_id="broken"),
+    ]
+    engine = Engine(fail={"resolve": NotFound("No such task")})
+    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over}), engine)))
+    assert out == {"returned": 2}  # gone meanwhile: nothing left to give back
+
+    class Flaky(Engine):
+        async def resolve(self, task_id: str) -> None:
+            if task_id == "broken":
+                raise RuntimeError("engine down")
+
+    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over}), Flaky())))
+    assert out == {"returned": 1, "failed": 1}
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db = Db({"select user_id, cover, by_user": [window]})
+    bad = Engine(fail={"delegate": RuntimeError("engine down")})
+    ctx = sweep_world(monkeypatch, db, bad, ["t1"])
+    assert run(delegation.sweep_away(ctx)) == {"failed": 1}
+    assert not db.ran("insert into app.task_delegations")
+
+
+# --- leaving -------------------------------------------------------------------------------------
+
+
+def test_a_leavers_steps_go_back_to_their_group_or_to_a_person(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db, engine = Db(), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1", "t2"])
+    assert run(delegation.hand_over(ctx, ASHA, None, CAT)) == 2
+    assert engine.calls == [("unclaim", "t1"), ("unclaim", "t2")]
+    rows = db.ran("insert into app.task_reassignments")
+    assert [(r["k"], r["fr"], r["to"], r["g"], r["by"]) for r in rows] == [
+        ("leave", ASHA, None, "finance__L1", CAT)
+    ] * 2
+    engine.calls.clear()
+    assert run(delegation.hand_over(ctx, ASHA, BOB, CAT)) == 2
+    assert engine.calls == [("assignee", "t1", str(BOB)), ("assignee", "t2", str(BOB))]
+    assert db.ran("insert into app.task_reassignments")[-1]["to"] == BOB
+    assert run(delegation.hand_over(ctx_of(db, Engine()), ASHA, None, CAT)) == 0
+
+
+# --- the team's steps ----------------------------------------------------------------------------
+
+
+def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    now = datetime.now(UTC)
+
+    def item(key: str, holder: uuid.UUID | None, hours: int) -> tasks.TaskItem:
+        return tasks.TaskItem(
+            id=key,
+            name=key,
+            flow="spend",
+            case_code="SP-0001",
+            stage="pay",
+            created=now - timedelta(hours=hours, minutes=5),
+            assignee=str(holder) if holder else None,
+            form_key=f"zm:{key}",
+            assignee_name="Bob" if holder else None,
+        )
+
+    found = [item("fin_check", None, 30), item("fin_cfo", BOB, 2), item("fin_pick", CAT, 1)]
+    state = SimpleNamespace(me=tasks.Person(ASHA, {"finance": 3}))
+
+    async def person(conn: Any, user_id: Any) -> tasks.Person:
+        return state.me
+
+    async def active(conn: Any) -> Any:
+        return SimpleNamespace(workflow=finance())
+
+    async def list_tasks(ctx: Any, uid: Any, scope: str) -> list:
+        return found
+
+    async def memberships(ctx: Any, user_id: uuid.UUID) -> dict:
+        return {"finance": 3 if user_id == BOB else 1}
+
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(releases, "active_release", active)
+    monkeypatch.setattr(tasks, "list_tasks", list_tasks)
+    monkeypatch.setattr(reassign, "_memberships", memberships)
+    ctx = ctx_of(Db(), Engine())
+    team = run(delegation.team_tasks(ctx, ASHA))
+    # a level-3 viewer is above the level-1 step and a level-1 holder's field step, not a level-3's
+    assert [(t.item.id, t.age_hours) for t in team] == [("fin_check", 30), ("fin_pick", 1)]
+    state.me = tasks.Person(ASHA, {"finance": 1})
+    with pytest.raises(Forbidden):
+        run(delegation.team_tasks(ctx, ASHA))
+    assert delegation._key_of(item("x", None, 0), {}) == "x"
+
+
+def test_a_holder_may_ask_the_people_who_could_do_the_step(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Everyone else, active; an approval step only those at its level (no one else's sight)."""
+    everyone = {
+        ASHA: (tasks.Candidate(str(ASHA), "Asha", "a@x"), {"finance": 3}, set()),
+        BOB: (tasks.Candidate(str(BOB), "Bob", "b@x"), {"finance": 1}, set()),
+        CAT: (tasks.Candidate(str(CAT), "Cat", "c@x"), {"finance": 2}, set()),
+    }
+
+    async def found(ctx: Any) -> dict:
+        return everyone
+
+    monkeypatch.setattr(reassign, "people", found)
+    ctx = ctx_of(Db(), Engine())
+    opens(monkeypatch, view(assignee=ASHA))
+    assert [p.name for p in run(delegation.colleagues(ctx, ASHA, "t1"))] == ["Bob", "Cat"]
+    opens(monkeypatch, view(assignee=ASHA, key="fin_appr__appr_finance_L2"))
+    assert [p.name for p in run(delegation.colleagues(ctx, ASHA, "t1"))] == ["Cat"]
+    opens(monkeypatch, view(assignee=BOB))
+    with pytest.raises(Forbidden):
+        run(delegation.colleagues(ctx, ASHA, "t1"))
+
+
+def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The submit's checks, shared with a delegate's answers: values the form takes come back
+    , one it doesn't is a 422."""
+    from zm_api.errors import FormInvalid
+
+    from .test_tasks_unit import form, matrix_retail
+
+    doc = matrix_retail()
+    shown = SimpleNamespace(
+        release=SimpleNamespace(workflow=doc, forms={"legal_dd_checklist": {"schema": {}}}),
+        case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
+        task={"taskDefinitionKey": "legal_dd_checklist"},
+        form_key="legal_dd_checklist",
+        form=form(doc, "legal_dd_checklist"),
+    )
+    shown.release.forms["legal_dd_checklist"] = form(doc, "legal_dd_checklist")
+
+    async def documents(*_: Any) -> dict:
+        return {}
+
+    async def people_for(*_: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(tasks, "_documents", documents)
+    monkeypatch.setattr(tasks, "people_for", people_for)
+    ctx = ctx_of(Db(), Engine())
+    merged, outcome, comment, uploads = run(
+        tasks.check(ctx, shown, ASHA, {"dd_title_doc": True}, None, None, None)
+    )
+    assert merged == {"dd_title_doc": True} and (outcome, comment, uploads) == (None, None, [])
+    with pytest.raises(FormInvalid):
+        run(tasks.check(ctx, shown, ASHA, {"nope": 1}, None, None, None))
+    assert tasks._person_uuid("not-an-id") is None and tasks._person_uuid(None) is None
+    assert tasks._person_uuid(str(ASHA)) == ASHA

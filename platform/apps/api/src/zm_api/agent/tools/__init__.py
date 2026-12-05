@@ -169,6 +169,13 @@ class FlowPolicy(_Edit):
     """Who may correct a submitted value; unset: client admins only."""
 
 
+class Delegable(_Edit):
+    flow: str
+    task: str
+    delegable: bool
+    """False: nobody may ask a colleague to help with this step."""
+
+
 class NewTask(_Args):
     id: str
     """Unique in the draft: a letter, then letters, digits or `_`."""
@@ -1001,6 +1008,20 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
         elif key in current:
             patch.append({"op": "remove", "path": f"{at}/{key}"})
     return patch
+
+
+def set_delegable(doc: Doc, a: Delegable) -> Patch:
+    fi = _flow(doc, a.flow)
+    prefixes = (_ptr("flows", fi) + "/",) + tuple(  # its own tasks and those of its sub-flows
+        _ptr("subflows", e["use"]) + "/" for e in doc["flows"][fi]["stages"] if "use" in e
+    )
+    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == a.task), None)
+    if found is None or not found[0].startswith(prefixes):
+        raise NotFound(f"No task '{a.task}' in flow '{a.flow}'")
+    at, task = found
+    if a.delegable:  # the default: the member goes
+        return [{"op": "remove", "path": f"{at}/delegable"}] if "delegable" in task else []
+    return [{"op": "add", "path": f"{at}/delegable", "value": False}]
 
 
 def _subflow(doc: Doc, key: str) -> str:
@@ -2016,6 +2037,13 @@ TOOLS: dict[str, Tool] = {
             "Set flow "
             f"{a.flow}'s policy: {', '.join(sorted(a.model_fields_set - {'flow', 'draft_sha256'}))}"
         ),
+        strict=False,
+    ),
+    "set_delegable": Tool(
+        "Allow or forbid asking a colleague to help with one task (allowed by default).",
+        Delegable,
+        edit=set_delegable,
+        summary=lambda a: f"Task {a.task} {'can' if a.delegable else 'cannot'} be delegated",
         strict=False,
     ),
     "set_performer": Tool(

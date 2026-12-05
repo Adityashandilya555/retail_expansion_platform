@@ -1213,6 +1213,11 @@
             "$ref": "#/$defs/Route"
           },
           "type": "array"
+        },
+        "delegable": {
+          "default": true,
+          "description": "False: nobody may ask a colleague to help with this step (#232).",
+          "type": "boolean"
         }
       },
       "required": [

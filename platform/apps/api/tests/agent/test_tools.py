@@ -301,6 +301,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"by": "same_or_above", "reason_required": False},
     ),
     (
+        "set_delegable",
+        {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
+        lambda d: task(d, "bd_upload_loi")["delegable"],
+        False,
+    ),
+    (
         "set_performer",
         {
             "task_id": "bd_upload_loi",
@@ -604,6 +610,9 @@ ARGS |= {  # edits that need a role the template doesn't have: test_add_update_r
     ),
     "remove_role": sent("remove_role", {"role": "cfo"}),
 }
+# every key but `flow` is optional there (a key not given is unchanged): the argument checks below
+# drop and mistype each key, so its row is the bare call, which the other keys' rows extend
+ARGS["set_flow_policy"] = sent("set_flow_policy", {"flow": "store_launch"})
 SUB_STAGE = {
     "key": "id_check",
     "name": "ID check",
@@ -1921,6 +1930,65 @@ def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_thresho
     assert call(held, "add_document_slot", sent("add_document_slot", args))["ok"]
     sections = held.doc["forms"]["bd_upload_loi"]["sections"]
     assert sections[-1]["key"] == "documents_2" and "hidden_below_level" not in sections[-1]
+
+
+def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
+    """Only the keys given change; a key given as null is removed, and clearing what isn't
+    there changes nothing."""
+    flow = lambda: held.doc["flows"][0]  # noqa: E731
+    cfo = {"role": "cfo"}
+    lead = {"department": "bd", "level": 2, "or_above": True}
+    first = call(
+        held,
+        "set_flow_policy",
+        sent(
+            "set_flow_policy",
+            {
+                "flow": "store_launch",
+                "reassign": {"by": [lead, cfo], "reason_required": True},
+                "repair_by": [lead],
+                "correct_by": [cfo],
+            },
+        ),
+    )
+    assert first["ok"], first
+    assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
+    assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
+    assert flow()["correct_by"] == [cfo]
+    # a key not given stays; a key given as null goes
+    second = call(
+        held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
+    )
+    assert second["ok"], second
+    assert "reassign" not in flow() and flow()["repair_by"] == [lead]
+    again = call(
+        held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
+    )
+    assert again["summary"] == "Nothing changed"
+    bad = call(
+        held, "set_flow_policy", sent("set_flow_policy", {"flow": "nope", "repair_by": None})
+    )
+    assert bad["ok"] is False
+
+
+def test_set_delegable(held: SimpleNamespace) -> None:
+    args = {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False}
+    done = call(held, "set_delegable", sent("set_delegable", args))
+    assert done["summary"] == "Task bd_upload_loi cannot be delegated"
+    assert task(held.doc, "bd_upload_loi")["delegable"] is False
+    back = call(held, "set_delegable", sent("set_delegable", {**args, "delegable": True}))
+    assert back["summary"] == "Task bd_upload_loi can be delegated"
+    assert "delegable" not in task(held.doc, "bd_upload_loi")  # the default: the member goes
+    again = call(held, "set_delegable", sent("set_delegable", {**args, "delegable": True}))
+    assert again["summary"] == "Nothing changed"
+    elsewhere = call(held, "set_delegable", sent("set_delegable", {**args, "flow": "nope"}))
+    assert elsewhere["ok"] is False
+    vendor = call(held, "add_flow", flow_args())
+    assert vendor["ok"]
+    wrong = call(
+        held, "set_delegable", sent("set_delegable", {**args, "flow": "vendor_onboarding"})
+    )
+    assert wrong["ok"] is False and "No task" in wrong["summary"]
 
 
 def two_flows_with_kyc(held: SimpleNamespace) -> None:

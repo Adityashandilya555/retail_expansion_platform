@@ -163,6 +163,10 @@ export interface Task {
   approval?: Approval | null;
   skip_if?: string | InitiatorAtLeastRule | null;
   route?: Route[];
+  /**
+   * False: nobody may ask a colleague to help with this step (#232).
+   */
+  delegable?: boolean;
 }
 export interface Outcome {
   id: string;
