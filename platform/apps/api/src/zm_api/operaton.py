@@ -386,6 +386,22 @@ class OperatonClient:
             "history_variables", "POST", "history/variable-instance", params=params, json=body
         )
 
+    async def history_detail(
+        self, process_instance_id: str, variable_name: str | None = None
+    ) -> list[Json]:
+        """`GET /history/detail` of one process instance: each update of its variables (#251),
+        oldest first, with `time` and `activityInstanceId`; `variableName` keeps one."""
+        params = {
+            "variableUpdates": "true",
+            "processInstanceId": process_instance_id,
+            "deserializeValues": "false",
+            "sortBy": "time",
+            "sortOrder": "asc",
+        }
+        if variable_name:
+            params["variableName"] = variable_name
+        return await self._call("history_detail", "GET", "history/detail", params=params)
+
     async def history_activities(
         self, instance_id: str, activity_type: str = "callActivity"
     ) -> list[Json]:
