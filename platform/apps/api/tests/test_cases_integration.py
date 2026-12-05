@@ -35,7 +35,7 @@ from zm_api.publish import publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
 
-from .conftest import JWT_SECRET, bearer, token
+from .conftest import JWT_SECRET, bearer, eventually, token
 from .test_publish import ENGINES, INI, PLATFORM_URL, platform_sql, register, vault_sql
 from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
@@ -123,11 +123,13 @@ class World:
         return response.json()
 
     def do(self, user: str, task: str, case: str, **body: Any) -> None:
-        found = [
-            t
-            for t in self.get(user, "/app/tasks", scope="mine", case=case)
-            if t["form_key"] == f"zm:{task}"
-        ]
+        found = eventually(  # a stage starts as a job, seconds after the step before it (#261)
+            lambda: [
+                t
+                for t in self.get(user, "/app/tasks", scope="mine", case=case)
+                if t["form_key"] == f"zm:{task}"
+            ]
+        )
         assert found, (user, task, case)
         detail = self.get(user, f"/app/tasks/{found[0]['id']}")
         values = body.pop("values", None) or fill(detail["form"]["schema"])

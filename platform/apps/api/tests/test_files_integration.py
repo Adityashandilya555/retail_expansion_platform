@@ -40,7 +40,7 @@ from zm_api.users import seed_users
 from zm_worker import storage_cleanup
 from zm_worker.provision.supabase import ensure_bucket
 
-from .conftest import JWT_SECRET
+from .conftest import JWT_SECRET, eventually
 from .test_cases_integration import START, TO_LEGAL_FROM_L1, World, engine_client
 from .test_publish import (
     ENGINES,
@@ -238,11 +238,13 @@ def upload(
 
 
 def task_id(w: World, user: str, code: str, task: str = "legal_dd_checklist") -> str:
-    found = [
-        t
-        for t in w.get(user, "/app/tasks", scope="mine", case=code)
-        if t["form_key"] == f"zm:{task}"
-    ]
+    found = eventually(
+        lambda: [
+            t
+            for t in w.get(user, "/app/tasks", scope="mine", case=code)
+            if t["form_key"] == f"zm:{task}"
+        ]
+    )
     assert found, (user, task)
     return found[0]["id"]
 

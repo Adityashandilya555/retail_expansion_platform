@@ -178,8 +178,14 @@ async function myWork(page: Page): Promise<TaskRow[]> {
 
 /** The person's inbox lists `task` of the case, and shows it. Returns the task's id. */
 export async function expectWaiting(page: Page, code: string, task: string): Promise<string> {
-  const rows = await myWork(page);
-  expect(rows.filter((r) => r.case_code === code).map((r) => r.name)).toContain(task);
+  // a stage starts as a job (#261), a moment after the step before it: ask again until it's there
+  let rows: TaskRow[] = [];
+  await expect
+    .poll(async () => {
+      rows = await myWork(page);
+      return rows.filter((r) => r.case_code === code).map((r) => r.name);
+    })
+    .toContain(task);
   const table = page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code });
   await expect(table.getByRole("row").filter({ hasText: task })).toHaveCount(1);
   const row = rows.find((r) => r.case_code === code && r.name === task);

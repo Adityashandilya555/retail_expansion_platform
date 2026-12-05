@@ -73,3 +73,19 @@ test("a select's value reads as its option's label, here and in the case's field
   expect(await screen.findAllByText("Kiosk")).toHaveLength(2);
   expect(screen.queryByText("kiosk")).toBeNull();
 });
+
+test("issue 261: between stages the header says where the case is moving, or that it's stuck", async () => {
+  let n = 0;
+  drawPage(header({}), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        n++ === 0
+          ? sampleCase({ starting: [{ stage: "legal", name: "Legal", stuck: false }] })
+          : sampleCase({ starting: [{ stage: "legal", name: "Legal", stuck: true }] }),
+    },
+  });
+  expect(await screen.findByText("Moving to Legal…")).toBeDefined();
+  // it looks again while a stage is starting: here the start failed every retry
+  expect(await screen.findByText("Legal couldn't start: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
+});

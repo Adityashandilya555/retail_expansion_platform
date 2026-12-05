@@ -382,3 +382,19 @@ def test_a_refused_deployment_keeps_the_engines_parse_report(op: OperatonClient)
         run(op.deploy("pilot-release", {"a.bpmn": b"<x/>"}))
     assert err.value.status == 400
     assert err.value.details == PARSE_REFUSAL["details"]
+
+
+@respx.mock
+def test_a_delete_racing_the_job_executor_is_retried(op: OperatonClient) -> None:
+    """#261: a stage start runs as a job, so deleting a just-started instance can hit an
+    optimistic lock; the delete tries again instead of leaving an orphan."""
+    locked = httpx.Response(500, json={"type": "OptimisticLockingException", "message": "x"})
+    route = respx.delete(f"{BASE}/process-instance/pi-1").mock(
+        side_effect=[locked, locked, httpx.Response(204)]
+    )
+    run(op.delete_process_instance("pi-1"))
+    assert route.call_count == 3
+    other = httpx.Response(500, json={"type": "ProcessEngineException", "message": "x"})
+    respx.delete(f"{BASE}/process-instance/pi-2").mock(return_value=other)
+    with pytest.raises(OperatonError):
+        run(op.delete_process_instance("pi-2"))

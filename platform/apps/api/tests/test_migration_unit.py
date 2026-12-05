@@ -240,6 +240,30 @@ def test_a_case_whose_stage_and_step_are_in_the_new_release_moves_cleanly() -> N
     assert sorted(operaton.generated) == [(f"{MAIN}:1", f"{MAIN}:2"), (f"{STAGE}:1", f"{STAGE}:2")]
 
 
+class ParkedOperaton(FakeOperaton):
+    """#261: MX-1 finished BD; Legal's start is a job not run yet, so the main instance waits at
+    a transition instance before `call_legal` and no stage instance exists."""
+
+    async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return []
+
+    async def activity_instances(self, instance: str) -> dict[str, Any]:
+        parked = {
+            "activityId": "call_legal",
+            "activityType": "callActivity",
+            "activityName": "Legal",
+        }
+        return {**tree(), "childTransitionInstances": [parked]}
+
+
+def test_a_case_parked_before_a_stage_moves_with_its_main_process() -> None:
+    operaton = ParkedOperaton()
+    found = assess(operaton)
+    assert found.moves and found.problems == []
+    assert (found.stages, found.open_steps) == (["Legal - Due diligence"], [])
+    assert found.instances == {"p1": MAIN}
+
+
 def test_a_removed_step_or_stage_stops_the_case() -> None:
     assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
     stage = "Stage Legal - Due diligence isn't in v2"

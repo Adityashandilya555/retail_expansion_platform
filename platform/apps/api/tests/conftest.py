@@ -2,6 +2,7 @@
 
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -72,3 +73,12 @@ def token(kind: str = "client", client: str | None = "pilot-local", **claims: An
 
 def bearer(value: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {value}"}
+
+
+def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:
+    """`read()` until `done` holds or `wait` seconds pass (then the last read): a stage starts as
+    an async job (#261), seconds after the step before it committed."""
+    deadline = time.monotonic() + wait
+    while not done(got := read()) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return got
