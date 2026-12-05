@@ -422,3 +422,126 @@ def test_the_routes_pass_the_actor_kind_and_a_parsed_value(monkeypatch: pytest.M
         ("preview", ctx, ASHA, "owner", "MX", "rent", "x"),
         ("correct", ctx, ASHA, "owner", "MX", "rent", body),
     ]
+
+
+class _Rows(list):
+    def one(self) -> Any:
+        return self[0]
+
+    def all(self) -> list:
+        return list(self)
+
+    def one_or_none(self) -> Any:
+        return self[0] if self else None
+
+    def scalar_one_or_none(self) -> Any:
+        return self[0] if self else None
+
+
+def test_the_case_detail_carries_can_correct_and_the_corrected_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    wf = workflow()
+    wf["org"] = {"departments": [{"key": "management", "levels": [{"n": 1}]}]}
+    wf["flows"][0] |= {"name": "Flow", "case_label": "Site", "start": {"form": "s"}}
+    for st in wf["flows"][0]["stages"]:
+        st["name"] = st["key"]
+    at = datetime(2026, 10, 18, 9, tzinfo=UTC)
+    fixes = [
+        SimpleNamespace(
+            field="rent",
+            old=1,
+            new=2,
+            reason="typo",
+            by_user=ASHA,
+            by_kind="client",
+            at=at,
+            by_name="Asha",
+        ),
+        SimpleNamespace(
+            field="rent",
+            old=2,
+            new=3,
+            reason="again",
+            by_user=ASHA,
+            by_kind="owner",
+            at=at,
+            by_name=None,
+        ),
+        SimpleNamespace(
+            field="secret",
+            old=1,
+            new=2,
+            reason="r",
+            by_user=ASHA,
+            by_kind="client",
+            at=at,
+            by_name="Asha",
+        ),
+    ]
+    answers = {
+        "is_client_admin": [True],
+        "value_corrections": fixes,
+        "case_repairs": [],
+        "from app.submissions": [],
+        "task_reassignments": [],
+        "from app.cases c": [SimpleNamespace(created_by=ASHA, name="Asha")],
+        "active and version": [],
+    }
+
+    class Conn:
+        async def execute(self, stmt: Any, params: Any = None) -> _Rows:
+            sql = str(stmt)
+            if "from app.releases where version" in sql:
+                return _Rows([SimpleNamespace(workflow=wf, forms={}, active=True)])
+            return _Rows(next(v for k, v in answers.items() if k in sql))
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield Conn()
+
+    async def noop_tasks(*_: Any, **__: Any) -> list:
+        return []
+
+    async def person(conn: Any, uid: Any) -> Any:
+        return SimpleNamespace(levels={}, roles=frozenset())
+
+    async def by_code(conn: Any, codes: Any) -> dict:
+        return {"MX-0001": CASE}
+
+    async def viewer(*_: Any) -> Any:
+        return SimpleNamespace(admits=lambda code: True)
+
+    async def values(conn: Any, ids: Any) -> dict:
+        return {}
+
+    async def names(conn: Any, ids: Any) -> dict:
+        return {}
+
+    async def counts(ctx: Any, codes: Any) -> dict:
+        return {}
+
+    async def instances(conn: Any, case: Any) -> list[str]:
+        return ["pi-1"]
+
+    monkeypatch.setattr(tasks, "list_tasks", noop_tasks)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "names_of", names)
+    monkeypatch.setattr(cases, "viewer", viewer)
+    monkeypatch.setattr(cases, "_start_values", values)
+    monkeypatch.setattr(cases, "_task_counts", counts)
+    monkeypatch.setattr(cases, "instances", instances)
+    monkeypatch.setattr(tasks, "hidden_fields", lambda w, levels: {"secret"})
+    ctx: Any = SimpleNamespace(db=Db(), operaton=Engine())
+    detail = asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
+    assert detail.can_correct is True and detail.can_repair is False
+    fixed = [e for e in detail.events if e.kind == "corrected"]
+    assert [(e.field, e.label, e.old, e.new, e.reason, e.by_name) for e in fixed] == [
+        ("rent", "Rent", 1, 2, "typo", "Asha"),
+        ("rent", "Rent", 2, 3, "again", "Owner"),
+        ("secret", "secret", None, None, "r", "Asha"),  # hidden from the viewer: no values
+    ]
