@@ -8,4 +8,8 @@ turns:
 expect:
 - path: flows[key~vendor]
   count: 1
+- path: flows[key~vendor].start.performers[department=procurement&level=1]
+  count: 1
+- path: flows[key~vendor].case_code[pattern=VN-{seq:4}]
+  count: 1
 - valid: true

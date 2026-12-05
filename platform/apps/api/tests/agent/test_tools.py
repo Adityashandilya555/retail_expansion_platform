@@ -1145,7 +1145,7 @@ def test_set_flow_start_replaces_performers_and_form(held: SimpleNamespace) -> N
     result = call(held, "set_flow_start", sent("set_flow_start", args))
     assert result["ok"], result
     assert result["summary"] == (
-        "vendor_onboarding is started by: bd L2, management L1 with form intake"
+        "vendor_onboarding is started by: bd L2+, management L1 with form intake"
     )
     assert held.doc["flows"][1]["start"] == {"performers": [buyer, MANAGER], "form": "intake"}
     assert held.doc["forms"]["intake"]["sections"][0]["title"] == "Vendor"
@@ -1186,8 +1186,8 @@ def test_remove_flow_removes_its_pages_and_nav_and_reports_unused_forms_and_fiel
     result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
     assert result["ok"], result
     assert result["summary"] == (
-        "Removed flow: vendor_onboarding Left unused (not removed): forms vendor_start;"
-        " fields title"
+        "Removed flow: vendor_onboarding. Left unused (not removed): forms vendor_start;"
+        " fields title (not placed on any remaining form or shown by a task)"
     )
     assert [f["key"] for f in held.doc["flows"]] == ["store_launch"]
     assert not [p for p in held.doc["apps"]["pages"] if p.get("flow") == "vendor_onboarding"]
@@ -1221,7 +1221,7 @@ def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamesp
                 }
             ],
         }
-    )["flows"][0]["starters"] == ["bd L2", "{'initiator': True}"]
+    )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
 
 
 def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
@@ -1235,9 +1235,9 @@ def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
     key = release.process_keys["vendor_onboarding"]
     assert key == "zm_held__vendor_onboarding"
     xml = release.bpmn[f"{key}.bpmn"].decode()
-    assert (
-        'candidateStarterGroups="procurement__L1"' in xml and "bd__" not in xml.split(">")[0:3][-1]
-    )
+    (process,) = re.findall(r"<bpmn:process\b[^>]*>", xml)
+    assert re.findall(r'candidateStarterGroups="([^"]*)"', process) == ["procurement__L1"]
+    assert "bd__" not in process
 
 
 def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNamespace) -> None:
@@ -1264,7 +1264,7 @@ def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNam
     held.doc["kpis"] = [*held.doc.get("kpis", []), *kpis]
     result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
     assert result["ok"], result
-    assert result["summary"].endswith("Removed KPIs on its stages: k_vet, k_to")
+    assert result["summary"].endswith(". Removed KPIs on its stages: k_vet, k_to")
     assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
 
 

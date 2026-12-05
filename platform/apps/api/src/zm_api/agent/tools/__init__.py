@@ -633,8 +633,8 @@ def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
 
 
 def remove_flow(doc: Doc, a: FlowRef) -> Patch:
-    """The flow, its pages and their menu items (no `remove_page` could clear a `case` page left
-    behind); each list's removes run last index first so the pointers hold."""
+    """The flow, every page bound to it (case or standard; no `remove_page` could clear one left
+    behind) and their menu items; each list's removes run last index first so the pointers hold."""
     i = _flow(doc, a.flow)
     apps = doc.get("apps", {})
     pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
@@ -813,7 +813,7 @@ def overview(doc: Doc) -> Doc:
                 "starters": [
                     f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
                     if "department" in p
-                    else str(p)
+                    else json.dumps(p, separators=(",", ":"))
                     for p in f["start"]["performers"]
                 ],
                 "stages": [
@@ -964,14 +964,15 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
         }
         - placed
     )
-    notes = [
-        f"{what} {', '.join(found)}"
-        for what, found in (("forms", unused), ("fields", fields))
-        if found
-    ]
-    left = f" Left unused (not removed): {'; '.join(notes)}" if unused else ""
-    kpis = ", ".join(k["key"] for _, k in _kpis_going(doc, a.flow))
-    return left + (f" Removed KPIs on its stages: {kpis}" if kpis else "")
+    notes = [f"forms {', '.join(unused)}"] if unused else []
+    if fields:
+        notes.append(
+            f"fields {', '.join(fields)} (not placed on any remaining form or shown by a task)"
+        )
+    parts = [f"Left unused (not removed): {'; '.join(notes)}"] if unused else []
+    if kpis := ", ".join(k["key"] for _, k in _kpis_going(doc, a.flow)):
+        parts.append(f"Removed KPIs on its stages: {kpis}")
+    return ". " + ". ".join(parts) if parts else ""
 
 
 # --- the registry --------------------------------------------------------------------------------
@@ -1079,14 +1080,16 @@ TOOLS: dict[str, Tool] = {
         edit=set_flow_start,
         summary=lambda a: (
             f"{a.flow} is started by: "
-            + ", ".join(f"{p.department} L{p.level}" for p in a.performers)
+            + ", ".join(
+                f"{p.department} L{p.level}{'+' if p.or_above else ''}" for p in a.performers
+            )
             + f" with form {a.form}"
         ),
         strict=False,
     ),
     "remove_flow": Tool(
-        "Remove a flow, its stages, tasks, case pages and the KPIs measuring its stages; refused"
-        " while it has open cases."
+        "Remove a flow, its stages, tasks, every page bound to the flow (case or standard) and"
+        " their menu items, and the KPIs measuring its stages; refused while it has open cases."
         " Confirm with the owner first.",
         FlowRef,
         edit=remove_flow,
