@@ -401,3 +401,12 @@ def test_the_token_helper_signs_what_the_routes_read() -> None:
         {"department": "legal", "level": 1},
         "Legal L1",
     )
+
+
+def test_a_role_step_is_seen_by_any_previewer() -> None:
+    doc = matrix_retail()
+    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    flow = doc["flows"][0]
+    task = {"id": "sign", "name": "Sign", "performer": {"role": "cfo"}}
+    for who in (LEGAL_L1, BD_L1, Preview("legal", 2, "Legal L2")):
+        assert preview._sees(doc, flow, task, who) == "mine"
