@@ -5,18 +5,36 @@
 """
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula
+from zm_schema.conditions import (
+    MAX_DEPTH,
+    MAX_LEAVES,
+    NUMBER,
+    OPS,
+    TEXT,
+    depth_and_leaves,
+    value_problem,
+)
 from zm_schema.errors import Error, join
 from zm_schema.models import (
+    AllOf,
+    AnyOf,
+    Condition,
     DeptLevel,
+    FieldCondition,
     FieldPerformer,
+    FieldRef,
     InitiatorAtLeastRule,
+    InitiatorInRule,
+    LegacyRule,
     LevelPerformer,
+    NotOf,
+    OutcomeRule,
     ParallelGroup,
     Section,
     Stage,
@@ -33,49 +51,6 @@ TERMINALS = {"@close", "@end"}
 EXPRESSION = ("${", "#{")
 """Operaton evaluates a user task's name (and the approval task names built from department
 names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
-
-
-RULE_TOKEN = re.compile(
-    r"\s+|(?P<num>-?\d+(?:\.\d+)?)|(?P<str>'[^'\\$#{}]*'|\"[^\"\\$#{}]*\")"
-    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>==|!=|<=|>=|&&|\|\||[<>!()])",
-    re.ASCII,  # the engine reads ASCII digits and spaces only
-)
-RULE_OPERATORS = {"and", "or", "not", "empty", "eq", "ne", "lt", "gt", "le", "ge", "div", "mod"}
-RULE_WORDS = RULE_OPERATORS | {"true", "false", "null"}
-"""JUEL keywords, lowercase only: the engine reads `TRUE` or `Not` as a variable name."""
-
-
-def rule_problem(rule: str, fields: Iterable[str]) -> str | None:
-    """Why a text rule can't go to the engine, or None. The engine runs it as JUEL with no
-    sandbox, so only field keys, literals, comparisons, logic and brackets are allowed: no
-    `.`, calls, `${` or `#{` (#213). shortcut: a token whitelist, replaced by #214's typed
-    conditions."""
-    known = set(fields)
-    depth, pos, prev = 0, 0, ""
-    while pos < len(rule):
-        m = RULE_TOKEN.match(rule, pos)
-        if m is None:
-            return (
-                f"'{rule[pos]}' is not allowed in a rule: use field keys, numbers, quoted text,"
-                " comparisons, && || ! and brackets"
-            )
-        tok, pos = m.group(), m.end()
-        after_value = prev[-1:].isalnum() or prev[-1:] in ("_", ")", "'", '"')
-        if tok[0] == "-" and after_value and prev not in RULE_OPERATORS:
-            return "'-' is not allowed in a rule: only a negative number, such as > -1"
-        if m.group("name") and tok not in known and tok not in RULE_WORDS:
-            return f"'{tok}' is not a field key"
-        if tok == "(":
-            if prev and (prev[0].isalpha() or prev[0] == "_") and prev not in RULE_WORDS:
-                return f"'{prev}(' calls a function: rules can't"
-            depth += 1
-        elif tok == ")":
-            depth -= 1
-            if depth < 0:
-                return "a ')' has no matching '('"
-        if tok.strip():
-            prev = tok
-    return "a '(' is never closed" if depth else None
 
 
 def group_id(department: str, level: int) -> str:
@@ -301,11 +276,75 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
 
-    def check_rule(rule: object, path: str) -> None:
-        if isinstance(rule, InitiatorAtLeastRule):
-            check_dept_level(rule.initiator_at_least, join(path, "initiator_at_least"))
-        elif rules and isinstance(rule, str) and (problem := rule_problem(rule, doc.fields)):
-            err(path, problem)
+    outcomes_of = {
+        t.id: {o.id for o in t.outcomes}
+        for f in doc.flows
+        for s in f.stages
+        for t, _, _ in stage_tasks(s, "")
+    }
+
+    def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
+        """A rule (#214): every field it reads exists, takes its op and value, and is filled
+        before the rule runs (`before`); every outcome it reads is of a task decided by then."""
+        depth, count = depth_and_leaves(cond)
+        if depth > MAX_DEPTH:
+            err(path, f"nests {depth} levels deep: {MAX_DEPTH} at most")
+        if count > MAX_LEAVES:
+            err(path, f"has {count} conditions: {MAX_LEAVES} at most")
+        check_condition(cond, path, before, decided)
+
+    def check_condition(c: Condition, path: str, before: set[str], decided: set[str]) -> None:
+        if isinstance(c, AllOf | AnyOf):
+            key = "all" if isinstance(c, AllOf) else "any"
+            for i, x in enumerate(c.all if isinstance(c, AllOf) else c.any):
+                check_condition(x, join(path, key, i), before, decided)
+        elif isinstance(c, NotOf):
+            check_condition(c.not_, join(path, "not"), before, decided)
+        elif isinstance(c, InitiatorAtLeastRule):
+            check_dept_level(c.initiator_at_least, join(path, "initiator_at_least"))
+        elif isinstance(c, InitiatorInRule):
+            if c.initiator_in not in levels:
+                err(join(path, "initiator_in"), f"unknown department '{c.initiator_in}'")
+        elif isinstance(c, OutcomeRule):
+            task, outcome = c.outcome.task, c.outcome.is_
+            if task not in outcomes_of:
+                err(join(path, "outcome.task"), f"unknown task '{task}'")
+            elif task not in decided:
+                err(join(path, "outcome.task"), f"task '{task}' is not decided before this point")
+            elif outcome not in outcomes_of[task]:
+                err(join(path, "outcome.is"), f"'{outcome}' is not an outcome of task '{task}'")
+        elif isinstance(c, LegacyRule):
+            if rules:
+                err(path, "a schema v1 rule the migration couldn't type: rewrite it as a condition")
+        else:
+            check_field_condition(c, path, before)
+
+    def check_field_condition(c: FieldCondition, path: str, before: set[str]) -> None:
+        f = doc.fields.get(c.field)
+        if f is None:
+            err(join(path, "field"), f"unknown field '{c.field}'")
+            return
+        ops = OPS.get(f.type, ())
+        if not ops:
+            err(join(path, "field"), f"a rule can't test a {f.type} field")
+            return
+        if c.op not in ops:
+            err(join(path, "op"), f"'{c.op}' doesn't suit a {f.type} field: use {', '.join(ops)}")
+            return
+        options = [o.id for o in f.options or []]
+        if problem := value_problem(c, f.type, options):
+            err(join(path, "value"), problem)
+        elif isinstance(c.value, FieldRef):
+            other = doc.fields.get(c.value.field)
+            group = next((g for g in (NUMBER, TEXT, {"date"}) if f.type in g), {f.type})
+            if other is None:
+                err(join(path, "value.field"), f"unknown field '{c.value.field}'")
+            elif other.type not in group:
+                err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
+            elif c.value.field not in before:
+                err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")
+        if c.field not in before:
+            err(join(path, "field"), f"'{c.field}' is filled after this point")
 
     # ── flows ──
     flow_keys: set[str] = set()
@@ -323,6 +362,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         keys = [s.key for s in flow.stages]
         stage_keys_all.update(keys)
         filled_by_stage: dict[str, set[str]] = {}
+        tasks_by_stage: dict[str, set[str]] = {}
         for si, stage in enumerate(flow.stages):
             sp = join(fp, "stages", si)
             if keys.index(stage.key) != si:
@@ -345,6 +385,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
                 filled_by_stage.setdefault(stage.key, set()).update(filled)
+                tasks_by_stage.setdefault(stage.key, set()).add(t.id)
 
                 # an id is the outcome's XOR condition: a repeat could never be taken
                 outcome_ids: set[str] = set()
@@ -397,10 +438,6 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if t.approval:
                     for ci, link in enumerate(t.approval.chain):
                         check_dept_level(link, join(tp, "approval.chain", ci))
-                for ri, r in enumerate(t.route):
-                    check_rule(r.when, join(tp, "route", ri, "when"))
-                if t.skip_if is not None:
-                    check_rule(t.skip_if, join(tp, "skip_if"))
 
         # stage order: no cycles
         graph = {s.key: set(s.after) & set(keys) for s in flow.stages}
@@ -415,12 +452,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for deps in pending.values():
                 deps.difference_update(ready)
 
-        # `show`: only fields filled earlier (start form, ancestor stages, earlier tasks here)
+        # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
+        # here; a route runs after its task, so its own form too) and outcomes decided earlier
         for si, stage in enumerate(flow.stages):
             sp = join(fp, "stages", si)
             before = set(start_fields)
+            decided: set[str] = set()
             for a in ancestors(graph, stage.key):
                 before |= filled_by_stage.get(a, set())
+                decided |= tasks_by_stage.get(a, set())
             for i, item in enumerate(stage.tasks):
                 group = item.parallel if isinstance(item, ParallelGroup) else [item]
                 group_filled: set[str] = set()
@@ -438,8 +478,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                 join(tp, "show", shi),
                                 f"field '{key}' is not filled by an earlier step",
                             )
-                    group_filled |= form_fields.get(t.form, set()) if t.form else set()
+                    own = form_fields.get(t.form, set()) if t.form else set()
+                    if t.skip_if is not None:
+                        check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
+                    for ri, r in enumerate(t.route):
+                        check_rule(r.when, join(tp, "route", ri, "when"), before | own, decided)
+                    group_filled |= own
                 before |= group_filled
+                decided |= {t.id for t in group}
 
     # ── whoever fills a form sees its required fields (#56) ──
     # A section hidden from the person doing the step drops out of their form, required fields

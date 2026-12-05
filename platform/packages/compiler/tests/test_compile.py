@@ -94,7 +94,8 @@ def test_route_has_an_otherwise_flow() -> None:
     r = compile(template("matrix-retail"), "matrix-retail")
     xml = r.bpmn["zm_matrix_retail__store_launch__legal.bpmn"].decode()
     assert 'name="Some pending"' in xml and 'name="Otherwise"' in xml
-    assert "!(!(lic_fssai &amp;&amp; lic_health_trade" in xml
+    pending = "!((lic_fssai == true) &amp;&amp; (lic_health_trade == true)"
+    assert f"${{{pending}" in xml and f"${{!({pending}" in xml  # the route, then Otherwise
     assert {"lic_fssai", "lic_fire_noc"} <= set(r.routing_vars["legal_licensing"])
 
 
@@ -190,16 +191,6 @@ def test_a_task_name_cannot_be_an_expression() -> None:
 def test_stage_names_stay_inside_their_string_literal() -> None:
     assert set_var("stage", "Legal \\") == "${execution.setVariable('stage', 'Legal \\\\')}"
     assert set_var("stage", "it's") == "${execution.setVariable('stage', 'it\\'s')}"
-
-
-def test_a_rule_that_slips_past_validation_still_cannot_be_compiled() -> None:
-    from zm_compiler.compile import _Compiler
-
-    wf = every_construct()
-    c = _Compiler(wf, "ec")
-    assert c.cond("area > 100") == "area > 100"
-    with pytest.raises(CompileError, match="is not a field key"):
-        c.cond("execution.getProcessEngineServices()")
 
 
 def test_a_route_to_a_task_with_a_skip_rule_goes_through_its_skip_gateway() -> None:

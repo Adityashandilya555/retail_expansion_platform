@@ -163,6 +163,20 @@ def test_every_routing_variable_is_sent_and_only_scalars_within_the_text_column(
     }
 
 
+def test_options_checklists_and_documents_reach_the_engine_as_strings_a_rule_can_test() -> None:
+    """#214: a rule on a multi_select or checklist tests `,a,b,`; on a document, its key."""
+    values = {
+        "tags": ["a", "b"],
+        "docs": {"gst": "yes", "pan": "no"},
+        "lease": {"key": "c/lease.pdf", "sha256": "0" * 64, "name": "lease.pdf"},
+    }
+    assert tasks.routing_values(list(values), values) == {
+        "tags": ",a,b,",
+        "docs": ",gst,",
+        "lease": "c/lease.pdf",
+    }
+
+
 def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
     doc = matrix_retail()
     release = compile(migrate(doc), "pilot-local")

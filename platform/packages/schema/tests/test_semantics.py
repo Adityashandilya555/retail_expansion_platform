@@ -78,7 +78,13 @@ def test_terminal_outcomes_and_routes_in_stage(minimal: dict[str, Any]) -> None:
         {"id": "close", "label": "Close", "to": "@close"},
         {"id": "end", "label": "End", "to": "@end"},
     ]
-    t["route"] = [{"when": "monthly_rent > 0", "to": "bd_qualify", "label": "Again"}]
+    t["route"] = [
+        {
+            "when": {"field": "monthly_rent", "op": "gt", "value": 0},
+            "to": "bd_qualify",
+            "label": "Again",
+        }
+    ]
     assert validate(minimal) == []
     t["route"][0]["to"] = "@close"
     assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].route[0].to"]
@@ -211,57 +217,12 @@ def test_names_the_engine_evaluates_cannot_hold_an_expression(minimal: dict[str,
     ]
 
 
-@pytest.mark.parametrize(
-    "rule",
-    [
-        "area > 100",
-        "!(a && b)",
-        "area >= 1.5 or not b",
-        "name == 'Mumbai'",
-        'a != "x" || b',
-        "area gt 100 and a ne b",  # JUEL's word operators
-        "area > -1",
-        "area >= -1.5 && (-2 < area)",
-        "area gt -1 or -1 eq area",
-    ],
-)
-def test_a_text_rule_of_field_keys_literals_and_operators_passes(rule: str) -> None:
-    from zm_schema.semantics import rule_problem
-
-    assert rule_problem(rule, ["area", "a", "b", "name"]) is None
-
-
-@pytest.mark.parametrize(
-    ("rule", "why"),
-    [
-        ("area.getClass()", "'.' is not allowed"),
-        ("execution.getProcessEngineServices()", "'execution' is not a field key"),
-        ("${area > 1}", "'$' is not allowed"),
-        ("#{area}", "'#' is not allowed"),
-        ("area > 1) || (true", "no matching '('"),
-        ("(area > 1", "never closed"),
-        ("area(1) > 1", "calls a function"),
-        ("rent > 1", "'rent' is not a field key"),
-        ("area['x']", "'[' is not allowed"),
-        ("name == 'a${x}'", "is not allowed"),
-        ("TRUE", "'TRUE' is not a field key"),  # JUEL keywords are lowercase
-        ("Not area", "'Not' is not a field key"),
-        ("area > \u0663", "is not allowed"),  # an Arabic-Indic digit
-        ("area\u00a0> 1", "is not allowed"),  # a no-break space
-        ("area-1 > 0", "'-' is not allowed"),  # arithmetic, not a negative number
-        ("(area)-1 > 0", "'-' is not allowed"),
-        ("area > - 1", "'-' is not allowed"),
-    ],
-)
-def test_a_text_rule_cannot_reach_the_engine_as_code(rule: str, why: str) -> None:
-    # the engine runs rules as JUEL with no sandbox (#213)
-    from zm_schema.semantics import rule_problem
-
-    assert why in (rule_problem(rule, ["area", "name"]) or "")
-
-
 def test_route_and_skip_rules_are_checked_at_their_path(minimal: dict[str, Any]) -> None:
     task = minimal["flows"][0]["stages"][0]["tasks"][0]
-    task["skip_if"] = "x.getClass()"
+    task["skip_if"] = {"field": "x", "op": "is_set"}
+    task["route"] = [{"when": {"field": "y", "op": "is_set"}, "to": "bd_qualify", "label": "Again"}]
     paths = [e.path for e in validate(minimal)]
-    assert paths == ["flows[0].stages[0].tasks[0].skip_if"]
+    assert paths == [
+        "flows[0].stages[0].tasks[0].skip_if.field",
+        "flows[0].stages[0].tasks[0].route[0].when.field",
+    ]

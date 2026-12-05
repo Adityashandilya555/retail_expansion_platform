@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import uuid
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -21,6 +22,8 @@ from zm_api import secrets as sealed
 from zm_api import versioning
 from zm_api.templates import load_templates
 from zm_worker import compat_live
+
+PLATFORM = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(autouse=True)
@@ -66,16 +69,18 @@ def test_a_release_this_build_breaks_is_named_with_its_client_and_path() -> None
     )
 
 
-def test_a_live_rule_the_new_rule_check_refuses_warns_but_doesnt_block_the_deploy(
+def test_a_live_v1_rule_outside_the_typed_subset_warns_but_doesnt_block_the_deploy(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """#213's token check is new: a live release that fails only it already runs, and blocking
-    the gate would hold every client's deploy until that client republishes."""
-    doc = template()
-    task = doc["flows"][0]["stages"][0]["tasks"][0]
-    task["skip_if"] = "site_name.length() > 0"
+    """#214: a live release stored as schema v1 migrates on read; a rule the migration can't
+    type stays `legacy` and compiles as before, so the gate passes. It warns: a draft or Publish
+    refuses it, so the client's next release must rewrite it."""
+    doc = json.loads((PLATFORM / "tests/compat/two-flows-hidden-section.json").read_text())
+    assert doc["schema_version"] == 1
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = "not empty vendor_code"
     assert compat_live.check([client("pilot")], load=lambda dsn: (3, doc)) == []
-    assert "skip_if: '.' is not allowed" in caplog.text
+    assert "rule refused on republish" in caplog.text
+    assert "flows[0].stages[0].tasks[0].skip_if" in caplog.text
 
 
 def test_a_stamped_release_still_validates() -> None:

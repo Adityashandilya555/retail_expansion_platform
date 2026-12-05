@@ -45,6 +45,7 @@ from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import audience, formula, group_id, submission_errors
+from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -409,16 +410,15 @@ async def _documents(
 
 def routing_values(names: Iterable[str], values: Mapping[str, Any]) -> dict[str, Any]:
     """The routing variables (D5) present in `values`; a name left out is not sent, so it keeps
-    what an earlier form set (every one starts as null with the case). A list or object, and a
-    string longer than Operaton's text column, go as null; the full value stays with us."""
+    what an earlier form set (every one starts as null with the case). Options and checklists go
+    comma-wrapped, a document as its key (`engine_value`, #214); other objects and lists, and a
+    string longer than Operaton's text column, go as null: the full value stays with us."""
     out: dict[str, Any] = {}
     for name in names:
         if name not in values:
             continue
-        value = values[name]
-        if isinstance(value, dict | list) or (
-            isinstance(value, str) and len(value) > MAX_ENGINE_TEXT
-        ):
+        value = engine_value(values[name])
+        if isinstance(value, str) and len(value) > MAX_ENGINE_TEXT:
             value = None
         out[name] = value
     return out

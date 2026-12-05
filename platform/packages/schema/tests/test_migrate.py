@@ -9,7 +9,7 @@ from zm_schema import versioning as migrate_module
 @pytest.mark.parametrize(
     ("version", "message"),
     [
-        (2, "unknown schema_version 2 (supported: 1..1)"),
+        (3, "unknown schema_version 3 (supported: 1..2)"),
         (0, "unknown schema_version 0"),
         ("1", "must be an integer"),
         (None, "is required"),
@@ -28,26 +28,26 @@ def test_unknown_or_missing_version(minimal: dict[str, Any], version: Any, messa
 
 
 def test_current_version_passes(minimal: dict[str, Any]) -> None:
-    assert CURRENT_VERSION == 1
+    assert CURRENT_VERSION == 2
     assert isinstance(migrate(minimal), WorkflowV1)
 
 
 def test_registered_steps_run(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    # Pretend v2 is current and v1 documents need their flow names upper-cased.
-    def v1_to_v2(doc: dict[str, Any]) -> dict[str, Any]:
+    # Pretend v3 is current and v2 documents need their flow names upper-cased.
+    def v2_to_v3(doc: dict[str, Any]) -> dict[str, Any]:
         for f in doc["flows"]:
             f["name"] = f["name"].upper()
         return doc
 
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 2)
-    monkeypatch.setitem(migrate_module.MIGRATIONS, 1, v1_to_v2)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 3)
+    monkeypatch.setitem(migrate_module.MIGRATIONS, 2, v2_to_v3)
     upgraded = migrate_module.upgrade(minimal)
-    assert upgraded["schema_version"] == 2
+    assert upgraded["schema_version"] == 3
     assert upgraded["flows"][0]["name"] == "SITE LAUNCH"
 
 
 def test_missing_step_is_an_error(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 2)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 3)
     with pytest.raises(SchemaVersionError, match="no migration registered"):
         migrate_module.upgrade(minimal)
 

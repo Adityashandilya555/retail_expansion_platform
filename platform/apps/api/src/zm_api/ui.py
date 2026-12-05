@@ -24,6 +24,7 @@ from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, group_id
 from zm_schema.models import Apps, NavItem, Page
+from zm_schema.versioning import upgrade
 
 
 class UiClient(BaseModel):
@@ -122,7 +123,9 @@ def start_form(release: ReleaseRow, flow_key: str, levels: Mapping[str, int]) ->
 def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int]) -> AppUi:
     """`levels`: department → the user's level in it (`tasks.person`)."""
     apps = Apps.model_validate(release.ui)
-    wf = WorkflowV1.model_validate(release.workflow, context={"structural_only": True})
+    wf = WorkflowV1.model_validate(  # a release before schema v2 is stored as v1 (#214)
+        upgrade(dict(release.workflow)), context={"structural_only": True}
+    )
     opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels)}
     nav = [n for n in apps.nav if audience.admits(n.visible_to, levels) and n.page in opens]
     hidden = tasks.hidden_fields(release.workflow, levels)
