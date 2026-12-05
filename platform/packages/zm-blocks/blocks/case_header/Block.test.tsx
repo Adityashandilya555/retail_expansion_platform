@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
@@ -112,4 +112,46 @@ test("without can_repair there is no Repair menu", async () => {
   drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
   await screen.findByRole("heading", { level: 1, name: "Indiranagar" });
   expect(screen.queryByRole("button", { name: "Repair" })).toBeNull();
+});
+
+test("a closed case offers Reopen, and a refused repair keeps the dialog open with the reason", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true, status: "closed" }),
+      "GET /app/cases/MX-0001/repair/preview": () => ({ cancels: [], starts: ["legal"] }),
+      "POST /app/cases/MX-0001/repair": () => problem(409),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Repair" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reopen" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Legal" }));
+  expect((await within(dialog).findAllByText("None.")).length).toBe(1); // nothing to cancel
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Closed too early");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  expect(await within(dialog).findByText("Can't do this")).toBeDefined();
+  expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
+});
+
+test("a preview the API refuses is shown in the dialog, and Skip lists only running stages", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true }),
+      "GET /app/cases/MX-0001/repair/preview": () => problem(409),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Repair" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Skip stage" }));
+  const dialog = await screen.findByRole("dialog", { name: "Skip stage: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  expect(screen.queryByRole("option", { name: "Design" })).toBeNull(); // queued
+  await user.click(await screen.findByRole("option", { name: "Legal" }));
+  expect(await within(dialog).findByText("Can't do this")).toBeDefined();
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

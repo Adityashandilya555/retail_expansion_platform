@@ -838,3 +838,62 @@ test("running sites on an older release show their impact, and the owner moves t
   expect(await screen.findByText("Moved v1 → v2, 1 site: 1 on v2 now", {}, { timeout: 8000 })).toBeDefined();
   expect(await screen.findByText("Every running site is on the active release.")).toBeDefined();
 }, 20000);
+
+const withFlows = (flows: object) => {
+  const base = draft({ theme: "quartz" });
+  return { ...base, workflow: { ...base.workflow, ...flows } };
+};
+
+test("the owner repairs a running site: pick a stage, see what is cancelled, give a reason", async () => {
+  let sent: unknown = null;
+  const workflow = { flows: [{ key: "store_launch", stages: [{ key: "legal", name: "Legal" }, { key: "design", name: "Design" }] }] };
+  const calls = signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
+    [`GET /owner/clients/${ID}/migration`]: () => json(IMPACT),
+    [`GET /owner/clients/${ID}/draft`]: () => json(withFlows(workflow)),
+    [`GET /owner/clients/${ID}/cases/MX-0001/repair/preview`]: () =>
+      json({ cancels: [{ task_id: "t-dd", name: "Fill DD checklist", stage: "legal" }], starts: ["design"] }),
+    [`POST /owner/clients/${ID}/cases/MX-0001/repair`]: async (r) => {
+      sent = await r.json();
+      return json({ id: 1, case_code: "MX-0001", process_instance_id: "pi-2" });
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move to stage", hidden: true }, { timeout: 5000 }));
+  const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Design", hidden: true }));
+  expect(await within(dialog).findByText("Fill DD checklist (Legal)")).toBeDefined();
+  const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+  expect(confirm).toHaveProperty("disabled", true); // a reason is required
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Wrong stage");
+  await user.click(confirm);
+  await waitFor(() => expect(sent).toEqual({ action: "move", stage: "design", reason: "Wrong stage" }));
+  expect(calls).toContain(`POST /owner/clients/${ID}/cases/MX-0001/repair`);
+}, 20000);
+
+test("a refused owner repair shows the reason and keeps the dialog open", async () => {
+  const workflow = { flows: [{ key: "store_launch", stages: [{ key: "legal", name: "Legal" }] }] };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
+    [`GET /owner/clients/${ID}/migration`]: () => json(IMPACT),
+    [`GET /owner/clients/${ID}/draft`]: () => json(withFlows(workflow)),
+    [`GET /owner/clients/${ID}/cases/MX-0001/repair/preview`]: () => json({ cancels: [], starts: ["legal"] }),
+    [`POST /owner/clients/${ID}/cases/MX-0001/repair`]: () =>
+      json({ type: "about:blank", title: "x", status: 422, detail: "The process engine refused the repair: no", request_id: "r" }, 422),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reopen" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Legal", hidden: true }));
+  await within(dialog).findByText("Stages that will start");
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Reopen it");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  expect((await within(dialog).findAllByText("The process engine refused the repair: no")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
+}, 20000);
