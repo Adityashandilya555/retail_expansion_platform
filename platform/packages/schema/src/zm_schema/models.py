@@ -16,7 +16,6 @@ from pydantic import (
     StringConstraints,
     Tag,
     ValidationInfo,
-    field_validator,
     model_validator,
 )
 
@@ -316,12 +315,6 @@ class NavItem(_Model):
     label: Text
     visible_to: list[str] = Field(min_length=1)
     """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
-
-    @field_validator("visible_to")
-    @classmethod
-    def _dedupe_groups(cls, v: list[str]) -> list[str]:
-        # drafts and releases built from matrix-retail hold a group twice: keep the first
-        return list(dict.fromkeys(v))
 
 
 class Page(_Model):

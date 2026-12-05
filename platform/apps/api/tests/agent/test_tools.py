@@ -739,25 +739,38 @@ class FakeDb:
     """The vault engine: transactions that hold nothing (the draft's reads and writes are
     patched in `held`)."""
 
+    def __init__(self) -> None:
+        self.levels: list[int] = []  # the level of each membership of the department asked for
+
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[None]:
         yield None
 
-    connect = begin
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[SimpleNamespace]:
+        async def execute(*_: Any) -> list[tuple[int]]:
+            return [(n,) for n in self.levels]
+
+        yield SimpleNamespace(execute=execute)
 
 
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`drafts.apply_change` runs as it is, on a draft and log kept here."""
-    state = SimpleNamespace(doc=matrix_retail(), log=[], open={})  # open: process key -> cases
+    state = SimpleNamespace(
+        doc=matrix_retail(), log=[], open={}, tasks={}
+    )  # open: process key -> cases; tasks: candidate group -> open tasks
 
     async def count_instances(key: str) -> int:
         return state.open.get(key, 0)
 
+    async def all_tasks(query: Doc) -> list[Doc]:
+        return [{}] * state.tasks.get(query["candidateGroups"][0], 0)
+
     state.ctx = SimpleNamespace(
         db=FakeDb(),
         client=SimpleNamespace(slug="held"),
-        operaton=SimpleNamespace(count_instances=count_instances),
+        operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
 
     async def draft(_conn: Any, *, lock: bool = False) -> Doc:
@@ -1395,7 +1408,7 @@ def test_inserting_a_level_below_is_refused_and_points_to_renumber_levels(
         {"name": "Legal Supervisor", "scope": None},
     ]
     said = refused(held, "set_levels", {"department": "legal", "levels": levels})
-    assert "Inserting below an existing level renumbers it: use renumber_levels" in said
+    assert "renumbers it: use renumber_levels" in said and "name to another" in said
     # appended at the top, renamed in place, and removed from the top (when unused) are fine
     top = [*levels[1:], {"name": "Legal Head", "scope": None}]
     assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
@@ -1419,7 +1432,7 @@ def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNa
     }
     assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
     held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal", "management"]
-    held.doc["apps"]["nav"][3]["visible_to"] = ["legal:2"]
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
     top = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
     top.append({"name": "Legal Trainee", "scope": None})
     assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
@@ -1437,19 +1450,22 @@ def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNa
         {"department": "legal", "level": 2},
         {"department": "bd", "level": 1},  # another department's ladder is not touched
     ]
-    assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal:2", "management"]
-    assert doc["apps"]["nav"][3]["visible_to"] == ["legal:3"]
+    # a plain department is every level: it stays as it is
+    assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal", "management"]
+    assert doc["apps"]["nav"][3]["visible_to"] == ["legal"]
     for found in ("approval chain of nso_comms", "task legal_dd_checklist (performer)"):
         assert found in result["summary"]
-    assert (
-        "memberships and open tasks keep their old numbers until the next publish; check people"
-        in (result["summary"])
-    )
+    assert "until the next publish" not in result["summary"]
+    assert "Not moved" not in result["summary"]  # nobody holds a moved level here
     # a number that is not there, two levels on one number
     said = refused(
         held, "renumber_levels", {"department": "legal", "mapping": [{"from_n": 9, "to_n": 1}]}
     )
     assert "no level 9" in said
+    outside = [{"from_n": 3, "to_n": 9}]
+    assert "outside 1..3" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": outside}
+    )
     two = [{"from_n": 1, "to_n": 2}, {"from_n": 1, "to_n": 3}]
     assert "moved twice" in refused(
         held, "renumber_levels", {"department": "legal", "mapping": two}
@@ -1515,22 +1531,45 @@ def test_add_and_remove_nav_item_keep_the_rest_of_the_menu(held: SimpleNamespace
     assert held.doc["apps"]["nav"] == [n for n in menu if n["page"] != "bd"]
 
 
-def test_a_duplicate_nav_audience_is_deduped(held: SimpleNamespace) -> None:
-    args = {
-        "page": "bd",
-        "label": "Pipeline",
-        "visible_to": ["bd", "management", "bd"],
-        "index": None,
+def test_add_nav_item_refuses_an_empty_audience_and_defaults_only_null_to_everyone(
+    held: SimpleNamespace,
+) -> None:
+    args = {"page": "bd", "label": "Pipeline", "visible_to": [], "index": None}
+    assert "can't be empty" in refused(held, "add_nav_item", args)
+    assert call(held, "add_nav_item", sent("add_nav_item", {**args, "visible_to": None}))["ok"]
+    assert held.doc["apps"]["nav"][-1]["visible_to"] == ["*"]
+
+
+def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(
+    held: SimpleNamespace,
+) -> None:
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal:2"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"] = {
+        "department": "legal",
+        "level": 2,
     }
-    assert call(held, "add_nav_item", sent("add_nav_item", args))["ok"]
-    # the draft keeps what was sent; the schema reads it back deduped
-    from zm_schema.models import WorkflowV1
+    said = refused(held, "renumber_levels", swap)
+    assert "menu item 'legal'" in said and "section" in said and "legal_licensing" in said
+    # without the thresholds the same move goes through
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
+    del held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"]
+    assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
 
-    assert WorkflowV1.model_validate(held.doc).apps.nav[-1].visible_to == ["bd", "management"]
-    from zm_schema.models import NavItem
 
-    item = NavItem.model_validate({"page": "x", "label": "X", "visible_to": ["a", "a", "b", "a"]})
-    assert item.visible_to == ["a", "b"]
+def test_renumber_levels_names_the_people_and_open_tasks_it_does_not_move(
+    held: SimpleNamespace,
+) -> None:
+    held.ctx.db.levels = [1, 1, 2, 3]
+    held.tasks = {"legal__L2": 2}
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    result = call(held, "renumber_levels", sent("renumber_levels", swap))
+    assert result["ok"], result
+    assert (
+        "Not moved: 3 people at L1, L2 (re-assign them on People after publishing)"
+        in (result["summary"])
+    )
+    assert "2 open tasks at L2" in result["summary"]
 
 
 def test_set_show_and_set_performer_change_one_key(held: SimpleNamespace) -> None:
@@ -1779,3 +1818,38 @@ def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_th
     messages = [e["message"] for e in result["errors"]]
     assert any("page 'home'" in m and "block 'case_table'" in m for m in messages), messages
     assert held.doc == before and len(held.log) == logged
+
+
+def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNamespace) -> None:
+    PREP["remove_stage"](held.doc)
+    gone = {"flow": "store_launch", "stage": "scratch"}
+    held.doc["kpis"] = [
+        {"key": "k_scratch", "label": "S", "type": "count", "from": "scratch", "to": None}
+    ]
+    assert "KPI 'k_scratch' measures it" in refused(held, "remove_stage", gone)
+    held.doc["kpis"] = []
+    held.doc["apps"]["pages"][0]["regions"].setdefault("main", []).append(
+        {"block": "kpi_strip", "props": {"tiles": [{"label": "S", "stage": "scratch"}]}}
+    )
+    said = refused(held, "remove_stage", gone)
+    assert f"kpi_strip block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
+    held.doc["apps"]["pages"][0]["regions"]["main"].pop()
+    assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
+
+
+def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_threshold(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["bd_upload_loi"]
+    form["sections"].append(
+        {
+            "key": "documents",
+            "title": "Documents",
+            "hidden_below_level": {"department": "bd", "level": 2},
+            "rows": [[{"field": "site_name"}]],
+        }
+    )
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    assert call(held, "add_document_slot", sent("add_document_slot", args))["ok"]
+    sections = held.doc["forms"]["bd_upload_loi"]["sections"]
+    assert sections[-1]["key"] == "documents_2" and "hidden_below_level" not in sections[-1]

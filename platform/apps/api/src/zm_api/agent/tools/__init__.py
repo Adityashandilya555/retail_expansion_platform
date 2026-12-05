@@ -26,6 +26,7 @@ from uuid import UUID
 import jsonpatch
 from jsonpointer import JsonPointer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import text
 
 from zm_api import drafts, templates
 from zm_api.context import ClientContext
@@ -792,7 +793,8 @@ def set_levels(doc: Doc, a: Levels) -> Patch:
     new = [lv.name for lv in a.levels]
     if any(name in new and new.index(name) != n for n, name in enumerate(old)):
         raise UnprocessableContent(
-            "Inserting below an existing level renumbers it: use renumber_levels"
+            "Inserting below an existing level, or moving a level's name to another number,"
+            " renumbers it: use renumber_levels"
         )
     for n in range(len(new) + 1, len(old) + 1):  # taken off the top
         _must_be_unused(_department_uses(doc, a.department, n), f"Level {a.department}:{n}")
@@ -971,6 +973,29 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
         for f in t.get("show", [])
         if f in held
     ]
+    others = {s["key"] for f in doc["flows"] if f is not flow for s in f["stages"]}
+    if a.stage not in others:  # a KPI's stages are checked against every flow's
+        blockers += [
+            f"KPI '{k['key']}' measures it"
+            for k in doc.get("kpis", [])
+            if a.stage in (k.get("from"), k.get("to"))
+        ]
+    first = doc["flows"][0]["key"]
+    for page in doc.get("apps", {}).get("pages", []):
+        for blocks in page.get("regions", {}).values():
+            for b in blocks:
+                props = b.get("props", {})
+                if props.get("flow", first) != a.flow:
+                    continue
+                named = (
+                    [t.get("stage") for t in props.get("tiles", [])]
+                    if b["block"] == "kpi_strip"
+                    else props.get("stages", [])
+                    if b["block"] == "case_table"
+                    else []
+                )
+                if a.stage in named:
+                    blockers.append(f"{b['block']} block on page '{page['key']}' names it")
     _must_be_unused(blockers, f"Stage '{a.stage}'")
     return [{"op": "remove", "path": at}]
 
@@ -1001,12 +1026,45 @@ def renumber_levels(doc: Doc, a: Renumber) -> Patch:
     have = sorted(lv["n"] for lv in dept["levels"])
     if missing := sorted(set(move) - set(have)):
         raise UnprocessableContent(f"{a.department} has no level {missing[0]}")
+    if bad := sorted(to for to in move.values() if not 1 <= to <= len(have)):
+        raise UnprocessableContent(f"Level {bad[0]} is outside 1..{len(have)}")
     after = [move.get(n, n) for n in have]
     if len(set(after)) != len(after):
         raise UnprocessableContent("Two levels would get the same number")
+    if after != sorted(after) and (found := _threshold_uses(doc, a.department)):
+        raise UnprocessableContent(
+            "These levels would change order, and a threshold (level n or above) wouldn't keep"
+            " its meaning: " + "; ".join(found)
+        )
     done = copy.deepcopy(doc)
     _renumber(done, a.department, move)
     return jsonpatch.make_patch(doc, done).patch
+
+
+def _threshold_uses(doc: Doc, key: str) -> list[str]:
+    """Where department `key` is a threshold ("<key>:n" or hidden_below_level), not a level
+    that is simply named."""
+
+    def has(entries: list[str] | None) -> bool:
+        return any(e.partition(":")[0] == key and ":" in e for e in entries or [])
+
+    found = []
+    for fk, form in doc.get("forms", {}).items():
+        for sec in form["sections"]:
+            below = sec.get("hidden_below_level")
+            if (below and below["department"] == key) or has(sec.get("visible_to")):
+                found.append(f"section '{sec['key']}' of form {fk}")
+    found += [
+        f"page '{p['key']}'"
+        for p in doc.get("apps", {}).get("pages", [])
+        if has(p.get("visible_to"))
+    ]
+    found += [
+        f"menu item '{n['page']}'"
+        for n in doc.get("apps", {}).get("nav", [])
+        if has(n["visible_to"])
+    ]
+    return found
 
 
 def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
@@ -1021,11 +1079,10 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
                 rule = audience.parse(entry)
             except ValueError:
                 rule = None
-            if rule is None or rule[0] != key or rule[1] not in move:
-                out.append(entry)
+            if rule is None or rule[0] != key or ":" not in entry or rule[1] not in move:
+                out.append(entry)  # a plain "<dept>" is every level: it stays
             else:
-                to = move[rule[1]]
-                out.append(key if to == 1 and ":" not in entry else f"{key}:{to}")
+                out.append(f"{key}:{move[rule[1]]}")
         return found and out
 
     for d in doc["org"]["departments"]:
@@ -1067,9 +1124,6 @@ def explain_renumber(doc: Doc, a: Renumber) -> str:
             f"{a.department}:{m.from_n} ({names.get(m.from_n, '?')}) becomes "
             f"{a.department}:{m.to_n}" + (f", used by {'; '.join(uses)}" if uses else ", not used")
         )
-    parts.append(
-        "memberships and open tasks keep their old numbers until the next publish; check people"
-    )
     return "; ".join(parts)
 
 
@@ -1079,12 +1133,12 @@ def explain_levels(doc: Doc, a: Levels) -> str:
     parts = []
     for n, name in enumerate(lv["name"] for lv in dept["levels"]):
         n += 1
-        if n > len(new):
-            change = "removed"
-        elif new[n - 1] != name:
-            change = f"renamed {new[n - 1]}"
-        else:
+        if n > len(new):  # set_levels refuses a removal while it is in use
+            parts.append(f"{a.department}:{n} ({name}) removed")
             continue
+        if new[n - 1] == name:
+            continue
+        change = f"renamed {new[n - 1]}"
         uses = _department_uses(doc, a.department, n)
         parts.append(
             f"{a.department}:{n} ({name}) {change}"
@@ -1127,7 +1181,11 @@ def _slot_section(doc: Doc, task: Doc, a: DocumentSlot) -> tuple[int | None, Doc
             raise UnprocessableContent(f"Form '{task['form']}' has no section '{a.section}'")
         return found[0], sections[found[0]]
     for i, sec in enumerate(sections):
-        if sec["title"] == "Documents" and not sec.get("visible_to"):
+        if (
+            sec["title"] == "Documents"
+            and not sec.get("visible_to")
+            and not sec.get("hidden_below_level")
+        ):
             return i, sec
     taken = {sec["key"] for sec in sections}
     key = next(
@@ -1263,7 +1321,12 @@ def add_nav_item(doc: Doc, a: NavItemAt) -> Patch:
     at = len(menu) if a.index is None else a.index
     if not 0 <= at <= len(menu):
         raise NotFound(f"No position {a.index} in the menu of {len(menu)} items")
-    item = {"page": a.page, "label": a.label, "visible_to": a.visible_to or ["*"]}
+    _no_empty_audience(a.visible_to, f"Menu item {a.page}")
+    item = {
+        "page": a.page,
+        "label": a.label,
+        "visible_to": ["*"] if a.visible_to is None else a.visible_to,
+    }
     return [{"op": "add", "path": _ptr("apps", "nav", at), "value": item}]
 
 
@@ -1478,6 +1541,36 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
     return ". " + ". ".join(parts) if parts else ""
 
 
+async def _renumber_note(ctx: ClientContext, a: Renumber) -> str:
+    """People and open tasks stay on the old numbers (nothing migrates them): name them."""
+    moved = sorted(m.from_n for m in a.mapping if m.from_n != m.to_n)
+    if not moved:
+        return ""
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text("select level from app.memberships where department = :d"), {"d": a.department}
+        )
+        levels = [r[0] for r in found]
+    people = [(n, levels.count(n)) for n in moved if n in levels]
+    tasks = []
+    for n in moved:
+        found = await ctx.operaton.all_tasks({"candidateGroups": [f"{a.department}__L{n}"]})
+        if found:
+            tasks.append((n, len(found)))
+    notes = []
+    if people:
+        at = ", ".join(f"L{n}" for n, _ in people)
+        notes.append(
+            f"{sum(c for _, c in people)} people at {at} (re-assign them on People after"
+            " publishing)"
+        )
+    if tasks:
+        notes.append(
+            f"{sum(c for _, c in tasks)} open tasks at " + ", ".join(f"L{n}" for n, _ in tasks)
+        )
+    return f" Not moved: {'; '.join(notes)}" if notes else ""
+
+
 # --- the registry --------------------------------------------------------------------------------
 
 
@@ -1586,12 +1679,15 @@ TOOLS: dict[str, Tool] = {
     ),
     "renumber_levels": Tool(
         "Renumber a department's levels (a permutation of 1..N): rewrites the ladder and every"
-        " performer, approval step and audience that names them. Memberships and open tasks keep"
-        " their old numbers until the next publish: confirm with the owner first.",
+        " performer, approval step and audience that names them. People and open tasks are not"
+        " moved: the result lists them, to re-assign on People after publishing. Refused when the"
+        " levels change order while a threshold (level n or above) names the department."
+        " Confirm with the owner first.",
         Renumber,
         edit=renumber_levels,
         summary=lambda a: f"Renumbered levels of {a.department}",
         explain=explain_renumber,
+        check=_renumber_note,
         strict=False,
     ),
     # flow

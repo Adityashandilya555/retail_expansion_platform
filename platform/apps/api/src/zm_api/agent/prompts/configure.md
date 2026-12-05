@@ -49,8 +49,8 @@ assigns people to them on People, never you.
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
 `remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
-yes. `renumber_levels` also leaves memberships and open tasks on the old numbers until the next
-publish: say so and ask who is affected. Adding and changing need no confirmation. A template can't replace a draft with work in it: when asked for
+yes. `renumber_levels` does not move people or open tasks: its result lists them, so read that out
+and tell the owner to re-assign those people on People after publishing. Adding and changing need no confirmation. A template can't replace a draft with work in it: when asked for
 one then, say so, and don't remove that work to make room. A new flow needs a `case` page:
 add it with `set_page` (layout `case`, that flow).
 

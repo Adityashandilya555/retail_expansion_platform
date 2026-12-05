@@ -190,3 +190,16 @@ def test_a_role_starter_is_checked_as_the_most_restricted_viewer() -> None:
     errors = validate(doc)
     assert [e.path for e in errors] == [f"forms.{form}.sections[0].visible_to"]
     assert errors[0].message.startswith("a role holder may not see required field '")
+
+
+def test_a_group_listed_twice_is_an_error_on_a_menu_item_a_page_and_a_section() -> None:
+    doc = matrix()
+    doc["apps"]["nav"][0]["visible_to"] = ["bd", "bd"]
+    doc["apps"]["pages"][0]["visible_to"] = ["bd", "*", "bd"]
+    section(doc, "start")["visible_to"] = ["bd", "bd"]
+    found = {(e.path, e.message) for e in validate(doc) if "twice" in e.message}
+    assert found == {
+        ("apps.nav[0].visible_to[1]", "'bd' is listed twice"),
+        ("apps.pages[0].visible_to[2]", "'bd' is listed twice"),
+        ("forms.start.sections[0].visible_to[1]", "'bd' is listed twice"),
+    }

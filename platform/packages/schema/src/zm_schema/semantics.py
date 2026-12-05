@@ -204,6 +204,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     def check_audience(visible_to: list[str] | None, path: str) -> None:
         """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
         for vi, v in enumerate(visible_to or []):
+            if v in (visible_to or [])[:vi]:
+                err(join(path, vi), f"'{v}' is listed twice")
             try:
                 rule = audience.parse(v)
             except ValueError as e:
