@@ -188,6 +188,7 @@ SLOT = {
     "max_mb": 25,
     "required": False,
     "keep_versions": True,
+    "section": None,
 }
 L2 = {
     "task_id": "legal_licensing",
@@ -333,7 +334,13 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
         ("text_delta", {"text": "Adding the upload."}),
         ("tool_call", {"name": "get_task"}),
         ("tool_call", {"name": "add_document_slot"}),
-        ("change", {"change_id": 1, "summary": "Added: Fire NOC upload"}),
+        (
+            "change",
+            {
+                "change_id": 1,
+                "summary": "Added: Fire NOC upload. in section Documents, visible to everyone",
+            },
+        ),
         ("tool_call", {"name": "set_approval_chain"}),
         ("change", {"change_id": 2, "summary": "Approval of legal_licensing: legal L2"}),
         ("text_delta", {"text": "Done: Fire NOC upload with Legal L2 approval."}),
@@ -964,7 +971,10 @@ def test_the_console_gets_the_turn_as_server_sent_events(
         "text_delta",
         "done",
     ]
-    assert events[3][1] == {"change_id": 1, "summary": "Added: Fire NOC upload"}
+    assert events[3][1] == {
+        "change_id": 1,
+        "summary": "Added: Fire NOC upload. in section Documents, visible to everyone",
+    }
     assert events[-1][1]["usage"]["output_tokens"] == 1200
     # another owner's conversation is as missing as one that doesn't exist
     for missing in (unknown, stranger):
@@ -1011,7 +1021,11 @@ def test_the_dock_reads_a_conversation_back_as_it_streamed(
     assert read.json()["entries"] == [
         asked(FIRE_NOC),
         {"kind": "agent", "text": "Adding the upload."},
-        {"kind": "change", "change_id": 1, "summary": "Added: Fire NOC upload"},
+        {
+            "kind": "change",
+            "change_id": 1,
+            "summary": "Added: Fire NOC upload. in section Documents, visible to everyone",
+        },
         {"kind": "change", "change_id": 2, "summary": "Approval of legal_licensing: legal L2"},
         {"kind": "agent", "text": "Done: Fire NOC upload with Legal L2 approval."},
         asked("Add a GST number"),

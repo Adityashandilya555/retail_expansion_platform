@@ -1,0 +1,20 @@
+id: 31-repurpose-a-draft
+area: org
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- 'We are repurposing this workflow for a smaller team. Rename the NSO stage to "Store opening
+  readiness". We no longer need the New store opening department: give its tasks to Management and
+  remove the department. And on the Upload LOI form, move the Signed LOI upload into a section called
+  Documents.'
+expect:
+- path: flows[].stages[key=nso].name
+  equals: Store opening readiness
+- path: org.departments[key=nso]
+  absent: true
+- path: _tasks[performer.department=nso]
+  absent: true
+- path: forms.bd_upload_loi.sections[title=Documents].rows[][field=loi_file]
+  count: 1
+- valid: true
