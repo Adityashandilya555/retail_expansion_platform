@@ -99,6 +99,7 @@ def test_pilot_token_reading_a_qsr_site_gets_404_problem(api: TestClient) -> Non
         "request_id": r.headers["x-request-id"],
         "errors": None,
         "code": None,
+        "engine": None,
     }
     own = api.get("/app/probe/sites/QSR-0001", headers=bearer(token(client="qsr-local")))
     assert own.status_code == 200 and own.json()["client"] == "qsr-local"

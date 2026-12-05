@@ -7,7 +7,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 import re
 from collections.abc import Callable, Mapping
 
-from zm_compiler.bpmn import End, Proc, set_var
+from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, group_id, validate
@@ -22,6 +22,7 @@ from zm_schema.models import (
     Stage,
     Task,
 )
+from zm_schema.semantics import rule_problem
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
@@ -38,10 +39,6 @@ APPROVAL_OUTCOMES = {
     "send_back": "Send back",
     "reject": "Reject",
 }
-
-
-class CompileError(ValueError):
-    pass
 
 
 def process_key(client_slug: str, flow_key: str) -> str:
@@ -65,8 +62,9 @@ def level_groups(
 
 
 class _Compiler:
-    def __init__(self, wf: WorkflowV1, client_slug: str) -> None:
+    def __init__(self, wf: WorkflowV1, client_slug: str, rules: bool = True) -> None:
         self.wf = wf
+        self.rules = rules
         self.slug = client_slug
         self.levels = {d.key: sorted(lv.n for lv in d.levels) for d in wf.org.departments}
         self.forms: dict[str, FormSpec] = {}
@@ -87,6 +85,8 @@ class _Compiler:
                 for g in self.groups_for(dl.department, dl.level, or_above=True)
             ]
             return "(" + " || ".join(checks) + ")"
+        if self.rules and (problem := rule_problem(str(rule), self.wf.fields)):
+            raise CompileError(f"rule {rule!r}: {problem}")
         return str(rule)
 
     def rule_fields(self, flow: Flow) -> list[str]:
@@ -215,13 +215,14 @@ class _Compiler:
         p = Proc(key, stage.name, startable=False)
         steps = stage.tasks
         rule_fields = self.rule_fields(flow)
+        skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
 
         def entry(i: int) -> str:
             if i >= len(steps):
                 return "done"
             s = steps[i]
             if isinstance(s, ParallelGroup):
-                return f"split{i}"
+                return f"enter{i}"
             return f"{s.id}_skip" if s.skip_if is not None else s.id
 
         p.node("start", "start", "Start")
@@ -230,17 +231,34 @@ class _Compiler:
         for i, s in enumerate(steps):
             nxt = entry(i + 1)
             if isinstance(s, ParallelGroup):
+                # an XOR merge first: a parallel gateway with two incoming flows (a skip rule, or
+                # two buttons to the next step) is a join, and would wait forever for both
+                p.node(f"enter{i}", "xor")
                 p.node(f"split{i}", "par")
                 p.node(f"join{i}", "par")
+                p.flow(f"enter{i}", f"split{i}")
                 for t in s.parallel:
-                    p.flow(f"split{i}", t.id)
-                    self.task(p, t, f"join{i}", rule_fields)
+                    if t.skip_if is None:
+                        p.flow(f"split{i}", t.id)
+                        self.task(p, t, f"join{i}", rule_fields, skips)
+                    else:  # enter through the skip rule; both ends merge before the join
+                        p.flow(f"split{i}", f"{t.id}_skip")
+                        p.node(f"{t.id}_out", "xor")
+                        p.flow(f"{t.id}_out", f"join{i}")
+                        self.task(p, t, f"{t.id}_out", rule_fields, skips)
                 p.flow(f"join{i}", nxt)
             else:
-                self.task(p, s, nxt, rule_fields)
+                self.task(p, s, nxt, rule_fields, skips)
         return p
 
-    def task(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
+    def task(
+        self,
+        p: Proc,
+        t: Task,
+        nxt: str,
+        rule_fields: list[str],
+        skips: frozenset[str] | set[str] = frozenset(),
+    ) -> None:
         tid = t.id
         approval_ids = self.approval_ids(t)
         after = approval_ids[0] if approval_ids else nxt
@@ -252,7 +270,7 @@ class _Compiler:
                 return "done"
             if to == "@close":
                 return CLOSED
-            return to
+            return f"{to}_skip" if to in skips else to  # a route still honours the skip rule
 
         if t.skip_if is not None:
             c = self.cond(t.skip_if)
@@ -281,6 +299,10 @@ class _Compiler:
         outs, routes = t.outcomes, t.route
         if not outs and not routes:
             p.flow(tid, after)
+        elif len(outs) == 1:
+            # one button: no gateway (a single conditional flow is refused by the engine, #213);
+            # the form still shows its label and sets `<task>_outcome`
+            p.flow(tid, target(outs[0].to), name=outs[0].label, hint=f"{tid}_{outs[0].id}")
         else:
             self.branches(p, t, after, target)
         if approval_ids:
@@ -340,6 +362,8 @@ class _Compiler:
         # one target (default: the approved task) keeps the plain `send_back` outcome; several
         # are the approver's choice, one outcome each, `send_back__<task>` (#52, S3-D6)
         back = t.approval.send_back_to or t.id
+        # a send-back goes straight to the task, past its skip rule: the approver asked for it
+        # to be done again, so it must not be skipped (routes and outcomes use `target()`)
         backs = None if isinstance(back, str) else list(back)
         for i, (aid, link) in enumerate(zip(ids, chain, strict=True)):
             dept = next(d for d in self.wf.org.departments if d.key == link.department)
@@ -413,14 +437,15 @@ def _tasks(stage: Stage) -> list[Task]:
     ]
 
 
-def compile(wf: WorkflowV1, client_slug: str) -> Release:  # noqa: A001 - the spec's name
-    """Compile a validated document for one client into a release."""
+def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:  # noqa: A001
+    """Compile a validated document for one client into a release. `rules=False` skips the
+    text-rule token check (#213): only for releases that are already live (the deploy gate)."""
     if not SLUG.fullmatch(client_slug):
         raise CompileError(f"client slug {client_slug!r} must match {SLUG.pattern}")
-    errors = validate(wf.model_dump(mode="json", by_alias=True, exclude_unset=True))
+    errors = validate(wf.model_dump(mode="json", by_alias=True, exclude_unset=True), rules=rules)
     if errors:
         raise CompileError("invalid workflow: " + "; ".join(str(e) for e in errors))
-    c = _Compiler(wf, client_slug)
+    c = _Compiler(wf, client_slug, rules)
     bpmn: dict[str, bytes] = {}
     keys: dict[str, str] = {}
     for flow in wf.flows:

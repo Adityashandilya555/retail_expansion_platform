@@ -76,7 +76,7 @@
               "name": "Licensing",
               "performer": {"department": "legal", "level": 2, "or_above": true},
               "show": ["dd_items", "fire_noc"],
-              "route": [{"when": "!(licFssai && licFireNoc)", "to": "legal_licensing", "label": "Some pending"}]
+              "route": [{"when": "!fire_noc", "to": "legal_licensing", "label": "Some pending"}]
             }
           ]
         },

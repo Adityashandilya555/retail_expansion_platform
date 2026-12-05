@@ -1,11 +1,14 @@
 import copy
+import json
 import re
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from zm_compiler import CompileError, compile, process_key
+from zm_compiler.bpmn import Proc, set_var
 
 from .conftest import doc, template
 
@@ -140,3 +143,98 @@ def test_invalid_document_is_refused(two_stage: dict[str, Any]) -> None:
     broken.flows[0].stages[1].tasks[0].outcomes[0].to = "nowhere"  # type: ignore[union-attr]
     with pytest.raises(CompileError, match="invalid workflow"):
         compile(broken, "t")
+
+
+EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
+
+
+def every_construct() -> Any:
+    return doc(json.loads(EVERY.read_text()))
+
+
+def test_a_one_button_task_has_no_gateway() -> None:
+    # Operaton refuses an exclusive gateway with one conditional flow (ENGINE-09005, #213)
+    r = compile(every_construct(), "ec")
+    xml = r.bpmn["zm_ec__every__bd.bpmn"]
+    root = ET.fromstring(xml)
+    gateways = {g.get("id") for g in root.iter(f"{{{NS['bpmn']}}}exclusiveGateway")}
+    assert "bd_submit_gw" not in gateways
+    (out,) = [
+        f for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow") if f.get("sourceRef") == "bd_submit"
+    ]
+    assert out.get("targetRef") == "bd_route" and out.get("name") == "Submit for review"
+    assert out.find("bpmn:conditionExpression", NS) is None
+    # the form still offers the button and sets the outcome
+    assert "Submit for review" in json.dumps(r.forms["bd_submit"].schema)
+    assert "bd_submit_outcome" in r.routing_vars["bd_submit"]
+
+
+def test_a_gateway_with_one_conditional_flow_is_refused() -> None:
+    p = Proc("p", "P")
+    p.node("start", "start")
+    p.node("t", "task", "T", form="zm:t", groups="g")
+    p.node("t_gw", "xor")
+    p.node("done", "end")
+    p.flow("start", "t")
+    p.flow("t", "t_gw")
+    p.flow("t_gw", "done", "${x == 'a'}")
+    with pytest.raises(CompileError, match="t_gw after t"):
+        p.xml()
+
+
+def test_a_task_name_cannot_be_an_expression() -> None:
+    with pytest.raises(ValueError, match="expression"):
+        Proc("p", "P").node("t", "task", "Hi #{execution}", form="zm:t", groups="g")
+
+
+def test_stage_names_stay_inside_their_string_literal() -> None:
+    assert set_var("stage", "Legal \\") == "${execution.setVariable('stage', 'Legal \\\\')}"
+    assert set_var("stage", "it's") == "${execution.setVariable('stage', 'it\\'s')}"
+
+
+def test_a_rule_that_slips_past_validation_still_cannot_be_compiled() -> None:
+    from zm_compiler.compile import _Compiler
+
+    wf = every_construct()
+    c = _Compiler(wf, "ec")
+    assert c.cond("area > 100") == "area > 100"
+    with pytest.raises(CompileError, match="is not a field key"):
+        c.cond("execution.getProcessEngineServices()")
+
+
+def test_a_route_to_a_task_with_a_skip_rule_goes_through_its_skip_gateway() -> None:
+    # without it, a task reached by a route ignored its skip_if (found in #213's review)
+    root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    targets = {
+        f.get("name"): f.get("targetRef")
+        for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+        if f.get("sourceRef") == "bd_route_gw"
+    }
+    assert targets == {"Large": "bd_large_skip", "Otherwise": "bd_small"}
+
+
+def test_a_parallel_split_has_one_incoming_flow() -> None:
+    # bd_large and its skip both lead to the lanes: straight into the parallel gateway, the
+    # engine waited for both and never started the lanes (#213's engine test)
+    root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    flows = list(root.iter(f"{{{NS['bpmn']}}}sequenceFlow"))
+    assert [f.get("sourceRef") for f in flows if f.get("targetRef") == "split4"] == ["enter4"]
+    assert sorted(f.get("sourceRef") for f in flows if f.get("targetRef") == "enter4") == [
+        "bd_large",
+        "bd_large_skip",
+    ]
+
+
+def test_a_lane_task_with_a_skip_rule_enters_and_leaves_through_gateways() -> None:
+    # the split went straight to the task (skip ignored), and a skip flow into the join would
+    # make it wait for a third token
+    root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    flows = [
+        (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    ]
+    assert ("split4", "bd_lane_a_skip") in flows and ("split4", "bd_lane_a") not in flows
+    assert sorted(src for src, tgt in flows if tgt == "join4") == ["bd_lane_a_out", "bd_lane_b"]
+    assert sorted(src for src, tgt in flows if tgt == "bd_lane_a_out") == [
+        "bd_lane_a",
+        "bd_lane_a_skip",
+    ]

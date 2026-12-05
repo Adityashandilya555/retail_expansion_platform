@@ -35,13 +35,13 @@ class Problem:
         return f"{self.source} · {self.where}: {self.message}"
 
 
-def check_document(source: str, doc: Any) -> list[Problem]:
-    """Validate and compile one workflow.json."""
-    errors = validate(doc)
+def check_document(source: str, doc: Any, *, rules: bool = True) -> list[Problem]:
+    """Validate and compile one workflow.json (`rules`: see `zm_schema.validate`)."""
+    errors = validate(doc, rules=rules)
     if errors:
         return [Problem(source, e.path, e.message) for e in errors]
     try:
-        compile(migrate(doc), "compat-check")
+        compile(migrate(doc, rules=rules), "compat-check", rules=rules)
     except CompileError as e:
         return [Problem(source, "document", f"doesn't compile: {e}")]
     return []

@@ -46,7 +46,13 @@ class OperatonError(ApiError):
     """Operaton refused or failed: 400 when it rejected the values, else 502.
     `upstream_status` is None when it was unreachable or didn't answer JSON."""
 
-    def __init__(self, op: str, upstream_status: int | None, upstream_type: str | None) -> None:
+    def __init__(
+        self,
+        op: str,
+        upstream_status: int | None,
+        upstream_type: str | None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         rejected = upstream_status == 400
         super().__init__(
             "The process engine rejected the values"
@@ -55,6 +61,9 @@ class OperatonError(ApiError):
         )
         self.status = 400 if rejected else 502
         self.op, self.upstream_status, self.upstream_type = op, upstream_status, upstream_type
+        # a refused deployment's parse report: {resource: {errors: [{message, elementIds, …}]}}
+        # (engine-rest ParseExceptionDto); None for every other failure
+        self.details = details
 
 
 def variables(values: Mapping[str, Any]) -> dict[str, Json]:
@@ -128,7 +137,10 @@ class OperatonClient:
                 error = f"{kind}: {message}"
                 if status == 404 or (status == 500 and _NOT_FOUND.search(message)):
                     raise NotFound("Not found")
-                raise OperatonError(op, status, kind)
+                details = upstream.get("details")
+                raise OperatonError(
+                    op, status, kind, details if isinstance(details, dict) else None
+                )
             if not response.content:
                 return None
             try:

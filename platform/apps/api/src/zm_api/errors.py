@@ -33,6 +33,18 @@ class FieldError(BaseModel):
     message: str
 
 
+class EngineMessage(BaseModel):
+    """One reason the process engine refused a release's BPMN: owner console only."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    resource: str
+    """The deployed file, e.g. `zm_pilot__store_launch__legal.bpmn`."""
+    message: str
+    elements: list[str]
+    """BPMN element ids the message is about, e.g. `ma_note_gw`."""
+
+
 class Problem(BaseModel):
     """Problem details (RFC 9457), the body of every error response."""
 
@@ -51,6 +63,8 @@ class Problem(BaseModel):
     code: str | None = None
     """Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
     `preview` or a 503's `storage_not_configured`; null when the status says it all."""
+    engine: list[EngineMessage] | None = None
+    """Why the process engine refused a Publish, one entry per message; otherwise null."""
 
 
 RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -68,8 +82,10 @@ class ApiError(Exception):
         headers: dict[str, str] | None = None,
         errors: list[FieldError] | None = None,
         code: str | None = None,
+        engine: list[EngineMessage] | None = None,
     ) -> None:
         super().__init__(detail)
+        self.engine = engine
         self.detail = detail
         self.headers = headers
         self.errors = errors  # e.g. a 409 on one field of a form
@@ -133,6 +149,7 @@ def problem(
     headers: dict[str, str] | None = None,
     errors: list[FieldError] | None = None,
     code: str | None = None,
+    engine: list[EngineMessage] | None = None,
 ) -> JSONResponse:
     body = Problem(
         title=HTTPStatus(status).phrase,
@@ -141,6 +158,7 @@ def problem(
         request_id=request_id.get(),
         errors=errors,
         code=code,
+        engine=engine,
     ).model_dump()
     return JSONResponse(body, status_code=status, headers=headers, media_type=PROBLEM)
 
@@ -152,7 +170,7 @@ def _pointer(loc: tuple[int | str, ...]) -> str:
 
 async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ApiError)
-    return problem(exc.status, exc.detail, exc.headers, exc.errors, exc.code)
+    return problem(exc.status, exc.detail, exc.headers, exc.errors, exc.code, exc.engine)
 
 
 async def _http_error(_: Request, exc: Exception) -> JSONResponse:

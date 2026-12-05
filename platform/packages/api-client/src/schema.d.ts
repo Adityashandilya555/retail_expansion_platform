@@ -1915,6 +1915,24 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * EngineMessage
+         * @description One reason the process engine refused a release's BPMN: owner console only.
+         */
+        EngineMessage: {
+            /**
+             * Elements
+             * @description BPMN element ids the message is about, e.g. `ma_note_gw`.
+             */
+            elements: string[];
+            /** Message */
+            message: string;
+            /**
+             * Resource
+             * @description The deployed file, e.g. `zm_pilot__store_launch__legal.bpmn`.
+             */
+            resource: string;
+        };
         /** EventOut */
         EventOut: {
             /**
@@ -2506,6 +2524,11 @@ export interface components {
             code: string | null;
             /** Detail */
             detail: string | null;
+            /**
+             * Engine
+             * @description Why the process engine refused a Publish, one entry per message; otherwise null.
+             */
+            engine: components["schemas"]["EngineMessage"][] | null;
             /**
              * Errors
              * @description One entry per invalid field (422, or a 409 on a taken value); otherwise null.

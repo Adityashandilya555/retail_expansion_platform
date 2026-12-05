@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, publish, releases
 from zm_api.context import Resolver
-from zm_api.errors import NotFound, ServiceUnavailable, UnprocessableContent
+from zm_api.errors import EngineMessage, NotFound, ServiceUnavailable, UnprocessableContent
 from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
@@ -325,3 +325,104 @@ def test_a_database_failure_is_503_with_a_retry_hint() -> None:
     ctx = type("Ctx", (), {"db": Db(), "client": client})()
     with pytest.raises(ServiceUnavailable, match="publish again"):
         asyncio.run(publish.publish(ctx, None, None))  # type: ignore[arg-type]
+
+
+def test_an_engine_refusal_lists_each_message_with_its_resource() -> None:
+    from .test_operaton_client import PARSE_REFUSAL
+
+    assert publish.engine_messages(PARSE_REFUSAL["details"]) == [
+        EngineMessage(
+            resource="zm_pilot__store_launch__legal.bpmn",
+            message=PARSE_REFUSAL["details"]["zm_pilot__store_launch__legal.bpmn"]["errors"][0][
+                "message"
+            ],
+            elements=["ma_note_gw"],
+        )
+    ]
+
+
+def test_publish_answers_400_with_the_engines_reasons(
+    api: TestClient, rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Route → `publish()` → `_deploy()`: only the vault and the engine are stand-ins."""
+    from zm_api.operaton import OperatonError
+
+    from .test_operaton_client import PARSE_REFUSAL
+
+    class Conn:
+        async def execute(self, *_: Any) -> None:  # the advisory lock
+            return None
+
+    class Db:
+        @asynccontextmanager
+        async def begin(self):  # noqa: ANN202
+            yield Conn()
+
+    async def draft(*_: Any, **__: Any) -> dict[str, Any]:
+        return matrix_retail()
+
+    async def empty(*_: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(releases, "get_draft", draft)
+    monkeypatch.setattr(releases, "published_fields", empty)
+    monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
+    monkeypatch.setattr(publish, "_ensure_groups", empty)
+    refusal = OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])
+    row = rows["pilot-local"]
+    ctx = type("Ctx", (), {"db": Db(), "client": row, "operaton": _Engine(refusal)})()
+
+    async def context(_row: Client) -> Any:
+        return ctx
+
+    monkeypatch.setattr(api.app.state.resolver, "context", context)  # type: ignore[attr-defined]
+    response = api.post(
+        f"/owner/clients/{row.id}/publish", headers=bearer(token("owner", client=None))
+    )
+    assert response.status_code == 400, response.text
+    (message,) = response.json()["engine"]
+    assert message["resource"] == "zm_pilot__store_launch__legal.bpmn"
+    assert message["elements"] == ["ma_note_gw"]
+    assert "only one outgoing sequence flow" in message["message"]
+
+
+class _Engine:
+    def __init__(self, error: Exception | None) -> None:
+        self.error = error
+
+    async def deploy(self, name: str, files: dict[str, str], source: str) -> dict[str, Any]:
+        if self.error:
+            raise self.error
+        return {"id": f"{name}:{source}:{len(files)}"}
+
+
+def test_deploy_turns_the_engines_parse_report_into_a_400_and_passes_other_errors_on() -> None:
+    from zm_api.operaton import OperatonError
+
+    from .test_operaton_client import PARSE_REFUSAL
+
+    files = {"a.bpmn": "<x/>"}
+    assert (
+        asyncio.run(publish._deploy(_Engine(None), "c", files))["id"]
+        == f"c-release:{publish.SOURCE}:1"
+    )
+
+    with pytest.raises(publish.BadRequest) as refused:
+        asyncio.run(
+            publish._deploy(
+                _Engine(OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])),
+                "c",
+                files,
+            )
+        )
+    assert refused.value.engine == publish.engine_messages(PARSE_REFUSAL["details"])
+
+    unreadable = OperatonError("deploy", 400, "ParseException", {})
+    with pytest.raises(OperatonError) as kept:
+        asyncio.run(publish._deploy(_Engine(unreadable), "c", files))
+    assert kept.value is unreadable
+
+    down = OperatonError("deploy", 503, None)
+    with pytest.raises(OperatonError) as passed:
+        asyncio.run(publish._deploy(_Engine(down), "c", files))
+    assert passed.value is down

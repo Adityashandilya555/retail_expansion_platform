@@ -41,7 +41,9 @@ from zm_api import cr_review, decisions, drafts, releases, versioning
 from zm_api.clients import forget_overview
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import (
+    BadRequest,
     Conflict,
+    EngineMessage,
     NotFound,
     ServiceUnavailable,
     UnprocessableContent,
@@ -139,6 +141,32 @@ def release_values(
     }
 
 
+async def _deploy(operaton: Any, slug: str, files: dict[str, str]) -> dict[str, Any]:
+    """Deploy the release; the engine's parse report becomes a 400 that lists its messages."""
+    try:
+        return await operaton.deploy(f"{slug}-release", files, source=SOURCE)
+    except OperatonError as e:
+        messages = engine_messages(e.details) if e.details is not None else []
+        if not messages:  # no parse report we can read: keep the engine's own error
+            raise
+        raise BadRequest("The process engine refused the release", engine=messages) from None
+
+
+def engine_messages(details: dict[str, Any]) -> list[EngineMessage]:
+    """Operaton's parse report (engine-rest `ParseExceptionDto`), one entry per error (#213)."""
+    return [
+        EngineMessage(
+            resource=resource,
+            message=str(problem.get("message") or ""),
+            elements=[str(e) for e in problem.get("elementIds") or []],
+        )
+        for resource, report in details.items()
+        if isinstance(report, dict)
+        for problem in report.get("errors") or []
+        if isinstance(problem, dict)
+    ]
+
+
 async def _ensure_groups(ctx: ClientContext, release: Release) -> None:
     """Reads before it writes: creating a group twice is refused by Operaton (400 "The group
     already exists"; a true insert race can surface as another error). If our create is refused,
@@ -188,7 +216,7 @@ async def publish(
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}
-            deployment = await ctx.operaton.deploy(f"{slug}-release", files, source=SOURCE)
+            deployment = await _deploy(ctx.operaton, slug, files)
             deployment_id = deployment["id"]
 
             row = await releases.release_by_deployment(conn, deployment_id)
