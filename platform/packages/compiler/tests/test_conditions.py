@@ -39,8 +39,9 @@ def test_numbers_are_formatted_here() -> None:
     for bad in (float("inf"), float("nan")):
         with pytest.raises(Exception, match="finite"):
             literal(bad)
-    with pytest.raises(Exception, match="control"):
-        literal("a\nb")
+    for bad in ("a\nb", "\uffff", "\ud800"):
+        with pytest.raises(Exception, match="control"):
+            literal(bad)
 
 
 @pytest.mark.parametrize("key", ["empty", "not", "div", "instanceof", "null"])

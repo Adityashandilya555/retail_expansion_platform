@@ -1070,6 +1070,20 @@
         "name": ""
       },
       "expected": true
+    },
+    {
+      "name": "checklist all no is empty",
+      "condition": {
+        "field": "docs",
+        "op": "is_empty"
+      },
+      "values": {
+        "docs": {
+          "gst": "no",
+          "pan": "no"
+        }
+      },
+      "expected": true
     }
   ]
 }

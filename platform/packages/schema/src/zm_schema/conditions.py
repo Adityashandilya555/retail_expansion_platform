@@ -7,7 +7,7 @@ holds the cases all of them must agree on. The meaning:
 - A comparison on an unset field (or against an unset `{field}`) is false, `ne` and `not_in`
   included: only `is_empty` and `not` are true for a value nobody filled.
 - Text, select, date and user values count as unset when empty (""), lists when they have no
-  items. (A number field never holds "": JUEL would coerce it to 0.)
+  items. A number or yes_no never holds "" (see `BLANKABLE`).
 - multi_select and checklist reach the engine as comma-wrapped strings (`,a,b,`, see
   `engine_value`), as `initiator_groups` does: the engine takes no lists (D5).
 """
@@ -34,6 +34,9 @@ from zm_schema.models import (
 NUMBER = {"number", "currency", "percent", "rating", "computed"}
 TEXT = {"text", "textarea"}
 LIST = {"multi_select", "checklist"}
+BLANKABLE = TEXT | {"select", "date", "user"}
+"""Types whose "" counts as unset. A number or yes_no never holds "" (the form schema refuses
+it, and JUEL would coerce it to 0 / false): what a rule says of one is left undefined."""
 
 OPS: dict[str, tuple[str, ...]] = {
     **{t: ("eq", "ne", "gt", "gte", "lt", "lte", "between", "is_set", "is_empty") for t in NUMBER},
@@ -56,8 +59,9 @@ EL_RESERVED = frozenset(
     "and or not eq ne lt gt le ge true false null empty div mod instanceof".split()
 )
 """EL's reserved words (JSR-245 1.17): a field so named can't be a rule variable."""
-CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-"""Control characters: XML 1.0 refuses most, and the BPMN carries rule values as XML text."""
+CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+"""What XML 1.0 refuses (control characters, lone surrogates, U+FFFE/FFFF), plus tab, newline
+and DEL: the BPMN carries rule values as XML text."""
 CHECKED = "yes"
 """A checklist item counts as ticked when its answer is `yes` (`no` and `na` don't)."""
 
@@ -139,7 +143,7 @@ def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
     v, op = values.get(c.field), c.op
     if ftype in LIST:
         v = _items(v)
-    elif v == "":
+    elif v == "" and ftype in BLANKABLE:
         v = None  # "" is unset (the JUEL guards `f != ''` too)
     if op in ("is_set", "is_uploaded"):
         return _set(v)
@@ -150,7 +154,7 @@ def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
     x: Any = c.value
     if isinstance(x, FieldRef):
         x = values.get(x.field)
-        x = None if x == "" else x
+        x = None if x == "" and ftype in BLANKABLE else x
     if v is None or x is None:
         return False
     match op:
@@ -293,7 +297,7 @@ def from_v1(rule: str, fields: Mapping[str, Mapping[str, Any]]) -> dict[str, Any
         if parser.pos != len(tokens):
             raise _Untyped(rule)
         return cond
-    except _Untyped:
+    except (_Untyped, RecursionError):  # a rule nested past Python's stack stays as written
         return {"legacy": rule}
 
 
@@ -359,7 +363,9 @@ class _Parser:
         if t == ("name", "empty"):
             self.take()
             key = self.field()
-            if "is_empty" not in OPS.get(self.fields[key].get("type", ""), ()):
+            ftype = self.fields[key].get("type", "")
+            # a list reaches the engine as `,,` when nothing is picked: EL's `empty` says false
+            if ftype in LIST or "is_empty" not in OPS.get(ftype, ()):
                 raise _Untyped(key)
             return {"field": key, "op": "is_empty"}
         if t == ("op", "("):

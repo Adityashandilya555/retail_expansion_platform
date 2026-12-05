@@ -162,17 +162,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
             err(p, "'sum' is reserved: formulas use it")
-        elif rules and key in EL_RESERVED:
-            err(p, f"'{key}' is reserved: rules couldn't read a field named so")
         if f.type in {"select", "multi_select", "checklist"} and not f.options:
             err(join(p, "options"), f"a {f.type} field needs options")
         ids = [o.id for o in f.options or []]
         dupes = sorted({x for x in ids if ids.count(x) > 1})
         if dupes:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
-        # a list reaches the engine as `,a,b,` (D5): an id with a comma would read as two
-        if rules and f.type in LIST and any("," in x for x in ids):
-            err(join(p, "options"), "an option id of a list field can't contain a comma")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         # #53: line items' starting rows, computed formulas
@@ -341,6 +336,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(path, "op"), f"'{c.op}' doesn't suit a {f.type} field: use {', '.join(ops)}")
             return
         options = [o.id for o in f.options or []]
+        # only a field a rule reads reaches the engine (routing vars): only then do these matter
+        if c.field in EL_RESERVED:
+            err(join(path, "field"), f"'{c.field}' is an EL word: rename the field to test it")
+        # a list reaches the engine as `,a,b,` (D5): an id with a comma would read as two
+        if f.type in LIST and any("," in x for x in options):
+            msg = f"an option id of '{c.field}' has a comma: a rule can't test it"
+            err(join(path, "field"), msg)
         if problem := value_problem(c, f.type, options):
             err(join(path, "value"), problem)
         elif isinstance(c.value, FieldRef):
@@ -348,6 +350,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             group = next((g for g in (NUMBER, TEXT, {"date"}) if f.type in g), {f.type})
             if other is None:
                 err(join(path, "value.field"), f"unknown field '{c.value.field}'")
+            elif c.value.field in EL_RESERVED:
+                err(join(path, "value.field"), f"'{c.value.field}' is an EL word: rename the field")
             elif other.type not in group:
                 err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
             elif rules and c.value.field not in before:

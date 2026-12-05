@@ -195,20 +195,25 @@ def test_the_deploy_gate_checks_only_what_the_compiler_needs(minimal: dict[str, 
         assert validate(doc, rules=False) == []
 
 
-def test_a_field_a_rule_could_not_read_is_refused(minimal: dict[str, Any]) -> None:
+def test_a_field_a_rule_could_not_read_is_refused_only_when_a_rule_reads_it(
+    minimal: dict[str, Any],
+) -> None:
     doc = copy.deepcopy(minimal)
     doc["fields"]["empty"] = {"type": "number", "label": "Empty"}
     doc["fields"]["tags"] = {
         "type": "multi_select",
         "label": "Tags",
-        "options": [{"id": "a,b", "label": "Odd"}],
+        "options": [{"id": "Delhi, NCR", "label": "Delhi NCR"}],
     }
     doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "empty"}], [{"field": "tags"}]]
+    assert validate(doc) == []  # no rule reads them: they never reach the engine
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {
+        "all": [{"field": "empty", "op": "is_set"}, {"field": "tags", "op": "is_empty"}]
+    }
     assert [(e.path, e.message) for e in validate(doc)] == [
-        ("fields.empty", "'empty' is reserved: rules couldn't read a field named so"),
-        ("fields.tags.options", "an option id of a list field can't contain a comma"),
+        (f"{AT}.all[0].field", "'empty' is an EL word: rename the field to test it"),
+        (f"{AT}.all[1].field", "an option id of 'tags' has a comma: a rule can't test it"),
     ]
-    assert validate(doc, rules=False) == []  # a live release with them still deploys
 
 
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
@@ -235,6 +240,7 @@ FIELDS = {
     "dt": {"type": "date"},
     "dt2": {"type": "date"},
     "div": {"type": "number"},
+    "tags": {"type": "multi_select", "options": [{"id": "x", "label": "X"}]},
 }
 
 
@@ -296,6 +302,8 @@ def test_a_v1_rule_in_the_typed_subset_becomes_a_condition(rule: str, cond: Any)
         "!a > 1",
         "dt > '2026-13-45'",  # not a date
         "div > 1",  # an EL word as a field key
+        "empty tags",  # nothing picked reaches EL as ",,": `empty` says false
+        "!" * 5000 + "y",  # nested past Python's stack
     ],
 )
 def test_any_other_v1_rule_is_kept_as_legacy(rule: str) -> None:
