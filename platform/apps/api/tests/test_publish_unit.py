@@ -15,7 +15,13 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, publish, releases
 from zm_api.context import Resolver
-from zm_api.errors import EngineMessage, NotFound, ServiceUnavailable, UnprocessableContent
+from zm_api.errors import (
+    Conflict,
+    EngineMessage,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
