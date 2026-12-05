@@ -50,16 +50,53 @@ def test_an_engine_update_equal_to_a_submission_is_not_counted_twice() -> None:
 
 def test_a_reassign_row_reads_its_author_from_task_reassignments() -> None:
     rows = [ValueRow("owner", "u2", T0, None)]
-    moves = [Reassignment("bd_fill", T0 + timedelta(milliseconds=400), SUP)]
+    moves = [Reassignment("bd_fill", "owner", T0 + timedelta(milliseconds=400), SUP)]
     (e,) = merge(rows, {}, moves, [], {}, STEPS)
     assert (e.source, e.by, e.step, e.step_name) == ("reassign", SUP, "bd_fill", "Fill")
 
 
 def test_a_null_submission_row_without_reassignment_is_a_correction() -> None:
     rows = [ValueRow("rent", 1, T0, None)]
-    far = [Reassignment("bd_fill", T0 + timedelta(seconds=5), SUP)]
+    far = [Reassignment("bd_fill", "rent", T0 + timedelta(seconds=5), SUP)]
     (e,) = merge(rows, {}, far, [], LABELS, STEPS)
     assert (e.source, e.by, e.step) == ("correction", None, None)
+
+
+def test_a_reassignment_of_another_field_is_not_credited() -> None:
+    rows = [ValueRow("owner", "u2", T0, None)]
+    other = [Reassignment("bd_fill", "rent", T0, SUP)]
+    (e,) = merge(rows, {}, other, [], {}, STEPS)
+    assert e.source == "correction"
+
+
+def test_call_activity_copies_of_a_value_are_not_changes() -> None:
+    """A stage's `in`/`out variables="all"` rewrites every variable at its start and end."""
+    s1 = uuid4()
+    rows = [ValueRow("rule", "a", T0, s1)]
+    subs = {s1: Submission(BD, "bd_fill")}
+
+    def d(value: str, minute: int, activity: str) -> dict:
+        return {
+            "variableName": "rule",
+            "value": value,
+            "time": f"2026-10-18T10:{minute:02d}:00.000+0000",
+            "activityInstanceId": f"{activity}:77",
+        }
+
+    copies = [d("a", 1, "stage1"), d("a", 1, "stage2"), d("b", 5, "bd_fill"), d("b", 9, "stage1")]
+    found = merge(rows, subs, [], copies, {}, STEPS)
+    assert [(e.source, e.old, e.new, e.step) for e in found] == [
+        ("engine", "a", "b", "bd_fill"),
+        ("submission", None, "a", "bd_fill"),
+    ]
+
+
+def test_an_engine_update_before_its_late_committed_submission_is_not_counted_twice() -> None:
+    s1 = uuid4()
+    rows = [ValueRow("outcome", "yes", T0 + timedelta(minutes=10), s1)]
+    early = {"variableName": "outcome", "value": "yes", "time": "2026-10-18T09:00:00.000+0000"}
+    found = merge(rows, {s1: Submission(BD, "bd_fill")}, [], [early], {}, STEPS)
+    assert [e.source for e in found] == ["submission"]
 
 
 def test_start_form_rows_are_start_by_the_creator() -> None:
@@ -144,6 +181,9 @@ class _Rows(list):
     def one(self) -> SimpleNamespace:
         return self[0]
 
+    def one_or_none(self) -> SimpleNamespace | None:
+        return self[0] if self else None
+
 
 class FakeConn:
     def __init__(self, tables: dict[str, list[SimpleNamespace]]) -> None:
@@ -180,7 +220,7 @@ class FakeOperaton:
             return []
         at = "2026-10-18T10:00:00.000+0000"
         return [
-            {"variableName": "rent", "value": 5, "time": at, "activityId": "bd_fill"},
+            {"variableName": "rent", "value": 5, "time": at, "activityInstanceId": "bd_fill:12"},
             {"variableName": "secret", "value": 1, "time": at},
             {"variableName": "unlisted", "value": 1, "time": at},
         ]
@@ -234,6 +274,12 @@ def test_history_of_an_unknown_or_out_of_scope_case_is_404(monkeypatch: pytest.M
     ctx = world(monkeypatch, admits=False)
     with pytest.raises(NotFound):
         asyncio.run(field_history.history(ctx, BD, "MX-1", None))
+
+
+def test_history_of_a_field_outside_the_workflow_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch)
+    with pytest.raises(NotFound):
+        asyncio.run(field_history.history(ctx, BD, "MX-1", "initiator"))
 
 
 def test_history_of_a_hidden_field_is_403(monkeypatch: pytest.MonkeyPatch) -> None:

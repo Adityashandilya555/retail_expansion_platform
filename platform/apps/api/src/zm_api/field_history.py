@@ -44,6 +44,7 @@ class Submission:
 @dataclass(frozen=True)
 class Reassignment:
     task_def_key: str
+    field: str
     at: datetime
     by_user: UUID
 
@@ -96,7 +97,14 @@ def merge(
         if sub is not None:
             found.append(entry(r.field, r.at, r.value, sub.by, sub.task_def_key, "submission"))
             continue
-        move = next((m for m in reassignments if abs(m.at - r.at) <= REASSIGN_WINDOW), None)
+        move = next(
+            (
+                m
+                for m in reassignments
+                if m.field == r.field and abs(m.at - r.at) <= REASSIGN_WINDOW
+            ),
+            None,
+        )
         if move is not None:
             found.append(entry(r.field, r.at, r.value, move.by_user, move.task_def_key, "reassign"))
         elif started is not None and abs(started.at - r.at) <= REASSIGN_WINDOW:
@@ -107,17 +115,25 @@ def merge(
     for d in engine_details:
         field, at, value = d["variableName"], time_of(d["time"]), d.get("value")
         if any(
-            r.field == field and r.value == value and abs(r.at - at) <= DEDUPE for r in values_rows
-        ):
+            r.field == field
+            and r.value == value
+            and (abs(r.at - at) <= DEDUPE or (r.at >= at and r.submission_id in submissions))
+            for r in values_rows
+        ):  # the same value, recorded with a submission (committed later than the engine wrote it)
             continue
-        found.append(entry(field, at, value, None, d.get("activityId"), "engine"))
+        step = d.get("activityInstanceId")  # `<activityId>:<id>`
+        found.append(entry(field, at, value, None, step.split(":")[0] if step else None, "engine"))
 
     found.sort(key=lambda e: e.at)
     last: dict[str, Any] = {}
+    kept: list[FieldChange] = []
     for e in found:
+        if e.source == "engine" and e.field in last and last[e.field] == e.new:
+            continue  # a call activity's in/out copy of a value, across instances: no change
         e.old = last.get(e.field)
         last[e.field] = e.new
-    return found[::-1][:MAX_ENTRIES]
+        kept.append(e)
+    return kept[::-1][:MAX_ENTRIES]
 
 
 async def _instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
@@ -129,17 +145,14 @@ async def _instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
 async def hidden_for(
     conn: AsyncConnection,
     workflow: Mapping[str, Any],
-    forms: Mapping[str, Any],
-    flow: str,
+    start_form: Mapping[str, Any] | None,
     levels: Mapping[str, int],
 ) -> set[str]:
-    """The fields hidden from a viewer, as `cases.get_case` hides values: those the case's start
-    form hides, those every form of its release hides from the viewer, and the active release's
-    rules (`tasks.hidden_now`)."""
-    return (
-        cases.hidden_start_fields(forms.get(f"start:{flow}"), levels)
-        | tasks.hidden_fields(workflow, levels)
-        | await tasks.hidden_now(conn, workflow, levels)
+    """The fields hidden from a viewer, as `cases.get_case` hides values: those the start form
+    (the one `get_case` uses) hides, and those every form of the case's release or the active
+    one hides from them (`tasks.hidden_now`)."""
+    return cases.hidden_start_fields(start_form, levels) | await tasks.hidden_now(
+        conn, workflow, levels
     )
 
 
@@ -161,8 +174,19 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
                 {"v": case.release_version},
             )
         ).one()
+        newer = (
+            await conn.execute(
+                text("select workflow, forms from app.releases where active and version > :v"),
+                {"v": case.release_version},
+            )
+        ).one_or_none()
         workflow = release.workflow
-        hidden = await hidden_for(conn, workflow, release.forms, case.flow, me.levels)
+        defs = workflow.get("fields", {})
+        if field is not None and field not in defs:
+            raise NotFound("No such field")
+        key = f"start:{case.flow}"
+        now = newer if newer is not None and key in newer.forms else release
+        hidden = await hidden_for(conn, workflow, now.forms.get(key), me.levels)
         if field is not None and field in hidden:
             raise Forbidden("You can't see this field")
         where = " and field = :f" if field is not None else ""
@@ -188,17 +212,16 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
             )
         }
         moves = [
-            Reassignment(r.task_def_key, r.at, r.by_user)
+            Reassignment(r.task_def_key, r.field, r.at, r.by_user)
             for r in await conn.execute(
                 text(
-                    "select task_def_key, at, by_user from app.task_reassignments"
+                    "select task_def_key, field, at, by_user from app.task_reassignments"
                     " where case_id = :c"
                 ),
                 {"c": case.id},
             )
         ]
         instances = await _instances(conn, case)
-        defs = workflow.get("fields", {})
         created = (
             await conn.execute(
                 text("select created_at, created_by from app.cases where id = :c"), {"c": case.id}
