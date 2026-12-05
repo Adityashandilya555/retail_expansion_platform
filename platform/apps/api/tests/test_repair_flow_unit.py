@@ -11,6 +11,8 @@ import pytest
 from zm_api import cases, repair, tasks
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import OperatonError
+from zm_compiler import compile
+from zm_schema import migrate
 
 from .test_tasks_unit import matrix_retail
 
@@ -27,6 +29,7 @@ CASE = tasks.Case(
 
 
 LOCK_PARAMS: list[Any] = []
+ROUTING = compile(migrate(DOC), "pilot-local").routing_vars
 
 
 class Result:
@@ -46,6 +49,8 @@ class FakeConn:
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(stmt)
+        if "routing_vars" in sql:
+            return Result([ROUTING])
         if "from app.releases" in sql:
             return Result([SimpleNamespace(version=1, workflow=DOC)])
         if "select cancelled" in sql:
@@ -114,6 +119,9 @@ class Engine:
     async def find_instances(self, query: dict) -> list[dict]:
         self.calls.append(("find", query))
         return [{"id": "pi-2"}] if self.restarted else []  # the closed pi-1 isn't running
+
+    async def variable_names(self, pid: str) -> set[str]:
+        return {"initiator", "bd_review_draft_outcome"}  # kept by the restart; no lic_* among them
 
     async def set_variables(self, pid: str, values: dict) -> None:
         self.calls.append(("vars", pid, values))
@@ -264,8 +272,12 @@ def test_a_reopen_relinks_the_case_to_the_new_instance() -> None:
     engine = Engine(status="closed:legal", history=CLOSED)
     out, c = do(engine, "reopen", "legal")
     assert out.process_instance_id == "pi-2"
-    assert [x[0] for x in engine.calls] == ["find", "restart", "find", "vars"]
+    assert [x[0] for x in engine.calls] == ["find", "restart", "find", "vars", "find", "vars"]
     assert engine.calls[3] == ("vars", "pi-2", {"case_status": "open"})
+    # #243: the reopened instance gets the start's null seeds, but not over what it kept
+    seeded = engine.calls[5][2]
+    assert engine.calls[5][1] == "pi-2" and seeded["lic_fssai"] is None
+    assert "bd_review_draft_outcome" not in seeded and set(seeded.values()) == {None}
     assert any("insert into app.case_instances" in line for line in c.db.log)
     assert any("update app.cases set process_instance_id" in line for line in c.db.log)
 
