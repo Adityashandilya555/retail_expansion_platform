@@ -1,5 +1,7 @@
-import { Text, Timeline } from "@mantine/core";
-import { flowOf, WithCase, type CaseDetail } from "../../src/cases";
+import { SegmentedControl, Stack, Text, Timeline } from "@mantine/core";
+import { useState } from "react";
+import { useFieldHistory } from "../../src/FieldHistory";
+import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 type CaseEvent = CaseDetail["events"][number];
@@ -8,6 +10,24 @@ const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "clos
 /** case_activity v1 (S2-29, #94): the case's events from `GET /app/cases/{code}`, oldest first:
  * what, who and when; the API sends no values (a reassignment's names only to those who may see
  * the person field). */
+/** "Changes" (S3-53): who changed which field and at which step, without values. */
+function Changes({ code }: { code: string }) {
+  const found = useFieldHistory(code, undefined);
+  if (found.isPending) return <Loading />;
+  if (found.isError) return <Failed message="Couldn't load the changes." onRetry={() => void found.refetch()} />;
+  return (
+    <Timeline role="list" aria-label="Changes" bulletSize={12} lineWidth={2}>
+      {found.data.map((e, i) => (
+        <Timeline.Item key={i} role="listitem" title={`${e.by_name ?? "The system"} changed ${e.label}${e.step_name ? ` at ${e.step_name}` : ""}`}>
+          <Text size="sm" c="dimmed">
+            <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+          </Text>
+        </Timeline.Item>
+      ))}
+    </Timeline>
+  );
+}
+
 export function CaseActivity({ ui, page }: BlockProps) {
   const flow = flowOf(ui, page.flow);
   const stageName = (key: string | null | undefined) => flow?.stages.find((s) => s.key === key)?.name ?? key;
@@ -18,9 +38,15 @@ export function CaseActivity({ ui, page }: BlockProps) {
     if (e.kind === "reassigned") return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}`;
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;
   };
+  const [view, setView] = useState<"All" | "Changes">("All");
   return (
     <WithCase ui={ui} page={page}>
       {(c, label) => (
+        <Stack gap="md">
+          <SegmentedControl aria-label="Activity filter" data={["All", "Changes"]} value={view} onChange={(v) => setView(v === "Changes" ? "Changes" : "All")} />
+          {view === "Changes" ? (
+            <Changes code={c.code} />
+          ) : (
         <Timeline role="list" aria-label="Activity" bulletSize={12} lineWidth={2}>
           {c.events.map((e, i) => (
             <Timeline.Item key={i} role="listitem" title={title(e, label)}>
@@ -31,6 +57,8 @@ export function CaseActivity({ ui, page }: BlockProps) {
             </Timeline.Item>
           ))}
         </Timeline>
+          )}
+        </Stack>
       )}
     </WithCase>
   );

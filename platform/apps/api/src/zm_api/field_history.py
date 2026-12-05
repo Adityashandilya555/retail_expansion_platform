@@ -24,7 +24,7 @@ from zm_api.operaton import Json, time_of
 MAX_ENTRIES = 500
 DEDUPE = timedelta(seconds=5)
 REASSIGN_WINDOW = timedelta(seconds=1)
-Source = Literal["submission", "reassign", "correction", "engine"]
+Source = Literal["start", "submission", "reassign", "correction", "engine"]
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,14 @@ class Reassignment:
     by_user: UUID
 
 
+@dataclass(frozen=True)
+class Start:
+    """When the case was created and by whom: its start-form values are recorded then."""
+
+    at: datetime
+    by: UUID | None
+
+
 @dataclass
 class FieldChange:
     field: str
@@ -69,6 +77,7 @@ def merge(
     engine_details: Sequence[Json],
     field_labels: Mapping[str, str],
     step_names: Mapping[str, str],
+    started: Start | None = None,
 ) -> list[FieldChange]:
     """Every change of the fields in `values_rows` and `engine_details`, newest first (at most
     `MAX_ENTRIES`); `old` is the previous change's value of the same field, null for the first."""
@@ -78,7 +87,7 @@ def merge(
     ) -> FieldChange:
         return FieldChange(
             field, field_labels.get(field, field), at, None, new, by, None, step,
-            step_names.get(step, step) if step else None, source,
+            "Start" if step == "start" and source == "start" else step_names.get(step, step) if step else None, source,
         )  # fmt: skip
 
     found: list[FieldChange] = []
@@ -90,6 +99,8 @@ def merge(
         move = next((m for m in reassignments if abs(m.at - r.at) <= REASSIGN_WINDOW), None)
         if move is not None:
             found.append(entry(r.field, r.at, r.value, move.by_user, move.task_def_key, "reassign"))
+        elif started is not None and abs(started.at - r.at) <= REASSIGN_WINDOW:
+            found.append(entry(r.field, r.at, r.value, started.by, "start", "start"))
         else:
             # #260: join this row's `value_corrections` row (who corrected it, and why)
             found.append(entry(r.field, r.at, r.value, None, None, "correction"))
@@ -173,6 +184,11 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         ]
         instances = await _instances(conn, case)
         defs = workflow.get("fields", {})
+        created = (
+            await conn.execute(
+                text("select created_at, created_by from app.cases where id = :c"), {"c": case.id}
+            )
+        ).one()
     ids = list(instances)
     for instance in instances:  # each stage runs as its own instance, a call activity's
         for a in await ctx.operaton.history_activities(instance):
@@ -187,7 +203,9 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
     flow_def = tasks._flow(workflow, case.flow)
     steps = {t["id"]: t["name"] for t in tasks._flow_tasks(flow_def)} if flow_def else {}
     labels = tasks.field_labels(workflow, defs.keys())
-    found = merge(values, subs, moves, details, labels, steps)
+    found = merge(
+        values, subs, moves, details, labels, steps, Start(created.created_at, created.created_by)
+    )
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, {e.by for e in found if e.by})
     for e in found:

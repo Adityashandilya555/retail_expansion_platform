@@ -2016,7 +2016,7 @@ export interface components {
              * Source
              * @enum {string}
              */
-            source: "submission" | "reassign" | "correction" | "engine";
+            source: "start" | "submission" | "reassign" | "correction" | "engine";
             /**
              * Step
              * @description The task def key of the step that made the change.

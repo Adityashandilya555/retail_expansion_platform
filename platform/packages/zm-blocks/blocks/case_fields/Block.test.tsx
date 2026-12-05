@@ -1,4 +1,5 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { sampleCase } from "../../src/test";
@@ -62,4 +63,19 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": withDocuments }, scheme });
   await screen.findByText("Signed LOI");
   await expectNoAxeViolations();
+});
+
+test("S3-53: the history icon opens the field's timeline, old → new", async () => {
+  const history = {
+    entries: [
+      { field: "city", label: "City", at: "2026-10-21T09:00:00Z", old: "Pune", new: "Bengaluru", by: "u-sup", by_name: "Supervisor", step: "launch_sup_verdict", step_name: "Supervisor verdict", source: "submission" },
+      { field: "city", label: "City", at: "2026-10-18T09:00:00Z", old: null, new: "Pune", by: "u-bd2", by_name: "BD Manager", step: "start", step_name: "Start", source: "start" },
+    ],
+  };
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/cases/MX-0001/history": () => history } });
+  await userEvent.click(await screen.findByRole("button", { name: "History of City" }));
+  const found = within(await screen.findByRole("list", { name: "City history" })).getAllByRole("listitem");
+  expect(found[0]?.textContent).toContain("Pune → Bengaluru");
+  expect(found[0]?.textContent).toContain("Supervisor · Supervisor verdict");
+  expect(found[1]?.textContent).toContain("— → Pune");
 });

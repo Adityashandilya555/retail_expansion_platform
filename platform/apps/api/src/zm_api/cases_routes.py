@@ -173,7 +173,7 @@ class FieldChangeOut(_Model):
     step: str | None
     """The task def key of the step that made the change."""
     step_name: str | None
-    source: Literal["submission", "reassign", "correction", "engine"]
+    source: Literal["start", "submission", "reassign", "correction", "engine"]
 
 
 class FieldHistoryOut(_Model):

@@ -4,7 +4,7 @@ database or an engine."""
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from zm_api.field_history import Reassignment, Submission, ValueRow, merge
+from zm_api.field_history import Reassignment, Start, Submission, ValueRow, merge
 
 T0 = datetime(2026, 10, 18, 9, 0, tzinfo=UTC)
 BD, SUP = uuid4(), uuid4()
@@ -60,3 +60,11 @@ def test_a_null_submission_row_without_reassignment_is_a_correction() -> None:
     far = [Reassignment("bd_fill", T0 + timedelta(seconds=5), SUP)]
     (e,) = merge(rows, {}, far, [], LABELS, STEPS)
     assert (e.source, e.by, e.step) == ("correction", None, None)
+
+
+def test_start_form_rows_are_start_by_the_creator() -> None:
+    rows = [ValueRow("rent", 1, T0 + timedelta(milliseconds=300), None)]
+    (e,) = merge(rows, {}, [], [], LABELS, STEPS, Start(T0, BD))
+    assert (e.source, e.by, e.step, e.step_name) == ("start", BD, "start", "Start")
+    (late,) = merge(rows, {}, [], [], LABELS, STEPS, Start(T0 - timedelta(minutes=1), BD))
+    assert late.source == "correction"
