@@ -34,7 +34,7 @@ class FieldError(BaseModel):
 
 
 class EngineMessage(BaseModel):
-    """One reason the process engine refused a release's BPMN (#213): owner console only."""
+    """One reason the process engine refused a release's BPMN: owner console only."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -64,7 +64,7 @@ class Problem(BaseModel):
     """Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
     `preview` or a 503's `storage_not_configured`; null when the status says it all."""
     engine: list[EngineMessage] | None = None
-    """Why the process engine refused a Publish, one entry per message (#213); otherwise null."""
+    """Why the process engine refused a Publish, one entry per message; otherwise null."""
 
 
 RESPONSES: dict[int | str, dict[str, Any]] = {

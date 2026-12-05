@@ -1621,7 +1621,7 @@
         "type": "object"
       },
       "EngineMessage": {
-        "description": "One reason the process engine refused a release's BPMN (#213): owner console only.",
+        "description": "One reason the process engine refused a release's BPMN: owner console only.",
         "properties": {
           "elements": {
             "description": "BPMN element ids the message is about, e.g. `ma_note_gw`.",
@@ -3139,7 +3139,7 @@
                 "type": "null"
               }
             ],
-            "description": "Why the process engine refused a Publish, one entry per message (#213); otherwise null.",
+            "description": "Why the process engine refused a Publish, one entry per message; otherwise null.",
             "title": "Engine"
           },
           "errors": {

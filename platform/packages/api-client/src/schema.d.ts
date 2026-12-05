@@ -1917,7 +1917,7 @@ export interface components {
         };
         /**
          * EngineMessage
-         * @description One reason the process engine refused a release's BPMN (#213): owner console only.
+         * @description One reason the process engine refused a release's BPMN: owner console only.
          */
         EngineMessage: {
             /**
@@ -2526,7 +2526,7 @@ export interface components {
             detail: string | null;
             /**
              * Engine
-             * @description Why the process engine refused a Publish, one entry per message (#213); otherwise null.
+             * @description Why the process engine refused a Publish, one entry per message; otherwise null.
              */
             engine: components["schemas"]["EngineMessage"][] | null;
             /**
