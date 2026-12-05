@@ -12,7 +12,7 @@ or IO mappings. The stages are `call_<stage>` call activities of the main proces
 
 A move or skip is one modification: refused, it changes nothing. A reopen starts a new instance,
 so the old one is kept in `app.case_instances` and `app.cases.process_instance_id` follows. The
-engine is called first and the repair is recorded (`app.case_repairs`, vault migration 0019)
+engine is called first and the repair is recorded (`app.case_repairs`, vault migration 0020)
 only after it succeeded. One repair at a time per case: a transaction holding
 `pg_advisory_xact_lock` on the case spans the plan, the engine call and the record, so a retry or
 a double submit plans from the state the first one left (a reopen's new instance is relinked at

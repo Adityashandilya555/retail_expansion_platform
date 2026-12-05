@@ -1,4 +1,4 @@
--- 0019: repairing a case (#243): move it to a stage, skip a stage, reopen a closed case.
+-- 0020: repairing a case (#243): move it to a stage, skip a stage, reopen a closed case.
 -- A reopen restarts the main process, so the case's earlier instances are kept here (the current
 -- one stays in app.cases.process_instance_id) and its history reads across all of them. Every
 -- repair is recorded with who did it and why: the case's activity reads it from here, as Operaton
