@@ -641,11 +641,18 @@ FINANCE = [
     ("bd2", "fin_supervisor", {"outcome": "approve"}),
     ("mgr", "fin_admin", {"outcome": "approve"}),
 ]
+# the licensing step loops on itself until all five licences are ticked, and `fill` only fills
+# required fields: tick them here
+LICENCES = {
+    "values": dict.fromkeys(
+        ["lic_fssai", "lic_health_trade", "lic_shops_estab", "lic_fire_noc", "lic_storage"], True
+    )
+}
 LEGAL = [
     ("legal1", "legal_dd_checklist", {}),
     ("legal2", "legal_dd_verdict", {"outcome": "positive"}),
     ("legal2", "legal_agreement", {}),
-    ("legal2", "legal_licensing", {}),
+    ("legal2", "legal_licensing", LICENCES),
 ]
 
 
