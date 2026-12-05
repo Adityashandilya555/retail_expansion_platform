@@ -237,8 +237,14 @@ class _Compiler:
                 p.node(f"join{i}", "par")
                 p.flow(f"enter{i}", f"split{i}")
                 for t in s.parallel:
-                    p.flow(f"split{i}", t.id)
-                    self.task(p, t, f"join{i}", rule_fields, skips)
+                    if t.skip_if is None:
+                        p.flow(f"split{i}", t.id)
+                        self.task(p, t, f"join{i}", rule_fields, skips)
+                    else:  # enter through the skip rule; both ends merge before the join
+                        p.flow(f"split{i}", f"{t.id}_skip")
+                        p.node(f"{t.id}_out", "xor")
+                        p.flow(f"{t.id}_out", f"join{i}")
+                        self.task(p, t, f"{t.id}_out", rule_fields, skips)
                 p.flow(f"join{i}", nxt)
             else:
                 self.task(p, s, nxt, rule_fields, skips)

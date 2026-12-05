@@ -45,7 +45,7 @@
             },
             {
               "parallel": [
-                {"id": "bd_lane_a", "name": "Check A", "performer": {"department": "bd", "level": 1}},
+                {"id": "bd_lane_a", "name": "Check A", "performer": {"department": "bd", "level": 1}, "skip_if": "area > 1000"},
                 {"id": "bd_lane_b", "name": "Check B", "performer": {"from_field": "site_owner"}}
               ]
             }

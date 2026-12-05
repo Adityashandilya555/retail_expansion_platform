@@ -223,3 +223,18 @@ def test_a_parallel_split_has_one_incoming_flow() -> None:
         "bd_large",
         "bd_large_skip",
     ]
+
+
+def test_a_lane_task_with_a_skip_rule_enters_and_leaves_through_gateways() -> None:
+    # the split went straight to the task (skip ignored), and a skip flow into the join would
+    # make it wait for a third token
+    root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    flows = [
+        (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    ]
+    assert ("split4", "bd_lane_a_skip") in flows and ("split4", "bd_lane_a") not in flows
+    assert sorted(src for src, tgt in flows if tgt == "join4") == ["bd_lane_a_out", "bd_lane_b"]
+    assert sorted(src for src, tgt in flows if tgt == "bd_lane_a_out") == [
+        "bd_lane_a",
+        "bd_lane_a_skip",
+    ]

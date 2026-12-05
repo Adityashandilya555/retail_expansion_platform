@@ -234,6 +234,10 @@ def test_a_text_rule_of_field_keys_literals_and_operators_passes(rule: str) -> N
         ("rent > 1", "'rent' is not a field key"),
         ("area['x']", "'[' is not allowed"),
         ("name == 'a${x}'", "is not allowed"),
+        ("TRUE", "'TRUE' is not a field key"),  # JUEL keywords are lowercase
+        ("Not area", "'Not' is not a field key"),
+        ("area > \u0663", "is not allowed"),  # an Arabic-Indic digit
+        ("area\u00a0> 1", "is not allowed"),  # a no-break space
     ],
 )
 def test_a_text_rule_cannot_reach_the_engine_as_code(rule: str, why: str) -> None:

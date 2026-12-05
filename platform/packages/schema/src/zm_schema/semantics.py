@@ -37,9 +37,11 @@ names) as an expression, with no sandbox: authors' text must never contain one (
 
 RULE_TOKEN = re.compile(
     r"\s+|(?P<num>\d+(?:\.\d+)?)|(?P<str>'[^'\\$#{}]*'|\"[^\"\\$#{}]*\")"
-    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>==|!=|<=|>=|&&|\|\||[<>!()])"
+    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>==|!=|<=|>=|&&|\|\||[<>!()])",
+    re.ASCII,  # the engine reads ASCII digits and spaces only
 )
 RULE_WORDS = {"and", "or", "not", "true", "false", "null", "empty"}
+"""JUEL keywords, lowercase only: the engine reads `TRUE` or `Not` as a variable name."""
 
 
 def rule_problem(rule: str, fields: Iterable[str]) -> str | None:
@@ -57,10 +59,10 @@ def rule_problem(rule: str, fields: Iterable[str]) -> str | None:
                 " comparisons, && || ! and brackets"
             )
         tok, pos = m.group(), m.end()
-        if m.group("name") and tok not in known and tok.lower() not in RULE_WORDS:
+        if m.group("name") and tok not in known and tok not in RULE_WORDS:
             return f"'{tok}' is not a field key"
         if tok == "(":
-            if prev and (prev[0].isalpha() or prev[0] == "_") and prev.lower() not in RULE_WORDS:
+            if prev and (prev[0].isalpha() or prev[0] == "_") and prev not in RULE_WORDS:
                 return f"'{prev}(' calls a function: rules can't"
             depth += 1
         elif tok == ")":

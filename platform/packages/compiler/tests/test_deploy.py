@@ -178,9 +178,12 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
     complete(rest, business_key, appr, **{f"{appr}_outcome": "reject"})
     assert main_variable(rest, main_id, "case_status") == ["closed:legal"]
 
-    # skip path: area over 1000 skips Large and goes straight to the lanes
+    # skip path: area over 1000 skips Large and lane A, so only lane B waits; finishing it ends
+    # the lanes (the join counts the skipped lane) and opens Legal
     business_key, _ = start_every(rest, release, 5000)
     complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
     complete(rest, business_key, "bd_route")
     lanes = rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
-    assert sorted(t["taskDefinitionKey"] for t in lanes) == ["bd_lane_a", "bd_lane_b"]
+    assert [t["taskDefinitionKey"] for t in lanes] == ["bd_lane_b"]
+    complete(rest, business_key, "bd_lane_b")
+    complete(rest, business_key, "legal_prep")
