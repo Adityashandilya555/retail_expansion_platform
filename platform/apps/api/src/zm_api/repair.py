@@ -379,7 +379,7 @@ async def repair(
     async with ctx.db.begin() as conn:
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext('zm_repair:' || cast(:c as text)))"),
-            {"c": case.id},
+            {"c": str(case.id)},  # asyncpg binds `cast(.. as text)` as str
         )
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:

@@ -26,6 +26,9 @@ CASE = tasks.Case(
 )
 
 
+LOCK_PARAMS: list[Any] = []
+
+
 class Result:
     def __init__(self, rows: list[Any]) -> None:
         self.rows = rows
@@ -48,6 +51,9 @@ class FakeConn:
         if "select cancelled" in sql:
             return Result([SimpleNamespace(cancelled=c) for c in self.repairs])
         self.log.append(sql)
+        if "pg_advisory" in sql:
+            self.log.append(f"lock {params}")
+            LOCK_PARAMS.append(params)
         if "insert into app.case_repairs" in sql:
             self.log.append(f"repair {params}")
             return Result([7])
@@ -411,3 +417,9 @@ def test_a_blank_reason_is_refused() -> None:
         with pytest.raises(ValueError):
             repair.RepairIn(action="skip", stage="legal", reason=reason)
     assert repair.RepairIn(action="skip", stage="legal", reason="  why ").reason == "why"
+
+
+def test_the_repair_lock_binds_the_case_id_as_text() -> None:
+    LOCK_PARAMS.clear()
+    do(Engine(), "skip", "legal")
+    assert [type(p["c"]) for p in LOCK_PARAMS] == [str]
