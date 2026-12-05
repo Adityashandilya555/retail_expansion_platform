@@ -616,6 +616,13 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Role"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -743,6 +750,53 @@
         "parallel"
       ],
       "title": "ParallelGroup",
+      "type": "object"
+    },
+    "Role": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "Operaton group `role__<key>`.",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "department": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display only: the department it sits in, if any."
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "title": "Role",
+      "type": "object"
+    },
+    "RolePerformer": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "description": "A role of org.roles: whoever holds it when the task is created.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "RolePerformer",
       "type": "object"
     },
     "Route": {
@@ -908,6 +962,9 @@
               },
               {
                 "$ref": "#/$defs/FieldPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
               }
             ]
           },
@@ -947,6 +1004,9 @@
             },
             {
               "$ref": "#/$defs/FieldPerformer"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
             }
           ]
         },

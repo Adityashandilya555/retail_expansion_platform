@@ -18,6 +18,7 @@ from zm_schema.models import (
     InitiatorAtLeastRule,
     LevelPerformer,
     ParallelGroup,
+    RolePerformer,
     Section,
     Stage,
     Task,
@@ -88,6 +89,15 @@ def group_id(department: str, level: int) -> str:
 LEVEL_GROUP = re.compile(r"^[a-zA-Z0-9_-]{1,40}__L[1-9][0-9]*$")
 
 
+# `role__<key>`: the key is lowercase, so a role group never matches LEVEL_GROUP (`__L<n>`).
+ROLE_GROUP = re.compile(r"^role__[a-z][a-z0-9_]{0,39}$")
+
+
+def role_group(key: str) -> str:
+    """Operaton candidate group for a role, e.g. `role__cfo`."""
+    return f"role__{key}"
+
+
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
     """(task, path, in_parallel_group) for every task of a stage, in order."""
     for i, item in enumerate(stage.tasks):
@@ -115,12 +125,17 @@ def _case_block_stages(
 ) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each stage a kpi_strip tile or a case_table names that
     isn't a stage of the block's flow: the shell would show an empty tile or table without
-    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first."""
+    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first; a
+    `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
+    show another flow's cases)."""
     if block not in ("kpi_strip", "case_table") or not flow_stages:
         return
     flow = props.get("flow")
-    if flow not in flow_stages:
+    if flow is None:
         flow = next(iter(flow_stages))
+    elif flow not in flow_stages:
+        yield "flow", f"'{flow}' is not a flow"
+        return
     if block == "kpi_strip":
         named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(props["tiles"])]
     else:
@@ -128,6 +143,20 @@ def _case_block_stages(
     for at, stage in named:
         if stage is not None and stage not in flow_stages[flow]:
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
+
+
+def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
+    """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
+    out: dict[str, list[str]] = {}
+    for flow in wf.flows:
+        for p in flow.start.performers:
+            if isinstance(p, RolePerformer):
+                out.setdefault(p.role, []).append(f"start of {flow.key}")
+        for stage in flow.stages:
+            for t, _, _ in stage_tasks(stage, ""):
+                if isinstance(t.performer, RolePerformer):
+                    out.setdefault(t.performer.role, []).append(f"task {t.id}")
+    return out
 
 
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
@@ -155,6 +184,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if bad:
             err(join(p, "key"), f"group id '{bad[0]}' is not allowed by Operaton ([a-zA-Z0-9_-]+)")
         levels[d.key] = set(ns)
+
+    role_keys: set[str] = set()
+    for i, r in enumerate(doc.org.roles):
+        p = join("org.roles", i)
+        check_text(r.name, join(p, "name"))
+        if r.key in role_keys:
+            err(join(p, "key"), f"duplicate role key '{r.key}'")
+        role_keys.add(r.key)
+        if r.department is not None and r.department not in levels:
+            err(join(p, "department"), f"unknown department '{r.department}'")
 
     def check_dept_level(dl: DeptLevel | LevelPerformer, path: str) -> None:
         if dl.department not in levels:
@@ -300,6 +339,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
+        elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
+            err(path, f"role '{perf.role}' is not in org.roles")
 
     def check_rule(rule: object, path: str) -> None:
         if isinstance(rule, InitiatorAtLeastRule):
@@ -464,6 +505,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if isinstance(perf, FieldPerformer):
             d = picker.get(perf.from_field)
             return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        if isinstance(perf, RolePerformer):
+            return []
         return starters  # the initiator
 
     reported: set[str] = set()
@@ -494,11 +537,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     )
                     break
 
-    def check_fillers(form_id: str | None, who: list[dict[str, int]]) -> None:
+    def check_fillers(
+        form_id: str | None, who: list[dict[str, int]], *, role: bool = False
+    ) -> None:
+        """`role`: a role holder's levels are unknown, so they count as the most restricted
+        viewer (no levels at all)."""
         form = doc.forms.get(form_id or "")
         if form is None:
             return
-        for lv in who:
+        for lv in [{}] if role else who:
             shown = {
                 c.field
                 for s in form.sections
@@ -522,6 +569,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 path = join("forms", form_id, "sections", si, key)
                 if needed and path not in reported:
                     reported.add(path)
+                    if role:
+                        err(
+                            path,
+                            f"a role holder may not see required field '{needed[0]}'"
+                            f" (section '{s.key}')",
+                        )
+                        continue
                     [(d, n)] = lv.items()
                     err(
                         path,
@@ -540,10 +594,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 picker.setdefault(t.performer.from_field, st.department)
         starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
         check_fillers(flow.start.form, starters)
+        if any(isinstance(p, RolePerformer) for p in flow.start.performers):
+            check_fillers(flow.start.form, [], role=True)
         for _, t, tp in steps:
             who = fillers(t.performer, picker, starters)
             check_fillers(t.form, who)
             check_comment(t, tp, who)
+            if isinstance(t.performer, RolePerformer):
+                check_fillers(t.form, [], role=True)
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}

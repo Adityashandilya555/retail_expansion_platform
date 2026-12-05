@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, formula, group_id, submission_errors
+from zm_schema import audience, formula, group_id, role_group, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -62,14 +62,18 @@ class Person:
     id: UUID
     levels: dict[str, int]
     """Department → the user's level in it."""
+    roles: frozenset[str] = frozenset()
+    """The `org.roles` keys the user holds."""
 
     @property
     def groups(self) -> set[str]:
-        return {group_id(d, n) for d, n in self.levels.items()}
+        return {group_id(d, n) for d, n in self.levels.items()} | {
+            role_group(r) for r in self.roles
+        }
 
 
 async def person(conn: AsyncConnection, user_id: UUID) -> Person:
-    """The signed-in user's levels; 401 once they're deactivated or gone."""
+    """The signed-in user's levels and roles; 401 once they're deactivated or gone."""
     rows = (
         await conn.execute(
             text(
@@ -81,7 +85,16 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     ).all()
     if not rows or rows[0].status != "active":
         raise Unauthorized()
-    return Person(user_id, {r.department: r.level for r in rows if r.department is not None})
+    held = (
+        await conn.execute(
+            text("select role from app.role_holders where user_id = :id"), {"id": user_id}
+        )
+    ).scalars()
+    return Person(
+        user_id,
+        {r.department: r.level for r in rows if r.department is not None},
+        frozenset(held.all()),
+    )
 
 
 def initiator_groups(groups: Iterable[str]) -> str:
@@ -103,6 +116,8 @@ def starter_groups(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> set[
     for p in flow["start"]["performers"]:
         if "department" in p:
             out |= set(level_groups(levels, p["department"], p["level"], p.get("or_above", False)))
+        elif "role" in p:
+            out.add(role_group(p["role"]))
     return out
 
 

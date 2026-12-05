@@ -137,6 +137,8 @@ def _sees(
     me = group_id(who.department, who.level)
     if performer.get("initiator"):  # the role is the one who started the fixture case
         return "mine" if me in tasks.starter_groups(workflow, flow) else None
+    if "role" in performer:  # the owner previews as if holding every role
+        return "mine"
     if "from_field" in performer:
         # NOTE: preview shows such a step only to the picker's department (`fc_actuals`, in the
         # Management stage, only to Project); at runtime level 2+ of the step's own stage

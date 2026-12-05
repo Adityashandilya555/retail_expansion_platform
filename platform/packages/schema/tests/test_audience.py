@@ -174,3 +174,65 @@ def test_a_required_comment_in_a_hidden_section_is_refused(minimal: dict[str, An
     # visible to the performer: valid again
     minimal["forms"]["qualify"]["sections"][-1]["visible_to"] = ["bd"]
     assert validate(minimal) == []
+
+
+def _role_doc() -> dict[str, Any]:
+    doc = matrix()
+    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    return doc
+
+
+def test_a_role_step_is_checked_as_the_most_restricted_viewer() -> None:
+    doc = _role_doc()
+    step = next(
+        t
+        for s in doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if "id" in t and t.get("form") == "legal_agreement"
+    )
+    step["performer"] = {"role": "cfo"}
+    assert validate(doc) == []
+    section(doc, "legal_agreement")["visible_to"] = ["legal"]  # a holder's levels are unknown
+    section(doc, "legal_agreement")["key"] = "terms"
+    assert [(e.path, e.message) for e in validate(doc)] == [
+        (
+            "forms.legal_agreement.sections[0].visible_to",
+            "a role holder may not see required field 'agreement_status' (section 'terms')",
+        )
+    ]
+    section(doc, "legal_agreement").pop("visible_to")
+    section(doc, "legal_agreement")["hidden_below_level"] = {"department": "legal", "level": 1}
+    assert [e.path for e in validate(doc)] == [
+        "forms.legal_agreement.sections[0].hidden_below_level"
+    ]
+    section(doc, "legal_agreement")["visible_to"] = ["*"]
+    section(doc, "legal_agreement").pop("hidden_below_level")
+    assert validate(doc) == []
+
+
+def test_a_role_starter_is_checked_as_the_most_restricted_viewer() -> None:
+    doc = _role_doc()
+    flow = doc["flows"][0]
+    flow["start"]["performers"] = [{"role": "cfo"}]
+    assert validate(doc) == []
+    form = flow["start"]["form"]
+    section(doc, form)["visible_to"] = ["bd"]
+    errors = validate(doc)
+    assert [e.path for e in errors] == [f"forms.{form}.sections[0].visible_to"]
+    assert errors[0].message.startswith("a role holder may not see required field '")
+
+
+def test_a_group_listed_twice_is_accepted_and_collapsed_on_a_menu_item_a_page_and_a_section() -> (
+    None
+):
+    from zm_schema.models import WorkflowV1
+
+    doc = matrix()
+    doc["apps"]["nav"][0]["visible_to"] = ["bd", "bd", "legal"]
+    doc["apps"]["pages"][0]["visible_to"] = ["bd", "*", "bd"]
+    section(doc, "start")["visible_to"] = ["bd", "bd"]
+    assert validate(doc) == []
+    wf = WorkflowV1.model_validate(doc)
+    assert wf.apps.nav[0].visible_to == ["bd", "legal"]
+    assert wf.apps.pages[0].visible_to == ["bd", "*"]
+    assert wf.forms["start"].sections[0].visible_to == ["bd"]

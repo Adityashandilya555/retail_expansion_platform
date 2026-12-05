@@ -108,19 +108,34 @@ def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField
     return list(seen.values())
 
 
-def start_form(release: ReleaseRow, flow_key: str, levels: Mapping[str, int]) -> FormOut | None:
+def start_form(
+    release: ReleaseRow,
+    flow_key: str,
+    levels: Mapping[str, int],
+    groups: set[str] | None = None,
+) -> FormOut | None:
     """The flow's start form as this user fills it; None when `POST /app/cases` would refuse
     them (`tasks.startable_flow`) or the release has no start form for the flow."""
     try:
-        tasks.startable_flow(release, flow_key, {group_id(d, n) for d, n in levels.items()})
+        tasks.startable_flow(
+            release,
+            flow_key,
+            {group_id(d, n) for d, n in levels.items()} if groups is None else groups,
+        )
     except (NotFound, Forbidden):
         return None
     form = release.forms.get(f"start:{flow_key}")
     return None if form is None else FormOut(**tasks.visible_form(form, levels))
 
 
-def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int]) -> AppUi:
-    """`levels`: department → the user's level in it (`tasks.person`)."""
+def visible_ui(
+    client_name: str,
+    release: ReleaseRow,
+    levels: Mapping[str, int],
+    groups: set[str] | None = None,
+) -> AppUi:
+    """`levels`: department → the user's level in it (`tasks.person`); `groups`: all their
+    candidate groups, role groups included (default: their levels' groups)."""
     apps = Apps.model_validate(release.ui)
     wf = WorkflowV1.model_validate(release.workflow, context={"structural_only": True})
     opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels)}
@@ -144,7 +159,7 @@ def visible_ui(client_name: str, release: ReleaseRow, levels: Mapping[str, int])
                 for s in f.stages
             ],
             start_fields=form_fields(wf, f.start.form),
-            start_form=start_form(release, f.key, levels),
+            start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
         )
         for f in wf.flows
@@ -174,4 +189,4 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
         release = await releases.active_release(conn)
     if release is None:
         raise NotFound("Nothing has been published yet")
-    return visible_ui(ctx.client.name, release, me.levels)
+    return visible_ui(ctx.client.name, release, me.levels, me.groups)
