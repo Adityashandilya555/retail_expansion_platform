@@ -394,23 +394,27 @@ def test_department_list_makes_one_history_call_per_501_cases(
             if "app.submissions s" in text and "join app.cases" in text:
                 return []  # nothing committed yet: every case needs its history read
             self.asked.append(params)
-            n = params["n"] if params and params.get("n") else len(rows)
-            return SimpleNamespace(mappings=lambda: rows[:n])
+            return SimpleNamespace(mappings=lambda: rows)  # every candidate, newest first
 
     class Engine:
-        def __init__(self) -> None:
+        def __init__(self, reached_every: int = 1) -> None:
             self.history = 0
+            self.reached_every = reached_every
             self.task_queries: list[Any] = []
 
-        async def list_tasks(self, query: Any, *, max_results: int) -> list[dict]:
-            self.task_queries.append((query, max_results))
+        async def all_tasks(self, query: Any) -> list[dict]:
+            self.task_queries.append(query)
             return [{"id": f"t{i}", "processInstanceId": f"p{i}"} for i in range(len(rows))]
 
         async def history_variables(
             self, ids: list[str], names: list[str], *, max_results: int
         ) -> list:
             self.history += 1
-            return [{"processInstanceId": i, "name": f"m_{stage}", "value": "done"} for i in ids]
+            return [
+                {"processInstanceId": i, "name": f"m_{stage}", "value": "done"}
+                for i in ids
+                if int(i[1:]) % self.reached_every == 0
+            ]
 
     async def workflows(_: Any, versions: Any) -> dict:
         return {1: workflow}
@@ -422,8 +426,8 @@ def test_department_list_makes_one_history_call_per_501_cases(
     monkeypatch.setattr(tasks, "_workflows", workflows)
     monkeypatch.setattr(tasks, "_items", items)
 
-    def reach(limit: int | None) -> tuple[set[str], Engine]:
-        engine = Engine()
+    def reach(limit: int | None, every: int = 1) -> tuple[set[str], Engine]:
+        engine = Engine(every)
         ctx = SimpleNamespace(operaton=engine)
         found = asyncio.run(
             cases._reached(ctx, Conn(), frozenset({"legal"}), None, limit)  # type: ignore[arg-type]
@@ -441,7 +445,7 @@ def test_department_list_makes_one_history_call_per_501_cases(
     # submissions by those steps, whoever sent them.
     legal_steps = _steps_from(workflow, "legal")
     by_key, by_group = engine.task_queries
-    assert by_key == ({"taskDefinitionKeyIn": sorted(legal_steps)}, 5000)
+    assert by_key == {"taskDefinitionKeyIn": sorted(legal_steps)}  # paged by `all_tasks`
     legal_levels = {
         f"legal__L{lv['n']}"
         for d in workflow["org"]["departments"]
@@ -449,11 +453,15 @@ def test_department_list_makes_one_history_call_per_501_cases(
         for lv in d["levels"]
     }
     assert len(legal_levels) > 1
-    assert by_group == (
-        {"candidateGroups": sorted(legal_levels), "includeAssignedTasks": True},
-        5000,
-    )
+    assert by_group == {"candidateGroups": sorted(legal_levels), "includeAssignedTasks": True}
     assert all(a["keys"] == sorted(legal_steps) and "d" not in a for a in Conn.asked)
+    # the limit counts REACHED cases: when only every 5th candidate reached, the list pages on
+    # (newest first) until it has 501 of them (5 chunks), and stops when the candidates run out
+    found, engine = reach(cases.MAX_CASES + 1, every=5)
+    assert len(found) == cases.MAX_CASES + 1 and engine.history == 5
+    assert found == {f"MX-{i:04d}" for i in range(0, 2505, 5)}  # the newest ones
+    found, engine = reach(cases.MAX_CASES + 1, every=10)  # only 500 ever reached: not cut
+    assert len(found) == 500 and engine.history == math.ceil(5000 / cases.HISTORY_CHUNK)
     # nothing cut (a `?status=` list): one request per 501 cases looked at
     found, engine = reach(None)
     assert len(found) == 5000
@@ -488,16 +496,20 @@ def _hide(workflow: dict[str, Any], form: str, visible_to: list[str]) -> dict[st
 
 
 def _steps_from(workflow: dict[str, Any], department: str) -> set[str]:
-    """The step ids of the department's stages and of every stage downstream of them."""
+    """The step ids of the department's stages, of every stage downstream of them and of every
+    stage parallel to them: all but the stages strictly before one of theirs."""
     out: set[str] = set()
     for fl in workflow["flows"]:
         mine = {s["key"] for s in fl["stages"] if s["department"] == department}
-        for k in list(mine):
-            mine |= cases._after(fl["stages"], k)
+        before = {
+            s["key"]
+            for s in fl["stages"]
+            if s["key"] not in mine and cases._after(fl["stages"], s["key"]) & mine
+        }
         out |= {
             t["id"]
             for st in fl["stages"]
-            if st["key"] in mine
+            if st["key"] not in before
             for it in st["tasks"]
             for t in it.get("parallel", [it])
         }
@@ -525,12 +537,12 @@ def _prefilter(monkeypatch: pytest.MonkeyPatch, imports_table: bool) -> tuple[li
                 return SimpleNamespace(scalar=lambda: imports_table)
             if "select version from app.releases" in text:
                 return SimpleNamespace(scalars=lambda: [1])
-            if "from app.cases where code" in text:
+            if "from app.cases where (cast" in text:
                 sql.append((text, params))
             return _NoRows()
 
     class Engine:
-        async def list_tasks(self, query: Any, *, max_results: int) -> list[dict]:
+        async def all_tasks(self, query: Any) -> list[dict]:
             queries.append(query)
             return []
 
@@ -590,3 +602,26 @@ def test_the_stage_imports_clause_is_skipped_when_the_table_is_missing(
     assert "app.case_stage_imports" in sql[0][0] and "i.stage = any(:past)" in sql[0][0]
     past = set(sql[0][1]["past"])
     assert "legal" in past and "design" in past and "bd_qualification" not in past
+
+
+def test_a_case_closed_from_a_sibling_stage_is_still_a_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194 review: a case closed from Finance while Legal's stage was open has no open task and
+    nothing committed in Legal, but the closing step (a committed Finance one) is a candidate; a
+    stage strictly before Legal is not. The flow filter is part of the candidate query."""
+    workflow = matrix_retail()
+    steps = lambda key: {  # noqa: E731
+        t["id"]
+        for fl in workflow["flows"]
+        for st in fl["stages"]
+        if st["key"] == key
+        for it in st["tasks"]
+        for t in it.get("parallel", [it])
+    }
+    queries, sql = _prefilter(monkeypatch, imports_table=False)
+    keys = set(sql[0][1]["keys"])
+    assert steps("finance") and steps("bd_qualification")
+    assert steps("finance") <= keys and steps("finance") <= set(queries[0]["taskDefinitionKeyIn"])
+    assert not steps("bd_qualification") & keys
+    assert "flow_key = :f" in sql[0][0] and "f" in sql[0][1]

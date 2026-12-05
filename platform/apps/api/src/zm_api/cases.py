@@ -253,7 +253,9 @@ async def list_cases(
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
     # without `?status=` the list shows the newest MAX_CASES + 1: no more are looked up
-    who = await viewer(ctx, user_id, me.levels, inbox, limit=None if status else MAX_CASES + 1)
+    who = await viewer(
+        ctx, user_id, me.levels, inbox, limit=None if status else MAX_CASES + 1, flow=flow
+    )
     async with ctx.db.connect() as conn:
         rows = (
             (
@@ -358,17 +360,18 @@ async def viewer(
     inbox: Iterable[tasks.TaskItem],
     only: tasks.Case | None = None,
     limit: int | None = None,
+    flow: str | None = None,
 ) -> scope.Viewer:
     """The user's scope (#56) with the codes it admits: their own (`inbox`: their open tasks)
     and, for `department`, the cases that reached one of their departments (`_reached`), every
     case's or `only`'s. One rule for the case list, the case page, files and tasks. `limit`: for
     a list that shows the newest `limit` cases, only that many of the reached ones are looked up
-    (the newest of them, which is all the list can show)."""
+    (the newest of them, which is all the list can show); `flow` narrows them first."""
     async with ctx.db.connect() as conn:
         who = await scope.viewer(conn, user_id, levels, {t.case_code for t in inbox})
         if who.scope != "department":
             return who
-        found = await _reached(ctx, conn, who.departments, only, limit)
+        found = await _reached(ctx, conn, who.departments, only, limit, flow)
         return replace(who, reached=frozenset(found))
 
 
@@ -378,15 +381,18 @@ async def _reached(
     departments: frozenset[str],
     only: tasks.Case | None,
     limit: int | None = None,
+    flow: str | None = None,
 ) -> set[str]:
     """Codes of the cases (all, or `only`) that reached a stage of `departments`: the stage has
     started (its `m_<stage>`, read from history for just those stages) or a step there was
     committed, which a stage a close forced back to `queued` still counts.
-    For every case, only those that could have are looked at (at most the newest `limit`): a
-    case with a committed submission of a step in a stage of `departments`, or an open task of
-    such a stage (a step of it, or one offered to a level group of `departments`: two Operaton
-    task queries, up to 5000 each). It never skips a case with either, whoever submitted or
-    holds it. History then costs one request per HISTORY_CHUNK of them.
+    For every case, only those that could have are looked at: a case with a committed submission
+    of a step in a stage of `departments`, in a stage downstream of it or in a stage parallel to
+    it (a close from a sibling stage ends the department's open one), or an open task of such a
+    stage (or one offered to a level group of `departments`): the open tasks are paged through
+    `all_tasks`, so no case is skipped for being late in the queue. Those candidates, newest
+    first, go to history one HISTORY_CHUNK at a time until `limit` of them are found to have
+    reached (the later ones can't be among a list's newest `limit`) or they run out.
     shortcut: keep the reached stages in the vault (set on commit) if lists get slow."""
     if not departments:
         return set()
@@ -398,10 +404,10 @@ async def _reached(
         every = await tasks._workflows(
             conn, (await conn.execute(text("select version from app.releases"))).scalars()
         )
-        # the steps of the departments' stages and of every stage downstream of them, in any
-        # release: a case past a stage (skipped, imported later, between steps) reached it
+        # the steps of the departments' stages, of every stage downstream of them or parallel to
+        # them (any stage that isn't strictly before one), in any release
         keys: set[str] = set()
-        past: set[str] = set()  # those stages' keys, for the stage imports
+        past: set[str] = set()  # the stages at and after theirs, for the stage imports
         groups: set[str] = set()
         for wf in every.values():
             for fl in wf["flows"]:
@@ -409,8 +415,10 @@ async def _reached(
                 for k in list(mine):
                     mine |= _after(fl["stages"], k)
                 past |= mine
+                dept = {st["key"] for st in fl["stages"] if st["department"] in departments}
                 for st in fl["stages"]:
-                    if st["key"] in mine:
+                    before = st["key"] not in dept and _after(fl["stages"], st["key"]) & dept
+                    if not before:
                         keys |= {t["id"] for it in st["tasks"] for t in it.get("parallel", [it])}
             for d in wf["org"]["departments"]:
                 if d["key"] in departments:
@@ -428,7 +436,7 @@ async def _reached(
             if q
         ]
         for q in queries:
-            open_now = await ctx.operaton.list_tasks(q, max_results=5000)
+            open_now = await ctx.operaton.all_tasks(q)
             open_codes |= {item.case_code for item, _, _ in await tasks._items(ctx, open_now, None)}
         # a site imported at a stage (#258, `app.case_stage_imports`) is past it too; the table
         # may not exist yet
@@ -440,23 +448,40 @@ async def _reached(
                 " or exists (select 1 from app.case_stage_imports i"
                 " where i.case_id = app.cases.id and i.stage = any(:past))"
             )
+        # a submission counts by its step's stage in the release, not by who sent it
         rows = await conn.execute(
             text(
-                f"select {_COLUMNS} from app.cases where code = any(:open) or exists (select 1"
+                f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
+                " or flow_key = :f) and (code = any(:open) or exists (select 1"
                 " from app.submissions s where s.case_id = app.cases.id"
                 " and s.status = 'committed'"
                 " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
                 + imports
-                + " order by created_at desc, code desc limit :n"
+                + ") order by created_at desc, code desc"
             ),
             {
                 "open": sorted(open_codes),
                 "keys": sorted(keys),
-                "n": limit,
+                "f": flow,
                 **({"past": sorted(past)} if imports else {}),
             },
         )
-    found = [tasks.Case(**r) for r in rows.mappings()]
+    candidates = [tasks.Case(**r) for r in rows.mappings()]
+    out: set[str] = set()
+    for i in range(0, len(candidates), HISTORY_CHUNK):
+        out |= await _reach_of(ctx, conn, departments, candidates[i : i + HISTORY_CHUNK])
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
+async def _reach_of(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    departments: frozenset[str],
+    found: list[tasks.Case],
+) -> set[str]:
+    """Which of `found` reached a stage of `departments` (the rule `_reached` describes)."""
     workflows = await tasks._workflows(conn, {c.release_version for c in found})
 
     def ours(c: tasks.Case) -> set[str]:  # the case's stages in `departments`
@@ -797,7 +822,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
     workflow, forms = release.workflow, release.forms
-    hidden = tasks.hidden_fields(workflow, me.levels)
+    hidden = tasks.hidden_fields(workflow, me.levels) | newly  # the active release's rules too
     flow_def = tasks._flow(workflow, case.flow)
     if flow_def is None:
         raise NotFound("No such case")
