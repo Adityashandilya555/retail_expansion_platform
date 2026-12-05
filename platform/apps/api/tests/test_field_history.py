@@ -117,3 +117,157 @@ def test_a_field_only_in_a_hidden_task_section_is_hidden() -> None:
     )
     assert "audit_notes" in tasks.hidden_fields(doc, {"bd": 1})
     assert "audit_notes" not in tasks.hidden_fields(doc, {"bd": 2})
+
+
+# --- `history` with a fake context: the visibility rules and the engine merge ------------------
+
+import asyncio  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+import pytest  # noqa: E402
+
+from zm_api import cases, field_history, tasks  # noqa: E402
+from zm_api.cases_routes import get_history  # noqa: E402
+from zm_api.context import Preview  # noqa: E402
+from zm_api.errors import Forbidden, NotFound  # noqa: E402
+
+CASE_ID = uuid4()
+WORKFLOW = {
+    "fields": {"rent": {"label": "Monthly rent"}, "secret": {"label": "Secret"}},
+    "flows": [
+        {"key": "launch", "stages": [{"tasks": [{"id": "bd_fill", "name": "Fill"}]}]},
+    ],
+}
+
+
+class _Rows(list):
+    def one(self) -> SimpleNamespace:
+        return self[0]
+
+
+class FakeConn:
+    def __init__(self, tables: dict[str, list[SimpleNamespace]]) -> None:
+        self.tables = tables
+
+    async def execute(self, statement: object, params: object = None) -> _Rows:
+        sql = str(statement)
+        for table, rows in self.tables.items():
+            if f"from app.{table}" in sql:
+                return _Rows(rows)
+        raise AssertionError(sql)
+
+
+class FakeDb:
+    def __init__(self, conn: FakeConn) -> None:
+        self.conn = conn
+
+    def connect(self) -> "FakeDb":
+        return self
+
+    async def __aenter__(self) -> FakeConn:
+        return self.conn
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+class FakeOperaton:
+    async def history_activities(self, instance: str) -> list[dict]:
+        return [{"calledProcessInstanceId": "pi-stage"}, {}] if instance == "pi-main" else []
+
+    async def history_detail(self, instance: str, name: str | None = None) -> list[dict]:
+        if instance != "pi-stage":
+            return []
+        at = "2026-10-18T10:00:00.000+0000"
+        return [
+            {"variableName": "rent", "value": 5, "time": at, "activityId": "bd_fill"},
+            {"variableName": "secret", "value": 1, "time": at},
+            {"variableName": "unlisted", "value": 1, "time": at},
+        ]
+
+
+def world(monkeypatch: pytest.MonkeyPatch, *, found: bool = True, admits: bool = True):
+    case = SimpleNamespace(
+        id=CASE_ID, code="MX-1", flow="launch", release_version=1, process_instance_id="pi-main"
+    )
+    release = SimpleNamespace(workflow=WORKFLOW, forms={})
+    tables = {
+        "releases": [release],
+        "case_values": [
+            SimpleNamespace(field="rent", value=1, at=T0, submission_id=None),
+            SimpleNamespace(field="secret", value=2, at=T0, submission_id=None),
+        ],
+        "submissions": [],
+        "task_reassignments": [],
+        "cases": [SimpleNamespace(created_at=T0, created_by=BD)],
+        "users": [SimpleNamespace(id=BD, name="BD Manager")],
+    }
+    ctx = SimpleNamespace(db=FakeDb(FakeConn(tables)), operaton=FakeOperaton())
+
+    async def list_tasks(*a: object, **k: object) -> list:
+        return []
+
+    async def person(conn: object, uid: object) -> SimpleNamespace:
+        return SimpleNamespace(levels={"bd": 1})
+
+    async def by_code(conn: object, codes: list[str]) -> dict:
+        return {"MX-1": case} if found else {}
+
+    async def viewer(*a: object) -> SimpleNamespace:
+        return SimpleNamespace(admits=lambda code: admits)
+
+    async def hidden_now(conn: object, workflow: object, levels: object) -> set[str]:
+        return {"secret"}
+
+    monkeypatch.setattr(tasks, "list_tasks", list_tasks)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(cases, "viewer", viewer)
+    monkeypatch.setattr(tasks, "hidden_now", hidden_now)
+    return ctx
+
+
+def test_history_of_an_unknown_or_out_of_scope_case_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch, found=False)
+    with pytest.raises(NotFound):
+        asyncio.run(field_history.history(ctx, BD, "MX-1", None))
+    ctx = world(monkeypatch, admits=False)
+    with pytest.raises(NotFound):
+        asyncio.run(field_history.history(ctx, BD, "MX-1", None))
+
+
+def test_history_of_a_hidden_field_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch)
+    with pytest.raises(Forbidden):
+        asyncio.run(field_history.history(ctx, BD, "MX-1", "secret"))
+
+
+def test_all_fields_drops_hidden_ones_and_merges_the_stage_instances_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = world(monkeypatch)
+    found = asyncio.run(field_history.history(ctx, BD, "MX-1", None))
+    assert {e.field for e in found} == {"rent"}  # `secret` hidden, `unlisted` is no field
+    engine, start = found
+    assert (engine.source, engine.new, engine.old, engine.step_name) == ("engine", 5, 1, "Fill")
+    assert (start.source, start.by, start.by_name, start.step_name) == (
+        "start",
+        BD,
+        "BD Manager",
+        "Start",
+    )
+    one = asyncio.run(field_history.history(ctx, BD, "MX-1", "rent"))
+    assert [e.field for e in one] == ["rent", "rent"]
+
+
+def test_the_history_route_answers_empty_for_a_preview_and_wraps_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    preview = Preview("legal", 1, "Legal L1")
+    assert asyncio.run(get_history("MX-1", None, preview, None)).entries == []  # type: ignore[arg-type]
+    ctx = world(monkeypatch)
+    out = asyncio.run(get_history("MX-1", ctx, BD, "rent"))
+    assert [(e.field, e.label, e.source) for e in out.entries] == [
+        ("rent", "Monthly rent", "engine"),
+        ("rent", "Monthly rent", "start"),
+    ]

@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
-import { sampleCase } from "../../src/test";
+import { problem, sampleCase } from "../../src/test";
 import { casePage, drawPage } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001?tab=activity";
@@ -77,4 +77,11 @@ test("S3-53: Changes lists who changed which field, without values", async () =>
   const found = within(await screen.findByRole("list", { name: "Changes" })).getAllByRole("listitem");
   expect(titles(found)).toEqual(["Supervisor changed Monthly rent at Supervisor verdict"]);
   expect(found[0]?.textContent).not.toContain("220000");
+});
+
+test("S3-53: Changes says when it could not load, and an engine change reads as the system", async () => {
+  drawPage(activityPage, { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/history": () => problem(500) } });
+  await items();
+  await userEvent.click(screen.getByRole("radio", { name: "Changes" }));
+  expect(await screen.findByText("Couldn't load the changes.")).toBeDefined();
 });

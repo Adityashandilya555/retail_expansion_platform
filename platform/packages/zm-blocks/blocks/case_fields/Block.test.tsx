@@ -1,8 +1,8 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { sampleCase } from "../../src/test";
+import { problem, sampleCase } from "../../src/test";
 import { casePage, drawPage } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001";
@@ -78,4 +78,24 @@ test("S3-53: the history icon opens the field's timeline, old → new", async ()
   expect(found[0]?.textContent).toContain("Pune → Bengaluru");
   expect(found[0]?.textContent).toContain("Supervisor · Supervisor verdict");
   expect(found[1]?.textContent).toContain("— → Pune");
+});
+
+test("S3-53: the drawer says loading, then that nothing changed, or offers a retry", async () => {
+  let release: (v: unknown) => void = () => undefined;
+  const slow = new Promise((resolve) => (release = resolve));
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/cases/MX-0001/history": () => slow.then(() => ({ entries: [] })) } });
+  await userEvent.click(await screen.findByRole("button", { name: "History of City" }));
+  expect(await screen.findByText("Loading…")).toBeDefined();
+  release(undefined);
+  expect(await screen.findByText("No changes recorded")).toBeDefined();
+});
+
+test("S3-53: a failed history offers Retry", async () => {
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/cases/MX-0001/history": () => problem(500) } });
+  await userEvent.click(await screen.findByRole("button", { name: "History of City" }));
+  expect(await screen.findByText("Couldn't load this history.")).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" })); // asks again
+  expect(await screen.findByText("Couldn't load this history.")).toBeDefined();
+  await userEvent.keyboard("{Escape}"); // closes the drawer
+  await waitFor(() => expect(screen.queryByText("Couldn't load this history.")).toBeNull());
 });
