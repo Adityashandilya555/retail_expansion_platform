@@ -36,11 +36,12 @@ names) as an expression, with no sandbox: authors' text must never contain one (
 
 
 RULE_TOKEN = re.compile(
-    r"\s+|(?P<num>\d+(?:\.\d+)?)|(?P<str>'[^'\\$#{}]*'|\"[^\"\\$#{}]*\")"
+    r"\s+|(?P<num>-?\d+(?:\.\d+)?)|(?P<str>'[^'\\$#{}]*'|\"[^\"\\$#{}]*\")"
     r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>==|!=|<=|>=|&&|\|\||[<>!()])",
     re.ASCII,  # the engine reads ASCII digits and spaces only
 )
-RULE_WORDS = {"and", "or", "not", "true", "false", "null", "empty"}
+RULE_OPERATORS = {"and", "or", "not", "empty", "eq", "ne", "lt", "gt", "le", "ge", "div", "mod"}
+RULE_WORDS = RULE_OPERATORS | {"true", "false", "null"}
 """JUEL keywords, lowercase only: the engine reads `TRUE` or `Not` as a variable name."""
 
 
@@ -59,6 +60,9 @@ def rule_problem(rule: str, fields: Iterable[str]) -> str | None:
                 " comparisons, && || ! and brackets"
             )
         tok, pos = m.group(), m.end()
+        after_value = prev[-1:].isalnum() or prev[-1:] in ("_", ")", "'", '"')
+        if tok[0] == "-" and after_value and prev not in RULE_OPERATORS:
+            return "'-' is not allowed in a rule: only a negative number, such as > -1"
         if m.group("name") and tok not in known and tok not in RULE_WORDS:
             return f"'{tok}' is not a field key"
         if tok == "(":
@@ -126,7 +130,7 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
-def semantic_errors(doc: WorkflowV1) -> list[Error]:
+def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
 
@@ -300,7 +304,7 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
     def check_rule(rule: object, path: str) -> None:
         if isinstance(rule, InitiatorAtLeastRule):
             check_dept_level(rule.initiator_at_least, join(path, "initiator_at_least"))
-        elif isinstance(rule, str) and (problem := rule_problem(rule, doc.fields)):
+        elif rules and isinstance(rule, str) and (problem := rule_problem(rule, doc.fields)):
             err(path, problem)
 
     # ── flows ──

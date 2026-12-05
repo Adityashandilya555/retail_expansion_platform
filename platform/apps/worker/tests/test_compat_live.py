@@ -66,6 +66,18 @@ def test_a_release_this_build_breaks_is_named_with_its_client_and_path() -> None
     )
 
 
+def test_a_live_rule_the_new_rule_check_refuses_warns_but_doesnt_block_the_deploy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#213's token check is new: a live release that fails only it already runs, and blocking
+    the gate would hold every client's deploy until that client republishes."""
+    doc = template()
+    task = doc["flows"][0]["stages"][0]["tasks"][0]
+    task["skip_if"] = "site_name.length() > 0"
+    assert compat_live.check([client("pilot")], load=lambda dsn: (3, doc)) == []
+    assert "skip_if: '.' is not allowed" in caplog.text
+
+
 def test_a_stamped_release_still_validates() -> None:
     """Releases after the first carry S2-25's stamps (`since`, `required_from_version`)."""
     v1 = template()

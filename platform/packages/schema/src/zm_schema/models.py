@@ -352,7 +352,8 @@ class WorkflowV1(_Model):
             return self
         from zm_schema.semantics import semantic_errors
 
-        errors = semantic_errors(self)
+        rules = not isinstance(info.context, dict) or info.context.get("rules", True)
+        errors = semantic_errors(self, rules=rules)
         if errors:
             raise ValueError("; ".join(f"{e.path}: {e.message}" for e in errors))
         return self

@@ -8,11 +8,12 @@ from zm_schema.semantics import semantic_errors
 from zm_schema.versioning import SchemaVersionError, upgrade
 
 
-def validate(doc: Any) -> list[Error]:
+def validate(doc: Any, *, rules: bool = True) -> list[Error]:
     """Every problem in a `workflow.json` document; `[]` means valid.
 
     Order: schema version, then structure (types, required keys), then cross-references.
-    Semantic rules only run on a structurally valid document.
+    Semantic rules only run on a structurally valid document. `rules=False` skips the text-rule
+    token check (#213), for releases that are already live (the deploy gate).
     """
     if not isinstance(doc, dict):
         return [Error("$", "a workflow document must be a JSON object")]
@@ -24,4 +25,4 @@ def validate(doc: Any) -> list[Error]:
         model = WorkflowV1.model_validate(doc, context={"structural_only": True})
     except ValidationError as e:
         return [Error(loc_to_path(x["loc"]), x["msg"]) for x in e.errors()]
-    return semantic_errors(model)
+    return semantic_errors(model, rules=rules)

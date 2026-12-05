@@ -62,8 +62,9 @@ def level_groups(
 
 
 class _Compiler:
-    def __init__(self, wf: WorkflowV1, client_slug: str) -> None:
+    def __init__(self, wf: WorkflowV1, client_slug: str, rules: bool = True) -> None:
         self.wf = wf
+        self.rules = rules
         self.slug = client_slug
         self.levels = {d.key: sorted(lv.n for lv in d.levels) for d in wf.org.departments}
         self.forms: dict[str, FormSpec] = {}
@@ -84,7 +85,7 @@ class _Compiler:
                 for g in self.groups_for(dl.department, dl.level, or_above=True)
             ]
             return "(" + " || ".join(checks) + ")"
-        if problem := rule_problem(str(rule), self.wf.fields):
+        if self.rules and (problem := rule_problem(str(rule), self.wf.fields)):
             raise CompileError(f"rule {rule!r}: {problem}")
         return str(rule)
 
@@ -361,6 +362,8 @@ class _Compiler:
         # one target (default: the approved task) keeps the plain `send_back` outcome; several
         # are the approver's choice, one outcome each, `send_back__<task>` (#52, S3-D6)
         back = t.approval.send_back_to or t.id
+        # a send-back goes straight to the task, past its skip rule: the approver asked for it
+        # to be done again, so it must not be skipped (routes and outcomes use `target()`)
         backs = None if isinstance(back, str) else list(back)
         for i, (aid, link) in enumerate(zip(ids, chain, strict=True)):
             dept = next(d for d in self.wf.org.departments if d.key == link.department)
@@ -434,14 +437,15 @@ def _tasks(stage: Stage) -> list[Task]:
     ]
 
 
-def compile(wf: WorkflowV1, client_slug: str) -> Release:  # noqa: A001 - the spec's name
-    """Compile a validated document for one client into a release."""
+def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:  # noqa: A001
+    """Compile a validated document for one client into a release. `rules=False` skips the
+    text-rule token check (#213): only for releases that are already live (the deploy gate)."""
     if not SLUG.fullmatch(client_slug):
         raise CompileError(f"client slug {client_slug!r} must match {SLUG.pattern}")
-    errors = validate(wf.model_dump(mode="json", by_alias=True, exclude_unset=True))
+    errors = validate(wf.model_dump(mode="json", by_alias=True, exclude_unset=True), rules=rules)
     if errors:
         raise CompileError("invalid workflow: " + "; ".join(str(e) for e in errors))
-    c = _Compiler(wf, client_slug)
+    c = _Compiler(wf, client_slug, rules)
     bpmn: dict[str, bytes] = {}
     keys: dict[str, str] = {}
     for flow in wf.flows:

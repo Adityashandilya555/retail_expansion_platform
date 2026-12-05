@@ -344,22 +344,40 @@ def test_an_engine_refusal_lists_each_message_with_its_resource() -> None:
 def test_publish_answers_400_with_the_engines_reasons(
     api: TestClient, rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Route → `publish()` → `_deploy()`: only the vault and the engine are stand-ins."""
+    from zm_api.operaton import OperatonError
+
     from .test_operaton_client import PARSE_REFUSAL
 
-    async def refused(*_: Any) -> Any:
-        raise publish.BadRequest(
-            "The process engine refused the release",
-            engine=publish.engine_messages(PARSE_REFUSAL["details"]),
-        )
+    class Conn:
+        async def execute(self, *_: Any) -> None:  # the advisory lock
+            return None
+
+    class Db:
+        @asynccontextmanager
+        async def begin(self):  # noqa: ANN202
+            yield Conn()
+
+    async def draft(*_: Any, **__: Any) -> dict[str, Any]:
+        return matrix_retail()
+
+    async def empty(*_: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(releases, "get_draft", draft)
+    monkeypatch.setattr(releases, "published_fields", empty)
+    monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
+    monkeypatch.setattr(publish, "_ensure_groups", empty)
+    refusal = OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])
+    row = rows["pilot-local"]
+    ctx = type("Ctx", (), {"db": Db(), "client": row, "operaton": _Engine(refusal)})()
 
     async def context(_row: Client) -> Any:
-        return None
+        return ctx
 
-    monkeypatch.setattr(publish, "publish", refused)
     monkeypatch.setattr(api.app.state.resolver, "context", context)  # type: ignore[attr-defined]
     response = api.post(
-        f"/owner/clients/{rows['pilot-local'].id}/publish",
-        headers=bearer(token("owner", client=None)),
+        f"/owner/clients/{row.id}/publish", headers=bearer(token("owner", client=None))
     )
     assert response.status_code == 400, response.text
     (message,) = response.json()["engine"]

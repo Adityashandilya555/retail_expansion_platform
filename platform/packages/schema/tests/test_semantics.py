@@ -213,7 +213,17 @@ def test_names_the_engine_evaluates_cannot_hold_an_expression(minimal: dict[str,
 
 @pytest.mark.parametrize(
     "rule",
-    ["area > 100", "!(a && b)", "area >= 1.5 or not b", "name == 'Mumbai'", 'a != "x" || b'],
+    [
+        "area > 100",
+        "!(a && b)",
+        "area >= 1.5 or not b",
+        "name == 'Mumbai'",
+        'a != "x" || b',
+        "area gt 100 and a ne b",  # JUEL's word operators
+        "area > -1",
+        "area >= -1.5 && (-2 < area)",
+        "area gt -1 or -1 eq area",
+    ],
 )
 def test_a_text_rule_of_field_keys_literals_and_operators_passes(rule: str) -> None:
     from zm_schema.semantics import rule_problem
@@ -238,6 +248,9 @@ def test_a_text_rule_of_field_keys_literals_and_operators_passes(rule: str) -> N
         ("Not area", "'Not' is not a field key"),
         ("area > \u0663", "is not allowed"),  # an Arabic-Indic digit
         ("area\u00a0> 1", "is not allowed"),  # a no-break space
+        ("area-1 > 0", "'-' is not allowed"),  # arithmetic, not a negative number
+        ("(area)-1 > 0", "'-' is not allowed"),
+        ("area > - 1", "'-' is not allowed"),
     ],
 )
 def test_a_text_rule_cannot_reach_the_engine_as_code(rule: str, why: str) -> None:

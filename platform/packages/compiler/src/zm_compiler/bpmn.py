@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
+from zm_schema.semantics import EXPRESSION
+
 NAMESPACE = "https://z-matrix/workflow"
 
 
@@ -27,10 +29,6 @@ class End:
     terminate: bool = False
     sets: list[tuple[str, str]] = field(default_factory=list)
     """Variables set by a start listener on the end event, in order."""
-
-
-EXPRESSION = ("${", "#{")
-"""What makes Operaton evaluate a string (JUEL has no sandbox): never in an author's text (#213)."""
 
 
 def set_var(name: str, value: str) -> str:
