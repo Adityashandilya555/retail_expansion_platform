@@ -513,6 +513,13 @@ def test_two_admins_deactivating_each_other_at_once_leave_one_admin(world: World
         DEPUTY,
     )
     assert len(active) == 1
+    # which of the two lost is a race: the survivor reactivates the other, as later tests sign in
+    # as ADMIN (`world.admin()`)
+    left, gone = (ADMIN, DEPUTY) if active[0][0] == ADMIN else (DEPUTY, ADMIN)
+    back = world.http.patch(
+        f"/app/admin/users/{world.ids[gone]}", json={"status": "active"}, headers=world.access[left]
+    )
+    assert back.status_code == 200, back.text
 
 
 def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
