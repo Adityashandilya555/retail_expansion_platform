@@ -412,15 +412,17 @@ async def apply_change(
         )
 
 
-async def undo(ctx: ClientContext, author: UUID) -> ChangeOut:
+async def undo(ctx: ClientContext, author: UUID, *, own_only: bool = False) -> ChangeOut:
     """Undo the newest change not yet undone (undos themselves aren't undone). 409 if there is
     none, if the draft was written outside the log since that change, or if undoing it would
-    delete or retype a published field."""
+    delete or retype a published field. With `own_only` (the agent's), also if the change is
+    another owner's."""
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         result = await conn.execute(
             text(
-                f"select id, inverse, summary, after_sha256 = {_DRAFT_SHA} as current"
+                "select id, inverse, summary, author_owner_id,"
+                f" after_sha256 = {_DRAFT_SHA} as current"
                 " from app.draft_changes c where undoes is null"
                 " and not exists (select from app.draft_changes u where u.undoes = c.id)"
                 " order by id desc limit 1"
@@ -429,6 +431,8 @@ async def undo(ctx: ClientContext, author: UUID) -> ChangeOut:
         last = result.mappings().one_or_none()
         if last is None:
             raise Conflict("Nothing to undo")
+        if own_only and last["author_owner_id"] != author:
+            raise Conflict("The last change was made by someone else; undo it in the console")
         if not last["current"]:
             raise Conflict(
                 "The draft was changed outside the change log after this change (reseeded or"
@@ -531,17 +535,21 @@ async def get_draft(ctx: OwnedClient) -> DraftOut:
     return await _draft_out(ctx)
 
 
+async def changes(conn: AsyncConnection, limit: int) -> list[ChangeOut]:
+    """The change log, newest first."""
+    result = await conn.execute(
+        text(f"select {_CHANGE} from app.draft_changes order by id desc limit :n"), {"n": limit}
+    )
+    return [ChangeOut(**r) for r in result.mappings()]
+
+
 @routes.get(DRAFT + "/changes")
 async def list_changes(
     ctx: OwnedClient, limit: Annotated[int, Query(ge=1, le=500)] = 100
 ) -> list[ChangeOut]:
     """The change log, newest first."""
     async with ctx.db.connect() as conn:
-        result = await conn.execute(
-            text(f"select {_CHANGE} from app.draft_changes order by id desc limit :n"),
-            {"n": limit},
-        )
-        return [ChangeOut(**r) for r in result.mappings()]
+        return await changes(conn, limit)
 
 
 @routes.post(DRAFT + "/undo")

@@ -30,7 +30,7 @@ from sqlalchemy import text
 
 from zm_api import drafts, templates
 from zm_api.context import ClientContext
-from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
+from zm_api.errors import ApiError, Conflict, FieldError, NotFound, UnprocessableContent
 from zm_compiler import process_key
 from zm_schema import audience, catalogue
 from zm_schema.errors import loc_to_path
@@ -514,6 +514,26 @@ class LevelMove(_Args):
     """Its number after."""
 
 
+class Op(_Args):
+    tool: str
+    args: dict[str, Any]
+    """The tool's own arguments, without draft_sha256."""
+
+
+class Batch(_Edit):
+    label: str
+    """The change chip for the whole batch."""
+    ops: list[Op] = Field(min_length=1, max_length=200)
+
+
+class FlowName(_Args):
+    flow: str
+
+
+class ChangeCount(_Args):
+    limit: int = Field(ge=1, le=100)
+
+
 class Renumber(_Edit):
     department: str
     mapping: list[LevelMove]
@@ -923,6 +943,39 @@ def move_task(doc: Doc, a: TaskMove) -> Patch:
 
 def remove_task(doc: Doc, a: TaskRef) -> Patch:
     return _take(doc, a.task_id)
+
+
+def apply_batch(doc: Doc, a: Batch) -> Patch:
+    """Each op's own edit on a working copy; the patches concatenated. An op that doesn't fit or
+    is refused aborts the batch, named by its 0-based index."""
+    work, out = doc, []
+    for i, op in enumerate(a.ops):
+        who = f"op {i} ({op.tool})"
+        t = TOOLS.get(op.tool)
+        if t is None:
+            raise UnprocessableContent(f"{who}: no such tool")
+        if (
+            t.edit is None
+            or t.check is not None
+            or op.tool == "apply_batch"
+            or op.tool.startswith("remove_")
+        ):
+            raise UnprocessableContent(f"{who}: can't be part of a batch")
+        at = f"ops[{i}].args."
+        try:
+            args = t.args.model_validate({**op.args, "draft_sha256": a.draft_sha256})
+            patch = t.edit(work, args)
+        except ValidationError as e:
+            errors = [
+                FieldError(path=at + loc_to_path(x["loc"]), message=x["msg"]) for x in e.errors()
+            ]
+            raise UnprocessableContent(f"{who}: the arguments don't fit", errors=errors) from None
+        except ApiError as e:
+            errors = [FieldError(path=at + x.path, message=x.message) for x in e.errors or []]
+            raise UnprocessableContent(f"{who}: {e.detail}", errors=errors) from None
+        work = jsonpatch.apply_patch(work, patch)
+        out += patch
+    return out
 
 
 def update_stage(doc: Doc, a: StageChanges) -> Patch:
@@ -1356,7 +1409,14 @@ def overview(doc: Doc) -> Doc:
     get_form then open them."""
 
     def brief(t: Doc) -> Doc:
-        return {"id": t["id"], "name": t["name"]}
+        parts = [
+            f"appr:{len(t['approval']['chain'])}" if "approval" in t else "",
+            f"out:{len(t['outcomes'])}" if t.get("outcomes") else "",
+            "skip" if "skip_if" in t else "",
+            "route" if t.get("route") else "",
+        ]
+        flags = ",".join(p for p in parts if p)
+        return {"id": t["id"], "name": t["name"], **({"flags": flags} if flags else {})}
 
     uses = _role_uses(doc)
     return {
@@ -1404,7 +1464,16 @@ def overview(doc: Doc) -> Doc:
             k: {x: f[x] for x in ("type", "label", "hidden") if x in f}
             for k, f in doc.get("fields", {}).items()
         },
-        "forms": sorted(doc.get("forms", {})),
+        "forms": {
+            k: [
+                {
+                    "key": s["key"],
+                    **{x: s[x] for x in ("visible_to", "hidden_below_level") if x in s},
+                }
+                for s in form["sections"]
+            ]
+            for k, form in sorted(doc.get("forms", {}).items())
+        },
     }
 
 
@@ -1420,6 +1489,28 @@ async def get_overview(ctx: ClientContext, _: NoArgs) -> Result:
 async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
     doc, sha = await _draft(ctx)
     return _ok(f"Task {a.task_id}", _task(doc, a.task_id)[1], draft_sha256=sha)
+
+
+async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
+    doc, sha = await _draft(ctx)
+    return _ok(f"Flow {a.flow}", doc["flows"][_flow(doc, a.flow)], draft_sha256=sha)
+
+
+async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
+    async with ctx.db.connect() as conn:
+        found = await drafts.changes(conn, a.limit)
+    keep = {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    return _ok("Changes, newest first", [c.model_dump(mode="json", include=keep) for c in found])
+
+
+async def undo_change(ctx: ClientContext, author: UUID, _: NoArgs) -> Result:
+    change = await drafts.undo(ctx, author, own_only=True)
+    return {
+        "ok": True,
+        "summary": change.summary,
+        "draft_sha256": change.after_sha256,
+        "change_id": change.id,
+    }
 
 
 async def get_form(ctx: ClientContext, a: FormRef) -> Result:
@@ -1590,6 +1681,8 @@ class Tool:
     explain: Callable[[Doc, Any], str] | None = None
     """Reads the draft the summary is about: what the change touches there. Appended to the
     summary (`<summary> (<explain>)`) when it says anything."""
+    act: Callable[[ClientContext, UUID, Any], Awaitable[Result]] | None = None
+    """An action that isn't a patch (undo)."""
     check: Callable[[ClientContext, Any], Awaitable[str]] | None = None
     """Before an edit, once its arguments are valid: raises an ApiError to refuse; else returns a
     note appended to the result's summary ("" = none). A read ignores it."""
@@ -1605,6 +1698,18 @@ TOOLS: dict[str, Tool] = {
         read=get_overview,
     ),
     "get_task": Tool("One task as the draft holds it.", TaskRef, read=get_task),
+    "get_flow": Tool(
+        "One flow as the draft holds it: every stage and every task in full (performer, form,"
+        " show, outcomes, approval, rules and route).",
+        FlowName,
+        read=get_flow,
+    ),
+    "list_changes": Tool(
+        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id and"
+        " undoes.",
+        ChangeCount,
+        read=list_changes,
+    ),
     "get_form": Tool(
         "One form: its sections, rows and cells, and the definitions of the fields on it.",
         FormRef,
@@ -1953,6 +2058,21 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Menu item removed: {a.page}",
         strict=False,
     ),
+    "apply_batch": Tool(
+        "Run up to 200 edits as one change: all or nothing, validated once, one undo. ops:"
+        " [{tool, args}] with each tool's own arguments, no draft_sha256. Removals can't be"
+        " batched. An error names the op's 0-based index.",
+        Batch,
+        edit=apply_batch,
+        summary=lambda a: a.label,
+        strict=False,
+    ),
+    "undo_change": Tool(
+        "Undo your last change to the draft (as the console's Undo); refused when the last change"
+        " is someone else's.",
+        NoArgs,
+        act=undo_change,
+    ),
     # checks
     "validate_draft": Tool(
         "Every problem in the draft, each with its path; ok when there is none.",
@@ -2031,6 +2151,8 @@ async def _call(
         return {"ok": False, "summary": f"No tool '{name}'"}
     try:
         a = tool.args.model_validate(args)
+        if tool.act is not None:
+            return await tool.act(ctx, author, a)
         if tool.read is not None:
             return await tool.read(ctx, a)
         summary = tool.summary(a)
