@@ -221,7 +221,7 @@ class _Compiler:
                 return "done"
             s = steps[i]
             if isinstance(s, ParallelGroup):
-                return f"split{i}"
+                return f"enter{i}"
             return f"{s.id}_skip" if s.skip_if is not None else s.id
 
         p.node("start", "start", "Start")
@@ -230,8 +230,12 @@ class _Compiler:
         for i, s in enumerate(steps):
             nxt = entry(i + 1)
             if isinstance(s, ParallelGroup):
+                # an XOR merge first: a parallel gateway with two incoming flows (a skip rule, or
+                # two buttons to the next step) is a join, and would wait forever for both
+                p.node(f"enter{i}", "xor")
                 p.node(f"split{i}", "par")
                 p.node(f"join{i}", "par")
+                p.flow(f"enter{i}", f"split{i}")
                 for t in s.parallel:
                     p.flow(f"split{i}", t.id)
                     self.task(p, t, f"join{i}", rule_fields, skips)

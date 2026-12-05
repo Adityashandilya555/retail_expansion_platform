@@ -211,3 +211,15 @@ def test_a_route_to_a_task_with_a_skip_rule_goes_through_its_skip_gateway() -> N
         if f.get("sourceRef") == "bd_route_gw"
     }
     assert targets == {"Large": "bd_large_skip", "Otherwise": "bd_small"}
+
+
+def test_a_parallel_split_has_one_incoming_flow() -> None:
+    # bd_large and its skip both lead to the lanes: straight into the parallel gateway, the
+    # engine waited for both and never started the lanes (#213's engine test)
+    root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    flows = list(root.iter(f"{{{NS['bpmn']}}}sequenceFlow"))
+    assert [f.get("sourceRef") for f in flows if f.get("targetRef") == "split4"] == ["enter4"]
+    assert sorted(f.get("sourceRef") for f in flows if f.get("targetRef") == "enter4") == [
+        "bd_large",
+        "bd_large_skip",
+    ]
