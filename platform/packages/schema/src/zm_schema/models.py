@@ -257,6 +257,10 @@ class Flow(_Model):
     case_code: CaseCode
     start: Start
     stages: list[Stage] = Field(min_length=1)
+    repair_by: list[LevelPerformer] | None = None
+    """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
+    user in the department of an entry at its level or above. Unset: the top level of the
+    `management` department; without that department, only platform owners."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

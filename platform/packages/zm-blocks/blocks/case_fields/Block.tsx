@@ -1,5 +1,6 @@
-import { SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Group, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { flowOf, startFieldText, WithCase } from "../../src/cases";
+import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -33,14 +34,17 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                       <Text component="dt" size="sm" c="dimmed">
                         {f.label}
                       </Text>
-                      <Text component="dd" m={0}>
-                        {startFieldText(flow, f.key, f.value)}
-                        {f.since !== null && (
-                          <Text span size="xs" c="dimmed">
-                            {` added in v${f.since}`}
-                          </Text>
-                        )}
-                      </Text>
+                      <Group component="dd" gap={4} m={0} wrap="nowrap">
+                        <Text span>
+                          {startFieldText(flow, f.key, f.value)}
+                          {f.since !== null && (
+                            <Text span size="xs" c="dimmed">
+                              {` added in v${f.since}`}
+                            </Text>
+                          )}
+                        </Text>
+                        <FieldHistory code={c.code} field={f.key} label={f.label} flow={flow} />
+                      </Group>
                     </div>
                   ))}
                 </SimpleGrid>

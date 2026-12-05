@@ -396,6 +396,21 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "repair_by": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of an entry at its level or above. Unset: the top level of the\n`management` department; without that department, only platform owners."
         }
       },
       "required": [

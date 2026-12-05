@@ -1,10 +1,98 @@
-import { Code, Group, Stack, Text, Title } from "@mantine/core";
-import { StageTracker, StatusPill } from "@zm/ui";
-import { flowOf, startFieldText, STATUS, trackerStages, WithCase } from "../../src/cases";
+import { Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill } from "@zm/ui";
+import { useState } from "react";
+import { useBlocksApi } from "../../src/api";
+import { flowOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
+
+type Action = "move" | "skip" | "reopen";
+const ACTIONS: Record<Action, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
+
+/** repair a case (move it to a stage, skip a running stage, reopen a closed case) behind a confirmation
+ * that lists what will be cancelled and asks for a reason; offered when the API says `can_repair`. */
+function Repair({ c }: { c: CaseDetail }) {
+  const api = useBlocksApi();
+  const queries = useQueryClient();
+  const [action, setAction] = useState<Action | null>(null);
+  const [stage, setStage] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string | undefined>();
+  // skip needs a running stage; move and reopen take any
+  const stages = c.stages.filter((s) => action !== "skip" || s.state === "open").map((s) => ({ value: s.key, label: s.name }));
+  const preview = useQuery({
+    queryKey: ["app", "case", c.code, "repair", action, stage],
+    enabled: action !== null && stage !== null,
+    retry: false,
+    queryFn: async () => {
+      if (!action || !stage) throw new Error("nothing picked");
+      const { data, error } = await api.GET("/app/cases/{code}/repair/preview", { params: { path: { code: c.code }, query: { action, stage } } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't check this repair.");
+      return data;
+    },
+  });
+  const close = () => {
+    setAction(null);
+    setStage(null);
+    setRefused(undefined);
+  };
+  const send = async (reason: string) => {
+    if (!action || !stage || sending) return;
+    setSending(true);
+    setRefused(undefined);
+    try {
+      const { data, error } = await api.POST("/app/cases/{code}/repair", { params: { path: { code: c.code } }, body: { action, stage, reason } });
+      if (!data) {
+        const message = error?.detail ?? "Couldn't repair this case.";
+        setRefused(message);
+        notifyError(message);
+        return;
+      }
+      notifyInfo("Repaired", `${c.code}: ${ACTIONS[action].toLowerCase()} done.`);
+      close();
+      await Promise.all([queries.invalidateQueries({ queryKey: ["app", "case"] }), queries.invalidateQueries({ queryKey: ["app", "tasks"] }), queries.invalidateQueries({ queryKey: ["app", "cases"] })]);
+    } finally {
+      setSending(false);
+    }
+  };
+  const pick = (a: Action) => {
+    setAction(a);
+    setStage(null);
+  };
+  return (
+    <>
+      <Menu position="bottom-end">
+        <Menu.Target>
+          <Button variant="default" size="compact-sm">
+            Repair
+          </Button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          {c.status !== "closed" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
+          {c.status !== "closed" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
+          {c.status === "closed" && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
+        </Menu.Dropdown>
+      </Menu>
+      <RepairDialog
+        opened={action !== null}
+        onClose={close}
+        title={action ? `${ACTIONS[action]}: ${c.code}` : "Repair"}
+        stages={stages}
+        stage={stage}
+        onStage={setStage}
+        preview={preview.data}
+        previewLoading={preview.isFetching}
+        error={refused ?? (preview.isError ? preview.error.message : undefined)}
+        busy={sending}
+        onConfirm={(reason) => void send(reason)}
+      />
+    </>
+  );
+}
 
 /** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker. */
 export function CaseHeader({ props, ui, page }: BlockProps) {
@@ -20,20 +108,25 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Group gap="xs">
               <Code>{c.code}</Code>
               <StatusPill tone={tone}>{status}</StatusPill>
+              {c.can_repair && <Repair c={c} />}
             </Group>
             <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
-                {fields.map((key) => (
+                {fields.map((key) => {
+                  const label = flow?.start_fields.find((f) => f.key === key)?.label ?? key;
+                  return (
                   <Group key={key} gap={6} wrap="nowrap">
                     <Text component="dt" size="sm" c="dimmed">
-                      {flow?.start_fields.find((f) => f.key === key)?.label ?? key}
+                      {label}
                     </Text>
-                    <Text component="dd" size="sm" m={0}>
-                      {startFieldText(flow, key, c.fields[key])}
-                    </Text>
+                    <Group component="dd" gap={4} m={0} wrap="nowrap">
+                      <Text size="sm">{startFieldText(flow, key, c.fields[key])}</Text>
+                      <FieldHistory code={c.code} field={key} label={label} flow={flow} />
+                    </Group>
                   </Group>
-                ))}
+                  );
+                })}
               </Group>
             )}
             <StageTracker stages={trackerStages(c.stages)} label={`${label} stages`} />

@@ -241,6 +241,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get History
+         * @description Who changed `field`, from what and when; without `field`, every field the user can see,
+         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them.
+         */
+        get: operations["get_history_app_cases__code__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Repair
+         * @description Move the case to a stage, skip a running stage or reopen a closed case, with a reason that
+         *     the case's activity shows. 422 with the engine's message when it refuses, and nothing is
+         *     recorded.
+         */
+        post: operations["post_repair_app_cases__code__repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/repair/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Repair
+         * @description What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user
+         *     may repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state
+         *     the action needs.
+         */
+        get: operations["preview_repair_app_cases__code__repair_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/fields/{field}/people": {
         parameters: {
             query?: never;
@@ -877,6 +942,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/cases/{code}/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Repair
+         * @description Repair one of the client's cases as a platform owner (always allowed).
+         */
+        post: operations["post_repair_owner_clients__client_id__cases__code__repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/repair/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Preview
+         * @description What a repair would cancel and start; changes nothing.
+         */
+        get: operations["get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/repair/stages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Stages
+         * @description The stages of the case's own release: what an owner can repair it at.
+         */
+        get: operations["get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/client-admin": {
         parameters: {
             query?: never;
@@ -1386,6 +1511,15 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** CancelOut */
+        CancelOut: {
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string;
+            /** Task Id */
+            task_id: string;
+        };
         /** CandidatesOut */
         CandidatesOut: {
             /**
@@ -1413,6 +1547,13 @@ export interface components {
         };
         /** CaseDetail */
         CaseDetail: {
+            /**
+             * Can Repair
+             * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
+             *     /app/cases/{code}/repair`.
+             * @default false
+             */
+            can_repair: boolean;
             /** Code */
             code: string;
             /**
@@ -1956,6 +2097,11 @@ export interface components {
         /** EventOut */
         EventOut: {
             /**
+             * Action
+             * @description `repaired`: what was done; `stage` is its target.
+             */
+            action?: ("move" | "skip" | "reopen") | null;
+            /**
              * At
              * Format: date-time
              */
@@ -1977,7 +2123,12 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired";
+            /**
+             * Reason
+             * @description `repaired`: why.
+             */
+            reason?: string | null;
             /** Stage */
             stage?: string | null;
             /**
@@ -1992,6 +2143,37 @@ export interface components {
              * @description `reassigned`: who holds it now.
              */
             to_name?: string | null;
+        };
+        /** FieldChangeOut */
+        FieldChangeOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By */
+            by: string | null;
+            /** By Name */
+            by_name: string | null;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            new: components["schemas"]["JsonValue"] | null;
+            /** @description The value before (raw JSON); null for the first. */
+            old: components["schemas"]["JsonValue"] | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "start" | "submission" | "reassign" | "correction" | "engine";
+            /**
+             * Step
+             * @description The task def key of the step that made the change.
+             */
+            step: string | null;
+            /** Step Name */
+            step_name: string | null;
         };
         /** FieldDecisionIn */
         FieldDecisionIn: {
@@ -2042,6 +2224,14 @@ export interface components {
              *     `flows[0].stages[1].after[0]`.
              */
             path: string;
+        };
+        /** FieldHistoryOut */
+        FieldHistoryOut: {
+            /**
+             * Entries
+             * @description Newest first, at most 500.
+             */
+            entries: components["schemas"]["FieldChangeOut"][];
         };
         /** FieldOut */
         FieldOut: {
@@ -2188,6 +2378,7 @@ export interface components {
              */
             status: "invited" | "active" | "deactivated";
         };
+        JsonValue: unknown;
         /** KeyChanges */
         KeyChanges: {
             /** Added */
@@ -2660,6 +2851,49 @@ export interface components {
              */
             label: string;
         };
+        /** RepairIn */
+        RepairIn: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "move" | "skip" | "reopen";
+            /** Branches */
+            branches?: string[] | null;
+            /** Reason */
+            reason: string;
+            /** Stage */
+            stage: string;
+        };
+        /** RepairOut */
+        RepairOut: {
+            /** Case Code */
+            case_code: string;
+            /** Id */
+            id: number;
+            /** Process Instance Id */
+            process_instance_id: string;
+        };
+        /** RepairPreviewOut */
+        RepairPreviewOut: {
+            /**
+             * Cancels
+             * @description The open tasks the repair would cancel.
+             */
+            cancels: components["schemas"]["CancelOut"][];
+            /**
+             * Starts
+             * @description The stages that would start.
+             */
+            starts: string[];
+        };
+        /** RepairStageOut */
+        RepairStageOut: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+        };
         /** ReviewDetail */
         ReviewDetail: {
             /**
@@ -2876,9 +3110,10 @@ export interface components {
             /**
              * State
              * @description `closed`: the case was closed in this stage, or the close cancelled it while it ran.
+             *     `skipped`: a repair skipped it.
              * @enum {string}
              */
-            state: "queued" | "open" | "done" | "closed";
+            state: "queued" | "open" | "done" | "closed" | "skipped";
         };
         /** StepOut */
         StepOut: {
@@ -3711,6 +3946,109 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_history_app_cases__code__history_get: {
+        parameters: {
+            query?: {
+                field?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldHistoryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_repair_app_cases__code__repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepairIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_repair_app_cases__code__repair_preview_get: {
+        parameters: {
+            query: {
+                action: "move" | "skip" | "reopen";
+                stage: string;
+                branches?: string[] | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairPreviewOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -4775,6 +5113,110 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_repair_owner_clients__client_id__cases__code__repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepairIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get: {
+        parameters: {
+            query: {
+                action: "move" | "skip" | "reopen";
+                stage: string;
+                branches?: string[] | null;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairStageOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };
