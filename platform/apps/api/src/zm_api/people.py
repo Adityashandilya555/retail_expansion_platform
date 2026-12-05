@@ -157,8 +157,10 @@ async def roles_of_release(conn: AsyncConnection) -> list[Role]:
     return [Role.model_validate(r) for r in org]
 
 
-def role_errors(org: list[Role], roles: list[str]) -> list[FieldError]:
-    known = {r.key for r in org}
+def role_errors(
+    org: list[Role], roles: list[str], held: set[str] = frozenset()
+) -> list[FieldError]:
+    known = {r.key for r in org} | held
     return [
         FieldError(path=f"/roles/{i}", message=f"{r} isn't a role in the published release")
         for i, r in enumerate(roles)
@@ -167,7 +169,17 @@ def role_errors(org: list[Role], roles: list[str]) -> list[FieldError]:
 
 
 async def _set_roles(conn: AsyncConnection, user_id: UUID, roles: list[str]) -> None:
-    errors = role_errors(await roles_of_release(conn), roles)
+    # a role already held but gone from the release can be kept or dropped, never newly given
+    held = (
+        (
+            await conn.execute(
+                text("select role from app.role_holders where user_id = :id"), {"id": user_id}
+            )
+        )
+        .scalars()
+        .all()
+    )
+    errors = role_errors(await roles_of_release(conn), roles, set(held))
     if errors:
         raise UnprocessableContent("Some roles are not valid", errors=errors)
     await conn.execute(text("delete from app.role_holders where user_id = :id"), {"id": user_id})

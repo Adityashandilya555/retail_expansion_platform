@@ -179,7 +179,12 @@ function EditPerson({
 }) {
   const [memberships, setMemberships] = useState(user.memberships);
   const [roles, setRoles] = useState(user.roles);
-  const available = useQuery({ queryKey: ["roles"], queryFn: () => must(api.GET("/app/admin/roles")) }).data ?? [];
+  const released = useQuery({ queryKey: ["roles"], queryFn: () => must(api.GET("/app/admin/roles")) }).data ?? [];
+  // roles held but gone from the release stay selectable, so they can be cleared
+  const available = [
+    ...released.map((r) => ({ value: r.key, label: r.name })),
+    ...user.roles.filter((k) => !released.some((r) => r.key === k)).map((k) => ({ value: k, label: `${k} (removed)` })),
+  ];
   const [errors, setErrors] = useState<Errors>({});
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
@@ -223,7 +228,7 @@ function EditPerson({
       {available.length > 0 && (
         <MultiSelect
           label="Roles"
-          data={available.map((r) => ({ value: r.key, label: r.name }))}
+          data={available}
           value={roles}
           onChange={setRoles}
           error={Object.entries(errors).find(([path]) => path.startsWith("/roles/"))?.[1]}

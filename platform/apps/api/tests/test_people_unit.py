@@ -3,6 +3,7 @@
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -140,18 +141,19 @@ def test_invite_responses_carry_the_link_and_no_store(
 
 
 class _Conn:
-    def __init__(self) -> None:
+    def __init__(self, held: list[str] | None = None) -> None:
         self.sql: list[str] = []
+        self.held = held or []
 
-    async def execute(self, statement: Any, _params: Any = None) -> None:
+    async def execute(self, statement: Any, _params: Any = None) -> Any:
         self.sql.append(str(statement))
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: self.held))
 
 
 def test_set_roles_refuses_a_role_not_in_the_active_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import asyncio
-    from types import SimpleNamespace
 
     from zm_api import releases
     from zm_api.errors import UnprocessableContent
@@ -164,14 +166,14 @@ def test_set_roles_refuses_a_role_not_in_the_active_release(
     monkeypatch.setattr(releases, "active_release", active)
     conn = _Conn()
     asyncio.run(people._set_roles(conn, uuid.uuid4(), ["cfo"]))  # type: ignore[arg-type]
-    assert len(conn.sql) == 2  # delete, then one insert
+    assert len(conn.sql) == 3  # the held roles, delete, then one insert
     conn = _Conn()
     with pytest.raises(UnprocessableContent) as e:
         asyncio.run(people._set_roles(conn, uuid.uuid4(), ["cfo", "ceo"]))  # type: ignore[arg-type]
     assert [(x.path, x.message) for x in e.value.errors or []] == [
         ("/roles/1", "ceo isn't a role in the published release")
     ]
-    assert conn.sql == []  # nothing written
+    assert len(conn.sql) == 1  # only the read: nothing written
     release.workflow = {"org": {}}  # a release from before roles: none to hold
     with pytest.raises(UnprocessableContent):
         asyncio.run(people._set_roles(_Conn(), uuid.uuid4(), ["cfo"]))  # type: ignore[arg-type]
@@ -203,3 +205,26 @@ def test_mirror_manages_role_groups_and_leaves_others() -> None:
         assert json.loads(create.calls[0].request.content)["name"] == "coo"
         assert add.called and drop_old.called and not drop_admin.called
     asyncio.run(op.aclose())
+
+
+def test_set_roles_keeps_or_drops_a_held_role_the_release_no_longer_has(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from zm_api import releases
+    from zm_api.errors import UnprocessableContent
+
+    async def active(_conn: Any) -> Any:  # the release has no roles left
+        return SimpleNamespace(workflow={"org": {}})
+
+    monkeypatch.setattr(releases, "active_release", active)
+    uid = uuid.uuid4()
+    kept = _Conn(held=["old"])
+    asyncio.run(people._set_roles(kept, uid, ["old"]))  # type: ignore[arg-type]
+    assert len(kept.sql) == 3  # kept: delete and re-insert
+    dropped = _Conn(held=["old"])
+    asyncio.run(people._set_roles(dropped, uid, []))  # type: ignore[arg-type]
+    assert len(dropped.sql) == 2  # dropped: read, delete
+    with pytest.raises(UnprocessableContent):  # but never newly given
+        asyncio.run(people._set_roles(_Conn(held=["old"]), uid, ["old", "new"]))  # type: ignore[arg-type]

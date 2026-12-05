@@ -608,6 +608,24 @@ test("People assigns roles from GET /roles in the same PATCH, and hides them whe
   expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["cfo"] }]);
 });
 
+test("a held role the release no longer has shows as removed and can be cleared, even with no roles left (#230)", async () => {
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, roles: ["old"] }]),
+    "GET /app/admin/roles": () => json([]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  expect(await drawer.findByText("old (removed)")).toBeDefined();
+  await user.click(await drawer.findByLabelText("Roles"));
+  await user.keyboard("{Backspace}");
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: [] }]);
+});
+
 test("without roles in the release, the person editor has no Roles field", async () => {
   adminApi({ "GET /app/admin/roles": () => json([]) });
   renderAt("/app/admin/people");
