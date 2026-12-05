@@ -2326,7 +2326,12 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "sla_breach";
+            /**
+             * Outcome
+             * @description `sla_breach`: what the breach did.
+             */
+            outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
              * @description `repaired`: why.
@@ -3474,6 +3479,11 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Due
+             * @description When the task is due (its SLA); null without one.
+             */
+            due?: string | null;
             /** Flow */
             flow: string;
             /**
@@ -3512,6 +3522,11 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Due
+             * @description When the task is due (its SLA); null without one.
+             */
+            due?: string | null;
             /** Flow */
             flow: string;
             /**

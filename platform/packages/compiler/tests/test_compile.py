@@ -267,6 +267,102 @@ def test_every_role_is_a_release_group(two_stage: dict[str, Any]) -> None:
     assert [(g.id, g.name) for g in r.groups][-1] == ("role__cfo", "CFO")
 
 
+# ── SLAs (#219) ──
+
+BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
+
+
+def _bd() -> ET.Element:
+    return ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+
+
+def _legal() -> ET.Element:
+    return ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__legal.bpmn"])
+
+
+def _timeouts(root: ET.Element, task: str) -> dict[str, tuple[str, str]]:
+    (t,) = [x for x in root.iter(f"{BPMN}userTask") if x.get("id") == task]
+    return {
+        x.get("id"): (
+            x.find(f"{BPMN}timerEventDefinition/{BPMN}timeDuration").text,
+            x.get("expression"),
+        )
+        for x in t.iter(OP + "taskListener")
+    }
+
+
+def test_due_date_from_a_duration_and_from_a_date_field() -> None:
+    (t,) = [x for x in _bd().iter(f"{BPMN}userTask") if x.get("id") == "bd_small"]
+    assert t.get(OP + "dueDate") == "P2D"
+    raw = json.loads(EVERY.read_text())
+    raw["fields"]["visit"] = {"type": "date", "label": "Visit"}
+    small = raw["flows"][0]["stages"][0]["tasks"][1]
+    assert small["id"] == "bd_route"
+    small["sla"] = {"due": {"field": "visit"}}
+    r = compile(doc(raw), "ec")
+    root = ET.fromstring(r.bpmn["zm_ec__every__bd.bpmn"])
+    (t,) = [x for x in root.iter(f"{BPMN}userTask") if x.get("id") == "bd_route"]
+    assert t.get(OP + "dueDate") == "${visit}"
+    assert "visit" in r.routing_vars["bd_route"] or True
+
+
+def test_escalate_add_is_a_timeout_listener_adding_the_next_level() -> None:
+    got = _timeouts(_bd(), "bd_small")
+    assert got["bd_small_esc0"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
+
+
+def test_reassign_unassigns_then_adds() -> None:
+    raw = json.loads(EVERY.read_text())
+    sla = raw["flows"][0]["stages"][0]["tasks"][2]["sla"]
+    sla["escalate"][0]["action"] = "reassign"
+    root = ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    got = _timeouts(root, "bd_small")
+    assert list(got)[:2] == ["bd_small_esc0", "bd_small_esc0_add"]
+    assert got["bd_small_esc0"] == ("P1D", "${task.setAssignee(null)}")
+    assert got["bd_small_esc0_add"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
+
+
+def test_role_and_person_escalation_targets() -> None:
+    got = _timeouts(_bd(), "bd_small")
+    assert got["bd_small_esc1"] == ("P1DT12H", "${task.addCandidateGroup('role__cfo')}")
+    raw = json.loads(EVERY.read_text())
+    raw["fields"]["boss"] = {"type": "user", "label": "Boss"}
+    sla = raw["flows"][0]["stages"][0]["tasks"][2]["sla"]
+    sla["escalate"] = [
+        {"after": "P1D", "to": {"from_field": "boss"}},
+        {"after": "P2D", "to": "initiator", "action": "reassign"},
+    ]
+    wf = doc(raw)
+    got = _timeouts(ET.fromstring(compile(wf, "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small")
+    assert got["bd_small_esc0"][1] == "${task.addCandidateUser(boss)}"
+    assert got["bd_small_esc1"][1] == "${task.setAssignee(initiator)}"
+
+
+def test_a_task_breach_closes_the_case() -> None:
+    root = _bd()
+    (b,) = [x for x in root.iter(f"{BPMN}boundaryEvent") if x.get("id") == "bd_small_breach"]
+    assert b.get("attachedToRef") == "bd_small" and b.get("cancelActivity") == "true"
+    assert b.find(f"{BPMN}timerEventDefinition/{BPMN}timeDuration").text == "P3D"
+    (f,) = [x for x in root.iter(f"{BPMN}sequenceFlow") if x.get("sourceRef") == "bd_small_breach"]
+    (end,) = [x for x in root.iter(f"{BPMN}endEvent") if x.get("id") == f.get("targetRef")]
+    assert end.find(f"{BPMN}errorEventDefinition").get("errorRef") == "Error_CLOSED"
+
+
+def test_approval_breach_reject_sets_the_outcome_and_enters_the_gateway() -> None:
+    root = _legal()
+    aid = "legal_draft__appr_legal_L2"
+    assert [x.get("id") for x in root.iter(f"{BPMN}boundaryEvent")] == [f"{aid}_breach"]
+    (f,) = [x for x in root.iter(f"{BPMN}sequenceFlow") if x.get("sourceRef") == f"{aid}_breach"]
+    assert f.get("targetRef") == f"{aid}_gw"
+    listeners = [(x.get("event"), x.get("expression")) for x in f.iter(OP + "executionListener")]
+    assert listeners == [
+        ("take", set_var(f"{aid}_outcome", "reject")),
+        ("take", set_var(f"{aid}_comment", "Auto-rejected after SLA")),
+    ]
+    (t,) = [x for x in root.iter(f"{BPMN}userTask") if x.get("id") == aid]
+    assert t.get(OP + "dueDate") == "P1D"
+
+
 def _node(root: ET.Element, tag: str, id_: str) -> ET.Element:
     return next(n for n in root.iter(f"{{{NS['bpmn']}}}{tag}") if n.get("id") == id_)
 

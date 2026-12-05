@@ -624,6 +624,48 @@ async def with_inner_activities(
     return [*activities, *inner]
 
 
+async def breach_events(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow_def: Mapping[str, Any],
+    activities: list[Json],
+) -> "list[Event]":
+    """The SLA breaches of a case (#219): each stage run's fired `<x>_breach` timer boundary,
+    read only for flows with an `on_breach`. `do` comes from the release's workflow."""
+    do: dict[str, tuple[str | None, str | None]] = {}
+    for t in tasks._flow_tasks(flow_def):
+        mine = ((t.get("sla") or {}).get("on_breach") or {}).get("do")
+        appr = (((t.get("approval") or {}).get("sla") or {}).get("on_breach") or {}).get("do")
+        if mine or appr:
+            do[t["id"]] = (mine, appr)
+    if not do:
+        return []
+    uses = uses_of(flow_def)
+    found: list[Event] = []
+    for a in activities:
+        run, stage = a.get("calledProcessInstanceId"), str(a.get("activityId", ""))
+        if not run or not stage.startswith("call_") or stage.removeprefix("call_") in uses:
+            continue
+        for b in await ctx.operaton.history_activities(str(run), "boundaryTimer"):
+            owner = str(b.get("activityId", "")).removesuffix("_breach")
+            task_id = owner.split("__appr_", 1)[0]
+            if not str(b.get("activityId", "")).endswith("_breach") or task_id not in do:
+                continue
+            outcome = do[task_id][1 if "__appr_" in owner else 0]
+            if b.get("endTime") and outcome:
+                found.append(
+                    Event(
+                        "sla_breach",
+                        time_of(b["endTime"]),
+                        stage=stage.removeprefix("call_"),
+                        task=owner,
+                        task_name=task_name(workflow, owner),
+                        outcome=outcome,
+                    )
+                )
+    return found
+
+
 async def list_activities(
     ctx: ClientContext,
     own: list[Json],
@@ -785,7 +827,14 @@ class Decision:
 
 
 EventKind = Literal[
-    "created", "stage_started", "stage_done", "stage_closed", "submitted", "reassigned", "repaired"
+    "created",
+    "stage_started",
+    "stage_done",
+    "stage_closed",
+    "submitted",
+    "reassigned",
+    "repaired",
+    "sla_breach",
 ]
 
 
@@ -808,6 +857,8 @@ class Event:
     """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
     reason: str | None = None
     """`repaired`: why, as the person wrote it."""
+    outcome: str | None = None
+    """`sla_breach` (#219): what the breach did: `approve`, `reject`, `send_back`, `close_case`."""
 
 
 def events(
@@ -1004,6 +1055,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
     if uses := uses_of(flow_def):
         activities = await with_inner_activities(ctx, activities, uses)
+    breaches = await breach_events(ctx, workflow, flow_def, activities)
     key = f"start:{case.flow}"
     start = forms.get(key)
     shown = tasks.named(
@@ -1105,6 +1157,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 )
                 for d in decisions
             ]
+            + breaches
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)

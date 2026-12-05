@@ -164,6 +164,10 @@ export interface Task {
   skip_if?: string | InitiatorAtLeastRule | null;
   route?: Route[];
   /**
+   * Due date, reminders, escalation and breach of the performer's step (#219).
+   */
+  sla?: Sla | null;
+  /**
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
@@ -194,6 +198,10 @@ export interface Approval {
    * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
    */
   reject_reasons?: Option[];
+  /**
+   * Applies to every approval step of the chain (#219).
+   */
+  sla?: Sla | null;
 }
 export interface DeptLevel {
   department: string;
@@ -202,6 +210,45 @@ export interface DeptLevel {
 export interface Option {
   id: string;
   label: string;
+}
+export interface Sla {
+  /**
+   * A duration from the task's creation, or a date field.
+   */
+  due?: string | DueField | null;
+  /**
+   * Due-soon reminders: how long before `due` the worker sends each.
+   */
+  remind?: string[];
+  escalate?: Escalation[];
+  on_breach?: Breach | null;
+}
+export interface DueField {
+  /**
+   * A `date` field: the task is due on that date.
+   */
+  field: string;
+}
+export interface Escalation {
+  /**
+   * Time since the task was created.
+   */
+  after: string;
+  /**
+   * `next_level`: the level above the performer's (each chain link's, for an approval).
+   */
+  to: "next_level" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  /**
+   * `add`: the target may also do the task. `reassign`: only the target may.
+   */
+  action?: "add" | "reassign";
+}
+export interface Breach {
+  after: string;
+  /**
+   * On a task only `close_case`; on an approval, the outcome it takes.
+   */
+  do: "approve" | "reject" | "send_back" | "close_case";
 }
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;

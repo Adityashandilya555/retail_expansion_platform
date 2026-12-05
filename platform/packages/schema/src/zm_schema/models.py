@@ -195,6 +195,85 @@ class Option(_Model):
     label: Text
 
 
+# ── SLAs (#219) ─────────────────────────────────────────────────────────────
+
+# Weeks, days, hours, minutes, seconds; no months or years, so a duration has a fixed length.
+# `semantics.duration_seconds` is the one parser. The lookahead needs the `re` engine.
+Duration = Annotated[
+    str,
+    StringConstraints(pattern=r"^P(?!$)(\d+W)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+S)?)?$"),
+]
+
+
+class _SlaModel(_Model):
+    model_config = ConfigDict(regex_engine="python-re")
+
+
+class DueField(_SlaModel):
+    field: str
+    """A `date` field: the task is due on that date."""
+
+
+def _escalate_tag(v: Any) -> str | None:
+    if v in ("next_level", "initiator"):
+        return v
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "role" in keys:
+        return "RolePerformer"
+    if "from_field" in keys:
+        return "FieldPerformer"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+EscalateTo = Annotated[
+    Annotated[Literal["next_level"], Tag("next_level")]
+    | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    Discriminator(
+        _escalate_tag,
+        custom_error_type="escalate_to",
+        custom_error_message=(
+            'escalate to "next_level", "initiator", {department, level}, {role: <key>} '
+            "or {from_field: <user field>}"
+        ),
+    ),
+]
+
+
+class Escalation(_SlaModel):
+    after: Duration
+    """Time since the task was created."""
+    to: EscalateTo
+    """`next_level`: the level above the performer's (each chain link's, for an approval)."""
+    action: Literal["add", "reassign"] = "add"
+    """`add`: the target may also do the task. `reassign`: only the target may."""
+
+
+class Breach(_SlaModel):
+    after: Duration
+    do: Literal["approve", "reject", "send_back", "close_case"]
+    """On a task only `close_case`; on an approval, the outcome it takes."""
+
+
+class Sla(_SlaModel):
+    due: Duration | DueField | None = None
+    """A duration from the task's creation, or a date field."""
+    remind: list[Duration] = []
+    """Due-soon reminders: how long before `due` the worker sends each."""
+    escalate: list[Escalation] = []
+    on_breach: Breach | None = None
+
+
 class Approval(_Model):
     chain: list[DeptLevel] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
@@ -204,6 +283,8 @@ class Approval(_Model):
     allow_reject: bool = True
     reject_reasons: list[Option] = []
     """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
+    sla: Sla | None = None
+    """Applies to every approval step of the chain (#219)."""
 
 
 class Route(_Model):
@@ -223,6 +304,8 @@ class Task(_Model):
     approval: Approval | None = None
     skip_if: Rule | None = None
     route: list[Route] = []
+    sla: Sla | None = None
+    """Due date, reminders, escalation and breach of the performer's step (#219)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
 

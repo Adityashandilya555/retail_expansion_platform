@@ -309,3 +309,93 @@ def test_roles_used_lists_task_and_starter_uses(minimal: dict[str, Any]) -> None
     flow["stages"][0]["tasks"][0]["performer"] = {"role": "cfo"}
     wf = WorkflowV1.model_validate(minimal)
     assert roles_used(wf) == {"cfo": [f"start of {flow['key']}", "task bd_qualify"]}
+
+
+# ── SLAs (#219) ──
+
+
+def _task(minimal: dict[str, Any]) -> dict[str, Any]:
+    return minimal["flows"][0]["stages"][0]["tasks"][0]
+
+
+def _levelled(minimal: dict[str, Any]) -> dict[str, Any]:
+    """bd_qualify done by bd L1; bd has levels 1 and 2; one date and one user field."""
+    minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
+    minimal["fields"]["visit"] = {"type": "date", "label": "Visit"}
+    minimal["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    _task(minimal)["performer"] = {"department": "bd", "level": 1}
+    return minimal
+
+
+def test_sla_durations_reject_months_and_years(minimal: dict[str, Any]) -> None:
+    sla = _task(minimal)["sla"] = {"due": "P2D", "remind": ["PT4H"]}
+    assert validate(minimal) == []
+    for bad in ("P1M", "P1Y", "P", "PT", "2D", "P1DT"):
+        sla["due"] = bad
+        assert validate(minimal), bad
+
+
+def test_next_level_past_the_top_is_an_error(minimal: dict[str, Any]) -> None:
+    _levelled(minimal)
+    t = _task(minimal)
+    t["sla"] = {"escalate": [{"after": "P1D", "to": "next_level"}]}
+    assert validate(minimal) == []
+    t["performer"] = {"department": "bd", "level": 2}
+    assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].sla.escalate[0].to"]
+    t["performer"] = {"initiator": True}  # not a level performer
+    assert len(validate(minimal)) == 1
+
+
+def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) -> None:
+    _levelled(minimal)
+    t = _task(minimal)
+    t["sla"] = {
+        "due": {"field": "owner"},
+        "escalate": [
+            {"after": "P1D", "to": {"role": "cfo"}},
+            {"after": "P1D", "to": {"from_field": "visit"}},
+            {"after": "P1D", "to": {"department": "bd", "level": 3}},
+            {"after": "P1D", "to": "initiator"},
+        ],
+    }
+    base = "flows[0].stages[0].tasks[0].sla"
+    assert [e.path for e in validate(minimal)] == [
+        f"{base}.due.field",
+        f"{base}.escalate[0].to",
+        f"{base}.escalate[1].to.from_field",
+        f"{base}.escalate[2].to.level",
+    ]
+    _with_role(minimal)
+    t["sla"] = {
+        "due": {"field": "visit"},
+        "remind": ["P1D"],
+        "escalate": [{"after": "P1D", "to": {"role": "cfo"}, "action": "reassign"}],
+    }
+    assert validate(minimal) == []
+    t["sla"]["due"] = None
+    assert [e.path for e in validate(minimal)] == [f"{base}.remind"]
+
+
+def test_a_task_breach_may_only_close_the_case(minimal: dict[str, Any]) -> None:
+    t = _task(minimal)
+    t["sla"] = {"on_breach": {"after": "P3D", "do": "close_case"}}
+    assert validate(minimal) == []
+    t["sla"]["on_breach"]["do"] = "reject"
+    assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].sla.on_breach.do"]
+
+
+def test_send_back_breach_needs_one_target(minimal: dict[str, Any]) -> None:
+    minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
+    t = _task(minimal)
+    t["approval"] = {
+        "chain": [{"department": "bd", "level": 2}],
+        "sla": {"on_breach": {"after": "P3D", "do": "send_back"}},
+    }
+    assert validate(minimal) == []
+    t["approval"]["send_back_to"] = ["bd_qualify", "bd_qualify"]
+    assert any("single send-back target" in e.message for e in validate(minimal))
+    t["approval"]["send_back_to"] = ["bd_qualify"]
+    assert validate(minimal) == []
+    t["approval"]["sla"]["on_breach"]["do"] = "reject"
+    t["approval"]["allow_reject"] = False
+    assert any("allow_reject" in e.message for e in validate(minimal))

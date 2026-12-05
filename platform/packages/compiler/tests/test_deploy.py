@@ -234,6 +234,58 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
     complete(rest, business_key, "legal_prep")
 
 
+def run_timers(rest: httpx.Client, task_key: str, business_key: str, kind: str) -> None:
+    """Execute the task's timer jobs of one kind (`timer-task-listener` or `timer-transition`)
+    instead of waiting for them (#219)."""
+    (task,) = rest.get(
+        "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": task_key}
+    ).json()
+    jobs = rest.get("/job", params={"processInstanceId": task["processInstanceId"]}).json()
+    ran = 0
+    for job in jobs:
+        definition = rest.get(f"/job-definition/{job['jobDefinitionId']}").json()
+        if definition["jobType"] == kind:
+            done = rest.post(f"/job/{job['id']}/execute")
+            assert done.status_code == 204, done.text
+            ran += 1
+    assert ran, (kind, jobs)
+
+
+def test_escalation_timer_adds_the_next_level(rest, deploy) -> None:
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "sla-escalation-test")
+    business_key, _ = start_every(rest, release, 50)
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+    complete(rest, business_key, "bd_route")  # area 50: bd_small, done by bd L1
+    run_timers(rest, "bd_small", business_key, "timer-task-listener")
+    (task,) = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_small"},
+    ).json()
+    links = rest.get(f"/task/{task['id']}/identity-links").json()
+    groups = {link["groupId"] for link in links if link["type"] == "candidate"}
+    assert {"bd__L1", "bd__L2", "role__cfo"} <= groups
+    assert task["due"]  # P2D from creation
+
+
+def test_breach_timer_auto_rejects(rest, deploy) -> None:
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "sla-breach-test")
+    business_key, main_id = start_every(rest, release, 5000)
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+    complete(rest, business_key, "bd_route")
+    complete(rest, business_key, "bd_lane_b")
+    complete(rest, business_key, "legal_prep")
+    complete(rest, business_key, "legal_draft")
+    run_timers(rest, "legal_draft__appr_legal_L2", business_key, "timer-transition")
+    assert main_variable(rest, main_id, "case_status") == ["closed:legal"]
+    # the auto-reject went through the gateway, so the outcome and comment are on the instance
+    outcome = rest.get(
+        "/history/variable-instance", params={"variableName": "legal_draft__appr_legal_L2_outcome"}
+    ).json()
+    assert "reject" in [v["value"] for v in outcome]
+
+
 def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
     """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
     instances run under the sub-flow's process), then moves on; a close inside it closes the case

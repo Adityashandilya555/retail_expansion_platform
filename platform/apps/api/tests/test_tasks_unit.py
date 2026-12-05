@@ -594,3 +594,47 @@ def test_starter_groups_include_role_starters() -> None:
     flow = doc["flows"][0]
     flow["start"]["performers"] = [{"department": "legal", "level": 1}, {"role": "cfo"}]
     assert tasks.starter_groups(doc, flow) == {"legal__L1", "role__cfo"}
+
+
+def test_task_items_carry_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#219: the Operaton task's `due` reaches the item as an aware UTC time; no SLA, no due."""
+    flow = {"key": "f", "stages": []}
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+
+    class Engine:
+        async def process_instances(self, ids: list[str]) -> list[dict]:
+            return [{"id": "p1", "businessKey": "C-1"}]
+
+    class Db:
+        def connect(self) -> "Db":
+            return self
+
+        async def __aenter__(self) -> "Db":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    async def cases_by_code(conn: Any, codes: list[str]) -> dict:
+        return {"C-1": case}
+
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: {"flows": [flow]}}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    base = {
+        "processInstanceId": "p1",
+        "taskDefinitionKey": "x",
+        "created": "2026-12-05T09:00:00.000+0000",
+    }
+    found = [
+        {**base, "id": "t1", "due": "2026-12-07T09:30:00.000+0000"},
+        {**base, "id": "t2"},
+    ]
+    ctx: Any = SimpleNamespace(operaton=Engine(), db=Db())
+    items = [i for i, _, _ in asyncio.run(tasks._items(ctx, found, None))]
+    assert [i.due.isoformat() if i.due else None for i in items] == [
+        "2026-12-07T09:30:00+00:00",
+        None,
+    ]

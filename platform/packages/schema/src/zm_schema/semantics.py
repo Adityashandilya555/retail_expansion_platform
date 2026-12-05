@@ -13,7 +13,9 @@ from jsonschema import Draft202012Validator
 from zm_schema import audience, catalogue, formula
 from zm_schema.errors import Error, join
 from zm_schema.models import (
+    Approval,
     DeptLevel,
+    DueField,
     FieldPerformer,
     Flow,
     InitiatorAtLeastRule,
@@ -21,6 +23,7 @@ from zm_schema.models import (
     ParallelGroup,
     RolePerformer,
     Section,
+    Sla,
     Stage,
     Subflow,
     SubflowUse,
@@ -100,6 +103,18 @@ ROLE_GROUP = re.compile(r"^role__[a-z][a-z0-9_]{0,39}$")
 def role_group(key: str) -> str:
     """Operaton candidate group for a role, e.g. `role__cfo`."""
     return f"role__{key}"
+
+
+_DURATION = re.compile(r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")
+
+
+def duration_seconds(s: str) -> int:
+    """Seconds in an SLA duration (`models.Duration`: weeks to seconds, a fixed length)."""
+    m = _DURATION.fullmatch(s)
+    if m is None:
+        raise ValueError(f"'{s}' is not a duration like P2D or PT4H")
+    w, d, h, mi, sec = (int(x or 0) for x in m.groups())
+    return ((w * 7 + d) * 24 + h) * 3600 + mi * 60 + sec
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
@@ -348,6 +363,46 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
 
+    def check_sla(sla: Sla, path: str, task: Task, approval: Approval | None) -> None:
+        """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
+        if sla.remind and sla.due is None:
+            err(join(path, "remind"), "reminders need a due")
+        if isinstance(sla.due, DueField):
+            f = doc.fields.get(sla.due.field)
+            if f is None or f.type != "date":
+                err(join(path, "due.field"), f"'{sla.due.field}' is not a date field")
+        for ei, e in enumerate(sla.escalate):
+            to, ep = e.to, join(path, "escalate", ei, "to")
+            if to == "next_level":
+                links = (
+                    approval.chain
+                    if approval
+                    else [task.performer]
+                    if isinstance(task.performer, LevelPerformer)
+                    else []
+                )
+                if not links:
+                    err(ep, "next_level needs a task done by a department level")
+                for link in links:
+                    if link.level + 1 not in levels.get(link.department, set()):
+                        err(ep, f"department '{link.department}' has no level {link.level + 1}")
+            elif isinstance(to, DeptLevel):
+                check_dept_level(to, ep)
+            else:
+                check_performer(to, ep)
+        b = sla.on_breach
+        if b is None:
+            return
+        bp = join(path, "on_breach", "do")
+        if approval is None:
+            if b.do != "close_case":
+                err(bp, "a task's breach may only close the case")
+        elif b.do == "reject" and not approval.allow_reject:
+            err(bp, "reject needs allow_reject")
+        elif b.do == "send_back" and isinstance(approval.send_back_to, list):
+            if len(approval.send_back_to) != 1:
+                err(bp, "send_back needs a single send-back target")
+
     def check_rule(rule: object, path: str) -> None:
         if isinstance(rule, InitiatorAtLeastRule):
             check_dept_level(rule.initiator_at_least, join(path, "initiator_at_least"))
@@ -495,6 +550,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if t.approval:
                     for ci, link in enumerate(t.approval.chain):
                         check_dept_level(link, join(tp, "approval.chain", ci))
+                if t.sla is not None:
+                    check_sla(t.sla, join(tp, "sla"), t, None)
+                if t.approval and t.approval.sla is not None:
+                    check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval)
                 for ri, r in enumerate(t.route):
                     check_rule(r.when, join(tp, "route", ri, "when"))
                 if t.skip_if is not None:

@@ -38,6 +38,19 @@ def client() -> httpx.AsyncClient | None:
     return httpx.AsyncClient(headers={"Authorization": f"Bearer {key}"}, timeout=10)
 
 
+async def email(
+    mail: httpx.AsyncClient, to: str, subject: str, body: str, key: str | None = None
+) -> None:
+    """One plain-text email through Resend, from `EMAIL_FROM`; raises `httpx.HTTPError` when it
+    isn't sent. The same `key` on a retry sends once (Resend, within 24 h)."""
+    response = await mail.post(
+        RESEND_URL,
+        json={"from": os.environ["EMAIL_FROM"], "to": [to], "subject": subject, "text": body},
+        headers={"Idempotency-Key": key} if key else {},
+    )
+    response.raise_for_status()
+
+
 async def send(ctx: ClientContext, mail: httpx.AsyncClient) -> Counter[str]:
     """Email every unsent, unexpired invite of a still-invited person: counts `sent`, `unsent`."""
     async with ctx.db.begin() as conn:
@@ -66,22 +79,17 @@ async def send(ctx: ClientContext, mail: httpx.AsyncClient) -> Counter[str]:
             log.warning("invite token can't be unsealed (%s)", row.id, extra={"client": who.slug})
             out["unsent"] += 1
             continue
-        body = {
-            "from": os.environ["EMAIL_FROM"],
-            "to": [row.email],
-            "subject": f"You're invited to {who.name} on Z-Matrix",
-            "text": (
-                f"Hello {row.name},\n\nSet your password to join {who.name} on Z-Matrix:\n"
-                f"{link}{token}\n\nThe link works once and expires in 7 days. After that, sign in"
-                f" with the workspace code {who.workspace_code} and this email address.\n"
-            ),
-        }
         try:
             # the same key on a retry: Resend sends a twice-posted invite once (within 24 h)
-            response = await mail.post(
-                RESEND_URL, json=body, headers={"Idempotency-Key": str(row.id)}
+            await email(
+                mail,
+                row.email,
+                f"You're invited to {who.name} on Z-Matrix",
+                f"Hello {row.name},\n\nSet your password to join {who.name} on Z-Matrix:\n"
+                f"{link}{token}\n\nThe link works once and expires in 7 days. After that, sign in"
+                f" with the workspace code {who.workspace_code} and this email address.\n",
+                str(row.id),
             )
-            response.raise_for_status()
         except httpx.HTTPError as e:
             status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
             log.warning(
