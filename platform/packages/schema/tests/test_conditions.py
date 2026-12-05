@@ -1,0 +1,390 @@
+"""Typed rule conditions (#214): validation, the Python evaluator against the shared vectors, the
+engine encoding of list values, and the v1 → v2 rule migration."""
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import TypeAdapter
+
+from zm_schema import migrate, validate
+from zm_schema.conditions import engine_value, evaluate, from_v1
+from zm_schema.models import Condition
+from zm_schema.versioning import upgrade
+
+HERE = Path(__file__).parent
+VECTORS = json.loads((HERE / "condition_vectors.json").read_text())
+TYPES = {k: f["type"] for k, f in VECTORS["fields"].items()}
+CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
+
+
+@pytest.mark.parametrize("v", VECTORS["vectors"], ids=lambda v: v["name"])
+def test_the_evaluator_matches_every_vector(v: dict[str, Any]) -> None:
+    cond = CONDITION.validate_python(v["condition"])
+    assert evaluate(cond, v["values"], TYPES, VECTORS["levels"]) is v["expected"]
+    # the same values as the engine holds them (comma-wrapped lists, a document's key)
+    engine = {k: engine_value(x) for k, x in v["values"].items()}
+    assert evaluate(cond, engine, TYPES, VECTORS["levels"]) is v["expected"]
+
+
+def test_lists_and_documents_reach_the_engine_as_strings() -> None:
+    doc = {"key": "c/k.pdf", "sha256": "0" * 64, "name": "k.pdf"}
+    assert engine_value(["a", "b"]) == ",a,b,"
+    assert engine_value([]) == ",,"
+    assert engine_value({"gst": "yes", "pan": "no", "cin": "yes"}) == ",cin,gst,"
+    assert engine_value(doc) == "c/k.pdf"
+    assert engine_value([{"label": "Rent", "amount": 1}]) is None  # line_items stay with us
+    assert engine_value({"text": "Andheri", "lat": 1.0}) is None  # an address too
+    assert engine_value(5) == 5
+
+
+# ── validation ──────────────────────────────────────────────────────────────
+
+
+def _with_rule(minimal: dict[str, Any], *, skip_if: Any = None, when: Any = None) -> list[Any]:
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["city"] = {
+        "type": "select",
+        "label": "City",
+        "options": [{"id": "mumbai", "label": "Mumbai"}, {"id": "a,b", "label": "Odd"}],
+    }
+    doc["fields"]["tags"] = {
+        "type": "multi_select",
+        "label": "Tags",
+        "options": [{"id": "x", "label": "X"}, {"id": "y", "label": "Y"}],
+    }
+    doc["fields"]["area"] = {"type": "number", "label": "Area"}
+    doc["fields"]["opened"] = {"type": "date", "label": "Opened"}
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [
+        [{"field": "city"}],
+        [{"field": "tags"}],
+        [{"field": "area"}],
+        [{"field": "opened"}],
+    ]
+    task = doc["flows"][0]["stages"][0]["tasks"][0]
+    if skip_if is not None:
+        task["skip_if"] = skip_if
+    if when is not None:
+        task["route"] = [{"when": when, "to": "bd_qualify", "label": "Again"}]
+    return [(e.path, e.message) for e in validate(doc)]
+
+
+AT = "flows[0].stages[0].tasks[0].skip_if"
+
+
+@pytest.mark.parametrize(
+    ("rule", "path", "message"),
+    [
+        ({"field": "nope", "op": "is_set"}, f"{AT}.field", "unknown field 'nope'"),
+        ({"field": "site_name", "op": "gt", "value": 1}, f"{AT}.op", "doesn't suit a text"),
+        ({"field": "area", "op": "gt", "value": "1"}, f"{AT}.value", "needs a number"),
+        ({"field": "area", "op": "between", "value": [5, 1]}, f"{AT}.value", "low <="),
+        ({"field": "site_name", "op": "is_set", "value": "x"}, f"{AT}.value", "takes no value"),
+        ({"field": "city", "op": "eq", "value": "delhi"}, f"{AT}.value", "not an option"),
+        ({"field": "site_name", "op": "eq", "value": ""}, f"{AT}.value", "isn't empty"),
+        ({"field": "site_name", "op": "eq", "value": "a\nb"}, f"{AT}.value", "control"),
+        ({"field": "site_name", "op": "eq", "value": "a\uffff"}, f"{AT}.value", "control"),
+        ({"field": "opened", "op": "before", "value": "2026-13-45"}, f"{AT}.value", "a date"),
+        ({"field": "city", "op": "in", "value": []}, f"{AT}.value", "list of options"),
+        ({"field": "city", "op": "eq", "value": {"field": "site_name"}}, f"{AT}.value", "literal"),
+        ({"initiator_in": "legal"}, f"{AT}.initiator_in", "unknown department 'legal'"),
+        ({"outcome": {"task": "ghost", "is": "x"}}, f"{AT}.outcome.task", "unknown task"),
+        ({"legacy": "area > 1"}, AT, "rewrite it as a condition"),
+        # the task's own form is filled after its skip rule runs
+        ({"field": "monthly_rent", "op": "gt", "value": 1}, f"{AT}.field", "filled after"),
+        (
+            {"all": [{"field": "site_name", "op": "is_set"}, {"field": "nope", "op": "is_set"}]},
+            f"{AT}.all[1].field",
+            "unknown field",
+        ),
+    ],
+)
+def test_a_rule_is_checked_against_its_fields(
+    minimal: dict[str, Any], rule: Any, path: str, message: str
+) -> None:
+    found = _with_rule(minimal, skip_if=rule)
+    assert [p for p, _ in found] == [path], found
+    assert message in found[0][1]
+
+
+def test_a_route_runs_after_its_task_so_it_reads_the_tasks_own_form(minimal: dict) -> None:
+    assert _with_rule(minimal, when={"field": "monthly_rent", "op": "gt", "value": 1}) == []
+
+
+def test_a_field_filled_in_a_later_stage_is_filled_after_this_point(minimal: dict) -> None:
+    """Acceptance: `{field: spend, op: gt, value: 1000000}` with spend filled later errors."""
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["spend"] = {"type": "currency", "label": "Spend"}
+    doc["forms"]["capex"] = {
+        "sections": [{"key": "c", "title": "Capex", "rows": [[{"field": "spend"}]]}]
+    }
+    flow = doc["flows"][0]
+    flow["stages"].append(
+        {
+            "key": "finance",
+            "name": "Finance",
+            "department": "bd",
+            "after": ["bd_qualification"],
+            "tasks": [
+                {"id": "fin", "name": "Capex", "performer": {"initiator": True}, "form": "capex"}
+            ],
+        }
+    )
+    flow["stages"][0]["tasks"][0]["skip_if"] = {"field": "spend", "op": "gt", "value": 1000000}
+    assert [(e.path, e.message) for e in validate(doc)] == [
+        (f"{AT}.field", "'spend' is filled after this point")
+    ]
+    # in the later stage it was filled earlier: fine
+    flow["stages"][0]["tasks"][0].pop("skip_if")
+    flow["stages"][1]["tasks"].insert(
+        0,
+        {
+            "id": "fin_check",
+            "name": "Check",
+            "performer": {"initiator": True},
+            "skip_if": {"field": "monthly_rent", "op": "gt", "value": 1},
+        },
+    )
+    assert validate(doc) == []
+
+
+def test_an_outcome_rule_reads_a_task_decided_earlier(minimal: dict[str, Any]) -> None:
+    doc = copy.deepcopy(minimal)
+    stage = doc["flows"][0]["stages"][0]
+    stage["tasks"][0]["outcomes"] = [
+        {"id": "go", "label": "Go"},
+        {"id": "stop", "label": "Stop", "to": "@close"},
+    ]
+    later = {"id": "bd_next", "name": "Next", "performer": {"initiator": True}}
+    stage["tasks"].append(later)
+    later["skip_if"] = {"outcome": {"task": "bd_qualify", "is": "go"}}
+    assert validate(doc) == []
+    later["skip_if"] = {"outcome": {"task": "bd_qualify", "is": "maybe"}}
+    assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].skip_if.outcome.is"]
+    stage["tasks"][0]["skip_if"] = {"outcome": {"task": "bd_next", "is": "go"}}
+    assert "not decided before" in validate(doc)[0].message
+
+
+def test_a_rule_nests_four_deep_and_holds_twenty_conditions_at_most(minimal: dict) -> None:
+    leaf = {"field": "site_name", "op": "is_set"}
+    deep = {"not": {"not": {"not": {"not": leaf}}}}
+    assert [p for p, _ in _with_rule(minimal, skip_if=deep)] == [AT]
+    wide = {"all": [leaf] * 21}
+    assert "21 conditions" in _with_rule(minimal, skip_if=wide)[0][1]
+    assert _with_rule(minimal, skip_if={"not": {"not": {"not": leaf}}}) == []
+
+
+def test_a_legacy_rule_passes_only_for_a_live_release(minimal: dict[str, Any]) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {"legacy": "not empty vendor_code"}
+    assert [e.path for e in validate(doc)] == [AT]
+    assert validate(doc, rules=False) == []
+    migrate(doc, rules=False)
+
+
+def test_the_deploy_gate_checks_only_what_the_compiler_needs(minimal: dict[str, Any]) -> None:
+    """A live v1 rule that read a field filled later just read null: the gate (`rules=False`)
+    lets it, and a deep or wide one, through; a draft or Publish refuses them."""
+    doc = copy.deepcopy(minimal)
+    later = {"field": "monthly_rent", "op": "gt", "value": 100}
+    leaf = {"field": "site_name", "op": "is_set"}
+    for rule in (later, {"not": {"not": {"not": {"not": leaf}}}}, {"all": [leaf] * 21}):
+        doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = rule
+        assert [e.path for e in validate(doc)] != []
+        assert validate(doc, rules=False) == []
+
+
+def test_a_field_a_rule_could_not_read_is_refused_only_when_a_rule_reads_it(
+    minimal: dict[str, Any],
+) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["empty"] = {"type": "number", "label": "Empty"}
+    doc["fields"]["tags"] = {
+        "type": "multi_select",
+        "label": "Tags",
+        "options": [{"id": "Delhi, NCR", "label": "Delhi NCR"}],
+    }
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "empty"}], [{"field": "tags"}]]
+    assert validate(doc) == []  # no rule reads them: they never reach the engine
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {
+        "all": [{"field": "empty", "op": "is_set"}, {"field": "tags", "op": "is_empty"}]
+    }
+    assert [(e.path, e.message) for e in validate(doc)] == [
+        (
+            f"{AT}.all[0].field",
+            "'empty' is an EL word or a name the engine sets: rename the field to test it",
+        ),
+        (
+            f"{AT}.all[1].field",
+            "option 'Delhi, NCR' of 'tags' has a comma: a rule can't test this field",
+        ),
+    ]
+
+
+def test_a_performer_field_named_as_an_el_word_is_refused(minimal: dict[str, Any]) -> None:
+    """The assignee compiles to `${<from_field>}`: `${null}` or `${empty}` can't name anyone."""
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["null"] = {"type": "user", "label": "Owner"}
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "null"}]]
+    task = doc["flows"][0]["stages"][0]["tasks"][0]
+    task["performer"] = {"from_field": "null"}
+    path = "flows[0].stages[0].tasks[0].performer.from_field"
+    assert [e.path for e in validate(doc)] == [path]
+    assert validate(doc, rules=False) == []  # a live release that had it deployed before
+
+
+def test_a_live_v1_doc_with_list_rules_and_comma_options_passes_the_gate(
+    minimal: dict[str, Any],
+) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["schema_version"] = 1
+    doc["fields"]["tags"] = {
+        "type": "multi_select",
+        "label": "Tags",
+        "options": [{"id": "Delhi, NCR", "label": "Delhi NCR"}],
+    }
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": "tags"}]]
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = "empty tags"
+    up = upgrade(doc)
+    assert up["flows"][0]["stages"][0]["tasks"][0]["skip_if"] == {"legacy": "empty tags"}
+    assert validate(up, rules=False) == []
+
+
+@pytest.mark.parametrize("key", ["execution", "task", "stage", "initiator", "m_bd_qualification"])
+def test_a_rule_on_a_field_the_engine_names_itself_is_refused(
+    minimal: dict[str, Any], key: str
+) -> None:
+    """Operaton resolves `execution` and `task` to its own objects before variables, and the
+    compiler's listeners set `stage`, `m_<stage>`…: a field so named never reads its value."""
+    doc = copy.deepcopy(minimal)
+    doc["fields"][key] = {"type": "text", "label": "X"}
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": key}]]
+    assert validate(doc) == []  # no rule reads it
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {"field": key, "op": "is_set"}
+    assert [e.path for e in validate(doc)] == [f"{AT}.field"]
+    assert validate(doc, rules=False) == []  # a live release ran so before
+    assert from_v1(f"{key} != null", {key: {"type": "text"}}) == {"legacy": f"{key} != null"}
+
+
+def test_a_rule_number_fits_a_java_long(minimal: dict[str, Any]) -> None:
+    for value in (2**63, -(2**63), [0, 2**63]):
+        op = "between" if isinstance(value, list) else "gt"
+        found = _with_rule(minimal, skip_if={"field": "area", "op": op, "value": value})
+        assert [p for p, _ in found] == [f"{AT}.value"] and "64 bits" in found[0][1]
+    assert _with_rule(minimal, skip_if={"field": "area", "op": "gt", "value": 2**63 - 1}) == []
+    assert from_v1("a > 9223372036854775808", FIELDS) == {"legacy": "a > 9223372036854775808"}
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_a_rule_number_is_finite(bad: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        CONDITION.validate_python({"field": "area", "op": "gt", "value": bad})
+
+
+def test_a_rule_must_be_a_condition_in_v2(minimal: dict[str, Any]) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = "site_name != null"
+    assert [e.path for e in validate(doc)] == [AT]
+
+
+# ── v1 → v2 ────────────────────────────────────────────────────────────────
+
+FIELDS = {
+    "a": {"type": "number"},
+    "b": {"type": "currency"},
+    "y": {"type": "yes_no"},
+    "t": {"type": "text"},
+    "s": {"type": "select", "options": [{"id": "x", "label": "X"}]},
+    "d": {"type": "document"},
+    "dt": {"type": "date"},
+    "dt2": {"type": "date"},
+    "div": {"type": "number"},
+    "tags": {"type": "multi_select", "options": [{"id": "x", "label": "X"}]},
+}
+
+
+@pytest.mark.parametrize(
+    ("rule", "cond"),
+    [
+        ("a > 100", {"field": "a", "op": "gt", "value": 100}),
+        ("100 < a", {"field": "a", "op": "gt", "value": 100}),
+        ("a gt -1.5", {"field": "a", "op": "gt", "value": -1.5}),
+        ("a != 5", {"not": {"field": "a", "op": "eq", "value": 5}}),  # JUEL: true when unset
+        ("a > b", {"field": "a", "op": "gt", "value": {"field": "b"}}),
+        ("y", {"field": "y", "op": "is_true"}),
+        ("!y", {"not": {"field": "y", "op": "is_true"}}),
+        ("y == false", {"field": "y", "op": "is_false"}),
+        ("a == null", {"not": {"field": "a", "op": "is_set"}}),
+        ("a != null", {"field": "a", "op": "is_set"}),
+        ("dt < dt2", {"field": "dt", "op": "before", "value": {"field": "dt2"}}),
+        ("empty t", {"field": "t", "op": "is_empty"}),
+        ("s == 'x'", {"field": "s", "op": "eq", "value": "x"}),
+        ("dt >= '2026-01-01'", {"field": "dt", "op": "on_or_after", "value": "2026-01-01"}),
+        (
+            "a > 1 or (b <= 2 && !y)",
+            {
+                "any": [
+                    {"field": "a", "op": "gt", "value": 1},
+                    {
+                        "all": [
+                            {"field": "b", "op": "lte", "value": 2},
+                            {"not": {"field": "y", "op": "is_true"}},
+                        ]
+                    },
+                ]
+            },
+        ),
+    ],
+)
+def test_a_v1_rule_in_the_typed_subset_becomes_a_condition(rule: str, cond: Any) -> None:
+    assert from_v1(rule, FIELDS) == cond
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "!d",  # a document's truthiness isn't a typed op
+        "s == 'z'",  # not an option
+        "not empty vendor_code",  # an unknown field
+        "a + 1 > 2",
+        "a.getClass()",
+        "t > 'x'",
+        "(a > 1",
+        "a > 1)",
+        # EL reads these otherwise than a condition would:
+        "t == null",  # false for "" in EL, a condition counts "" as unset
+        "t == ''",
+        "a == b",  # true in EL when both are null
+        "a <= b",
+        "dt >= dt2",
+        "!y == false",  # EL: (!y) == false
+        "!a > 1",
+        "dt > '2026-13-45'",  # not a date
+        "div > 1",  # an EL word as a field key
+        "empty tags",  # nothing picked reaches EL as ",,": `empty` says false
+        "!" * 300 + "y",  # deeper than the model's recursion guard takes
+        "!" * 5000 + "y",  # nested past Python's stack
+    ],
+)
+def test_any_other_v1_rule_is_kept_as_legacy(rule: str) -> None:
+    assert from_v1(rule, FIELDS) == {"legacy": rule}
+
+
+def test_matrix_retail_v1_migrates_its_rules_and_validates() -> None:
+    v1 = json.loads((HERE.parents[2] / "tests/compat/two-flows-hidden-section.json").read_text())
+    assert v1["schema_version"] == 1
+    before = copy.deepcopy(v1)
+    doc = upgrade(dict(v1))
+    assert v1 == before  # the stored document is never changed
+    assert doc["schema_version"] == 2
+    tasks = {t["id"]: t for f in doc["flows"] for s in f["stages"] for t in s["tasks"] if "id" in t}
+    assert tasks["bd_review_draft"]["skip_if"] == {
+        "initiator_at_least": {"department": "bd", "level": 2}
+    }
+    licences = ["lic_fssai", "lic_health_trade", "lic_shops_estab", "lic_fire_noc", "lic_storage"]
+    assert tasks["legal_licensing"]["route"][0]["when"] == {
+        "not": {"all": [{"field": k, "op": "is_true"} for k in licences]}
+    }
+    assert validate(v1) == []

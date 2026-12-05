@@ -30,6 +30,7 @@ from zm_api.people import client_admin
 from zm_api.ui import UiField, form_fields
 from zm_schema import WorkflowV1
 from zm_schema.models import FieldType
+from zm_schema.versioning import upgrade
 
 Key = Annotated[str, StringConstraints(min_length=1, max_length=64)]  # a release's form or field
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -151,7 +152,9 @@ async def _released(ctx: ClientContext) -> WorkflowV1 | None:
         release = await releases.active_release(conn)
     if release is None:
         return None
-    return WorkflowV1.model_validate(release.workflow, context={"structural_only": True})
+    # a release published before schema v2 is stored as v1: upgrade on read (#214)
+    doc = upgrade(dict(release.workflow))
+    return WorkflowV1.model_validate(doc, context={"structural_only": True})
 
 
 def target_error(wf: WorkflowV1 | None, payload: Payload) -> FieldError | None:

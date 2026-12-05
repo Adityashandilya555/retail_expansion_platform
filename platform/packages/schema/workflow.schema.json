@@ -1,5 +1,89 @@
 {
   "$defs": {
+    "AllOf": {
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/FieldCondition"
+              },
+              {
+                "$ref": "#/$defs/AllOf"
+              },
+              {
+                "$ref": "#/$defs/AnyOf"
+              },
+              {
+                "$ref": "#/$defs/NotOf"
+              },
+              {
+                "$ref": "#/$defs/InitiatorAtLeastRule"
+              },
+              {
+                "$ref": "#/$defs/InitiatorInRule"
+              },
+              {
+                "$ref": "#/$defs/OutcomeRule"
+              },
+              {
+                "$ref": "#/$defs/LegacyRule"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "all"
+      ],
+      "title": "AllOf",
+      "type": "object"
+    },
+    "AnyOf": {
+      "additionalProperties": false,
+      "properties": {
+        "any": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/FieldCondition"
+              },
+              {
+                "$ref": "#/$defs/AllOf"
+              },
+              {
+                "$ref": "#/$defs/AnyOf"
+              },
+              {
+                "$ref": "#/$defs/NotOf"
+              },
+              {
+                "$ref": "#/$defs/InitiatorAtLeastRule"
+              },
+              {
+                "$ref": "#/$defs/InitiatorInRule"
+              },
+              {
+                "$ref": "#/$defs/OutcomeRule"
+              },
+              {
+                "$ref": "#/$defs/LegacyRule"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "any"
+      ],
+      "title": "AnyOf",
+      "type": "object"
+    },
     "Approval": {
       "additionalProperties": false,
       "properties": {
@@ -217,6 +301,86 @@
       "title": "DocumentRule",
       "type": "object"
     },
+    "FieldCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "is_set",
+            "is_empty",
+            "contains",
+            "in",
+            "not_in",
+            "contains_any",
+            "contains_all",
+            "is_true",
+            "is_false",
+            "before",
+            "after",
+            "on_or_before",
+            "on_or_after",
+            "is_uploaded"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`; absent for the `is_*` ops."
+        }
+      },
+      "required": [
+        "field",
+        "op"
+      ],
+      "title": "FieldCondition",
+      "type": "object"
+    },
     "FieldDef": {
       "additionalProperties": false,
       "properties": {
@@ -366,6 +530,20 @@
       "title": "FieldPerformer",
       "type": "object"
     },
+    "FieldRef": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "Compare with another field's value instead of a literal.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "FieldRef",
+      "type": "object"
+    },
     "Flow": {
       "additionalProperties": false,
       "properties": {
@@ -454,6 +632,20 @@
       "title": "InitiatorAtLeastRule",
       "type": "object"
     },
+    "InitiatorInRule": {
+      "additionalProperties": false,
+      "properties": {
+        "initiator_in": {
+          "description": "A department key: the person who started the case is in it, at any level.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "initiator_in"
+      ],
+      "title": "InitiatorInRule",
+      "type": "object"
+    },
     "InitiatorPerformer": {
       "additionalProperties": false,
       "properties": {
@@ -518,6 +710,21 @@
         "type"
       ],
       "title": "Kpi",
+      "type": "object"
+    },
+    "LegacyRule": {
+      "additionalProperties": false,
+      "properties": {
+        "legacy": {
+          "description": "A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live\nreleases keep working. A draft or Publish refuses it: the next release rewrites it.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "legacy"
+      ],
+      "title": "LegacyRule",
       "type": "object"
     },
     "Level": {
@@ -601,6 +808,44 @@
       "title": "NavItem",
       "type": "object"
     },
+    "NotOf": {
+      "additionalProperties": false,
+      "properties": {
+        "not": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        }
+      },
+      "required": [
+        "not"
+      ],
+      "title": "NotOf",
+      "type": "object"
+    },
     "Option": {
       "additionalProperties": false,
       "properties": {
@@ -680,6 +925,37 @@
         "label"
       ],
       "title": "Outcome",
+      "type": "object"
+    },
+    "OutcomeRef": {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "is": {
+          "description": "One of the task's outcome ids.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "is"
+      ],
+      "title": "OutcomeRef",
+      "type": "object"
+    },
+    "OutcomeRule": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/OutcomeRef"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "title": "OutcomeRule",
       "type": "object"
     },
     "Page": {
@@ -818,13 +1094,30 @@
       "additionalProperties": false,
       "properties": {
         "when": {
-          "anyOf": [
+          "oneOf": [
             {
-              "minLength": 1,
-              "type": "string"
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
             },
             {
               "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
             }
           ]
         },
@@ -1065,11 +1358,32 @@
         "skip_if": {
           "anyOf": [
             {
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/InitiatorAtLeastRule"
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
             },
             {
               "type": "null"
@@ -1095,10 +1409,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json`, schema version 1.",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).",
   "properties": {
     "schema_version": {
-      "const": 1,
+      "const": 2,
       "type": "integer"
     },
     "org": {

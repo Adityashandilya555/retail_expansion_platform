@@ -45,6 +45,7 @@ from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import audience, formula, group_id, role_group, submission_errors
+from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -422,18 +423,31 @@ async def _documents(
         return out
 
 
-def routing_values(names: Iterable[str], values: Mapping[str, Any]) -> dict[str, Any]:
+def encodes_lists(workflow: Mapping[str, Any]) -> bool:
+    """Whether a release's cases send lists, checklists and documents to the engine (#214):
+    a release published at schema v2 or later. A v1 release's rules (legacy) were written for
+    null there, and a published release never changes what it does."""
+    version = workflow.get("schema_version", 1)
+    return isinstance(version, int) and version >= 2
+
+
+def routing_values(
+    names: Iterable[str], values: Mapping[str, Any], *, encode: bool = True
+) -> dict[str, Any]:
     """The routing variables (D5) present in `values`; a name left out is not sent, so it keeps
-    what an earlier form set (every one starts as null with the case). A list or object, and a
-    string longer than Operaton's text column, go as null; the full value stays with us."""
+    what an earlier form set (every one starts as null with the case). With `encode` (a v2
+    release, `encodes_lists`), options and checklists go comma-wrapped and a document as its key
+    (`engine_value`, #214); other objects and lists, and a string longer than Operaton's text
+    column, go as null: the full value stays with us."""
     out: dict[str, Any] = {}
     for name in names:
         if name not in values:
             continue
         value = values[name]
-        if isinstance(value, dict | list) or (
-            isinstance(value, str) and len(value) > MAX_ENGINE_TEXT
-        ):
+        value = engine_value(value) if encode else None if isinstance(value, dict | list) else value
+        if isinstance(value, str) and len(value) > MAX_ENGINE_TEXT:
+            # shortcut: the engine reads such a value as unset; anything evaluating rules on our
+            # side (`evaluate`, once something calls it) must drop it the same way
             value = None
         out[name] = value
     return out
@@ -646,7 +660,9 @@ async def _start_case(
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
     engine_values = {
         **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
-        **routing_values(release.routing_vars.get(key, []), values),
+        **routing_values(
+            release.routing_vars.get(key, []), values, encode=encodes_lists(release.workflow)
+        ),
         # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
         "initiator": str(user_id),
         "initiator_groups": initiator_groups(me.groups),
@@ -1056,13 +1072,13 @@ class Submission:
     submitted_by: UUID
     idempotency_key: str
 
-    def engine_values(self, names: Iterable[str]) -> dict[str, Any]:
+    def engine_values(self, names: Iterable[str], *, encode: bool = True) -> dict[str, Any]:
         merged = dict(self.values)
         if self.outcome is not None:
             merged[f"{self.form_key}_outcome"] = self.outcome
         if self.comment is not None:
             merged[f"{self.form_key}_comment"] = self.comment
-        return routing_values(names, merged)
+        return routing_values(names, merged, encode=encode)
 
 
 _SUB_COLUMNS = (
@@ -1266,7 +1282,11 @@ async def submit(
             await ctx.operaton.claim(task_id, str(user_id))
             claimed = True
         await ctx.operaton.complete(
-            task_id, sub.engine_values(view.release.routing_vars.get(key, []))
+            task_id,
+            sub.engine_values(
+                view.release.routing_vars.get(key, []),
+                encode=encodes_lists(view.release.workflow),
+            ),
         )
     except ApiError as e:
         if claimed and refused(e):  # give the task back to its group, as it was
@@ -1316,15 +1336,20 @@ def _reason(e: ApiError) -> str:
 # --- reconciler (run by the worker) ----------------------------------------------------------
 
 
-async def _routing_names(ctx: ClientContext, sub: Submission) -> list[str]:
+async def _engine_values(ctx: ClientContext, sub: Submission) -> dict[str, Any]:
+    """`sub.engine_values` with its release's routing variables and list encoding."""
     async with ctx.db.connect() as conn:
-        names = (
+        row = (
             await conn.execute(
-                text("select routing_vars -> :k from app.releases where version = :v"),
+                text(
+                    "select routing_vars -> :k as names, workflow -> 'schema_version' as version"
+                    " from app.releases where version = :v"
+                ),
                 {"k": sub.form_key, "v": sub.release_version},
             )
-        ).scalar_one_or_none()
-    return list(names or [])
+        ).one_or_none()
+    names, version = (row.names, row.version) if row else (None, None)
+    return sub.engine_values(list(names or []), encode=encodes_lists({"schema_version": version}))
 
 
 async def _bump_attempts(ctx: ClientContext, submission_id: UUID) -> None:
@@ -1370,9 +1395,7 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     try:
         if assignee is None:
             await ctx.operaton.claim(sub.operaton_task_id, str(sub.submitted_by))
-        await ctx.operaton.complete(
-            sub.operaton_task_id, sub.engine_values(await _routing_names(ctx, sub))
-        )
+        await ctx.operaton.complete(sub.operaton_task_id, await _engine_values(ctx, sub))
     except ApiError as e:
         if refused(e):
             return await _fail(ctx, sub, f"retry refused: {_reason(e)}")

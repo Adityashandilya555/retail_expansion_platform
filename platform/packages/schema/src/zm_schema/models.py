@@ -1,4 +1,5 @@
-"""`workflow.json` schema v1: the Pydantic models are the source of truth (#16, S1-07).
+"""`workflow.json` schema v2 (v1 documents upgrade on read, `versioning.py`): the Pydantic
+models are the source of truth (#16, S1-07).
 
 One document per client holds the org (departments and their levels), any number of flows, the
 shared fields and forms, the UI arrangement (`apps`) and KPIs. The exported JSON Schema
@@ -10,10 +11,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
+    AllowInfNan,
     BaseModel,
     ConfigDict,
     Discriminator,
     Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
     StringConstraints,
     Tag,
     ValidationInfo,
@@ -162,8 +167,126 @@ class InitiatorAtLeastRule(_Model):
     initiator_at_least: DeptLevel
 
 
-Rule = Annotated[str, StringConstraints(min_length=1)] | InitiatorAtLeastRule
-"""A JUEL expression over field keys (as in the prototype), or a check on the initiator's level."""
+# A rule is a typed `Condition` (#214, schema v2); the compiler is the only producer of the JUEL
+# the engine runs. Ops per field type and what each means: `zm_schema.conditions`.
+Op = Literal[
+    "eq",
+    "ne",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "is_set",
+    "is_empty",
+    "contains",
+    "in",
+    "not_in",
+    "contains_any",
+    "contains_all",
+    "is_true",
+    "is_false",
+    "before",
+    "after",
+    "on_or_before",
+    "on_or_after",
+    "is_uploaded",
+]
+Number = StrictInt | Annotated[StrictFloat, AllowInfNan(False)]
+
+
+class FieldRef(_Model):
+    field: str
+    """Compare with another field's value instead of a literal."""
+
+
+class FieldCondition(_Model):
+    field: str
+    op: Op
+    value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | None = None
+    """A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
+    `contains_all`: option ids) or `{field}`; absent for the `is_*` ops."""
+
+
+class AllOf(_Model):
+    all: list["Condition"] = Field(min_length=1)
+
+
+class AnyOf(_Model):
+    any: list["Condition"] = Field(min_length=1)
+
+
+class NotOf(_Model):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    not_: "Condition" = Field(alias="not")
+
+
+class InitiatorInRule(_Model):
+    initiator_in: str
+    """A department key: the person who started the case is in it, at any level."""
+
+
+class OutcomeRef(_Model):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    task: str
+    is_: str = Field(alias="is")
+    """One of the task's outcome ids."""
+
+
+class OutcomeRule(_Model):
+    outcome: OutcomeRef
+
+
+class LegacyRule(_Model):
+    legacy: Annotated[str, StringConstraints(min_length=1)]
+    """A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
+    releases keep working. A draft or Publish refuses it: the next release rewrites it."""
+
+
+_CONDITION_TAGS = {
+    "all": "AllOf",
+    "any": "AnyOf",
+    "not": "NotOf",
+    "initiator_at_least": "InitiatorAtLeastRule",
+    "initiator_in": "InitiatorInRule",
+    "outcome": "OutcomeRule",
+    "legacy": "LegacyRule",
+    "field": "FieldCondition",
+}
+
+
+def _condition_tag(v: Any) -> str | None:
+    if isinstance(v, BaseModel):
+        return type(v).__name__
+    if isinstance(v, dict):
+        return next((tag for key, tag in _CONDITION_TAGS.items() if key in v), None)
+    return None
+
+
+Condition = Annotated[
+    Annotated[FieldCondition, Tag("FieldCondition")]
+    | Annotated[AllOf, Tag("AllOf")]
+    | Annotated[AnyOf, Tag("AnyOf")]
+    | Annotated[NotOf, Tag("NotOf")]
+    | Annotated[InitiatorAtLeastRule, Tag("InitiatorAtLeastRule")]
+    | Annotated[InitiatorInRule, Tag("InitiatorInRule")]
+    | Annotated[OutcomeRule, Tag("OutcomeRule")]
+    | Annotated[LegacyRule, Tag("LegacyRule")],
+    Discriminator(
+        _condition_tag,
+        custom_error_type="condition",
+        custom_error_message=(
+            "a rule is {field, op, value?}, {all: [...]}, {any: [...]}, {not: ...}, "
+            "{initiator_at_least: ...}, {initiator_in: ...} or {outcome: {task, is}}"
+        ),
+    ),
+]
+for _m in (AllOf, AnyOf, NotOf):
+    _m.model_rebuild()
+
+Rule = Condition
 
 
 # ── flows ───────────────────────────────────────────────────────────────────
@@ -364,11 +487,11 @@ class Kpi(_Model):
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json`, schema version 1."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v2)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     fields: dict[str, FieldDef] = {}

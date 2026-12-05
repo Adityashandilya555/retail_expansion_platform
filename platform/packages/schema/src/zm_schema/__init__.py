@@ -1,4 +1,4 @@
-"""`workflow.json` schema v1 (#16, S1-07): models, validation and the versioning hook."""
+"""`workflow.json` schema v2 (#16, S1-07; v2: #214): models, validation and the versioning hook."""
 
 from zm_schema import audience
 from zm_schema.api import validate
