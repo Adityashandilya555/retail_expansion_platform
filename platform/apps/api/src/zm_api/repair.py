@@ -424,7 +424,32 @@ async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
             {"c": case.id, "i": new},
         )
     await ctx.operaton.set_variables(new, {"case_status": "open"})
+    await _seed(ctx, case, new)
     return new
+
+
+async def _seed(ctx: ClientContext, case: tasks.Case, root: str) -> None:
+    """Give the reopened case the empty seeds a started one gets (`tasks.flow_routing_names`), on
+    its main instance and the stage instances already running, each only for the variables it
+    lacks: a route on a field no form filled would fail to resolve, and a restarted instance
+    carries what the history kept, which may not include nulls."""
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+        routing = (
+            await conn.execute(
+                text("select routing_vars from app.releases where version = :v"),
+                {"v": case.release_version},
+            )
+        ).scalar_one()
+    flow = tasks._flow(workflow, case.flow)
+    if flow is None:
+        return
+    seeds = tasks.flow_routing_names(routing, flow)
+    running = await ctx.operaton.find_instances({"businessKey": case.code})
+    for instance in {root, *(i["id"] for i in running)}:
+        missing = seeds - await ctx.operaton.variable_names(instance)
+        if missing:
+            await ctx.operaton.set_variables(instance, dict.fromkeys(missing))
 
 
 async def _record(

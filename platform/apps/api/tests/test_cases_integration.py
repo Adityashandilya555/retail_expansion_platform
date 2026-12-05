@@ -705,6 +705,14 @@ def test_reopen_after_finance_finished_still_reaches_design(world: World) -> Non
     assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
     assert _repair(world, "mgr", code, action="reopen", stage="legal").status_code == 200
     assert _open_keys(code) == {"legal_dd_checklist"}  # Finance stays done
+    # #243: the reopened case has the start's empty seeds, so a route on an unfilled field resolves
+    with engine_client() as op:
+        runs = op.get(
+            "history/process-instance",
+            params={"processInstanceBusinessKey": code, "active": "true"},
+        ).json()
+        (main,) = [r for r in runs if r["superProcessInstanceId"] is None]
+        assert "lic_fssai" in op.get(f"process-instance/{main['id']}/variables").json()
     _run(world, code, LEGAL)
     assert _open_keys(code) == {"design_allocate"}
 

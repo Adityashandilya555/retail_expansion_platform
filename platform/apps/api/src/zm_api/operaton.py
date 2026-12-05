@@ -308,6 +308,14 @@ class OperatonClient:
             return None
         return found.get("value")
 
+    async def variable_names(self, instance_id: str) -> set[str]:
+        """`GET /process-instance/{id}/variables`: the names of the variables it holds."""
+        path = f"process-instance/{_id(instance_id)}/variables"
+        found = await self._call(
+            "variable_names", "GET", path, params={"deserializeValues": "false"}
+        )
+        return set(found)
+
     async def set_variables(self, instance_id: str, values: Mapping[str, Any]) -> None:
         """`POST /process-instance/{id}/variables` with `modifications`: set (or replace) variables
         on a running instance."""
