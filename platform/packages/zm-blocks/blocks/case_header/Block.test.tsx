@@ -125,6 +125,8 @@ test("a closed case offers Reopen, and a refused repair keeps the dialog open wi
     },
   });
   await user.click(await screen.findByRole("button", { name: "Repair" }));
+  expect(screen.queryByRole("menuitem", { name: "Move to stage" })).toBeNull(); // closed: only Reopen
+  expect(screen.queryByRole("menuitem", { name: "Skip stage" })).toBeNull();
   await user.click(await screen.findByRole("menuitem", { name: "Reopen" }));
   const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });
   await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
@@ -154,4 +156,19 @@ test("a preview the API refuses is shown in the dialog, and Skip lists only runn
   expect(await within(dialog).findByText("Can't do this")).toBeDefined();
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("the dialog opens with an empty reason each time", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true }) } });
+  await user.click(await screen.findByRole("button", { name: "Repair" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move to stage" }));
+  let dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "First reason");
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Repair" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move to stage" }));
+  dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
+  expect((within(dialog).getByRole("textbox", { name: /Reason/ }) as HTMLTextAreaElement).value).toBe("");
 });

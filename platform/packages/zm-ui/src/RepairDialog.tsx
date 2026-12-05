@@ -31,6 +31,11 @@ type Props = {
  */
 export function RepairDialog({ opened, onClose, title, stages, stage, onStage, preview, previewLoading, error, busy, onConfirm }: Props) {
   const [reason, setReason] = useState("");
+  const [wasOpened, setWasOpened] = useState(opened);
+  if (opened !== wasOpened) {
+    setWasOpened(opened);
+    if (opened) setReason(""); // each repair starts without the last one's reason
+  }
   const name = (key: string) => stages.find((s) => s.value === key)?.label ?? key;
   const ready = !!stage && !!preview && reason.trim().length > 0 && !busy;
   return (

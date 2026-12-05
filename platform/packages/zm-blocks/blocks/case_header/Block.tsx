@@ -71,8 +71,8 @@ function Repair({ c }: { c: CaseDetail }) {
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
-          <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>
-          <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>
+          {c.status !== "closed" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
+          {c.status !== "closed" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
           {c.status === "closed" && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
