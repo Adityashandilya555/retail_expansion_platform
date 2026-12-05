@@ -1403,11 +1403,19 @@ def test_add_and_remove_nav_item_keep_the_rest_of_the_menu(held: SimpleNamespace
     assert held.doc["apps"]["nav"] == [n for n in menu if n["page"] != "bd"]
 
 
-def test_a_menu_item_naming_a_group_twice_is_refused(held: SimpleNamespace) -> None:
-    args = {"page": "bd", "label": "Pipeline", "visible_to": ["bd", "bd"], "index": None}
-    result = call(held, "add_nav_item", sent("add_nav_item", args))
-    assert result["ok"] is False and "twice" in json.dumps(result)
-    assert held.log == []
+def test_a_duplicate_nav_audience_is_deduped(held: SimpleNamespace) -> None:
+    args = {
+        "page": "bd",
+        "label": "Pipeline",
+        "visible_to": ["bd", "management", "bd"],
+        "index": None,
+    }
+    assert call(held, "add_nav_item", sent("add_nav_item", args))["ok"]
+    assert held.doc["apps"]["nav"][-1]["visible_to"] == ["bd", "management"]
+    from zm_schema.models import NavItem
+
+    item = NavItem.model_validate({"page": "x", "label": "X", "visible_to": ["a", "a", "b", "a"]})
+    assert item.visible_to == ["a", "b"]
 
 
 def test_set_show_and_set_performer_change_one_key(held: SimpleNamespace) -> None:

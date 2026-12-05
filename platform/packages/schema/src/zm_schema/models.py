@@ -302,10 +302,9 @@ class NavItem(_Model):
 
     @field_validator("visible_to")
     @classmethod
-    def _no_duplicate_group(cls, v: list[str]) -> list[str]:
-        if dupes := sorted({x for x in v if v.count(x) > 1}):
-            raise ValueError(f"visible_to names {', '.join(dupes)} twice")
-        return v
+    def _dedupe_groups(cls, v: list[str]) -> list[str]:
+        # drafts and releases built from matrix-retail hold a group twice: keep the first
+        return list(dict.fromkeys(v))
 
 
 class Page(_Model):
