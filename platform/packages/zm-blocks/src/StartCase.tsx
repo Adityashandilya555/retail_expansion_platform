@@ -55,7 +55,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
   // change is a different form, and what was typed against the old one is not kept
   const schemaKey = fnv1a(JSON.stringify(start ? [start.schema, start.layout] : null));
   const [seenKey, setSeenKey] = useState(schemaKey);
-  if (seenKey !== schemaKey && !inFlight.current) {
+  if (seenKey !== schemaKey && !sending) {
     // a new release changed the form: remount it empty, under a new Idempotency-Key. Not under a
     // send in flight: a retry after a lost answer must keep that send's key (the `finally`
     // re-renders once it ends, and this runs then)
