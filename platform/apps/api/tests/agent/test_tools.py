@@ -87,6 +87,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [{"n": 1, "name": "Ops Executive"}, {"n": 2, "name": "Ops Head"}],
     ),
     (
+        "add_role",
+        {"key": "cfo", "name": "CFO", "department": "bd"},
+        lambda d: d["org"]["roles"],
+        [{"key": "cfo", "name": "CFO", "department": "bd"}],
+    ),
+    (
         "update_department",
         {"department": "legal", "name": "Legal and compliance"},
         lambda d: dept(d, "legal")["name"],
@@ -412,6 +418,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 ]
 
 ARGS = {tool: sent(tool, args) for tool, args, *_ in EDITS + READS}
+ARGS |= {  # edits that need a role the template doesn't have: test_add_update_remove_role runs them
+    "update_role": sent(
+        "update_role", {"role": "cfo", "name": "Chief Financial Officer", "department": None}
+    ),
+    "remove_role": sent("remove_role", {"role": "cfo"}),
+}
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
 BAD: Doc = {
@@ -661,6 +673,44 @@ def test_a_bad_argument_comes_back_with_its_path(held: SimpleNamespace) -> None:
     ]
 
 
+def test_add_update_remove_role(held: SimpleNamespace) -> None:
+    roles = lambda: held.doc["org"].get("roles")  # noqa: E731
+    assert call(held, "add_role", ARGS["add_role"])["summary"] == "Added role: CFO"
+    again = call(held, "add_role", ARGS["add_role"])
+    assert again["ok"] is False and "already exists" in again["summary"]
+    changed = call(held, "update_role", {**ARGS["update_role"], "department": "legal"})
+    assert changed["summary"] == "Updated role: cfo"
+    assert roles() == [{"key": "cfo", "name": "Chief Financial Officer", "department": "legal"}]
+    call(held, "update_role", ARGS["update_role"])  # a null department removes it
+    assert roles() == [{"key": "cfo", "name": "Chief Financial Officer"}]
+    assert call(held, "remove_role", ARGS["remove_role"])["summary"] == "Removed role: cfo"
+    assert roles() == []
+    assert call(held, "remove_role", ARGS["remove_role"])["ok"] is False  # gone
+
+
+def _cfo_signs(held: SimpleNamespace) -> None:
+    call(held, "add_role", ARGS["add_role"])
+    task = {**ARGS["update_task"], "task_id": "bd_review_draft", "performer": {"role": "cfo"}}
+    assert call(held, "update_task", task)["ok"]
+
+
+def test_remove_role_refused_while_used_names_the_uses(held: SimpleNamespace) -> None:
+    _cfo_signs(held)
+    result = call(held, "remove_role", ARGS["remove_role"])
+    assert result["ok"] is False
+    assert result["summary"] == "Role 'cfo' is used by: task bd_review_draft"
+    assert [r["key"] for r in held.doc["org"]["roles"]] == ["cfo"]
+
+
+def test_overview_lists_roles_and_their_uses(held: SimpleNamespace) -> None:
+    assert call(held, "get_overview", {})["data"]["roles"] == []
+    _cfo_signs(held)
+    roles = call(held, "get_overview", {})["data"]["roles"]
+    assert roles == [
+        {"key": "cfo", "name": "CFO", "department": "bd", "used_by": ["task bd_review_draft"]}
+    ]
+
+
 def test_set_outcomes_refuses_one_id_twice(held: SimpleNamespace) -> None:
     # both would compile to the same XOR condition, so the second could never be taken
     outcomes = [
@@ -832,7 +882,8 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
         # the edits are strict but those with props, which a strict schema can't hold; reads and
         # checks aren't, to stay inside the limits above
         edit = tools.TOOLS[d["name"]].edit is not None
-        assert d["strict"] is (edit and not free) and d["description"]
+        assert d["strict"] is (edit and not free and tools.TOOLS[d["name"]].strict)
+        assert d["description"]
         assert objects[0] is d["input_schema"]
         for schema in objects:
             properties = schema.get("properties", {})

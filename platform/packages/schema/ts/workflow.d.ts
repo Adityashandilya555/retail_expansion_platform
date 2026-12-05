@@ -24,6 +24,7 @@ export interface Org {
    * @minItems 1
    */
   departments: [Department, ...Department[]];
+  roles?: Role[];
 }
 export interface Department {
   /**
@@ -47,6 +48,17 @@ export interface Level {
    * department) or `all`. Someone in several departments gets the widest of their levels.
    */
   scope?: "own" | "department" | "all";
+}
+export interface Role {
+  /**
+   * Operaton group `role__<key>`.
+   */
+  key: string;
+  name: string;
+  /**
+   * Display only: the department it sits in, if any.
+   */
+  department?: string | null;
 }
 export interface Flow {
   key: string;
@@ -73,8 +85,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -98,6 +110,12 @@ export interface FieldPerformer {
    */
   from_field: string;
 }
+export interface RolePerformer {
+  /**
+   * A role of org.roles: whoever holds it when the task is created.
+   */
+  role: string;
+}
 export interface Stage {
   key: string;
   name: string;
@@ -118,7 +136,7 @@ export interface Stage {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.

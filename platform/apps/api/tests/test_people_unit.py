@@ -112,6 +112,7 @@ def test_invite_responses_carry_the_link_and_no_store(
             status="invited",
             is_client_admin=admin,
             memberships=[],
+            roles=[],
             created_at=datetime.now(UTC),
             invite_path=f"/invite/{ctx.client.slug}.abc",
             invite_expires_at=datetime.now(UTC),
@@ -136,3 +137,69 @@ def test_invite_responses_carry_the_link_and_no_store(
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["invite_path"] == "/invite/pilot-local.abc"
     assert calls == [("ana@pilot.test", True), ("ana@pilot.test", False)]
+
+
+class _Conn:
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def execute(self, statement: Any, _params: Any = None) -> None:
+        self.sql.append(str(statement))
+
+
+def test_set_roles_refuses_a_role_not_in_the_active_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from zm_api import releases
+    from zm_api.errors import UnprocessableContent
+
+    release = SimpleNamespace(workflow={"org": {"roles": [{"key": "cfo", "name": "CFO"}]}})
+
+    async def active(_conn: Any) -> Any:
+        return release
+
+    monkeypatch.setattr(releases, "active_release", active)
+    conn = _Conn()
+    asyncio.run(people._set_roles(conn, uuid.uuid4(), ["cfo"]))  # type: ignore[arg-type]
+    assert len(conn.sql) == 2  # delete, then one insert
+    conn = _Conn()
+    with pytest.raises(UnprocessableContent) as e:
+        asyncio.run(people._set_roles(conn, uuid.uuid4(), ["cfo", "ceo"]))  # type: ignore[arg-type]
+    assert [(x.path, x.message) for x in e.value.errors or []] == [
+        ("/roles/1", "ceo isn't a role in the published release")
+    ]
+    assert conn.sql == []  # nothing written
+    release.workflow = {"org": {}}  # a release from before roles: none to hold
+    with pytest.raises(UnprocessableContent):
+        asyncio.run(people._set_roles(_Conn(), uuid.uuid4(), ["cfo"]))  # type: ignore[arg-type]
+
+
+def test_mirror_manages_role_groups_and_leaves_others() -> None:
+    import asyncio
+
+    import respx
+
+    from zm_api.operaton import OperatonClient
+    from zm_api.users import mirror
+
+    base = "http://operaton.test:8080/engine-rest"
+    uid = uuid.uuid4()
+    op = OperatonClient(base, auth=("zm-service", "pw"), client="pilot-local")
+    with respx.mock:
+        respx.get(f"{base}/user/{uid}/profile").respond(200, json={"id": str(uid)})
+        current = [{"id": "role__old"}, {"id": "role__cfo"}, {"id": "operaton-admin"}]
+        respx.get(f"{base}/group", params={"member": str(uid)}).respond(200, json=current)
+        respx.get(f"{base}/group/role__coo").respond(404, json={"type": "X", "message": "none"})
+        create = respx.post(f"{base}/group/create").respond(204)
+        add = respx.put(f"{base}/group/role__coo/members/{uid}").respond(204)
+        drop_old = respx.delete(f"{base}/group/role__old/members/{uid}").respond(204)
+        drop_admin = respx.delete(f"{base}/group/operaton-admin/members/{uid}").respond(204)
+        asyncio.run(
+            mirror(op, uid, name="Ana", email="a@pilot.demo", groups={"role__cfo", "role__coo"})
+        )
+        assert json.loads(create.calls[0].request.content)["name"] == "coo"
+        assert add.called and drop_old.called and not drop_admin.called
+    asyncio.run(op.aclose())

@@ -1,7 +1,7 @@
 // `/app/admin/people` (S2-23): the client admin invites people, sets their department and level and
 // deactivates them. A fixed route of the shell for client admins, not an agent-configured page (D19).
 // An invite answers its one-time link (#169), shown once to copy: email may not be set up.
-import { ActionIcon, Button, Drawer, Group, Modal, NativeSelect, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Button, Drawer, Group, Modal, MultiSelect, NativeSelect, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { DataTable, InviteLink, notifyError, PageHeader, StatusPill, TONE_COLORS, type StatusTone } from "@zm/ui";
@@ -178,6 +178,8 @@ function EditPerson({
   onDone: () => void;
 }) {
   const [memberships, setMemberships] = useState(user.memberships);
+  const [roles, setRoles] = useState(user.roles);
+  const available = useQuery({ queryKey: ["roles"], queryFn: () => must(api.GET("/app/admin/roles")) }).data ?? [];
   const [errors, setErrors] = useState<Errors>({});
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
@@ -218,6 +220,15 @@ function EditPerson({
       </Group>
       {sent && <SentLink invite={sent} />}
       <MembershipsInput departments={departments} value={memberships} onChange={setMemberships} errors={errors} />
+      {available.length > 0 && (
+        <MultiSelect
+          label="Roles"
+          data={available.map((r) => ({ value: r.key, label: r.name }))}
+          value={roles}
+          onChange={setRoles}
+          error={Object.entries(errors).find(([path]) => path.startsWith("/roles/"))?.[1]}
+        />
+      )}
       <Group justify="space-between">
         {user.status === "deactivated" ? (
           <Button variant="default" loading={pending} onClick={() => void patch({ status: "active" })}>
@@ -236,7 +247,7 @@ function EditPerson({
             Resend invite
           </Button>
         )}
-        <Button ml="auto" loading={pending} onClick={() => void patch({ memberships })}>
+        <Button ml="auto" loading={pending} onClick={() => void patch(available.length > 0 ? { memberships, roles } : { memberships })}>
           Save
         </Button>
       </Group>

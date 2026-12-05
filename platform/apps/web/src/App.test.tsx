@@ -466,6 +466,7 @@ const PRIYA = {
   status: "active",
   is_client_admin: false,
   memberships: [{ department: "legal", level: 1, scope: "own" }],
+  roles: [],
   created_at: "2026-11-01T09:00:00Z",
 };
 const DEPARTMENTS = [
@@ -589,6 +590,31 @@ test("moving Priya to L2, and deactivating her after a confirmation, PATCH her",
     { memberships: [{ department: "legal", level: 2, scope: "own" }] },
     { status: "deactivated" },
   ]);
+});
+
+test("People assigns roles from GET /roles in the same PATCH, and hides them when the release has none (#230)", async () => {
+  const seen = adminApi({
+    "GET /app/admin/roles": () => json([{ key: "cfo", name: "CFO", department: null }]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await user.click(await drawer.findByRole("textbox", { name: "Roles" }));
+  await user.click(await screen.findByRole("option", { name: "CFO" }));
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["cfo"] }]);
+});
+
+test("without roles in the release, the person editor has no Roles field", async () => {
+  adminApi({ "GET /app/admin/roles": () => json([]) });
+  renderAt("/app/admin/people");
+  await userEvent.setup().click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await drawer.findByLabelText("Level in Legal");
+  expect(drawer.queryByRole("textbox", { name: "Roles" })).toBeNull();
 });
 
 test("resending an invite POSTs only the email and name, so an unsaved level stays unsaved, and shows the new link", async () => {

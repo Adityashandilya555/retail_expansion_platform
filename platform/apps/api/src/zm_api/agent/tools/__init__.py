@@ -86,6 +86,26 @@ class RenameDepartment(_Edit):
     name: str
 
 
+class NewRole(_Edit):
+    key: str
+    """Lowercase letters, digits and `_`, starting with a letter; it names the Operaton group
+    (`role__<key>`), so it never changes."""
+    name: str
+    department: str | None
+    """The department it sits in, shown only; null = none."""
+
+
+class RoleChanges(_Edit):
+    role: str
+    name: str
+    department: str | None
+    """Null = none."""
+
+
+class RoleRef(_Edit):
+    role: str
+
+
 class LevelIn(_Args):
     name: str
     scope: Literal["own", "department", "all"] | None
@@ -117,7 +137,12 @@ class FieldPerformer(_Args):
     """A user-type field filled earlier in the case."""
 
 
-Performer = LevelPerformer | InitiatorPerformer | FieldPerformer
+class RolePerformer(_Args):
+    role: str
+    """A role of the draft's `org.roles`: whoever holds it when the task is created."""
+
+
+Performer = LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer
 
 
 class NewTask(_Args):
@@ -410,6 +435,23 @@ def _department(doc: Doc, key: str) -> str:
     return _ptr("org", "departments", _index(doc["org"]["departments"], key, "department"))
 
 
+def _role_uses(doc: Doc) -> dict[str, list[str]]:
+    """Role key -> `start of <flow>` / `task <id>`, as `semantics.roles_used`, on the doc dict."""
+    out: dict[str, list[str]] = {}
+    for flow in doc["flows"]:
+        for p in flow["start"]["performers"]:
+            if "role" in p:
+                out.setdefault(p["role"], []).append(f"start of {flow['key']}")
+    for _, t in _tasks(doc):
+        if "role" in t["performer"]:
+            out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+    return out
+
+
+def _role(doc: Doc, key: str) -> str:
+    return _ptr("org", "roles", _index(doc["org"].get("roles", []), key, "role"))
+
+
 def _field(doc: Doc, key: str) -> str:
     if key not in doc.get("fields", {}):
         raise NotFound(f"No field '{key}'")
@@ -497,6 +539,36 @@ def add_department(doc: Doc, a: NewDepartment) -> Patch:
 
 def update_department(doc: Doc, a: RenameDepartment) -> Patch:
     return [{"op": "replace", "path": f"{_department(doc, a.department)}/name", "value": a.name}]
+
+
+def add_role(doc: Doc, a: NewRole) -> Patch:
+    roles = doc["org"].get("roles", [])
+    if any(r["key"] == a.key for r in roles):
+        raise Conflict(f"Role '{a.key}' already exists")
+    value = {
+        "key": a.key,
+        "name": a.name,
+        **({} if a.department is None else {"department": a.department}),
+    }
+    if "roles" in doc["org"]:
+        return [{"op": "add", "path": "/org/roles/-", "value": value}]
+    return [{"op": "add", "path": "/org/roles", "value": [value]}]
+
+
+def update_role(doc: Doc, a: RoleChanges) -> Patch:
+    at = _role(doc, a.role)
+    current = JsonPointer(at).resolve(doc)
+    return [
+        {"op": "replace", "path": f"{at}/name", "value": a.name},
+        *_set(at, current, {"department": a.department}),
+    ]
+
+
+def remove_role(doc: Doc, a: RoleRef) -> Patch:
+    at = _role(doc, a.role)
+    if used := _role_uses(doc).get(a.role):
+        raise Conflict(f"Role '{a.role}' is used by: {', '.join(used)}")
+    return [{"op": "remove", "path": at}]
 
 
 def set_levels(doc: Doc, a: Levels) -> Patch:
@@ -677,6 +749,7 @@ def overview(doc: Doc) -> Doc:
     def brief(t: Doc) -> Doc:
         return {"id": t["id"], "name": t["name"]}
 
+    uses = _role_uses(doc)
     return {
         "pages": [
             {k: v for k, v in p.items() if k != "regions"}
@@ -687,6 +760,7 @@ def overview(doc: Doc) -> Doc:
             {"key": d["key"], "name": d["name"], "levels": [lv["name"] for lv in d["levels"]]}
             for d in doc["org"]["departments"]
         ],
+        "roles": [{**r, "used_by": uses.get(r["key"], [])} for r in doc["org"].get("roles", [])],
         "flows": [
             {
                 "key": f["key"],
@@ -867,6 +941,29 @@ TOOLS: dict[str, Tool] = {
         RenameDepartment,
         edit=update_department,
         summary=lambda a: f"Renamed department {a.department}: {a.name}",
+    ),
+    "add_role": Tool(
+        "Add a role: a named position (e.g. CFO) a task can be given to. People are assigned to"
+        " roles on People by the client admin, never here.",
+        NewRole,
+        edit=add_role,
+        summary=lambda a: f"Added role: {a.name}",
+        strict=False,
+    ),
+    "update_role": Tool(
+        "Set a role's name and department, both of them (its key stays); a null department"
+        " clears it.",
+        RoleChanges,
+        edit=update_role,
+        summary=lambda a: f"Updated role: {a.role}",
+        strict=False,
+    ),
+    "remove_role": Tool(
+        "Remove a role no task or flow start uses.",
+        RoleRef,
+        edit=remove_role,
+        summary=lambda a: f"Removed role: {a.role}",
+        strict=False,
     ),
     "set_levels": Tool(
         "Replace a department's level ladder: each level's name and which cases it sees.",

@@ -18,6 +18,7 @@ from zm_schema.models import (
     InitiatorAtLeastRule,
     LevelPerformer,
     ParallelGroup,
+    RolePerformer,
     Section,
     Stage,
     Task,
@@ -88,6 +89,15 @@ def group_id(department: str, level: int) -> str:
 LEVEL_GROUP = re.compile(r"^[a-zA-Z0-9_-]{1,40}__L[1-9][0-9]*$")
 
 
+# `role__<key>`: the key is lowercase, so a role group never matches LEVEL_GROUP (`__L<n>`).
+ROLE_GROUP = re.compile(r"^role__[a-z][a-z0-9_]{0,39}$")
+
+
+def role_group(key: str) -> str:
+    """Operaton candidate group for a role, e.g. `role__cfo`."""
+    return f"role__{key}"
+
+
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
     """(task, path, in_parallel_group) for every task of a stage, in order."""
     for i, item in enumerate(stage.tasks):
@@ -130,6 +140,20 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
+def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
+    """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
+    out: dict[str, list[str]] = {}
+    for flow in wf.flows:
+        for p in flow.start.performers:
+            if isinstance(p, RolePerformer):
+                out.setdefault(p.role, []).append(f"start of {flow.key}")
+        for stage in flow.stages:
+            for t, _, _ in stage_tasks(stage, ""):
+                if isinstance(t.performer, RolePerformer):
+                    out.setdefault(t.performer.role, []).append(f"task {t.id}")
+    return out
+
+
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
@@ -155,6 +179,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if bad:
             err(join(p, "key"), f"group id '{bad[0]}' is not allowed by Operaton ([a-zA-Z0-9_-]+)")
         levels[d.key] = set(ns)
+
+    role_keys: set[str] = set()
+    for i, r in enumerate(doc.org.roles):
+        p = join("org.roles", i)
+        check_text(r.name, join(p, "name"))
+        if r.key in role_keys:
+            err(join(p, "key"), f"duplicate role key '{r.key}'")
+        role_keys.add(r.key)
+        if r.department is not None and r.department not in levels:
+            err(join(p, "department"), f"unknown department '{r.department}'")
 
     def check_dept_level(dl: DeptLevel | LevelPerformer, path: str) -> None:
         if dl.department not in levels:
@@ -300,6 +334,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
+        elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
+            err(path, f"role '{perf.role}' is not in org.roles")
 
     def check_rule(rule: object, path: str) -> None:
         if isinstance(rule, InitiatorAtLeastRule):
@@ -464,6 +500,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if isinstance(perf, FieldPerformer):
             d = picker.get(perf.from_field)
             return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        if isinstance(perf, RolePerformer):
+            return []
         return starters  # the initiator
 
     reported: set[str] = set()

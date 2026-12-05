@@ -2202,6 +2202,13 @@
             "title": "Name",
             "type": "string"
           },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "invited",
@@ -2219,6 +2226,7 @@
           "status",
           "is_client_admin",
           "memberships",
+          "roles",
           "created_at",
           "invite_path",
           "invite_expires_at"
@@ -3213,6 +3221,15 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Roles a flow uses that nobody holds yet; shown after Publish, never blocking.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -3633,6 +3650,41 @@
           "updated_at"
         ],
         "title": "ReviewOut",
+        "type": "object"
+      },
+      "Role": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display only: the department it sits in, if any.",
+            "title": "Department"
+          },
+          "key": {
+            "description": "Operaton group `role__<key>`.",
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "Role",
         "type": "object"
       },
       "RunningOut": {
@@ -4645,6 +4697,13 @@
             "title": "Name",
             "type": "string"
           },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "invited",
@@ -4662,6 +4721,7 @@
           "status",
           "is_client_admin",
           "memberships",
+          "roles",
           "created_at"
         ],
         "title": "UserOut",
@@ -4682,6 +4742,20 @@
               }
             ],
             "title": "Memberships"
+          },
+          "roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roles"
           },
           "status": {
             "anyOf": [
@@ -5057,6 +5131,42 @@
           }
         },
         "summary": "List Departments",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/roles": {
+      "get": {
+        "description": "What `roles` may name: the active release's roles.",
+        "operationId": "list_roles_app_admin_roles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "title": "Response List Roles App Admin Roles Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Roles",
         "tags": [
           "app"
         ]

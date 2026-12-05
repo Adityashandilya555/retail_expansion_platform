@@ -33,7 +33,7 @@ from zm_api.context import ClientContext, ClientCtx, UserId, client_context, own
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_api.users import sync_user
-from zm_schema.models import Department
+from zm_schema.models import Department, Role
 
 Status = Literal["invited", "active", "deactivated"]
 Email = Annotated[
@@ -55,6 +55,8 @@ class UserIn(InviteIn):
 class UserPatch(BaseModel):
     memberships: list[Membership] | None = None
     """Replaces every membership; leave out to keep them."""
+    roles: list[str] | None = None
+    """Replaces the roles held (keys of the active release's `org.roles`); leave out to keep."""
     status: Literal["active", "deactivated"] | None = None
     """`active` reactivates (an invitee who never accepted goes back to `invited`)."""
 
@@ -66,6 +68,7 @@ class UserOut(BaseModel):
     status: Status
     is_client_admin: bool
     memberships: list[Membership]
+    roles: list[str]
     created_at: datetime
 
 
@@ -88,7 +91,9 @@ _USERS = (
     "select u.id, u.email, u.name, u.status, u.is_client_admin, u.created_at,"
     " coalesce(jsonb_agg(jsonb_build_object('department', m.department, 'level', m.level,"
     " 'scope', m.scope) order by m.department) filter (where m.user_id is not null), '[]')"
-    " as memberships from app.users u left join app.memberships m on m.user_id = u.id"
+    " as memberships, coalesce((select array_agg(h.role order by h.role) from app.role_holders h"
+    " where h.user_id = u.id), '{}') as roles"
+    " from app.users u left join app.memberships m on m.user_id = u.id"
 )
 
 
@@ -142,6 +147,34 @@ async def _set_memberships(conn: AsyncConnection, user_id: UUID, ms: list[Member
                 " values (:id, :d, :l, :s)"
             ),
             {"id": user_id, "d": m.department, "l": m.level, "s": m.scope},
+        )
+
+
+async def roles_of_release(conn: AsyncConnection) -> list[Role]:
+    """The active release's roles; none before the first publish."""
+    release = await releases.active_release(conn)
+    org = release.workflow["org"].get("roles", []) if release else []
+    return [Role.model_validate(r) for r in org]
+
+
+def role_errors(org: list[Role], roles: list[str]) -> list[FieldError]:
+    known = {r.key for r in org}
+    return [
+        FieldError(path=f"/roles/{i}", message=f"{r} isn't a role in the published release")
+        for i, r in enumerate(roles)
+        if r not in known
+    ]
+
+
+async def _set_roles(conn: AsyncConnection, user_id: UUID, roles: list[str]) -> None:
+    errors = role_errors(await roles_of_release(conn), roles)
+    if errors:
+        raise UnprocessableContent("Some roles are not valid", errors=errors)
+    await conn.execute(text("delete from app.role_holders where user_id = :id"), {"id": user_id})
+    for role in sorted(set(roles)):
+        await conn.execute(
+            text("insert into app.role_holders (user_id, role) values (:id, :r)"),
+            {"id": user_id, "r": role},
         )
 
 
@@ -283,6 +316,8 @@ async def update_user(
             raise NotFound("No such person")
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
+        if body.roles is not None:
+            await _set_roles(conn, user_id, body.roles)
         if body.status == "deactivated":
             await conn.execute(
                 text("update app.users set status = 'deactivated' where id = :id"), {"id": user_id}
@@ -311,3 +346,10 @@ async def list_departments(ctx: ClientCtx) -> list[Department]:
     """What memberships may name: the active release's departments and levels."""
     async with ctx.db.connect() as conn:
         return await departments(conn)
+
+
+@routes.get("/roles")
+async def list_roles(ctx: ClientCtx) -> list[Role]:
+    """What `roles` may name: the active release's roles."""
+    async with ctx.db.connect() as conn:
+        return await roles_of_release(conn)
