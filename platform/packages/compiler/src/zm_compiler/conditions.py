@@ -11,7 +11,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from zm_compiler.bpmn import CompileError
-from zm_schema.conditions import CONTROL, EL_RESERVED, LIST, NUMBER
+from zm_schema.conditions import CONTROL, LIST, MAX_LONG, NUMBER, UNREADABLE
+from zm_schema.groups import level_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -45,11 +46,13 @@ def literal(x: Any) -> str:
         raise CompileError(f"a rule value must be text or a number, not {x!r}")
     if isinstance(x, float) and not math.isfinite(x):
         raise CompileError(f"a rule number must be finite, not {x!r}")
+    if isinstance(x, int) and abs(x) > MAX_LONG:  # JUEL reads an integer as a Java long
+        raise CompileError(f"a rule number must fit in 64 bits, not {x!r}")
     if isinstance(x, str) and CONTROL.search(x):
         raise CompileError(f"a rule value can't hold control characters: {x!r}")
     if isinstance(x, str):
         return "'" + x.replace("\\", "\\\\").replace("'", "\\'") + "'"
-    if isinstance(x, float) and x.is_integer():
+    if isinstance(x, float) and x.is_integer() and abs(x) <= MAX_LONG:
         return str(int(x))
     return repr(x)
 
@@ -69,10 +72,9 @@ def juel(
         return "!(" + juel(cond.not_, types, groups) + ")"  # always: `(a) || (b)` isn't one group
     if isinstance(cond, InitiatorAtLeastRule):
         dl = cond.initiator_at_least
-        levels = [n for n in groups.get(dl.department, ()) if n >= dl.level]
-        return _initiator(dl.department, levels)
+        return _initiator(level_groups(groups, dl.department, dl.level, or_above=True))
     if isinstance(cond, InitiatorInRule):
-        return _initiator(cond.initiator_in, list(groups.get(cond.initiator_in, ())))
+        return _initiator(level_groups(groups, cond.initiator_in, 1, or_above=True))
     if isinstance(cond, OutcomeRule):
         return f"({_name(cond.outcome.task + '_outcome')} == {literal(cond.outcome.is_)})"
     if isinstance(cond, LegacyRule):
@@ -83,13 +85,13 @@ def juel(
 
 def _name(key: str) -> str:
     bad = not key.replace("_", "").isalnum() or not key.isascii() or key[0].isdigit()
-    if bad or key in EL_RESERVED:
+    if bad or key in UNREADABLE:
         raise CompileError(f"{key!r} can't be a rule variable")
     return key
 
 
-def _initiator(department: str, levels: list[int]) -> str:
-    checks = [f"initiator_groups.contains({literal(f',{department}__L{n},')})" for n in levels]
+def _initiator(ids: list[str]) -> str:
+    checks = [f"initiator_groups.contains({literal(f',{g},')})" for g in ids]
     return "(" + (" || ".join(checks) or "false") + ")"
 
 

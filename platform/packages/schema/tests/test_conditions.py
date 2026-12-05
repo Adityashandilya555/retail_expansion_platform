@@ -212,7 +212,10 @@ def test_a_field_a_rule_could_not_read_is_refused_only_when_a_rule_reads_it(
         "all": [{"field": "empty", "op": "is_set"}, {"field": "tags", "op": "is_empty"}]
     }
     assert [(e.path, e.message) for e in validate(doc)] == [
-        (f"{AT}.all[0].field", "'empty' is an EL word: rename the field to test it"),
+        (
+            f"{AT}.all[0].field",
+            "'empty' is an EL word or a name the engine sets: rename the field to test it",
+        ),
         (
             f"{AT}.all[1].field",
             "option 'Delhi, NCR' of 'tags' has a comma: a rule can't test this field",
@@ -247,6 +250,31 @@ def test_a_live_v1_doc_with_list_rules_and_comma_options_passes_the_gate(
     up = upgrade(doc)
     assert up["flows"][0]["stages"][0]["tasks"][0]["skip_if"] == {"legacy": "empty tags"}
     assert validate(up, rules=False) == []
+
+
+@pytest.mark.parametrize("key", ["execution", "task", "stage", "initiator", "m_bd_qualification"])
+def test_a_rule_on_a_field_the_engine_names_itself_is_refused(
+    minimal: dict[str, Any], key: str
+) -> None:
+    """Operaton resolves `execution` and `task` to its own objects before variables, and the
+    compiler's listeners set `stage`, `m_<stage>`…: a field so named never reads its value."""
+    doc = copy.deepcopy(minimal)
+    doc["fields"][key] = {"type": "text", "label": "X"}
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [[{"field": key}]]
+    assert validate(doc) == []  # no rule reads it
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {"field": key, "op": "is_set"}
+    assert [e.path for e in validate(doc)] == [f"{AT}.field"]
+    assert validate(doc, rules=False) == []  # a live release ran so before
+    assert from_v1(f"{key} != null", {key: {"type": "text"}}) == {"legacy": f"{key} != null"}
+
+
+def test_a_rule_number_fits_a_java_long(minimal: dict[str, Any]) -> None:
+    for value in (2**63, -(2**63), [0, 2**63]):
+        op = "between" if isinstance(value, list) else "gt"
+        found = _with_rule(minimal, skip_if={"field": "area", "op": op, "value": value})
+        assert [p for p, _ in found] == [f"{AT}.value"] and "64 bits" in found[0][1]
+    assert _with_rule(minimal, skip_if={"field": "area", "op": "gt", "value": 2**63 - 1}) == []
+    assert from_v1("a > 9223372036854775808", FIELDS) == {"legacy": "a > 9223372036854775808"}
 
 
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])

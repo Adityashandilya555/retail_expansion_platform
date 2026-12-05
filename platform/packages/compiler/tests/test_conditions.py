@@ -36,6 +36,10 @@ def test_numbers_are_formatted_here() -> None:
     assert [literal(x) for x in (5, 5.0, -1.5, 100000)] == ["5", "5", "-1.5", "100000"]
     with pytest.raises(Exception, match="text or a number"):
         literal(True)
+    assert literal(2**63 - 1) == "9223372036854775807"
+    assert literal(1e20) == "1e+20"  # not 100000000000000000000: JUEL would read a long
+    with pytest.raises(Exception, match="64 bits"):
+        literal(2**63)
     for bad in (float("inf"), float("nan")):
         with pytest.raises(Exception, match="finite"):
             literal(bad)
@@ -44,7 +48,7 @@ def test_numbers_are_formatted_here() -> None:
             literal(bad)
 
 
-@pytest.mark.parametrize("key", ["empty", "not", "div", "instanceof", "null"])
+@pytest.mark.parametrize("key", ["empty", "not", "div", "instanceof", "null", "execution", "task"])
 def test_an_el_word_is_never_a_rule_variable(key: str) -> None:
     with pytest.raises(Exception, match="can't be a rule variable"):
         juel(CONDITION.validate_python({"field": key, "op": "is_set"}), {key: "number"}, {})

@@ -1118,6 +1118,18 @@
         "docs": {}
       },
       "expected": true
+    },
+    {
+      "name": "gt the largest long is false",
+      "condition": {
+        "field": "area",
+        "op": "gt",
+        "value": 9223372036854775807
+      },
+      "values": {
+        "area": 5
+      },
+      "expected": false
     }
   ]
 }

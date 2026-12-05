@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Any
 
+from zm_schema.groups import level_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -58,6 +59,15 @@ EL_RESERVED = frozenset(
     "and or not eq ne lt gt le ge true false null empty div mod instanceof".split()
 )
 """EL's reserved words (JSR-245 1.17): a field so named can't be a rule variable."""
+ENGINE_NAMES = frozenset(
+    {"execution", "task", "authenticatedUserId", "externalTask"}  # VariableScopeElResolver
+    | {"stage", "case_status", "initiator", "initiator_groups"}  # the compiler and API set them
+)
+"""Names Operaton resolves to its own objects before variables (VariableScopeElResolver.java:
+64-100), and variables the compiler's listeners or the API set: a field so named reads those."""
+UNREADABLE = EL_RESERVED | ENGINE_NAMES
+MAX_LONG = 2**63 - 1
+"""JUEL parses an integer literal as a Java long (Parser.java:140-147)."""
 CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 """What XML 1.0 refuses (control characters, lone surrogates, U+FFFE/FFFF), plus tab, newline
 and DEL: the BPMN carries rule values as XML text."""
@@ -124,12 +134,11 @@ def evaluate(
         return not evaluate(cond.not_, values, types, levels)
     if isinstance(cond, InitiatorAtLeastRule):
         dl = cond.initiator_at_least
-        ns = [n for n in (levels or {}).get(dl.department, ()) if n >= dl.level]
-        return bool(_items(values.get("initiator_groups")) & {f"{dl.department}__L{n}" for n in ns})
+        groups = level_groups(levels or {}, dl.department, dl.level, or_above=True)
+        return bool(_items(values.get("initiator_groups")) & set(groups))
     if isinstance(cond, InitiatorInRule):
-        ns = (levels or {}).get(cond.initiator_in, ())
-        groups = {f"{cond.initiator_in}__L{n}" for n in ns}
-        return bool(_items(values.get("initiator_groups")) & groups)
+        groups = level_groups(levels or {}, cond.initiator_in, 1, or_above=True)
+        return bool(_items(values.get("initiator_groups")) & set(groups))
     if isinstance(cond, OutcomeRule):
         return values.get(f"{cond.outcome.task}_outcome") == cond.outcome.is_
     if isinstance(cond, LegacyRule):
@@ -220,6 +229,8 @@ def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | No
         return None if refs and op != "between" else f"'{op}' takes a literal, not {{field}}"
     if any(isinstance(w, str) and CONTROL.search(w) for w in (x if isinstance(x, list) else [x])):
         return "a rule value can't hold control characters (line breaks, tabs)"
+    if any(isinstance(w, int) and abs(w) > MAX_LONG for w in (x if isinstance(x, list) else [x])):
+        return f"a rule number must fit in 64 bits (±{MAX_LONG})"
     if op == "between":
         ok = isinstance(x, list) and len(x) == 2 and all(_number(n) for n in x)
         if not ok:
@@ -244,7 +255,9 @@ def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | No
 
 
 def _number(x: Any) -> bool:
-    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+    if not isinstance(x, int | float) or isinstance(x, bool) or not math.isfinite(x):
+        return False
+    return not isinstance(x, int) or abs(x) <= MAX_LONG
 
 
 def _option_ids(f: Mapping[str, Any]) -> list[Any]:
@@ -394,7 +407,7 @@ class _Parser:
 
     def field(self) -> str:
         kind, tok = self.take()
-        if kind != "name" or tok not in self.fields or tok in EL_RESERVED:
+        if kind != "name" or tok not in self.fields or tok in UNREADABLE:
             raise _Untyped(tok)
         return tok
 
@@ -408,7 +421,7 @@ class _Parser:
             return "lit", tok == "true"
         if kind == "name" and tok == "null":
             return "null", None
-        if kind == "name" and tok in self.fields and tok not in EL_RESERVED:
+        if kind == "name" and tok in self.fields and tok not in UNREADABLE:
             return "field", tok
         raise _Untyped(tok)
 

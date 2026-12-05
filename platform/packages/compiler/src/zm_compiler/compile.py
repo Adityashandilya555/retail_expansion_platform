@@ -5,13 +5,14 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, group_id, validate
+from zm_schema.groups import level_groups
 from zm_schema.models import (
     Condition,
     FieldPerformer,
@@ -51,15 +52,6 @@ def form_key(form_id: str) -> str:
     if "${" in key:  # Operaton parses form keys as expressions (BpmnParse.java:2861-2869)
         raise CompileError(f"form key {key!r} must not contain an expression")
     return key
-
-
-def level_groups(
-    levels: Mapping[str, list[int]], department: str, level: int, or_above: bool
-) -> list[str]:
-    """The candidate groups for a level performer: its own level, or every level from it up
-    (`or_above`). The one copy of this rule: the API's start and team checks use it too (#26)."""
-    ns = [n for n in levels.get(department, []) if n >= level] if or_above else [level]
-    return [group_id(department, n) for n in ns]
 
 
 class _Compiler:

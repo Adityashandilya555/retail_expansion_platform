@@ -12,17 +12,18 @@ from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula
 from zm_schema.conditions import (
-    EL_RESERVED,
     LIST,
     MAX_DEPTH,
     MAX_LEAVES,
     NUMBER,
     OPS,
     TEXT,
+    UNREADABLE,
     depth_and_leaves,
     value_problem,
 )
 from zm_schema.errors import Error, join
+from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -53,11 +54,6 @@ TERMINALS = {"@close", "@end"}
 EXPRESSION = ("${", "#{")
 """Operaton evaluates a user task's name (and the approval task names built from department
 names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
-
-
-def group_id(department: str, level: int) -> str:
-    """Operaton candidate group for a department level, e.g. `legal__L2`."""
-    return f"{department}__L{level}"
 
 
 # Exactly the ids `group_id` makes for a valid org: a department key Operaton accepts (1-40 chars)
@@ -105,6 +101,9 @@ def _case_block_stages(
     for at, stage in named:
         if stage is not None and stage not in flow_stages[flow]:
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
+
+
+UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
@@ -277,8 +276,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
-            elif rules and perf.from_field in EL_RESERVED:  # the assignee is `${<from_field>}`
-                msg = f"'{perf.from_field}' is an EL word: rename the field to assign from it"
+            elif rules and perf.from_field in unreadable:  # the assignee is `${<from_field>}`
+                msg = f"'{perf.from_field}' {UNREADABLE_WHY}: rename the field to assign from it"
                 err(join(path, "from_field"), msg)
 
     outcomes_of = {
@@ -287,6 +286,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         for s in f.stages
         for t, _, _ in stage_tasks(s, "")
     }
+    # what a field so named would read instead of its value: EL words, the engine's own objects,
+    # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
+    unreadable = UNREADABLE | {f"m_{s.key}" for f in doc.flows for s in f.stages}
+    unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
 
     def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
@@ -340,11 +343,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             return
         options = [o.id for o in f.options or []]
         # a field a rule reads reaches the engine as a variable (so does a performer's from_field,
-        # checked there); a field no rule reads never does, so these don't concern it
-        if c.field in EL_RESERVED:
-            err(join(path, "field"), f"'{c.field}' is an EL word: rename the field to test it")
+        # checked there); a field no rule reads never does, so these don't concern it. Draft and
+        # Publish only: a live rule on one ran so before (and the migration never types one)
+        if rules and c.field in unreadable:
+            err(join(path, "field"), f"'{c.field}' {UNREADABLE_WHY}: rename the field to test it")
         # a list reaches the engine as `,a,b,` (D5): an id with a comma would read as two
-        if comma := next((x for x in options if "," in x), None) if f.type in LIST else None:
+        comma = next((x for x in options if "," in x), None) if f.type in LIST else None
+        if rules and comma:
             msg = f"option '{comma}' of '{c.field}' has a comma: a rule can't test this field"
             err(join(path, "field"), msg)
         if problem := value_problem(c, f.type, options):
@@ -354,8 +359,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             group = next((g for g in (NUMBER, TEXT, {"date"}) if f.type in g), {f.type})
             if other is None:
                 err(join(path, "value.field"), f"unknown field '{c.value.field}'")
-            elif c.value.field in EL_RESERVED:
-                err(join(path, "value.field"), f"'{c.value.field}' is an EL word: rename the field")
+            elif rules and c.value.field in unreadable:
+                msg = f"'{c.value.field}' {UNREADABLE_WHY}: rename the field"
+                err(join(path, "value.field"), msg)
             elif other.type not in group:
                 err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
             elif rules and c.value.field not in before:
