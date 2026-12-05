@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, formula, group_id, submission_errors
+from zm_schema import audience, formula, group_id, role_group, submission_errors
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
@@ -63,14 +63,18 @@ class Person:
     id: UUID
     levels: dict[str, int]
     """Department → the user's level in it."""
+    roles: frozenset[str] = frozenset()
+    """The `org.roles` keys the user holds."""
 
     @property
     def groups(self) -> set[str]:
-        return {group_id(d, n) for d, n in self.levels.items()}
+        return {group_id(d, n) for d, n in self.levels.items()} | {
+            role_group(r) for r in self.roles
+        }
 
 
 async def person(conn: AsyncConnection, user_id: UUID) -> Person:
-    """The signed-in user's levels; 401 once they're deactivated or gone."""
+    """The signed-in user's levels and roles; 401 once they're deactivated or gone."""
     rows = (
         await conn.execute(
             text(
@@ -82,7 +86,16 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     ).all()
     if not rows or rows[0].status != "active":
         raise Unauthorized()
-    return Person(user_id, {r.department: r.level for r in rows if r.department is not None})
+    held = (
+        await conn.execute(
+            text("select role from app.role_holders where user_id = :id"), {"id": user_id}
+        )
+    ).scalars()
+    return Person(
+        user_id,
+        {r.department: r.level for r in rows if r.department is not None},
+        frozenset(held.all()),
+    )
 
 
 def initiator_groups(groups: Iterable[str]) -> str:
@@ -104,6 +117,8 @@ def starter_groups(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> set[
     for p in flow["start"]["performers"]:
         if "department" in p:
             out |= set(level_groups(levels, p["department"], p["level"], p.get("or_above", False)))
+        elif "role" in p:
+            out.add(role_group(p["role"]))
     return out
 
 
@@ -848,6 +863,9 @@ class TaskView:
     form_key: str
     form: dict[str, Any]
     """The form as this user sees it: `{schema, layout}`."""
+    hidden: frozenset[str] = frozenset()
+    """Fields hidden from this user by the task's release or the active one (`hidden_now`), read
+    once with the task so a route needn't fetch the active release again."""
 
 
 def may_open(
@@ -872,7 +890,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
-        newly = await hidden_now(conn, None, me.levels)  # the active release's own rules
+        active = await releases.active_release(conn)
+    newly = hidden_fields(active.workflow, me.levels) if active is not None else set()
     found = await _items(ctx, [task], None)
     if not found:
         raise NotFound("No such task")
@@ -897,7 +916,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
-    return TaskView(item, task, case, release, me, editable, key, form)
+    hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
+    return TaskView(item, task, case, release, me, editable, key, form, hidden)
 
 
 def binding(

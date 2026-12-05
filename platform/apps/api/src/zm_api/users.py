@@ -21,16 +21,16 @@ from zm_api import auth
 from zm_api.context import ClientContext, PlatformRegistry
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonClient
-from zm_schema import group_id
-from zm_schema.semantics import LEVEL_GROUP
+from zm_schema import group_id, role_group
+from zm_schema.semantics import LEVEL_GROUP, ROLE_GROUP
 
 _log = logging.getLogger("zm_api.users")
 
 
 def _ours(group: str) -> bool:
-    """Exactly the `<dept>__L<n>` groups we manage; anything else (operaton-admin, audit__Legacy,
-    legal__L0) is left alone."""
-    return LEVEL_GROUP.fullmatch(group) is not None
+    """Exactly the `<dept>__L<n>` and `role__<key>` groups we manage; anything else
+    (operaton-admin, audit__Legacy, legal__L0) is left alone."""
+    return LEVEL_GROUP.fullmatch(group) is not None or ROLE_GROUP.fullmatch(group) is not None
 
 
 async def mirror(
@@ -58,8 +58,11 @@ async def mirror(
         try:
             await op.group(group)
         except NotFound:  # publishing (#23) normally creates the groups; seeding may come first
-            dept, _, level = group.partition("__L")
-            await op.create_group(group, f"{dept} L{level}")
+            if ROLE_GROUP.fullmatch(group):
+                await op.create_group(group, group.removeprefix("role__"))
+            else:
+                dept, _, level = group.partition("__L")
+                await op.create_group(group, f"{dept} L{level}")
         await op.add_member(group, uid)
     for group in sorted(current - groups):
         await op.remove_member(group, uid)
@@ -88,7 +91,20 @@ async def sync_user(ctx: ClientContext, user_id: UUID, conn: AsyncConnection | N
             {"id": user_id},
         )
         levels = rows.all()
-    groups = {group_id(d, n) for d, n in levels} if user["status"] == "active" else set()
+        roles = (
+            (
+                await db.execute(
+                    text("select role from app.role_holders where user_id = :id"), {"id": user_id}
+                )
+            )
+            .scalars()
+            .all()
+        )
+    groups = (
+        {group_id(d, n) for d, n in levels} | {role_group(r) for r in roles}
+        if user["status"] == "active"
+        else set()
+    )
     await mirror(ctx.operaton, user["id"], name=user["name"], email=user["email"], groups=groups)
     if user["unsynced_since"] is not None:
         async with ctx.db.begin() if conn is None else nullcontext(conn) as db:

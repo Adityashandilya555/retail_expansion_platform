@@ -15,7 +15,12 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, publish, releases
 from zm_api.context import Resolver
-from zm_api.errors import EngineMessage, NotFound, ServiceUnavailable, UnprocessableContent
+from zm_api.errors import (
+    EngineMessage,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
@@ -368,6 +373,7 @@ def test_publish_answers_400_with_the_engines_reasons(
     monkeypatch.setattr(releases, "published_fields", empty)
     monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
     monkeypatch.setattr(publish, "_ensure_groups", empty)
+    monkeypatch.setattr(releases, "active_release", lambda _conn: asyncio.sleep(0, None))
     refusal = OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])
     row = rows["pilot-local"]
     ctx = type("Ctx", (), {"db": Db(), "client": row, "operaton": _Engine(refusal)})()
@@ -426,3 +432,22 @@ def test_deploy_turns_the_engines_parse_report_into_a_400_and_passes_other_error
     with pytest.raises(OperatonError) as passed:
         asyncio.run(publish._deploy(_Engine(down), "c", files))
     assert passed.value is down
+
+
+def test_publish_warns_for_a_used_role_nobody_holds() -> None:
+    """AC3: the warning names the role, where it is used and what to do; it never blocks."""
+    doc = matrix_retail()
+    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}, {"key": "coo", "name": "COO"}]
+    doc["flows"][0]["start"]["performers"].append({"role": "cfo"})
+    doc["flows"][0]["stages"][0]["tasks"][0]["performer"] = {"role": "coo"}
+    wf = migrate(doc)
+    task = doc["flows"][0]["stages"][0]["tasks"][0]["id"]
+    assert publish.role_warnings(wf, {"cfo", "coo"}) == ()
+    assert publish.role_warnings(wf, {"coo"}) == (
+        'Nobody holds the role "CFO" (cfo), used by start of store_launch; its steps reach no one'
+        " until a client admin assigns it on People",
+    )
+    (warning,) = publish.role_warnings(wf, set())[1:]
+    assert f'"COO" (coo), used by task {task};' in warning
+    assert publish.role_warnings(migrate(matrix_retail()), set()) == ()  # no roles, no warnings
+    assert "warnings" in publish.PublishOut.model_fields

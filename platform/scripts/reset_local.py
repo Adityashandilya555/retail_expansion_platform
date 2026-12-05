@@ -76,7 +76,21 @@ def is_local(url: str) -> bool:
 def clear_engine(http: httpx.Client) -> tuple[int, int]:
     """Delete every running instance (with its subprocesses), then every history instance.
     Returns (running, history) deleted."""
-    running = history = 0
+    done = [0, 0]  # what was deleted so far, for the message if the engine goes away midway
+    try:
+        _clear_engine(http, done)
+    except (httpx.ConnectError, httpx.TimeoutException):
+        print(
+            f"Operaton isn't reachable at {http.base_url}: deleted {done[0]} running and"
+            f" {done[1]} finished process instances before it stopped answering; the vault is"
+            " untouched. Start the engine with scripts/dev-up.sh and run this again.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    return done[0], done[1]
+
+
+def _clear_engine(http: httpx.Client, done: list[int]) -> None:
     roots = {"maxResults": PAGE, "rootProcessInstances": "true"}
     while ids := [p["id"] for p in _ok(http.get("/process-instance", params=roots))]:
         for pid in ids:
@@ -87,7 +101,7 @@ def clear_engine(http: httpx.Client) -> tuple[int, int]:
                     params={"skipCustomListeners": "true", "failIfNotExists": "false"},
                 )
             )
-            running += 1
+            done[0] += 1
     while ids := [
         p["id"] for p in _ok(http.get("/history/process-instance", params={"maxResults": PAGE}))
     ]:
@@ -95,8 +109,7 @@ def clear_engine(http: httpx.Client) -> tuple[int, int]:
             _ok(
                 http.delete(f"/history/process-instance/{pid}", params={"failIfNotExists": "false"})
             )
-            history += 1
-    return running, history
+            done[1] += 1
 
 
 def _ok(r: httpx.Response) -> object:

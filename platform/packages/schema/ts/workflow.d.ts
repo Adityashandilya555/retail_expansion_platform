@@ -24,6 +24,7 @@ export interface Org {
    * @minItems 1
    */
   departments: [Department, ...Department[]];
+  roles?: Role[];
 }
 export interface Department {
   /**
@@ -48,6 +49,17 @@ export interface Level {
    */
   scope?: "own" | "department" | "all";
 }
+export interface Role {
+  /**
+   * Operaton group `role__<key>`.
+   */
+  key: string;
+  name: string;
+  /**
+   * Display only: the department it sits in, if any.
+   */
+  department?: string | null;
+}
 export interface Flow {
   key: string;
   name: string;
@@ -61,6 +73,12 @@ export interface Flow {
    * @minItems 1
    */
   stages: [Stage, ...Stage[]];
+  /**
+   * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
+   * user in the department of an entry at its level or above. Unset: the top level of the
+   * `management` department; without that department, only platform owners.
+   */
+  repair_by?: LevelPerformer[] | null;
 }
 export interface CaseCode {
   /**
@@ -73,8 +91,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -98,6 +116,12 @@ export interface FieldPerformer {
    */
   from_field: string;
 }
+export interface RolePerformer {
+  /**
+   * A role of org.roles: whoever holds it when the task is created.
+   */
+  role: string;
+}
 export interface Stage {
   key: string;
   name: string;
@@ -118,7 +142,7 @@ export interface Stage {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.

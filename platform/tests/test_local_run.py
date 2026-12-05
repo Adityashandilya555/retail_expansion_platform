@@ -266,3 +266,27 @@ def test_check_reads_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mod.main(["check"]) == 0
     monkeypatch.setenv("ENVIRONMENT", "production")
     assert mod.main(["check"]) == 1
+
+
+def test_reset_reports_what_was_deleted_when_the_engine_goes_away_midway(
+    capsys: pytest.MonkeyPatch,
+) -> None:
+    deleted = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal deleted
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"id": "a"}, {"id": "b"}])
+        if deleted == 1:
+            raise httpx.ConnectError("gone", request=request)
+        deleted += 1
+        return httpx.Response(204)
+
+    http = httpx.Client(
+        base_url="http://localhost:8080/engine-rest", transport=httpx.MockTransport(handler)
+    )
+    with pytest.raises(SystemExit):
+        script().clear_engine(http)
+    err = capsys.readouterr().err  # type: ignore[attr-defined]
+    assert "deleted 1 running and 0 finished" in err and "scripts/dev-up.sh" in err
+    assert "nothing was deleted" not in err

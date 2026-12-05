@@ -339,6 +339,29 @@
         "title": "BlockRef",
         "type": "object"
       },
+      "CancelOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "name",
+          "stage"
+        ],
+        "title": "CancelOut",
+        "type": "object"
+      },
       "CandidatesOut": {
         "properties": {
           "department": {
@@ -390,6 +413,12 @@
       },
       "CaseDetail": {
         "properties": {
+          "can_repair": {
+            "default": false,
+            "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
+            "title": "Can Repair",
+            "type": "boolean"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -1651,6 +1680,23 @@
       },
       "EventOut": {
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "move",
+                  "skip",
+                  "reopen"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`repaired`: what was done; `stage` is its target.",
+            "title": "Action"
+          },
           "at": {
             "format": "date-time",
             "title": "At",
@@ -1700,10 +1746,23 @@
               "stage_done",
               "stage_closed",
               "submitted",
-              "reassigned"
+              "reassigned",
+              "repaired"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`repaired`: why.",
+            "title": "Reason"
           },
           "stage": {
             "anyOf": [
@@ -1757,6 +1816,115 @@
           "at"
         ],
         "title": "EventOut",
+        "type": "object"
+      },
+      "FieldChangeOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "old": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The value before (raw JSON); null for the first."
+          },
+          "source": {
+            "enum": [
+              "start",
+              "submission",
+              "reassign",
+              "correction",
+              "engine"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task def key of the step that made the change.",
+            "title": "Step"
+          },
+          "step_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Name"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "at",
+          "old",
+          "new",
+          "by",
+          "by_name",
+          "step",
+          "step_name",
+          "source"
+        ],
+        "title": "FieldChangeOut",
         "type": "object"
       },
       "FieldDecisionIn": {
@@ -1893,6 +2061,23 @@
           "message"
         ],
         "title": "FieldError",
+        "type": "object"
+      },
+      "FieldHistoryOut": {
+        "properties": {
+          "entries": {
+            "description": "Newest first, at most 500.",
+            "items": {
+              "$ref": "#/components/schemas/FieldChangeOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "FieldHistoryOut",
         "type": "object"
       },
       "FieldOut": {
@@ -2202,6 +2387,13 @@
             "title": "Name",
             "type": "string"
           },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "invited",
@@ -2219,6 +2411,7 @@
           "status",
           "is_client_admin",
           "memberships",
+          "roles",
           "created_at",
           "invite_path",
           "invite_expires_at"
@@ -2226,6 +2419,7 @@
         "title": "InviteOut",
         "type": "object"
       },
+      "JsonValue": {},
       "KeyChanges": {
         "properties": {
           "added": {
@@ -3213,6 +3407,15 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Roles a flow uses that nobody holds yet; shown after Publish, never blocking.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -3388,6 +3591,116 @@
           "label"
         ],
         "title": "RenameFieldLabel",
+        "type": "object"
+      },
+      "RepairIn": {
+        "properties": {
+          "action": {
+            "enum": [
+              "move",
+              "skip",
+              "reopen"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "branches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branches"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "stage",
+          "reason"
+        ],
+        "title": "RepairIn",
+        "type": "object"
+      },
+      "RepairOut": {
+        "properties": {
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "process_instance_id": {
+            "title": "Process Instance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "case_code",
+          "process_instance_id"
+        ],
+        "title": "RepairOut",
+        "type": "object"
+      },
+      "RepairPreviewOut": {
+        "properties": {
+          "cancels": {
+            "description": "The open tasks the repair would cancel.",
+            "items": {
+              "$ref": "#/components/schemas/CancelOut"
+            },
+            "title": "Cancels",
+            "type": "array"
+          },
+          "starts": {
+            "description": "The stages that would start.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Starts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cancels",
+          "starts"
+        ],
+        "title": "RepairPreviewOut",
+        "type": "object"
+      },
+      "RepairStageOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "RepairStageOut",
         "type": "object"
       },
       "ReviewDetail": {
@@ -3635,6 +3948,41 @@
         "title": "ReviewOut",
         "type": "object"
       },
+      "Role": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display only: the department it sits in, if any.",
+            "title": "Department"
+          },
+          "key": {
+            "description": "Operaton group `role__<key>`.",
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "Role",
+        "type": "object"
+      },
       "RunningOut": {
         "properties": {
           "code": {
@@ -3843,12 +4191,13 @@
             "title": "Started At"
           },
           "state": {
-            "description": "`closed`: the case was closed in this stage, or the close cancelled it while it ran.",
+            "description": "`closed`: the case was closed in this stage, or the close cancelled it while it ran.\n`skipped`: a repair skipped it.",
             "enum": [
               "queued",
               "open",
               "done",
-              "closed"
+              "closed",
+              "skipped"
             ],
             "title": "State",
             "type": "string"
@@ -4645,6 +4994,13 @@
             "title": "Name",
             "type": "string"
           },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "invited",
@@ -4662,6 +5018,7 @@
           "status",
           "is_client_admin",
           "memberships",
+          "roles",
           "created_at"
         ],
         "title": "UserOut",
@@ -4682,6 +5039,20 @@
               }
             ],
             "title": "Memberships"
+          },
+          "roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roles"
           },
           "status": {
             "anyOf": [
@@ -5057,6 +5428,42 @@
           }
         },
         "summary": "List Departments",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/roles": {
+      "get": {
+        "description": "What `roles` may name: the active release's roles.",
+        "operationId": "list_roles_app_admin_roles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "title": "Response List Roles App Admin Roles Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Roles",
         "tags": [
           "app"
         ]
@@ -5470,6 +5877,203 @@
           }
         },
         "summary": "List Case Files",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/history": {
+      "get": {
+        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them.",
+        "operationId": "get_history_app_cases__code__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "field",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Field"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldHistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get History",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/repair": {
+      "post": {
+        "description": "Move the case to a stage, skip a running stage or reopen a closed case, with a reason that\nthe case's activity shows. 422 with the engine's message when it refuses, and nothing is\nrecorded.",
+        "operationId": "post_repair_app_cases__code__repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/repair/preview": {
+      "get": {
+        "description": "What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user\nmay repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state\nthe action needs.",
+        "operationId": "preview_repair_app_cases__code__repair_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "move",
+                "skip",
+                "reopen"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "required": true,
+            "schema": {
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branches",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Branches"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Repair",
         "tags": [
           "app"
         ]
@@ -7039,6 +7643,221 @@
           }
         },
         "summary": "Send Message",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair": {
+      "post": {
+        "description": "Repair one of the client's cases as a platform owner (always allowed).",
+        "operationId": "post_repair_owner_clients__client_id__cases__code__repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Repair",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair/preview": {
+      "get": {
+        "description": "What a repair would cancel and start; changes nothing.",
+        "operationId": "get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "move",
+                "skip",
+                "reopen"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "required": true,
+            "schema": {
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branches",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Branches"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair/stages": {
+      "get": {
+        "description": "The stages of the case's own release: what an owner can repair it at.",
+        "operationId": "get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RepairStageOut"
+                  },
+                  "title": "Response Get Repair Stages Owner Clients  Client Id  Cases  Code  Repair Stages Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Stages",
         "tags": [
           "owner"
         ]

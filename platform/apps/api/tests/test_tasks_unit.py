@@ -576,3 +576,30 @@ async def _new_operaton_calls() -> None:
         and definitions.called
         and unclaim.called
     )
+
+
+def test_person_groups_include_held_roles() -> None:
+    """AC1: the groups feed `candidateGroups`, so only the holder's query includes `role__cfo`."""
+
+    class Conn:
+        def __init__(self, roles: list[str]) -> None:
+            self.roles = roles
+
+        async def execute(self, statement: Any, _params: Any) -> Any:
+            if "app.role_holders" in str(statement):
+                return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: self.roles))
+            row = SimpleNamespace(status="active", department="bd", level=1)
+            return SimpleNamespace(all=lambda: [row])
+
+    who = uuid.uuid4()
+    holder = asyncio.run(tasks.person(Conn(["cfo"]), who))  # type: ignore[arg-type]
+    other = asyncio.run(tasks.person(Conn([]), who))  # type: ignore[arg-type]
+    assert holder.groups == {"bd__L1", "role__cfo"}
+    assert other.groups == {"bd__L1"}
+
+
+def test_starter_groups_include_role_starters() -> None:
+    doc = matrix_retail()
+    flow = doc["flows"][0]
+    flow["start"]["performers"] = [{"department": "legal", "level": 1}, {"role": "cfo"}]
+    assert tasks.starter_groups(doc, flow) == {"legal__L1", "role__cfo"}

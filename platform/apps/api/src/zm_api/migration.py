@@ -44,7 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import releases, repair
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound
@@ -725,3 +725,36 @@ async def get_moves(
 ) -> list[MoveOut]:
     """The newest moves, newest first; reading a running one records it once it finished."""
     return [_move_out(m) for m in await moves(ctx, limit)]
+
+
+REPAIR = "/clients/{client_id}/cases/{code}/repair"
+
+
+@routes.get(REPAIR + "/stages")
+async def get_repair_stages(
+    client_id: UUID, code: str, ctx: OwnedClient
+) -> list[repair.RepairStageOut]:
+    """The stages of the case's own release: what an owner can repair it at."""
+    return await repair.stages(ctx, code)
+
+
+@routes.get(REPAIR + "/preview")
+async def get_repair_preview(
+    client_id: UUID,
+    code: str,
+    ctx: OwnedClient,
+    owner: OwnerCtx,
+    action: Literal["move", "skip", "reopen"],
+    stage: str,
+    branches: Annotated[list[str] | None, Query()] = None,
+) -> repair.RepairPreviewOut:
+    """What a repair would cancel and start; changes nothing."""
+    return await repair.preview(ctx, owner.owner_id, "owner", code, action, stage, branches)
+
+
+@routes.post(REPAIR)
+async def post_repair(
+    client_id: UUID, code: str, body: repair.RepairIn, ctx: OwnedClient, owner: OwnerCtx
+) -> repair.RepairOut:
+    """Repair one of the client's cases as a platform owner (always allowed)."""
+    return await repair.repair(ctx, owner.owner_id, "owner", code, body)

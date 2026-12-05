@@ -1,14 +1,14 @@
 """`GET /app/cases` and `GET /app/cases/{code}` (#91): the HTTP side of `zm_api.cases`."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Response
-from pydantic import BaseModel, ConfigDict
+from fastapi import Query, Response
+from pydantic import BaseModel, ConfigDict, JsonValue
 
-from zm_api import cases, preview
-from zm_api.context import ClientCtx, Preview, Viewer, client_router
+from zm_api import cases, field_history, preview, repair
+from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
 routes = client_router()
 
@@ -21,8 +21,9 @@ class StageOut(_Model):
     key: str
     name: str
     department: str
-    state: Literal["queued", "open", "done", "closed"]
-    """`closed`: the case was closed in this stage, or the close cancelled it while it ran."""
+    state: Literal["queued", "open", "done", "closed", "skipped"]
+    """`closed`: the case was closed in this stage, or the close cancelled it while it ran.
+    `skipped`: a repair skipped it."""
     started_at: datetime | None
     ended_at: datetime | None
 
@@ -102,9 +103,16 @@ class EventOut(_Model):
     """`reassigned` (S3-12): who held the step before; null if nobody did."""
     to_name: str | None = None
     """`reassigned`: who holds it now."""
+    action: Literal["move", "skip", "reopen"] | None = None
+    """`repaired`: what was done; `stage` is its target."""
+    reason: str | None = None
+    """`repaired`: why."""
 
 
 class CaseDetail(CaseRow):
+    can_repair: bool = False
+    """The user may repair the case: move it to a stage, skip one, reopen it. `POST
+    /app/cases/{code}/repair`."""
     sections: list[SectionOut]
     """The start form of the newer of the active release and the case's own, as the user sees
     it, filled with the case's values; a removed field shows while the case has a value for it.
@@ -154,8 +162,66 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         detail = await cases.get_case(ctx, uid, code)
     return CaseDetail(
         **_row(detail.row),
+        can_repair=detail.can_repair,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
     )
+
+
+@routes.get("/cases/{code}/repair/preview")
+async def preview_repair(
+    code: str,
+    ctx: ClientCtx,
+    uid: UserId,
+    action: Literal["move", "skip", "reopen"],
+    stage: str,
+    branches: Annotated[list[str] | None, Query()] = None,
+) -> repair.RepairPreviewOut:
+    """What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user
+    may repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state
+    the action needs."""
+    return await repair.preview(ctx, uid, "client", code, action, stage, branches)
+
+
+@routes.post("/cases/{code}/repair")
+async def post_repair(
+    code: str, body: repair.RepairIn, ctx: ClientCtx, uid: UserId
+) -> repair.RepairOut:
+    """Move the case to a stage, skip a running stage or reopen a closed case, with a reason that
+    the case's activity shows. 422 with the engine's message when it refuses, and nothing is
+    recorded."""
+    return await repair.repair(ctx, uid, "client", code, body)
+
+
+class FieldChangeOut(_Model):
+    field: str
+    label: str
+    at: datetime
+    old: JsonValue | None
+    """The value before (raw JSON); null for the first."""
+    new: JsonValue | None
+    by: UUID | None
+    by_name: str | None
+    step: str | None
+    """The task def key of the step that made the change."""
+    step_name: str | None
+    source: Literal["start", "submission", "reassign", "correction", "engine"]
+
+
+class FieldHistoryOut(_Model):
+    entries: list[FieldChangeOut]
+    """Newest first, at most 500."""
+
+
+@routes.get("/cases/{code}/history")
+async def get_history(
+    code: str, ctx: ClientCtx, uid: Viewer, field: str | None = None
+) -> FieldHistoryOut:
+    """Who changed `field`, from what and when; without `field`, every field the user can see,
+    merged by time. 404 out of the user's scope, 403 for a field hidden from them."""
+    if isinstance(uid, Preview):
+        return FieldHistoryOut(entries=[])
+    found = await field_history.history(ctx, uid, code, field)
+    return FieldHistoryOut(entries=[FieldChangeOut(**e.__dict__) for e in found])

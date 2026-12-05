@@ -11,7 +11,7 @@ from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
-from zm_schema import WorkflowV1, group_id, validate
+from zm_schema import WorkflowV1, group_id, role_group, validate
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     Condition,
@@ -22,6 +22,7 @@ from zm_schema.models import (
     LevelPerformer,
     Outcome,
     ParallelGroup,
+    RolePerformer,
     Stage,
     Task,
 )
@@ -115,6 +116,8 @@ class _Compiler:
                     for g in self.groups_for(p.department, p.level, p.or_above)
                     if g not in starters
                 ]
+            elif isinstance(p, RolePerformer) and role_group(p.role) not in starters:
+                starters.append(role_group(p.role))
         p = Proc(key, flow.name, starters=starters or None)
         p.node(
             "start",
@@ -268,6 +271,8 @@ class _Compiler:
             who = {"assignee": "${initiator}"}
         elif isinstance(perf, FieldPerformer):
             who = {"assignee": f"${{{perf.from_field}}}"}
+        elif isinstance(perf, RolePerformer):
+            who = {"groups": role_group(perf.role)}
         else:
             who = {"groups": ",".join(self.groups_for(perf.department, perf.level, perf.or_above))}
         p.node(tid, "task", t.name, form=form_key(tid), **who)
@@ -446,6 +451,7 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         for d in wf.org.departments
         for lv in sorted(d.levels, key=lambda lv: lv.n)
     ]
+    groups += [Group(role_group(r.key), r.name) for r in wf.org.roles]
     return Release(
         bpmn=bpmn,
         forms=c.forms,

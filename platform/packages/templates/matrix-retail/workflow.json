@@ -2357,7 +2357,6 @@
         "page": "management",
         "label": "Management",
         "visible_to": [
-          "management",
           "management"
         ]
       }

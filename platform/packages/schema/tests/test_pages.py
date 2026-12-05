@@ -75,6 +75,22 @@ def test_kpi_tiles_and_case_table_stages_are_stages_of_their_flow(minimal: dict[
     assert errors(minimal, home) == []
 
 
+def test_a_case_block_naming_no_flow_is_an_error_not_the_first_flow(
+    minimal: dict[str, Any],
+) -> None:
+    home = {
+        "key": "home",
+        "layout": "standard",
+        "regions": {"main": [{"block": "case_table", "props": {"flow": "gone"}}]},
+    }
+    assert errors(minimal, home) == [
+        "apps.pages[0].regions.main[0].props.flow: page 'home', region 'main':"
+        " block 'case_table': 'gone' is not a flow"
+    ]
+    home["regions"]["main"][0]["props"]["flow"] = minimal["flows"][0]["key"]
+    assert errors(minimal, home) == []
+
+
 def test_a_block_its_region_doesnt_take_and_a_full_region(minimal: dict[str, Any]) -> None:
     home = {
         "key": "home",

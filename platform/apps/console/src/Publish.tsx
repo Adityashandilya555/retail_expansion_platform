@@ -132,6 +132,9 @@ export function PublishDialog({
   const [failed, setFailed] = useState<string | null>(null);
   // why the client's engine refused the release (#213): owner-only, never shown in the client app
   const [engine, setEngine] = useState<EngineMessage[]>([]);
+  // roles a flow uses that nobody holds: the publish went through, so the dialog stays open to say so
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [published, setPublished] = useState<{ version: number; created: boolean } | null>(null);
   const live = next - 1;
   const lines = diff.data ? summary(diff.data) : [];
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
@@ -144,6 +147,8 @@ export function PublishDialog({
   function close() {
     setFailed(null);
     setEngine([]);
+    setWarnings([]);
+    setPublished(null);
     onClose();
   }
 
@@ -158,9 +163,13 @@ export function PublishDialog({
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(["client", "diff", "draft", "decisions", "migration"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
-      close();
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.`);
       else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
+      if (done.warnings?.length) {
+        setPublished({ version: done.version, created: done.created });
+        setWarnings(done.warnings);
+      }
+      else close();
     } catch (e) {
       // the dialog stays open with the reason; the active release is unchanged (S1-08b writes nothing on failure)
       setFailed(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't publish.");
@@ -168,6 +177,24 @@ export function PublishDialog({
       setBusy(false);
     }
   }
+
+  if (warnings.length > 0)
+    return (
+      <Modal opened={opened} onClose={close} title={published?.created === false ? "No new release" : `Published v${published?.version ?? next}`}>
+        <Stack>
+          <Notice tone="warning" title={published?.created === false ? `Nothing changed since v${published.version}, but:` : "Published, with warnings"}>
+            <List size="sm" aria-label="Publish warnings">
+              {warnings.map((w) => (
+                <List.Item key={w}>{w}</List.Item>
+              ))}
+            </List>
+          </Notice>
+          <Group justify="flex-end">
+            <Button onClick={close}>Done</Button>
+          </Group>
+        </Stack>
+      </Modal>
+    );
 
   return (
     <Modal opened={opened} onClose={close} title={`Publish v${next}?`}>

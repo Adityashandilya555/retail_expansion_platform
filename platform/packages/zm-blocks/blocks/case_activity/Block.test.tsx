@@ -1,7 +1,8 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
-import { sampleCase } from "../../src/test";
+import { problem, sampleCase } from "../../src/test";
 import { casePage, drawPage } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001?tab=activity";
@@ -62,4 +63,25 @@ test("S3-12: a reassignment reads from and to whom, or only that it moved when t
   const found = await items();
   expect(titles(found)).toEqual(["Site recce reassigned from Asha Rao to Ravi Kumar", "Site recce reassigned"]);
   expect(found[0]?.textContent).toContain("Design Lead");
+});
+
+test("S3-53: Changes lists who changed which field, without values", async () => {
+  const history = {
+    entries: [
+      { field: "rent", label: "Monthly rent", at: "2026-10-21T09:00:00Z", old: 200000, new: 220000, by: "u-sup", by_name: "Supervisor", step: "launch_sup_verdict", step_name: "Supervisor verdict", source: "submission" },
+    ],
+  };
+  drawPage(activityPage, { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/history": () => history } });
+  await items();
+  await userEvent.click(screen.getByRole("radio", { name: "Changes" }));
+  const found = within(await screen.findByRole("list", { name: "Changes" })).getAllByRole("listitem");
+  expect(titles(found)).toEqual(["Supervisor changed Monthly rent at Supervisor verdict"]);
+  expect(found[0]?.textContent).not.toContain("220000");
+});
+
+test("S3-53: Changes says when it could not load, and an engine change reads as the system", async () => {
+  drawPage(activityPage, { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/history": () => problem(500) } });
+  await items();
+  await userEvent.click(screen.getByRole("radio", { name: "Changes" }));
+  expect(await screen.findByText("Couldn't load the changes.")).toBeDefined();
 });
