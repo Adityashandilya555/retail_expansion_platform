@@ -444,8 +444,8 @@ test("a schema change under a send in flight waits for the answer: the key stays
   await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
 
   swap((s) => ({ ...s, properties: { ...s.properties, site_name: { ...s.properties.site_name, title: "Site title" } } }));
-  // still the form that was sent, with what was typed
-  expect(within(screen.getByRole("dialog", { name: "New Site" })).getByLabelText<HTMLInputElement>(/Site name/).value).toBe(START.site_name);
+  // not remounted: what was typed stays (the label follows the new schema)
+  expect(within(screen.getByRole("dialog", { name: "New Site" })).getByLabelText<HTMLInputElement>(/Site title/).value).toBe(START.site_name);
   await act(async () => answer(problem(503)));
   // once the answer is in, the new release's form replaces it (empty, under its own key)
   const next = await screen.findByRole("dialog", { name: "New Site" });

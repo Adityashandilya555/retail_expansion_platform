@@ -120,7 +120,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
       >
         <ZmForm
           // a release that changes the start form starts a new one, rather than keep values for fields it dropped
-          key={`${form_.n}:${schemaKey}`}
+          key={`${form_.n}:${seenKey}`}
           caseLabel={flow.case_label}
           files={files}
           loadPeople={loadPeople}
