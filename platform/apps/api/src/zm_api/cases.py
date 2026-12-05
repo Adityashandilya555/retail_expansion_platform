@@ -398,12 +398,19 @@ async def _reached(
         every = await tasks._workflows(
             conn, (await conn.execute(text("select version from app.releases"))).scalars()
         )
-        keys: set[str] = set()  # the steps of the departments' stages, in any release
+        # the steps of the departments' stages and of every stage downstream of them, in any
+        # release: a case past a stage (skipped, imported later, between steps) reached it
+        keys: set[str] = set()
+        past: set[str] = set()  # those stages' keys, for the stage imports
         groups: set[str] = set()
         for wf in every.values():
             for fl in wf["flows"]:
+                mine = {st["key"] for st in fl["stages"] if st["department"] in departments}
+                for k in list(mine):
+                    mine |= _after(fl["stages"], k)
+                past |= mine
                 for st in fl["stages"]:
-                    if st["department"] in departments:
+                    if st["key"] in mine:
                         keys |= {t["id"] for it in st["tasks"] for t in it.get("parallel", [it])}
             for d in wf["org"]["departments"]:
                 if d["key"] in departments:
@@ -423,15 +430,31 @@ async def _reached(
         for q in queries:
             open_now = await ctx.operaton.list_tasks(q, max_results=5000)
             open_codes |= {item.case_code for item, _, _ in await tasks._items(ctx, open_now, None)}
+        # a site imported at a stage (#258, `app.case_stage_imports`) is past it too; the table
+        # may not exist yet
+        imports = ""
+        if (
+            await conn.execute(text("select to_regclass('app.case_stage_imports') is not null"))
+        ).scalar():
+            imports = (
+                " or exists (select 1 from app.case_stage_imports i"
+                " where i.case_id = app.cases.id and i.stage_key = any(:past))"
+            )
         rows = await conn.execute(
             text(
                 f"select {_COLUMNS} from app.cases where code = any(:open) or exists (select 1"
                 " from app.submissions s where s.case_id = app.cases.id"
                 " and s.status = 'committed'"
                 " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
-                " order by created_at desc, code desc limit :n"
+                + imports
+                + " order by created_at desc, code desc limit :n"
             ),
-            {"open": sorted(open_codes), "keys": sorted(keys), "n": limit},
+            {
+                "open": sorted(open_codes),
+                "keys": sorted(keys),
+                "n": limit,
+                **({"past": sorted(past)} if imports else {}),
+            },
         )
     found = [tasks.Case(**r) for r in rows.mappings()]
     workflows = await tasks._workflows(conn, {c.release_version for c in found})
