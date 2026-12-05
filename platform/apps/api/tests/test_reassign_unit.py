@@ -129,6 +129,20 @@ class FakeConn:
     async def commit(self) -> None:
         self.open = False
 
+    async def rollback(self) -> None:
+        self.open = False
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        assert not self.open, "begin() on a connection with a transaction open"
+        self.open = True
+        self.db.log.append(("begin",))
+        try:
+            yield self
+        finally:
+            self.open = False
+            self.db.log.append(("commit",))
+
 
 class FakeDb:
     def __init__(self) -> None:
@@ -146,16 +160,6 @@ class FakeDb:
             yield conn
         finally:
             conn.open = False  # closing rolls back
-
-    @asynccontextmanager
-    async def begin(self) -> Any:
-        conn = self._new(True)
-        self.log.append(("begin",))
-        try:
-            yield conn
-        finally:
-            conn.open = False
-            self.log.append(("commit",))
 
     def transaction_open(self) -> bool:
         return any(c.in_transaction() for c in self.conns)
@@ -208,6 +212,7 @@ def world(db: FakeDb, engine: RecordingEngine, key: str = "design_recce") -> tup
         case=case,
         release=SimpleNamespace(workflow=workflow),
         me=SimpleNamespace(levels={"design": 2}),
+        hidden=frozenset(),
     )
     picked = tasks.Candidate(id=BOB, name="Bob", email="bob@x.test")
     found = reassign.Reassignable(view, "design_exec", tasks.Pickable("Design", [picked]))  # type: ignore[arg-type]
@@ -233,6 +238,7 @@ def test_no_transaction_is_open_during_engine_calls(monkeypatch: pytest.MonkeyPa
     done = run(monkeypatch, db, engine, "design_recce")
     assert done.assignee == BOB
     assert [c[0] for c in engine.calls].count("variables") == 2  # the engine was called
+    assert len(db.conns) == 1  # one pooled connection for the lock, the read and the write
     kinds = [e[1] if e[0] == "sql" else e[0] for e in db.log]
     assert kinds[0].startswith("select pg_advisory_lock")
     assert kinds[-1].startswith("select pg_advisory_unlock")
@@ -285,8 +291,10 @@ def test_a_field_hidden_from_the_caller_is_403_and_cannot_reassign(
     db = FakeDb()
     engine = RecordingEngine(db, {"design_recce": ASHA})
     ctx, found = world(db, engine)
-    form = found.view.release.workflow["forms"]["design_allocate"]
-    form["sections"][0]["visible_to"] = ["legal"]
+    # the case's own release shows the field; a newer (active) one hides it from this viewer:
+    # `open_task` reads both into `view.hidden`
+    assert "design_exec" not in tasks.hidden_fields(found.view.release.workflow, {"design": 2})
+    found.view.hidden = frozenset({"design_exec"})
 
     async def open_task(*_: Any) -> Any:
         return found.view

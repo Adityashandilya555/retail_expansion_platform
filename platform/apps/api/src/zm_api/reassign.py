@@ -24,6 +24,7 @@ from uuid import UUID
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import tasks
 from zm_api.context import ClientContext
@@ -96,7 +97,7 @@ async def reassignable(ctx: ClientContext, user_id: UUID, task_id: str) -> Reass
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         dept = names.get(stage.get("department", ""), stage.get("department", "its department"))
         raise Forbidden(f"Only a level-2 member of {dept} can reassign this step")
-    if field in tasks.hidden_fields(workflow, view.me.levels):  # who holds it is that field's value
+    if field in view.hidden:  # who holds it is that field's value (this release's rules or the active one's)
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
@@ -123,7 +124,8 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
             ],
         )
     # one reassignment of a case at a time: two at once would split its steps between people. A
-    # session-level lock on a connection of its own, so no transaction is open while the engine
+    # session-level lock on a connection of its own, which also reads and writes the rows (a
+    # second pooled connection could starve the pool), so no transaction is open while the engine
     # is called (a transaction-scoped lock would hold one across every HTTP call)
     lock = f"zm_reassign:{view.case.id}"
     async with ctx.db.connect() as held:
@@ -132,11 +134,12 @@ async def reassign(ctx: ClientContext, by: UUID, task_id: str, to: UUID) -> Reas
         try:
             done = _Done()
             try:
-                await _reassign(ctx, view, name, to, by, done)
+                await _reassign(ctx, held, view, name, to, by, done)
             except BaseException:
                 await _undo(ctx, name, done)
                 raise
         finally:
+            await held.rollback()  # whatever a failed statement left open, before the unlock
             await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
             await held.commit()
     return Reassigned(task_id, picked.id, picked.name)
@@ -171,14 +174,15 @@ async def _undo(ctx: ClientContext, name: str, done: _Done) -> None:
 
 async def _reassign(
     ctx: ClientContext,
+    conn: AsyncConnection,
     view: tasks.TaskView,
     name: str,
     to: UUID,
     by: UUID,
     done: _Done,
 ) -> None:
-    """The reassignment, with the case's lock held by the caller; `done` records each change the
-    engine takes. A short transaction reads the field's value; every Operaton call runs with no
+    """The reassignment, with the case's lock held by the caller on `conn`; `done` records each
+    change the engine takes. A short transaction reads the field's value; every Operaton call runs with no
     transaction open (steps first: one completed meanwhile fails there, before anything changed;
     then the field's variables); one short transaction then writes the rows. An engine failure
     writes nothing."""
@@ -186,16 +190,16 @@ async def _reassign(
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
     whole = changes_the_field(workflow, flow, name, view.me.levels)
-    async with ctx.db.connect() as conn:
-        latest = done.latest = (
-            await conn.execute(
-                text(
-                    "select value from app.case_values where case_id = :c and field = :f"
-                    " order by at desc, id desc limit 1"
-                ),
-                {"c": view.case.id, "f": name},
-            )
-        ).scalar_one_or_none()
+    latest = done.latest = (
+        await conn.execute(
+            text(
+                "select value from app.case_values where case_id = :c and field = :f"
+                " order by at desc, id desc limit 1"
+            ),
+            {"c": view.case.id, "f": name},
+        )
+    ).scalar_one_or_none()
+    await conn.rollback()  # nothing stays open across the engine calls
     open_now = await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
     this = next((t for t in open_now if t["id"] == task_id), None)
     if this is None:
@@ -228,7 +232,7 @@ async def _reassign(
             await ctx.operaton.set_variables(instance["id"], {name: new})
             done.changed.append((instance["id"], before))
     # the rows, in one short transaction once the engine has everything
-    async with ctx.db.begin() as conn:
+    async with conn.begin():
         if sets_field:
             # the field's value from now on (the case's values show the person now holding it)
             await conn.execute(
