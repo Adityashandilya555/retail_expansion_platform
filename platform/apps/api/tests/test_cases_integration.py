@@ -11,6 +11,7 @@ Another client's code is the isolation suite's check (#31, `pytest -m isolation`
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import uuid
@@ -26,7 +27,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import cases, tasks
+from zm_api import cases, repair, tasks
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
@@ -532,6 +533,42 @@ def _events(w: World, code: str, kind: str) -> list[dict[str, Any]]:
     return [e for e in found if e["kind"] == kind]
 
 
+def _open_keys(code: str) -> set[str]:
+    """The task definition keys of the case's open tasks, from the engine (every stage)."""
+    with engine_client() as op:
+        found = op.get("task", params={"processInstanceBusinessKey": code}).json()
+    return {t["taskDefinitionKey"] for t in found}
+
+
+def _stage_states(w: World, code: str) -> dict[str, str]:
+    return {s["key"]: s["state"] for s in w.get("bd1", f"/app/cases/{code}")["stages"]}
+
+
+FINANCE = [
+    ("bd1", "fin_ca_entry", {}),
+    ("bd2", "fin_supervisor", {"outcome": "approve"}),
+    ("mgr", "fin_admin", {"outcome": "approve"}),
+]
+LEGAL = [
+    ("legal1", "legal_dd_checklist", {}),
+    ("legal2", "legal_dd_verdict", {"outcome": "positive"}),
+    ("legal2", "legal_agreement", {}),
+    ("legal2", "legal_licensing", {}),
+]
+
+
+def _run(w: World, code: str, steps: list[tuple[str, str, dict[str, Any]]]) -> None:
+    for user, task, body in steps:
+        w.do(user, task, code, **body)
+
+
+def _case_at_design(w: World, name: str) -> str:
+    code = _case_at_legal(w, name)
+    _run(w, code, FINANCE + LEGAL)
+    assert _open_keys(code) == {"design_allocate"}
+    return code
+
+
 def test_reopen_a_case_closed_in_legal(world: World) -> None:
     """AC1: the same code is open in Legal again, the earlier stages stay done, and the activity
     says who reopened it, why and when."""
@@ -540,6 +577,7 @@ def test_reopen_a_case_closed_in_legal(world: World) -> None:
     world.do("legal2", "legal_dd_verdict", code, outcome="negative")
     world.do("bd2", "legal_change_request", code, outcome="accept")
     assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
+    assert _open_keys(code) == set()
     assert _repair(world, "bd2", code, action="reopen", stage="legal").status_code == 403
     done = _repair(world, "mgr", code, action="reopen", stage="legal")
     assert done.status_code == 200, done.text
@@ -547,19 +585,35 @@ def test_reopen_a_case_closed_in_legal(world: World) -> None:
     found = {s["key"]: s["state"] for s in case["stages"]}
     assert case["status"] == "open" and found["legal"] == "open"
     assert found["bd_qualification"] == found["bd_loi"] == "done"
+    assert {"legal_dd_checklist", "fin_ca_entry"} <= _open_keys(
+        code
+    )  # Legal, and Finance it cut short
     (event,) = _events(world, code, "repaired")
     assert (event["action"], event["stage"], event["reason"]) == ("reopen", "legal", "Wrong stage")
     assert event["by_name"] == "Mgr" and event["at"]
+    # a reopen can't run twice: the case is open now
+    assert _repair(world, "mgr", code, action="reopen", stage="legal").status_code == 409
+
+
+def test_reopen_after_finance_finished_still_reaches_design(world: World) -> None:
+    """C1: Finance was done when the case closed in Legal; reopened at Legal, Design must still
+    start once Legal is done (the join needs Finance's token)."""
+    code = _case_at_legal(world, "Reopen Design Nagar")
+    _run(world, code, FINANCE)
+    world.do("legal1", "legal_dd_checklist", code)
+    world.do("legal2", "legal_dd_verdict", code, outcome="negative")
+    world.do("bd2", "legal_change_request", code, outcome="accept")
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
+    assert _repair(world, "mgr", code, action="reopen", stage="legal").status_code == 200
+    assert _open_keys(code) == {"legal_dd_checklist"}  # Finance stays done
+    _run(world, code, LEGAL)
+    assert _open_keys(code) == {"design_allocate"}
 
 
 def test_move_back_from_design_to_legal(world: World) -> None:
-    """AC2: a case moved back to Legal has Legal open and the cancelled steps gone."""
-    code = _case_at_legal(world, "Move Nagar")
-    for user, task, body in (
-        ("legal1", "legal_dd_checklist", {}),
-        ("legal2", "legal_dd_verdict", {"outcome": "positive"}),
-    ):
-        world.do(user, task, code, **body)
+    """AC2: a case moved back to Legal from Design has Design's tasks cancelled and Legal's first
+    task open, and Design starts again once Legal is done."""
+    code = _case_at_design(world, "Move Nagar")
     preview = world.http.get(
         f"/app/cases/{code}/repair/preview",
         params={"action": "move", "stage": "legal"},
@@ -567,18 +621,50 @@ def test_move_back_from_design_to_legal(world: World) -> None:
     )
     assert preview.status_code == 200, preview.text
     assert preview.json()["starts"] == ["legal"]
+    cancels = preview.json()["cancels"]
+    assert cancels and {c["stage"] for c in cancels} == {"design"}
     done = _repair(world, "mgr", code, action="move", stage="legal")
     assert done.status_code == 200, done.text
-    found = {s["key"]: s["state"] for s in world.get("bd1", f"/app/cases/{code}")["stages"]}
-    assert found["legal"] == "open"
+    assert _open_keys(code) == {"legal_dd_checklist"}  # Design's cancelled, Legal's first is open
+    found = _stage_states(world, code)
+    assert found["legal"] == "open" and found["design"] == "queued"
     assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
+    _run(world, code, LEGAL)  # Finance stays done: the join still fires
+    assert _open_keys(code) == {"design_allocate"}
 
 
 def test_skip_a_stuck_stage(world: World) -> None:
-    """AC3: skipping a running stage continues after it, and the tracker reads it `skipped`."""
+    """AC3: skipping a running stage continues after it (the next stage starts), and the tracker
+    reads it `skipped`."""
     code = _case_at_legal(world, "Skip Nagar")
     assert _repair(world, "mgr", code, action="skip", stage="design").status_code == 409
+    _run(world, code, LEGAL)  # Legal done; Design waits for Finance
+    assert "design_allocate" not in _open_keys(code)
     done = _repair(world, "mgr", code, action="skip", stage="finance")
     assert done.status_code == 200, done.text
-    found = {s["key"]: s["state"] for s in world.get("bd1", f"/app/cases/{code}")["stages"]}
-    assert found["finance"] == "skipped"
+    assert _stage_states(world, code)["finance"] == "skipped"
+    assert _open_keys(code) == {"design_allocate"}
+    kinds = [(e["kind"], e["stage"]) for e in _events(world, code, "stage_closed")]
+    assert ("stage_closed", "finance") not in kinds  # its own `repaired` event says it
+
+
+def test_a_refused_modification_changes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine refusing a modification is a 422, and the case, its tasks and its activity are
+    as they were."""
+    code = _case_at_legal(world, "Refused Nagar")
+    before = (_open_keys(code), _stage_states(world, code))
+    real = repair.plan
+
+    async def bad(*args: Any, **kwargs: Any) -> repair.Plan:
+        found = await real(*args, **kwargs)
+        broken = {"type": "startBeforeActivity", "activityId": "call_nowhere"}
+        return dataclasses.replace(found, instructions=[*found.instructions, broken])
+
+    monkeypatch.setattr(repair, "plan", bad)
+    refused = _repair(world, "mgr", code, action="move", stage="design")
+    assert refused.status_code == 422, refused.text
+    assert (_open_keys(code), _stage_states(world, code)) == before
+    assert _events(world, code, "repaired") == []
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
