@@ -172,6 +172,19 @@ def test_events_lead_with_created_then_stage_runs_and_submissions_by_time() -> N
     assert cases.events(created, [], []) == [created]
 
 
+def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    t = "2026-10-26T10:00:00.000+0000"
+    runs = [
+        {**call("legal", t, t, canceled=True), "id": "a1"},
+        {**call("finance", t, t, True), "id": "a2"},
+    ]
+    found = cases.events(created, runs, [], {"a1": "queued"})
+    assert [(e.kind, e.stage) for e in found if e.kind == "stage_closed"] == [
+        ("stage_closed", "finance")
+    ]
+
+
 def test_case_status() -> None:
     assert cases.case_status({}) == "open"
     assert cases.case_status({"case_status": "open"}) == "open"

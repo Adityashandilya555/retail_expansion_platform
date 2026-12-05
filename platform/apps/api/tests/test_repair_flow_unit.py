@@ -10,6 +10,7 @@ import pytest
 
 from zm_api import cases, repair, tasks
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
+from zm_api.operaton import OperatonError
 
 from .test_tasks_unit import matrix_retail
 
@@ -75,6 +76,7 @@ class Engine:
     ) -> None:
         self.status, self.running, self.history = status, running, history or []
         self.calls: list[tuple] = []
+        self.restarted = False
 
     async def history_variables(self, ids: list[str], names: list[str], **_: Any) -> list[dict]:
         return [{"processInstanceId": ids[0], "name": "case_status", "value": self.status}]
@@ -101,10 +103,11 @@ class Engine:
 
     async def restart(self, definition: str, ids: list[str], instructions: list) -> None:
         self.calls.append(("restart", definition, ids, instructions))
+        self.restarted = True
 
     async def find_instances(self, query: dict) -> list[dict]:
         self.calls.append(("find", query))
-        return [{"id": "pi-1"}, {"id": "pi-2"}]
+        return [{"id": "pi-2"}] if self.restarted else []  # the closed pi-1 isn't running
 
     async def set_variables(self, pid: str, values: dict) -> None:
         self.calls.append(("vars", pid, values))
@@ -246,6 +249,7 @@ def test_a_move_is_one_modification_and_is_recorded() -> None:
     assert out.id == 7 and out.process_instance_id == "pi-1"
     (name, pid, instructions, annotation) = engine.calls[0]
     assert (name, pid) == ("modify", "pi-1") and len(instructions) == 3 and "because" in annotation
+    assert any("pg_advisory_xact_lock" in line for line in c.db.log)
     assert any("insert into app.case_repairs" in line for line in c.db.log)
     assert not any("case_instances" in line for line in c.db.log)
 
@@ -254,8 +258,8 @@ def test_a_reopen_relinks_the_case_to_the_new_instance() -> None:
     engine = Engine(status="closed:legal", history=CLOSED)
     out, c = do(engine, "reopen", "legal")
     assert out.process_instance_id == "pi-2"
-    assert [x[0] for x in engine.calls] == ["restart", "find", "vars"]
-    assert engine.calls[2] == ("vars", "pi-2", {"case_status": "open"})
+    assert [x[0] for x in engine.calls] == ["find", "restart", "find", "vars"]
+    assert engine.calls[3] == ("vars", "pi-2", {"case_status": "open"})
     assert any("insert into app.case_instances" in line for line in c.db.log)
     assert any("update app.cases set process_instance_id" in line for line in c.db.log)
 
@@ -264,7 +268,7 @@ def test_a_reopen_whose_new_instance_cannot_be_found_is_422() -> None:
     engine = Engine(status="closed:legal", history=CLOSED)
 
     async def only_old(query: dict) -> list[dict]:
-        return [{"id": "pi-1"}]
+        return []
 
     engine.find_instances = only_old  # type: ignore[method-assign]
     with pytest.raises(UnprocessableContent):
@@ -316,3 +320,94 @@ def test_a_case_lists_its_earlier_instances_before_the_current() -> None:
 
     found = run(cases.instances(Conn([], []), CASE))  # type: ignore[arg-type]
     assert found == ["old-1", "old-2", "pi-1"]
+
+
+def start_join(k: str = "design") -> dict:
+    return {"type": "startBeforeActivity", "activityId": f"join_{k}"}
+
+
+def done(stage: str, i: str) -> dict:
+    return call(stage, i, False) | {"endTime": "2026-12-01T10:00:00.000+0000"}
+
+
+def test_a_move_back_gives_the_join_the_token_of_a_branch_that_is_done() -> None:
+    """C1: design is `after: [legal, finance]`; finance finished, design is running. Moving to
+    legal restarts legal only, so the join needs finance's token as well."""
+    history = [done("bd_loi", "h0"), done("legal", "h1"), done("finance", "h2")]
+    found = plan(Engine(running=("design",), history=history), "move", "legal")
+    assert found.instructions == [
+        {"type": "cancel", "activityInstanceId": "call_design:1"},
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        start_join(),
+    ]
+    # finance still running: it sends its own token
+    open_finance = Engine(running=("legal", "finance"), history=[done("bd_loi", "h0")])
+    assert start_join() not in plan(open_finance, "move", "design").instructions
+
+
+def test_a_reopen_gives_the_join_the_token_of_a_branch_that_finished_before_the_close() -> None:
+    history = [done("bd_loi", "a1"), done("finance", "a3"), call("legal", "a2")]
+    found = plan(Engine(status="closed:legal", history=history), "reopen", "legal")
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        start_join(),
+    ]
+    assert found.starts == ["legal"]
+    # finance was cut short with legal: it restarts, so no token for it
+    cut = plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal")
+    assert start_join() not in cut.instructions
+
+
+def test_a_reopen_is_refused_while_the_case_has_a_running_instance() -> None:
+    engine = Engine(status="closed:legal", history=CLOSED)
+    engine.restarted = True  # an instance with the business key is running
+    with pytest.raises(Conflict):
+        plan(engine, "reopen", "legal")
+
+
+def test_a_repair_takes_the_case_lock_and_reads_the_case_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """I1: a double submit: the second plans from the case row as the first left it."""
+    engine = Engine(status="closed:legal", history=CLOSED)
+    c = ctx(engine)
+    moved = SimpleNamespace(**{**CASE.__dict__, "process_instance_id": "pi-2"})
+
+    async def by_code(conn: Any, codes: Any) -> dict:
+        c.db.log.append("read case")
+        return {"MX-0001": moved}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    seen: list[str] = []
+
+    async def fake_plan(_: Any, case: Any, *a: Any) -> repair.Plan:
+        seen.append(case.process_instance_id)
+        raise Conflict("Only a closed case can be reopened")
+
+    monkeypatch.setattr(repair, "plan", fake_plan)
+    with pytest.raises(Conflict):
+        run(repair.repair(c, uuid.uuid4(), "owner", "MX-0001", body("reopen", "legal")))
+    assert seen == ["pi-2"]
+    lock = next(i for i, line in enumerate(c.db.log) if "pg_advisory_xact_lock" in line)
+    assert lock < c.db.log.index("read case", lock)
+
+
+def test_the_relink_is_written_before_the_variables_are_set() -> None:
+    engine = Engine(status="closed:legal", history=CLOSED)
+
+    async def failing(pid: str, values: dict) -> None:
+        raise OperatonError("set_variables", 500, "X")
+
+    engine.set_variables = failing  # type: ignore[method-assign]
+    c = ctx(engine)
+    with pytest.raises(UnprocessableContent):
+        run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
+    assert any("update app.cases set process_instance_id" in line for line in c.db.log)
+    assert not any("insert into app.case_repairs" in line for line in c.db.log)
+
+
+def test_a_blank_reason_is_refused() -> None:
+    for reason in ("", "   \n"):
+        with pytest.raises(ValueError):
+            repair.RepairIn(action="skip", stage="legal", reason=reason)
+    assert repair.RepairIn(action="skip", stage="legal", reason="  why ").reason == "why"

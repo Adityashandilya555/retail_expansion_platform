@@ -730,6 +730,12 @@ async def get_moves(
 REPAIR = "/clients/{client_id}/cases/{code}/repair"
 
 
+@routes.get(REPAIR + "/stages")
+async def get_repair_stages(client_id: UUID, code: str, ctx: OwnedClient) -> list[repair.StageOut]:
+    """The stages of the case's own release: what an owner can repair it at."""
+    return await repair.stages(ctx, code)
+
+
 @routes.get(REPAIR + "/preview")
 async def get_repair_preview(
     client_id: UUID,

@@ -7,10 +7,11 @@ from typing import Any
 
 import pytest
 
-from zm_api import repair
+from zm_api import repair, tasks
 from zm_api.errors import Forbidden, UnprocessableContent
 from zm_api.operaton import OperatonError
 
+from .test_repair_flow_unit import FakeDb
 from .test_tasks_unit import matrix_retail
 
 
@@ -65,7 +66,12 @@ def test_an_engine_failure_records_nothing(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(repair, "_case_for", case_for)
     monkeypatch.setattr(repair, "plan", plan)
     monkeypatch.setattr(repair, "_record", record)
-    ctx: Any = SimpleNamespace(operaton=RefusingEngine())
+
+    async def by_code(conn: Any, codes: Any) -> dict:
+        return {"MX-0001": case}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    ctx: Any = SimpleNamespace(operaton=RefusingEngine(), db=FakeDb())
     body = repair.RepairIn(action="move", stage="design", reason="wrong stage")
     with pytest.raises(UnprocessableContent) as refused:
         asyncio.run(repair.repair(ctx, uuid.uuid4(), "client", "MX-0001", body))

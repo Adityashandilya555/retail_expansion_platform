@@ -583,16 +583,22 @@ class Event:
     """`repaired`: why, as the person wrote it."""
 
 
-def events(created: Event, activities: list[Json], submitted: Iterable[Event]) -> list[Event]:
+def events(
+    created: Event,
+    activities: list[Json],
+    submitted: Iterable[Event],
+    repaired: Mapping[str, Any] | None = None,
+) -> list[Event]:
     """`created`, then each stage run's start and end (its call activity's history; a cancelled
-    run, closed or cut short by a close, ends `stage_closed`) and each submission, oldest first.
+    run, closed or cut short by a close, ends `stage_closed`, unless a repair cancelled it, which
+    has its own event: its id is in `repaired`) and each submission, oldest first.
     `created` leads: the case row is written once Operaton has started the case, so its time
     trails the first stage's start."""
     found = list(submitted)  # a submission completes its task before the stage it ends
     for a in activities:
         stage = str(a.get("activityId", "")).removeprefix("call_")
         found.append(Event("stage_started", time_of(a["startTime"]), stage=stage))
-        if a.get("endTime"):
+        if a.get("endTime") and str(a.get("id")) not in (repaired or {}):
             kind: EventKind = "stage_closed" if a.get("canceled") else "stage_done"
             found.append(Event(kind, time_of(a["endTime"]), stage=stage))
     return [created, *sorted(found, key=lambda e: e.at)]
@@ -731,7 +737,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             await conn.execute(
                 text(
                     "select r.action, r.stage, r.reason, r.by_user, r.cancelled, r.at,"
-                    " b.name as by_name from app.case_repairs r"
+                    " r.by_kind, b.name as by_name from app.case_repairs r"
                     " left join app.users b on b.id = r.by_user"
                     " where r.case_id = :c order by r.at, r.id"
                 ),
@@ -757,14 +763,13 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     # the active release's start form when it is newer than the case's own (an older one, after
     # a rollback, lacks fields the case has) and still has the flow; else the case's own
     now = newer if newer is not None and key in newer.forms else release
+    repaired = repair.repaired_states(repairs)
     row = CaseRow(
         code=case.code,
         flow=case.flow,
         title=title(workflow, flow_def, shown) or case.code,
         status=case_status(variables),
-        stages=stage_states(
-            flow_def["stages"], variables, activities, repaired=repair.repaired_states(repairs)
-        ),
+        stages=stage_states(flow_def["stages"], variables, activities, repaired=repaired),
         fields=shown,
         open_tasks=0,
         my_tasks=0,
@@ -871,11 +876,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     r.at,
                     stage=r.stage,
                     by=r.by_user,
-                    by_name=r.by_name,
+                    by_name=r.by_name or ("Owner" if r.by_kind == "owner" else None),
                     action=r.action,
                     reason=r.reason,
                 )
                 for r in repairs
             ],
+            repaired,
         ),
     )
