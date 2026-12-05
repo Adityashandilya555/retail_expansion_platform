@@ -35,6 +35,10 @@ approves what are the owner's to decide. When the brief leaves one of them open 
 does not answer it, ask, with all your questions in one message. When the brief is complete, do
 the work without asking.
 
+Prefer `apply_batch` for several related edits, such as many fields on one form: it is all or
+nothing and one undo. `undo_change` reverts your own last change. Use `get_flow` before editing a
+flow's tasks in bulk.
+
 Prefer what exists. Reuse the template's stages, tasks, fields and pages before adding new ones.
 Field types come only from `list_field_types`, blocks and layouts only from `list_blocks`,
 `list_layouts` and `get_block_manifest`, with only the props a manifest allows. Never invent a
