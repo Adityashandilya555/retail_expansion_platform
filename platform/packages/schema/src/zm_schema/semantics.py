@@ -115,12 +115,17 @@ def _case_block_stages(
 ) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each stage a kpi_strip tile or a case_table names that
     isn't a stage of the block's flow: the shell would show an empty tile or table without
-    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first."""
+    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first; a
+    `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
+    show another flow's cases)."""
     if block not in ("kpi_strip", "case_table") or not flow_stages:
         return
     flow = props.get("flow")
-    if flow not in flow_stages:
+    if flow is None:
         flow = next(iter(flow_stages))
+    elif flow not in flow_stages:
+        yield "flow", f"'{flow}' is not a flow"
+        return
     if block == "kpi_strip":
         named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(props["tiles"])]
     else:

@@ -1266,3 +1266,18 @@ def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNam
     assert result["ok"], result
     assert result["summary"].endswith("Removed KPIs on its stages: k_vet, k_to")
     assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
+
+
+def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    block = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+    block = {**block, "props": {"flow": "vendor_onboarding"}, "index": None}
+    assert (r := call(held, "place_block", block))["ok"], r
+    before, logged = copy.deepcopy(held.doc), len(held.log)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"] is False
+    messages = [e["message"] for e in result["errors"]]
+    assert any("page 'home'" in m and "block 'case_table'" in m for m in messages), messages
+    assert held.doc == before and len(held.log) == logged
