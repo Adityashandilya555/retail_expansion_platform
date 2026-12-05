@@ -52,7 +52,7 @@ def test_matrix_retail_apps(matrix_retail: dict) -> None:
     assert stage_depts <= set(pages)
     nav = {n["page"]: n["visible_to"] for n in apps["nav"]}
     for dept in stage_depts:
-        assert nav[dept] == [dept, "management"]
+        assert nav[dept] == list(dict.fromkeys([dept, "management"]))  # management: once
     assert stage_depts <= depts
 
 

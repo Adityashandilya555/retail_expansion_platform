@@ -16,6 +16,7 @@ takes a client: the caller passes the ClientContext of the console's client. `ca
 an edit's `summary` is its change chip, and a done edit adds its `change_id` (the log row).
 """
 
+import copy
 import json
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
@@ -25,12 +26,13 @@ from uuid import UUID
 import jsonpatch
 from jsonpointer import JsonPointer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import text
 
 from zm_api import drafts, templates
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_compiler import process_key
-from zm_schema import catalogue
+from zm_schema import audience, catalogue
 from zm_schema.errors import loc_to_path
 from zm_schema.models import FieldType
 
@@ -300,6 +302,9 @@ class DocumentSlot(_Edit):
     """1 to 100; usually 25."""
     required: bool
     keep_versions: bool
+    section: str | None
+    """Key of the form's section that gets the slot's row; null = its `Documents` section (one
+    with no audience; made when the form has none)."""
 
 
 class OptionIn(_Args):
@@ -315,7 +320,7 @@ class NewField(_Edit):
     label: str
     required: bool
     options: list[OptionIn]
-    """For select and multi_select; empty for the other types."""
+    """For select, multi_select and checklist; empty for the other types."""
     template_rows: list[str]
     """line_items: the labels a new list starts with; empty for any other type."""
     seed_from: str
@@ -432,6 +437,87 @@ class NavItem(_Args):
 class Nav(_Edit):
     items: list[NavItem]
     """The whole menu, in order."""
+
+
+class StageChanges(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+    name: str | None
+    """Null keeps the name."""
+    department: str | None
+    """The department that owns the stage; null keeps it. Every task keeps its performer."""
+    sla_days: int | None
+    """Days a case may spend in the stage; null keeps it."""
+
+
+class StageRef(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+
+
+class DepartmentRef(_Edit):
+    key: str
+    """Department key, from get_overview."""
+
+
+class ShowIn(_Edit):
+    task_id: str
+    show: list[str]
+    """Fields shown read-only on the task; empty = none."""
+
+
+class PerformerIn(_Edit):
+    task_id: str
+    performer: Performer
+
+
+class NavItemAt(_Edit):
+    page: str
+    """Page key, from get_overview."""
+    label: str
+    visible_to: list[str] | None
+    """As a menu item's `visible_to`; null = everyone."""
+    index: int | None
+    """Its place in the menu, 0 first; null = at the end."""
+
+
+class NavRef(_Edit):
+    page: str
+    """Page key: its menu items are removed."""
+
+
+class DocumentSlotChanges(_Edit):
+    key: str
+    """Key of a document field."""
+    label: str | None
+    """Null keeps the current value, as each member does."""
+    accept: list[str] | None
+    max_mb: int | None
+    keep_versions: bool | None
+    required: bool | None
+
+
+class FormToRemove(_Edit):
+    form: str
+
+
+class PageToRemove(_Edit):
+    page: str
+
+
+class LevelMove(_Args):
+    from_n: int
+    """The level's number now."""
+    to_n: int
+    """Its number after."""
+
+
+class Renumber(_Edit):
+    department: str
+    mapping: list[LevelMove]
+    """The levels that move; the numbers after must run 1..N without a gap."""
 
 
 # --- where things are in the draft --------------------------------------------------------------
@@ -565,6 +651,86 @@ def _set(at: str, current: Doc, values: Doc) -> Patch:
     ]
 
 
+def _hit(department: Any, level: Any, key: str, n: int | None) -> bool:
+    return department == key and (n is None or level == n)
+
+
+def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
+    for entry in entries or []:
+        try:
+            rule = audience.parse(entry)
+        except ValueError:
+            continue  # refused by validation
+        if rule is not None and _hit(rule[0], rule[1], key, n):
+            return True
+    return False
+
+
+def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
+    """Everything in the draft that names department `key` (its level `n`, when given), each as
+    a phrase the agent can read out: performers, approval chains, skip rules, section and page
+    and menu audiences; with no level also each stage and page of the department."""
+    uses: list[str] = []
+    for flow in doc["flows"]:
+        for p in flow["start"]["performers"]:
+            if _hit(p.get("department"), p.get("level"), key, n):
+                uses.append(f"start of flow {flow['key']} (performer)")
+        for st in flow["stages"] if n is None else []:
+            if st["department"] == key:
+                uses.append(f"stage '{st['key']}'")
+    for _, t in _tasks(doc):
+        p = t["performer"]
+        if _hit(p.get("department"), p.get("level"), key, n):
+            uses.append(f"task {t['id']} (performer)")
+        if any(
+            _hit(c["department"], c["level"], key, n)
+            for c in t.get("approval", {}).get("chain", [])
+        ):
+            uses.append(f"approval chain of {t['id']}")
+        rule = t.get("skip_if")
+        if isinstance(rule, dict):
+            at = rule["initiator_at_least"]
+            if _hit(at["department"], at["level"], key, n):
+                uses.append(f"skip rule of {t['id']}")
+    for fk, form in doc.get("forms", {}).items():
+        for sec in form["sections"]:
+            below = sec.get("hidden_below_level")
+            if (below and _hit(below["department"], below["level"], key, n)) or _audience_hit(
+                sec.get("visible_to"), key, n
+            ):
+                uses.append(f"section '{sec['key']}' of form {fk} (audience)")
+    for pg in doc.get("apps", {}).get("pages", []):
+        if n is None and pg.get("department") == key:
+            uses.append(f"page '{pg['key']}' (department)")
+        if _audience_hit(pg.get("visible_to"), key, n):
+            uses.append(f"page '{pg['key']}' (audience)")
+    for item in doc.get("apps", {}).get("nav", []):
+        if _audience_hit(item["visible_to"], key, n):
+            uses.append(f"menu item '{item['page']}'")
+    return uses
+
+
+def _must_be_unused(uses: list[str], what: str) -> None:
+    if uses:
+        raise UnprocessableContent(f"{what} is still used by: " + "; ".join(uses))
+
+
+def _task_forms(doc: Doc) -> dict[str, str]:
+    """Form key -> a phrase naming each of its users (tasks, a flow's start)."""
+    users: dict[str, list[str]] = {}
+    for flow in doc["flows"]:
+        users.setdefault(flow["start"]["form"], []).append(f"start of flow {flow['key']}")
+    for _, t in _tasks(doc):
+        if t.get("form"):
+            users.setdefault(t["form"], []).append(f"task {t['id']}")
+    return {k: "; ".join(v) for k, v in users.items()}
+
+
+def _form_fields(doc: Doc, form: str | None) -> set[str]:
+    sections = doc.get("forms", {}).get(form or "", {}).get("sections", [])
+    return {c["field"] for sec in sections for row in sec["rows"] for c in row}
+
+
 # --- edits: draft -> patch (pure) ----------------------------------------------------------------
 
 
@@ -584,6 +750,10 @@ def add_department(doc: Doc, a: NewDepartment) -> Patch:
 
 def update_department(doc: Doc, a: RenameDepartment) -> Patch:
     return [{"op": "replace", "path": f"{_department(doc, a.department)}/name", "value": a.name}]
+
+
+def _dept(doc: Doc, key: str) -> Doc:
+    return doc["org"]["departments"][_index(doc["org"]["departments"], key, "department")]
 
 
 def add_role(doc: Doc, a: NewRole) -> Patch:
@@ -618,7 +788,16 @@ def remove_role(doc: Doc, a: RoleRef) -> Patch:
 
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
-    dept = next(d for d in doc["org"]["departments"] if d["key"] == a.department)
+    dept = _dept(doc, a.department)
+    old = [lv["name"] for lv in dept["levels"]]
+    new = [lv.name for lv in a.levels]
+    if any(name in new and new.index(name) != n for n, name in enumerate(old)):
+        raise UnprocessableContent(
+            "Inserting below an existing level, or moving a level's name to another number,"
+            " renumbers it: use renumber_levels"
+        )
+    for n in range(len(new) + 1, len(old) + 1):  # taken off the top
+        _must_be_unused(_department_uses(doc, a.department, n), f"Level {a.department}:{n}")
     # a null scope keeps the level's own, found by its name (a level inserted or removed shifts
     # the numbers), by its number only when it is renamed in place. Memberships hold a number, so
     # an implicit scope is never wider than the one that number had: inserting a level below
@@ -746,9 +925,232 @@ def remove_task(doc: Doc, a: TaskRef) -> Patch:
     return _take(doc, a.task_id)
 
 
+def update_stage(doc: Doc, a: StageChanges) -> Patch:
+    at = _stage(doc, a.flow, a.stage)
+    if a.department is not None:
+        _department(doc, a.department)
+    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    return [
+        {"op": "add", "path": f"{at}/{k}", "value": v} for k, v in values.items() if v is not None
+    ]
+
+
+def explain_stage(doc: Doc, a: StageChanges) -> str:
+    stage = JsonPointer(_stage(doc, a.flow, a.stage)).resolve(doc)
+    if a.department is None or a.department == stage["department"]:
+        return ""
+    others = [
+        f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
+        for item in stage["tasks"]
+        for t in (item["parallel"] if "parallel" in item else [item])
+        if t["performer"].get("department", a.department) != a.department
+    ]
+    if not others:
+        return ""
+    return "Tasks keep their performers; these name another department: " + ", ".join(others)
+
+
+def remove_stage(doc: Doc, a: StageRef) -> Patch:
+    at = _stage(doc, a.flow, a.stage)
+    stage = JsonPointer(at).resolve(doc)
+    flow = doc["flows"][_flow(doc, a.flow)]
+    blockers = [
+        f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
+    ]
+    mine = [
+        t for item in stage["tasks"] for t in (item["parallel"] if "parallel" in item else [item])
+    ]
+    here = {t["id"] for t in mine}
+    held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
+    held -= _form_fields(doc, flow["start"]["form"])
+    for _, t in _tasks(doc):
+        if t["id"] not in here:
+            held -= _form_fields(doc, t.get("form"))
+    blockers += [
+        f"task '{t['id']}' shows field '{f}', which only stage '{a.stage}' collects"
+        for _, t in _tasks(doc)
+        if t["id"] not in here
+        for f in t.get("show", [])
+        if f in held
+    ]
+    others = {s["key"] for f in doc["flows"] if f is not flow for s in f["stages"]}
+    if a.stage not in others:  # a KPI's stages are checked against every flow's
+        blockers += [
+            f"KPI '{k['key']}' measures it"
+            for k in doc.get("kpis", [])
+            if a.stage in (k.get("from"), k.get("to"))
+        ]
+    first = doc["flows"][0]["key"]
+    for page in doc.get("apps", {}).get("pages", []):
+        for blocks in page.get("regions", {}).values():
+            for b in blocks:
+                props = b.get("props", {})
+                if props.get("flow", first) != a.flow:
+                    continue
+                named = (
+                    [t.get("stage") for t in props.get("tiles", [])]
+                    if b["block"] == "kpi_strip"
+                    else props.get("stages", [])
+                    if b["block"] == "case_table"
+                    else []
+                )
+                if a.stage in named:
+                    blockers.append(f"{b['block']} block on page '{page['key']}' names it")
+    _must_be_unused(blockers, f"Stage '{a.stage}'")
+    return [{"op": "remove", "path": at}]
+
+
+def remove_department(doc: Doc, a: DepartmentRef) -> Patch:
+    at = _department(doc, a.key)
+    _must_be_unused(_department_uses(doc, a.key), f"Department '{a.key}'")
+    return [{"op": "remove", "path": at}]
+
+
+def set_show(doc: Doc, a: ShowIn) -> Patch:
+    at, task = _task(doc, a.task_id)
+    return _set(at, task, {"show": a.show})
+
+
+def set_performer(doc: Doc, a: PerformerIn) -> Patch:
+    at, _ = _task(doc, a.task_id)
+    return [{"op": "add", "path": f"{at}/performer", "value": a.performer.model_dump()}]
+
+
+def renumber_levels(doc: Doc, a: Renumber) -> Patch:
+    dept = _dept(doc, a.department)
+    move: dict[int, int] = {}
+    for m in a.mapping:
+        if m.from_n in move:
+            raise UnprocessableContent(f"Level {m.from_n} is moved twice")
+        move[m.from_n] = m.to_n
+    have = sorted(lv["n"] for lv in dept["levels"])
+    if missing := sorted(set(move) - set(have)):
+        raise UnprocessableContent(f"{a.department} has no level {missing[0]}")
+    if bad := sorted(to for to in move.values() if not 1 <= to <= len(have)):
+        raise UnprocessableContent(f"Level {bad[0]} is outside 1..{len(have)}")
+    after = [move.get(n, n) for n in have]
+    if len(set(after)) != len(after):
+        raise UnprocessableContent("Two levels would get the same number")
+    if after != sorted(after) and (found := _threshold_uses(doc, a.department)):
+        raise UnprocessableContent(
+            "These levels would change order, and a threshold (level n or above) wouldn't keep"
+            " its meaning: " + "; ".join(found)
+        )
+    done = copy.deepcopy(doc)
+    _renumber(done, a.department, move)
+    return jsonpatch.make_patch(doc, done).patch
+
+
+def _threshold_uses(doc: Doc, key: str) -> list[str]:
+    """Where department `key` is a threshold ("<key>:n" or hidden_below_level), not a level
+    that is simply named."""
+
+    def has(entries: list[str] | None) -> bool:
+        return any(e.partition(":")[0] == key and ":" in e for e in entries or [])
+
+    found = []
+    for fk, form in doc.get("forms", {}).items():
+        for sec in form["sections"]:
+            below = sec.get("hidden_below_level")
+            if (below and below["department"] == key) or has(sec.get("visible_to")):
+                found.append(f"section '{sec['key']}' of form {fk}")
+    found += [
+        f"page '{p['key']}'"
+        for p in doc.get("apps", {}).get("pages", [])
+        if has(p.get("visible_to"))
+    ]
+    found += [
+        f"menu item '{n['page']}'"
+        for n in doc.get("apps", {}).get("nav", [])
+        if has(n["visible_to"])
+    ]
+    return found
+
+
+def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
+    def level(at: Doc, name: str = "level") -> None:
+        if at.get("department") == key and at.get(name) in move:
+            at[name] = move[at[name]]
+
+    def entries(found: list[str] | None) -> list[str] | None:
+        out = []
+        for entry in found or []:
+            try:
+                rule = audience.parse(entry)
+            except ValueError:
+                rule = None
+            if rule is None or rule[0] != key or ":" not in entry or rule[1] not in move:
+                out.append(entry)  # a plain "<dept>" is every level: it stays
+            else:
+                out.append(f"{key}:{move[rule[1]]}")
+        return found and out
+
+    for d in doc["org"]["departments"]:
+        if d["key"] == key:
+            for lv in d["levels"]:
+                lv["n"] = move.get(lv["n"], lv["n"])
+            d["levels"].sort(key=lambda lv: lv["n"])
+    for flow in doc["flows"]:
+        for p in flow["start"]["performers"]:
+            level(p)
+    for _, t in _tasks(doc):
+        level(t["performer"])
+        for c in t.get("approval", {}).get("chain", []):
+            level(c)
+        if isinstance(t.get("skip_if"), dict):
+            level(t["skip_if"]["initiator_at_least"])
+    for form in doc.get("forms", {}).values():
+        for sec in form["sections"]:
+            if sec.get("hidden_below_level"):
+                level(sec["hidden_below_level"])
+            if "visible_to" in sec:
+                sec["visible_to"] = entries(sec["visible_to"])
+    for pg in doc.get("apps", {}).get("pages", []):
+        if "visible_to" in pg:
+            pg["visible_to"] = entries(pg["visible_to"])
+    for item in doc.get("apps", {}).get("nav", []):
+        item["visible_to"] = entries(item["visible_to"])
+
+
+def explain_renumber(doc: Doc, a: Renumber) -> str:
+    dept = _dept(doc, a.department)
+    names = {lv["n"]: lv["name"] for lv in dept["levels"]}
+    parts = []
+    for m in a.mapping:
+        if m.from_n == m.to_n:
+            continue
+        uses = _department_uses(doc, a.department, m.from_n)
+        parts.append(
+            f"{a.department}:{m.from_n} ({names.get(m.from_n, '?')}) becomes "
+            f"{a.department}:{m.to_n}" + (f", used by {'; '.join(uses)}" if uses else ", not used")
+        )
+    return "; ".join(parts)
+
+
+def explain_levels(doc: Doc, a: Levels) -> str:
+    dept = _dept(doc, a.department)
+    new = [lv.name for lv in a.levels]
+    parts = []
+    for n, name in enumerate(lv["name"] for lv in dept["levels"]):
+        n += 1
+        if n > len(new):  # set_levels refuses a removal while it is in use
+            parts.append(f"{a.department}:{n} ({name}) removed")
+            continue
+        if new[n - 1] == name:
+            continue
+        change = f"renamed {new[n - 1]}"
+        uses = _department_uses(doc, a.department, n)
+        parts.append(
+            f"{a.department}:{n} ({name}) {change}"
+            + (f", used by {'; '.join(uses)}" if uses else ", not used")
+        )
+    return "; ".join(parts)
+
+
 def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
+    at, task = _task(doc, a.task_id)
     value = a.model_dump(exclude_none=True)["outcomes"]
-    return [{"op": "add", "path": f"{_task(doc, a.task_id)[0]}/outcomes", "value": value}]
+    return _set(at, task, {"outcomes": value})  # none: the key goes
 
 
 def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
@@ -770,17 +1172,71 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
 
 
-def add_document_slot(doc: Doc, a: DocumentSlot) -> Patch:
+def _slot_section(doc: Doc, task: Doc, a: DocumentSlot) -> tuple[int | None, Doc]:
+    """The form's section that gets the slot: (its index, it), or (None, the one to make)."""
+    sections = _form(doc, task["form"])["sections"]
+    if a.section is not None:
+        found = [i for i, sec in enumerate(sections) if sec["key"] == a.section]
+        if not found:
+            raise UnprocessableContent(f"Form '{task['form']}' has no section '{a.section}'")
+        return found[0], sections[found[0]]
+    for i, sec in enumerate(sections):
+        if (
+            sec["title"] == "Documents"
+            and not sec.get("visible_to")
+            and not sec.get("hidden_below_level")
+        ):
+            return i, sec
+    taken = {sec["key"] for sec in sections}
+    key = next(
+        k for k in ("documents", *(f"documents_{i}" for i in range(2, 99))) if k not in taken
+    )
+    return None, {"key": key, "title": "Documents", "rows": []}
+
+
+def _slot_task(doc: Doc, a: DocumentSlot) -> Doc:
     _, task = _task(doc, a.task_id)
     if task.get("form") is None:
         raise UnprocessableContent(
             f"Task '{a.task_id}' has no form: arrange one, then set it with update_task"
         )
+    return task
+
+
+def add_document_slot(doc: Doc, a: DocumentSlot) -> Patch:
+    task = _slot_task(doc, a)
     rule = a.model_dump(include={"accept", "max_mb", "keep_versions"})
     field = {"type": "document", "label": a.label, "required": a.required, "document": rule}
-    last = len(_form(doc, task["form"])["sections"]) - 1
-    row = _ptr("forms", task["form"], "sections", last, "rows", "-")
-    return [*_new_field(doc, a.key, field), {"op": "add", "path": row, "value": [{"field": a.key}]}]
+    i, section = _slot_section(doc, task, a)
+    if i is None:
+        at = _ptr("forms", task["form"], "sections", "-")
+        row = {"op": "add", "path": at, "value": {**section, "rows": [[{"field": a.key}]]}}
+    else:
+        at = _ptr("forms", task["form"], "sections", i, "rows", "-")
+        row = {"op": "add", "path": at, "value": [{"field": a.key}]}
+    return [*_new_field(doc, a.key, field), row]
+
+
+def explain_document_slot(doc: Doc, a: DocumentSlot) -> str:
+    _, section = _slot_section(doc, _slot_task(doc, a), a)
+    who = ", ".join(section.get("visible_to") or []) or "everyone"
+    return f"in section {section['title']}, visible to {who}"
+
+
+def update_document_slot(doc: Doc, a: DocumentSlotChanges) -> Patch:
+    at = _field(doc, a.key)
+    if doc["fields"][a.key]["type"] != "document":
+        raise UnprocessableContent(f"Field '{a.key}' is not a document slot")
+    values = a.model_dump(exclude={"key"})
+    return [
+        {
+            "op": "add",
+            "path": f"{at}/{k if k in ('label', 'required') else 'document/' + k}",
+            "value": v,
+        }
+        for k, v in values.items()
+        if v is not None
+    ]
 
 
 def add_field(doc: Doc, a: NewField) -> Patch:
@@ -799,7 +1255,8 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
-    """Hides it from new forms (S2-25): the key and stored values stay."""
+    """Hides it from new forms (S2-25): the key and every stored value stay, so it is safe for
+    fields running cases have filled."""
     return [{"op": "add", "path": f"{_field(doc, a.key)}/hidden", "value": True}]
 
 
@@ -808,6 +1265,13 @@ def arrange_form(doc: Doc, a: FormLayout) -> Patch:
         _no_empty_audience(section.visible_to, f"Section {section.key}")
     value = a.model_dump(include={"sections"}, exclude_none=True)
     return [{"op": "add", "path": _ptr("forms", a.form), "value": value}]
+
+
+def remove_form(doc: Doc, a: FormToRemove) -> Patch:
+    _form(doc, a.form)
+    if users := _task_forms(doc).get(a.form):
+        raise UnprocessableContent(f"Form '{a.form}' is still used by: {users}")
+    return [{"op": "remove", "path": _ptr("forms", a.form)}]
 
 
 # ponytail: these take a draft's `apps.pages`/`nav` and a page's `regions` as there (every
@@ -843,6 +1307,34 @@ def update_block(doc: Doc, a: BlockProps) -> Patch:
 
 def remove_block(doc: Doc, a: BlockAt) -> Patch:
     return [{"op": "remove", "path": _block(doc, a)}]
+
+
+def remove_page(doc: Doc, a: PageToRemove) -> Patch:
+    i, _ = _page(doc, a.page)
+    items = [f"menu item '{n['label']}'" for n in doc["apps"].get("nav", []) if n["page"] == a.page]
+    _must_be_unused(items, f"Page '{a.page}'")
+    return [{"op": "remove", "path": _ptr("apps", "pages", i)}]
+
+
+def add_nav_item(doc: Doc, a: NavItemAt) -> Patch:
+    menu = doc.get("apps", {}).get("nav", [])
+    at = len(menu) if a.index is None else a.index
+    if not 0 <= at <= len(menu):
+        raise NotFound(f"No position {a.index} in the menu of {len(menu)} items")
+    _no_empty_audience(a.visible_to, f"Menu item {a.page}")
+    item = {
+        "page": a.page,
+        "label": a.label,
+        "visible_to": ["*"] if a.visible_to is None else a.visible_to,
+    }
+    return [{"op": "add", "path": _ptr("apps", "nav", at), "value": item}]
+
+
+def remove_nav_item(doc: Doc, a: NavRef) -> Patch:
+    found = [i for i, n in enumerate(doc.get("apps", {}).get("nav", [])) if n["page"] == a.page]
+    if not found:
+        raise NotFound(f"No menu item for page '{a.page}'")
+    return [{"op": "remove", "path": _ptr("apps", "nav", i)} for i in reversed(found)]
 
 
 def set_nav(doc: Doc, a: Nav) -> Patch:
@@ -1049,6 +1541,36 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
     return ". " + ". ".join(parts) if parts else ""
 
 
+async def _renumber_note(ctx: ClientContext, a: Renumber) -> str:
+    """People and open tasks stay on the old numbers (nothing migrates them): name them."""
+    moved = sorted(m.from_n for m in a.mapping if m.from_n != m.to_n)
+    if not moved:
+        return ""
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text("select level from app.memberships where department = :d"), {"d": a.department}
+        )
+        levels = [r[0] for r in found]
+    people = [(n, levels.count(n)) for n in moved if n in levels]
+    tasks = []
+    for n in moved:
+        found = await ctx.operaton.all_tasks({"candidateGroups": [f"{a.department}__L{n}"]})
+        if found:
+            tasks.append((n, len(found)))
+    notes = []
+    if people:
+        at = ", ".join(f"L{n}" for n, _ in people)
+        notes.append(
+            f"{sum(c for _, c in people)} people at {at} (re-assign them on People after"
+            " publishing)"
+        )
+    if tasks:
+        notes.append(
+            f"{sum(c for _, c in tasks)} open tasks at " + ", ".join(f"L{n}" for n, _ in tasks)
+        )
+    return f" Not moved: {'; '.join(notes)}" if notes else ""
+
+
 # --- the registry --------------------------------------------------------------------------------
 
 
@@ -1065,6 +1587,9 @@ class Tool:
     """False for an edit taking a block's props, or for one past the API's cap of 20 strict tools:
     both are validated in `_call` (and the draft's validation checks a block's props against its
     manifest)."""
+    explain: Callable[[Doc, Any], str] | None = None
+    """Reads the draft the summary is about: what the change touches there. Appended to the
+    summary (`<summary> (<explain>)`) when it says anything."""
     check: Callable[[ClientContext, Any], Awaitable[str]] | None = None
     """Before an edit, once its arguments are valid: raises an ApiError to refuse; else returns a
     note appended to the result's summary ("" = none). A read ignores it."""
@@ -1114,6 +1639,14 @@ TOOLS: dict[str, Tool] = {
         edit=update_department,
         summary=lambda a: f"Renamed department {a.department}: {a.name}",
     ),
+    "remove_department": Tool(
+        "Remove a department. Refused while anything uses it (performers, approval chains, stages,"
+        " audiences, pages, menu items); the refusal lists every use.",
+        DepartmentRef,
+        edit=remove_department,
+        summary=lambda a: f"Removed department: {a.key}",
+        strict=False,
+    ),
     "add_role": Tool(
         "Add a role: a named position (e.g. CFO) a task can be given to. People are assigned to"
         " roles on People by the client admin, never here.",
@@ -1142,6 +1675,20 @@ TOOLS: dict[str, Tool] = {
         Levels,
         edit=set_levels,
         summary=lambda a: f"Levels of {a.department}: {', '.join(lv.name for lv in a.levels)}",
+        explain=explain_levels,
+    ),
+    "renumber_levels": Tool(
+        "Renumber a department's levels (a permutation of 1..N): rewrites the ladder and every"
+        " performer, approval step and audience that names them. People and open tasks are not"
+        " moved: the result lists them, to re-assign on People after publishing. Refused when the"
+        " levels change order while a threshold (level n or above) names the department."
+        " Confirm with the owner first.",
+        Renumber,
+        edit=renumber_levels,
+        summary=lambda a: f"Renumbered levels of {a.department}",
+        explain=explain_renumber,
+        check=_renumber_note,
+        strict=False,
     ),
     # flow
     "add_stage": Tool(
@@ -1149,6 +1696,23 @@ TOOLS: dict[str, Tool] = {
         NewStage,
         edit=add_stage,
         summary=lambda a: f"Added stage: {a.name}",
+    ),
+    "update_stage": Tool(
+        "Change a stage's name, department or SLA days; null keeps a value. Its tasks keep their"
+        " performers (the summary lists any that name another department).",
+        StageChanges,
+        edit=update_stage,
+        summary=lambda a: f"Updated stage: {a.stage}",
+        explain=explain_stage,
+        strict=False,
+    ),
+    "remove_stage": Tool(
+        "Remove a stage and its tasks. Refused while another stage runs after it or a task"
+        " elsewhere shows a field only its tasks collect; the refusal names each.",
+        StageRef,
+        edit=remove_stage,
+        summary=lambda a: f"Removed stage: {a.stage}",
+        strict=False,
     ),
     "add_flow": Tool(
         "Add a flow (its own kind of case, case code and starters) with its first stage; add more"
@@ -1213,6 +1777,21 @@ TOOLS: dict[str, Tool] = {
         edit=update_task,
         summary=lambda a: f"Updated task: {a.task_id}",
     ),
+    "set_show": Tool(
+        "Set the fields a task shows read-only, replacing them; empty clears. Nothing else"
+        " changes.",
+        ShowIn,
+        edit=set_show,
+        summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
+        strict=False,
+    ),
+    "set_performer": Tool(
+        "Set who does a task, replacing its performer. Nothing else changes.",
+        PerformerIn,
+        edit=set_performer,
+        summary=lambda a: f"Performer of {a.task_id} set",
+        strict=False,
+    ),
     "move_task": Tool(
         "Move a task within its stage or to another one.",
         TaskMove,
@@ -1244,10 +1823,20 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_document_slot": Tool(
         "Ask for a file at a task: a new document field with its rule, added as a row at the end"
-        " of the task's form.",
+        " of one section of the task's form (null section = its `Documents` section, made if"
+        " missing, with no audience).",
         DocumentSlot,
         edit=add_document_slot,
         summary=lambda a: f"Added: {a.label}",
+        explain=explain_document_slot,
+    ),
+    "update_document_slot": Tool(
+        "Change a document slot's label, accepted types, size, versions or required; null keeps a"
+        " value. Only for a document field.",
+        DocumentSlotChanges,
+        edit=update_document_slot,
+        summary=lambda a: f"Updated slot: {a.key}",
+        strict=False,
     ),
     # forms
     "add_field": Tool(
@@ -1264,10 +1853,18 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Updated field: {a.key}",
     ),
     "remove_field": Tool(
-        "Hide a field from new forms; its key and the values already stored stay.",
+        "Hides the field from new forms; the key and every stored value stay, so it's safe for"
+        " fields running cases have filled.",
         FieldRef,
         edit=remove_field,
         summary=lambda a: f"Hid field: {a.key}",
+    ),
+    "remove_form": Tool(
+        "Remove a form. Refused while a task or a flow's start uses it; the refusal lists them.",
+        FormToRemove,
+        edit=remove_form,
+        summary=lambda a: f"Removed form: {a.form}",
+        strict=False,
     ),
     "arrange_form": Tool(
         "Lay out a form on the 12-column grid: its sections, rows and cells, replacing the old"
@@ -1328,11 +1925,33 @@ TOOLS: dict[str, Tool] = {
         edit=remove_block,
         summary=lambda a: f"Removed a block from {a.page}",
     ),
+    "remove_page": Tool(
+        "Remove a page. Refused while a menu item opens it.",
+        PageToRemove,
+        edit=remove_page,
+        summary=lambda a: f"Removed page: {a.page}",
+        strict=False,
+    ),
     "set_nav": Tool(
         "Set the app's menu, replacing it: the pages it opens, in order, and who sees each.",
         Nav,
         edit=set_nav,
         summary=lambda a: "Menu: " + (", ".join(i.label for i in a.items) or "empty"),
+    ),
+    "add_nav_item": Tool(
+        "Add one item to the menu, keeping the rest; null index = at the end, null visible_to ="
+        " everyone.",
+        NavItemAt,
+        edit=add_nav_item,
+        summary=lambda a: f"Menu item added: {a.label}",
+        strict=False,
+    ),
+    "remove_nav_item": Tool(
+        "Remove a page's item from the menu, keeping the rest.",
+        NavRef,
+        edit=remove_nav_item,
+        summary=lambda a: f"Menu item removed: {a.page}",
+        strict=False,
     ),
     # checks
     "validate_draft": Tool(
@@ -1414,13 +2033,19 @@ async def _call(
         a = tool.args.model_validate(args)
         if tool.read is not None:
             return await tool.read(ctx, a)
+        summary = tool.summary(a)
+        if tool.explain is not None:
+            # the draft as it is now; apply_change refuses it if another is there by then
+            doc, _ = await _draft(ctx)
+            if found := tool.explain(doc, a):
+                summary = f"{summary} ({found})"
         note = await tool.check(ctx, a) if tool.check else ""
         change = await drafts.apply_change(
             ctx,
             author,
             f"{via}:{name}" if via else name,
             lambda doc: tool.edit(doc, a),
-            tool.summary(a),
+            summary,
             conversation_id,
             change_request_id,
             draft_sha256=a.draft_sha256,
@@ -1435,7 +2060,7 @@ async def _call(
         return {"ok": True, "summary": "Nothing changed", "draft_sha256": a.draft_sha256}
     return {
         "ok": True,
-        "summary": tool.summary(a) + note,
+        "summary": summary + note,
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }

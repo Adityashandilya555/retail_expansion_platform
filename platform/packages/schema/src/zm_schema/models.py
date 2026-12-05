@@ -9,6 +9,7 @@ Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has pas
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Discriminator,
@@ -23,6 +24,14 @@ from pydantic import (
 Id = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 Text = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 LevelNo = Annotated[int, Field(ge=1)]
+
+
+def _dedupe(v: list[str]) -> list[str]:
+    # drafts and releases built from matrix-retail hold a group twice: keep the first
+    return list(dict.fromkeys(v))
+
+
+Audience = Annotated[list[str], AfterValidator(_dedupe)]
 
 # Blueprint §09 field catalogue. v1 renders a subset (S1-15); the rest are valid in documents.
 FieldType = Literal[
@@ -292,7 +301,7 @@ class Section(_Model):
     key: Id
     title: Text
     hidden_below_level: DeptLevel | None = None
-    visible_to: list[str] | None = Field(default=None, min_length=1)
+    visible_to: Audience | None = Field(default=None, min_length=1)
     """Who sees the section (#56): `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`;
     absent = everyone. Its fields drop out of the form and the case's values for anyone else."""
     rows: list[list[Cell]] = Field(min_length=1)
@@ -313,7 +322,7 @@ class BlockRef(_Model):
 class NavItem(_Model):
     page: str
     label: Text
-    visible_to: list[str] = Field(min_length=1)
+    visible_to: Audience = Field(min_length=1)
     """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
 
 
@@ -323,7 +332,7 @@ class Page(_Model):
     department: str | None = None
     flow: str | None = None
     """Required for the `case` layout."""
-    visible_to: list[str] | None = Field(default=None, min_length=1)
+    visible_to: Audience | None = Field(default=None, min_length=1)
     """Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."""
     regions: dict[str, list[BlockRef]] = {}
 

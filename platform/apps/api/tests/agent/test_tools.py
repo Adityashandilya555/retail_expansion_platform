@@ -78,7 +78,36 @@ def sent(tool: str, args: Doc) -> Doc:
 
 
 MANAGER = {"department": "management", "level": 1, "or_above": False}
-SLOT = {"accept": ["pdf"], "max_mb": 25, "required": False, "keep_versions": True}
+SLOT = {
+    "accept": ["pdf"],
+    "max_mb": 25,
+    "required": False,
+    "keep_versions": True,
+    "section": None,
+}
+
+
+PREP: dict[str, Callable[[Doc], None]] = {
+    # an edit that removes what the template always uses finds its target here, so such a row
+    # runs on its own (`test_each_edit...`) but not in the one-after-another run, which has none
+    "remove_department": lambda d: d["org"]["departments"].append(
+        {"key": "ops", "name": "Operations", "levels": [{"n": 1, "name": "Ops Executive"}]}
+    ),
+    "remove_stage": lambda d: d["flows"][0]["stages"].append(
+        {
+            "key": "scratch",
+            "name": "Scratch",
+            "department": "bd",
+            "tasks": [{"id": "scratch_task", "name": "Scratch", "performer": {"initiator": True}}],
+        }
+    ),
+    "remove_form": lambda d: d["forms"].update(
+        {"scratch": {"sections": [{"key": "s", "title": "S", "rows": [[{"field": "site_name"}]]}]}}
+    ),
+    "remove_page": lambda d: d["apps"]["pages"].append(
+        {"key": "scratch", "layout": "standard", "regions": {}}
+    ),
+}
 
 # (tool, arguments as Claude sends them, where to look in the draft after it, what is there)
 EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
@@ -118,6 +147,24 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ],
     ),
     (
+        "renumber_levels",  # L1 and L2 swap places (a third level, if there is one, stays)
+        {
+            "department": "legal",
+            "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}],
+        },
+        lambda d: (
+            [lv["name"] for lv in dept(d, "legal")["levels"][:2]],
+            task(d, "legal_dd_checklist")["performer"]["level"],
+        ),
+        (["Legal Supervisor", "Legal Executive"], 2),
+    ),
+    (
+        "remove_department",  # one nothing uses (PREP)
+        {"key": "ops"},
+        lambda d: "ops" in [x["key"] for x in d["org"]["departments"]],
+        False,
+    ),
+    (
         "add_stage",
         {
             "flow": "store_launch",
@@ -137,6 +184,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: (stage(d, "handover")["after"], stage(d, "handover")["tasks"][0]["performer"]),
         (["closure"], MANAGER),
+    ),
+    (
+        "remove_stage",  # one nothing runs after (PREP)
+        {"flow": "store_launch", "stage": "scratch"},
+        lambda d: "scratch" in [s["key"] for s in d["flows"][0]["stages"]],
+        False,
     ),
     (
         "add_flow",
@@ -188,6 +241,22 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["nso", "project"],
     ),
     (
+        "update_stage",  # null keeps a value
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "name": "NSO - Ready to open",
+            "department": None,
+            "sla_days": 5,
+        },
+        lambda d: (
+            stage(d, "nso")["name"],
+            stage(d, "nso")["department"],
+            stage(d, "nso")["sla_days"],
+        ),
+        ("NSO - Ready to open", "nso", 5),
+    ),
+    (
         "add_task",
         {
             "flow": "store_launch",
@@ -215,6 +284,21 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: (task(d, "bd_review_draft")["name"], "outcomes" in task(d, "bd_review_draft")),
         ("Review the draft site", True),
+    ),
+    (
+        "set_show",
+        {"task_id": "bd_upload_loi", "show": ["monthly_rent", "site_name"]},
+        lambda d: task(d, "bd_upload_loi")["show"],
+        ["monthly_rent", "site_name"],
+    ),
+    (
+        "set_performer",
+        {
+            "task_id": "bd_upload_loi",
+            "performer": {"department": "bd", "level": 2, "or_above": False},
+        },
+        lambda d: task(d, "bd_upload_loi")["performer"],
+        {"department": "bd", "level": 2, "or_above": False},
     ),
     (
         "move_task",
@@ -271,6 +355,30 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             },
             [{"field": "fire_noc"}],
         ),
+    ),
+    (
+        "update_document_slot",  # null keeps a value
+        {
+            "key": "loi_file",
+            "label": "Signed LOI (scan)",
+            "accept": None,
+            "max_mb": 10,
+            "keep_versions": None,
+            "required": None,
+        },
+        lambda d: d["fields"]["loi_file"],
+        {
+            "type": "document",
+            "label": "Signed LOI (scan)",
+            "required": False,
+            "document": {"accept": ["pdf", "jpg", "png"], "max_mb": 10, "keep_versions": False},
+        },
+    ),
+    (
+        "remove_form",  # one nothing uses (PREP)
+        {"form": "scratch"},
+        lambda d: "scratch" in d["forms"],
+        False,
     ),
     (
         "add_field",
@@ -346,6 +454,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
     ),
     (
+        "remove_page",  # one no menu item opens (PREP)
+        {"page": "scratch"},
+        lambda d: "scratch" in [p["key"] for p in d["apps"]["pages"]],
+        False,
+    ),
+    (
         "place_block",
         {
             "page": "home",
@@ -387,6 +501,18 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: [(n["page"], n["label"]) for n in d["apps"]["nav"]],
         [("home", "Home"), ("nso", "Openings")],
+    ),
+    (
+        "add_nav_item",
+        {"page": "bd", "label": "Pipeline", "visible_to": None, "index": 1},
+        lambda d: d["apps"]["nav"][1],
+        {"page": "bd", "label": "Pipeline", "visible_to": ["*"]},
+    ),
+    (
+        "remove_nav_item",
+        {"page": "nso"},
+        lambda d: "nso" in [n["page"] for n in d["apps"]["nav"]],
+        False,
     ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
 ]
@@ -526,6 +652,17 @@ BAD: Doc = {
         "set_flow_start": {**ARGS["set_flow_start"], "flow": "nope"},
         "remove_flow": {"flow": "nope"},
         "set_nav": {"items": [{"page": "nope", "label": "Nope", "visible_to": ["*"]}]},
+        "update_stage": {**ARGS["update_stage"], "stage": "nope"},
+        "remove_stage": {"flow": "store_launch", "stage": "bd_qualification"},  # bd_loi follows
+        "remove_department": {"key": "bd"},
+        "set_show": {**ARGS["set_show"], "task_id": "nope"},
+        "set_performer": {**ARGS["set_performer"], "task_id": "nope"},
+        "add_nav_item": {**ARGS["add_nav_item"], "index": 99},
+        "remove_nav_item": {"page": "nope"},
+        "update_document_slot": {**ARGS["update_document_slot"], "key": "site_name"},  # text
+        "remove_form": {"form": "start"},
+        "remove_page": {"page": "bd"},
+        "renumber_levels": {**ARGS["renumber_levels"], "mapping": [{"from_n": 9, "to_n": 1}]},
     }.items()
 }
 
@@ -536,7 +673,8 @@ def bad_calls() -> Iterator[tuple[str, Any]]:
     for tool, args in ARGS.items():
         for key in args:
             yield tool, {k: v for k, v in args.items() if k != key}
-            yield tool, {**args, key: 12345}
+            # an int (a day count, a position) takes any whole number: swap it for a string
+            yield tool, {**args, key: "zz" if isinstance(args[key], int) else 12345}
         yield tool, {**args, "client_id": str(uuid.uuid4())}
         yield tool, None
         if tool in BAD:
@@ -601,25 +739,38 @@ class FakeDb:
     """The vault engine: transactions that hold nothing (the draft's reads and writes are
     patched in `held`)."""
 
+    def __init__(self) -> None:
+        self.levels: list[int] = []  # the level of each membership of the department asked for
+
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[None]:
         yield None
 
-    connect = begin
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[SimpleNamespace]:
+        async def execute(*_: Any) -> list[tuple[int]]:
+            return [(n,) for n in self.levels]
+
+        yield SimpleNamespace(execute=execute)
 
 
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`drafts.apply_change` runs as it is, on a draft and log kept here."""
-    state = SimpleNamespace(doc=matrix_retail(), log=[], open={})  # open: process key -> cases
+    state = SimpleNamespace(
+        doc=matrix_retail(), log=[], open={}, tasks={}
+    )  # open: process key -> cases; tasks: candidate group -> open tasks
 
     async def count_instances(key: str) -> int:
         return state.open.get(key, 0)
 
+    async def all_tasks(query: Doc) -> list[Doc]:
+        return [{}] * state.tasks.get(query["candidateGroups"][0], 0)
+
     state.ctx = SimpleNamespace(
         db=FakeDb(),
         client=SimpleNamespace(slug="held"),
-        operaton=SimpleNamespace(count_instances=count_instances),
+        operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
 
     async def draft(_conn: Any, *, lock: bool = False) -> Doc:
@@ -661,6 +812,7 @@ def call(state: SimpleNamespace, tool: str, args: Any) -> Doc:
 def test_each_edit_applies_its_patch_and_logs_its_tool(
     held: SimpleNamespace, tool: str, args: Doc, look: Callable[[Doc], Any], want: Any
 ) -> None:
+    PREP.get(tool, lambda _: None)(held.doc)
     result = call(held, tool, sent(tool, args))
     assert result["ok"], result
     assert look(held.doc) == want
@@ -680,8 +832,10 @@ def test_each_read_answers_from_the_draft_and_changes_nothing(
 
 
 def edits() -> list[tuple[str, Doc]]:
-    """Every edit but load_template (an untouched draft only), in the table's order."""
-    return [(tool, sent(tool, args)) for tool, args, *_ in EDITS if tool != "load_template"]
+    """Every edit but load_template (an untouched draft only) and those with a PREP, in the
+    table's order."""
+    skip = {"load_template", *PREP}
+    return [(tool, sent(tool, args)) for tool, args, *_ in EDITS if tool not in skip]
 
 
 def fold() -> Doc:
@@ -939,11 +1093,11 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
         objects = list(schemas(d["input_schema"]))
         # a block's props: free-form here, checked against its manifest when the draft validates
         free = [o for o in objects if o["additionalProperties"] is not False]
-        # the edits are strict but those with props, which a strict schema can't hold; reads and
-        # checks aren't, to stay inside the limits above
-        edit = tools.TOOLS[d["name"]].edit is not None
-        assert d["strict"] is (edit and not free and tools.TOOLS[d["name"]].strict)
-        assert d["description"]
+        # the edits are strict but those with props, which a strict schema can't hold, and those
+        # added since the cap (`strict=False`); reads and checks aren't, to stay inside the limits
+        t = tools.TOOLS[d["name"]]
+        assert d["strict"] is (t.edit is not None and t.strict) and d["description"]
+        assert not t.strict or not free
         assert objects[0] is d["input_schema"]
         for schema in objects:
             properties = schema.get("properties", {})
@@ -1064,32 +1218,6 @@ def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
     ]
 
 
-def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
-    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names, but never wider
-    than the number had, since memberships hold numbers: today's Legal L1 people (`own`) are the
-    Trainees now, and must not see every case."""
-    doc = matrix_retail()
-    patch = tools.set_levels(
-        doc,
-        tools.Levels.model_validate(
-            {
-                "draft_sha256": "x",
-                "department": "legal",
-                "levels": [
-                    {"name": "Legal Trainee", "scope": None},
-                    {"name": "Legal Executive", "scope": None},
-                    {"name": "Legal Supervisor", "scope": None},
-                ],
-            }
-        ),
-    )
-    assert patch[0]["value"] == [
-        {"n": 1, "name": "Legal Trainee", "scope": "own"},  # new, but L1 was `own`
-        {"n": 2, "name": "Legal Executive", "scope": "own"},
-        {"n": 3, "name": "Legal Supervisor", "scope": "department"},
-    ]
-
-
 def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None:
     """#52: one target stays a string (plain Send back); several are the approver's choice."""
     doc = matrix_retail()
@@ -1125,6 +1253,365 @@ def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
     }
     with pytest.raises(UnprocessableContent, match="id of 1-80"):
         tools.set_approval_chain(matrix_retail(), tools.ApprovalChain.model_validate(args))
+
+
+# --- #225: structural edits and the dogfood footguns ----------------------------------------------
+
+NEW_TOOLS = [
+    "update_stage",
+    "remove_stage",
+    "remove_department",
+    "set_show",
+    "set_performer",
+    "add_nav_item",
+    "remove_nav_item",
+    "update_document_slot",
+    "remove_form",
+    "remove_page",
+    "renumber_levels",
+]
+
+
+def refused(state: SimpleNamespace, tool: str, args: Doc) -> str:
+    """The summary of a call that comes back ok=false, the draft as it was."""
+    before, logged = copy.deepcopy(state.doc), len(state.log)
+    result = call(state, tool, sent(tool, args))
+    assert result["ok"] is False, result
+    assert state.doc == before and len(state.log) == logged
+    return result["summary"]
+
+
+def test_new_tools_are_not_strict() -> None:
+    by_name = {d["name"]: d for d in tools.definitions()}
+    assert all(by_name[n]["strict"] is False and not tools.TOOLS[n].strict for n in NEW_TOOLS)
+    assert all(tools.TOOLS[n].edit is not None for n in NEW_TOOLS)
+    assert sum(d["strict"] for d in by_name.values()) <= STRICT_TOOLS
+
+
+def test_remove_stage_is_refused_naming_the_stage_after_it(held: SimpleNamespace) -> None:
+    said = refused(held, "remove_stage", {"flow": "store_launch", "stage": "legal"})
+    assert "stage 'design' runs after it" in said
+
+
+def test_remove_stage_is_refused_while_a_task_shows_a_field_only_it_collects(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["fc_actuals"]["sections"][0]["rows"][0][0]["field"]
+    task(held.doc, "bd_upload_loi")["show"] = [form]
+    said = refused(held, "remove_stage", {"flow": "store_launch", "stage": "closure"})
+    assert f"task 'bd_upload_loi' shows field '{form}', which only stage 'closure' collects" in said
+
+
+def test_a_document_slot_with_no_section_lands_in_documents_with_no_audience(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["bd_upload_loi"]
+    held.doc["fields"]["fin_note"] = {"type": "text", "label": "Finance note"}
+    form["sections"].append(
+        {
+            "key": "fin",
+            "title": "Finance",
+            "rows": [[{"field": "fin_note"}]],
+            "visible_to": ["finance"],
+        }
+    )
+    held.doc["org"]["departments"].append(
+        {"key": "finance", "name": "Finance", "levels": [{"n": 1, "name": "Accountant"}]}
+    )
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    result = call(held, "add_document_slot", sent("add_document_slot", args))
+    assert result["ok"], result
+    sections = held.doc["forms"]["bd_upload_loi"]["sections"]
+    assert sections[1]["visible_to"] == ["finance"] and sections[1]["rows"] == [
+        [{"field": "fin_note"}]
+    ]
+    assert sections[-1] == {
+        "key": "documents",
+        "title": "Documents",
+        "rows": [[{"field": "lease_copy"}]],
+    }
+    assert result["summary"].endswith("(in section Documents, visible to everyone)")
+    # the next slot goes in the same section; a section that isn't there is a 422
+    again = {**args, "key": "deed_copy", "label": "Deed copy"}
+    assert call(held, "add_document_slot", sent("add_document_slot", again))["ok"]
+    assert len(held.doc["forms"]["bd_upload_loi"]["sections"]) == len(sections)
+    said = refused(held, "add_document_slot", {**args, "key": "x_copy", "section": "nope"})
+    assert "no section 'nope'" in said
+
+
+def test_a_document_slot_can_name_its_section(held: SimpleNamespace) -> None:
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    result = call(
+        held, "add_document_slot", sent("add_document_slot", {**args, "section": "details"})
+    )
+    assert result["ok"] and result["summary"].endswith(
+        "(in section Upload LOI, visible to everyone)"
+    )
+    assert held.doc["forms"]["bd_upload_loi"]["sections"][0]["rows"][-1] == [
+        {"field": "lease_copy"}
+    ]
+
+
+def test_renaming_a_level_lists_every_task_and_chain_step_using_it(
+    held: SimpleNamespace,
+) -> None:
+    chain = {
+        "task_id": "nso_comms",
+        "chain": [{"department": "legal", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [],
+    }
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal:1"]
+    levels = [
+        {"name": "Counsel", "scope": None},
+        {"name": "Legal Supervisor", "scope": None},
+    ]
+    result = call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": levels}))
+    assert result["ok"], result
+    users = tools._department_uses({**held.doc, "org": matrix_retail()["org"]}, "legal", 1)
+    assert "task legal_dd_checklist (performer)" in users and "approval chain of nso_comms" in users
+    for use in users:
+        assert use in result["summary"], (use, result["summary"])
+    assert "legal:1 (Legal Executive) renamed Counsel" in result["summary"]
+    assert held.log[-1]["summary"] == result["summary"]
+
+
+def test_empty_outcomes_remove_the_key(held: SimpleNamespace) -> None:
+    assert "outcomes" in task(held.doc, "bd_review_draft")
+    patch = tools.set_outcomes(
+        held.doc,
+        tools.Outcomes.model_validate(
+            {"draft_sha256": "x", "task_id": "bd_review_draft", "outcomes": []}
+        ),
+    )
+    assert [op["op"] for op in patch] == ["remove"] and patch[0]["path"].endswith("/outcomes")
+    result = call(
+        held, "set_outcomes", sent("set_outcomes", {"task_id": "bd_review_draft", "outcomes": []})
+    )
+    assert result["ok"], result
+    assert "outcomes" not in task(held.doc, "bd_review_draft")
+    # none to remove: no patch at all
+    none = tools.Outcomes.model_validate(
+        {"draft_sha256": "x", "task_id": "nso_launch_ready", "outcomes": []}
+    )
+    assert tools.set_outcomes(matrix_retail(), none) == []
+
+
+def test_inserting_a_level_below_is_refused_and_points_to_renumber_levels(
+    held: SimpleNamespace,
+) -> None:
+    levels = [
+        {"name": "Legal Trainee", "scope": None},
+        {"name": "Legal Executive", "scope": None},
+        {"name": "Legal Supervisor", "scope": None},
+    ]
+    said = refused(held, "set_levels", {"department": "legal", "levels": levels})
+    assert "renumbers it: use renumber_levels" in said and "name to another" in said
+    # appended at the top, renamed in place, and removed from the top (when unused) are fine
+    top = [*levels[1:], {"name": "Legal Head", "scope": None}]
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
+        "ok"
+    ]
+    gone = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": gone}))[
+        "ok"
+    ]
+    said = refused(held, "set_levels", {"department": "legal", "levels": gone[:1]})
+    assert "Level legal:2" in said  # a chain step or audience still names it
+
+
+def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNamespace) -> None:
+    chain = {
+        "task_id": "nso_comms",
+        "chain": [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [],
+    }
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal", "management"]
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
+    top = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
+    top.append({"name": "Legal Trainee", "scope": None})
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
+        "ok"
+    ]
+    move = [{"from_n": 3, "to_n": 1}, {"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 3}]
+    result = call(
+        held, "renumber_levels", sent("renumber_levels", {"department": "legal", "mapping": move})
+    )
+    assert result["ok"], result
+    doc = held.doc
+    assert [lv["name"] for lv in dept(doc, "legal")["levels"]][0] == "Legal Trainee"
+    assert task(doc, "legal_dd_checklist")["performer"]["level"] == 2
+    assert task(doc, "nso_comms")["approval"]["chain"] == [
+        {"department": "legal", "level": 2},
+        {"department": "bd", "level": 1},  # another department's ladder is not touched
+    ]
+    # a plain department is every level: it stays as it is
+    assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal", "management"]
+    assert doc["apps"]["nav"][3]["visible_to"] == ["legal"]
+    for found in ("approval chain of nso_comms", "task legal_dd_checklist (performer)"):
+        assert found in result["summary"]
+    assert "until the next publish" not in result["summary"]
+    assert "Not moved" not in result["summary"]  # nobody holds a moved level here
+    # a number that is not there, two levels on one number
+    said = refused(
+        held, "renumber_levels", {"department": "legal", "mapping": [{"from_n": 9, "to_n": 1}]}
+    )
+    assert "no level 9" in said
+    outside = [{"from_n": 3, "to_n": 9}]
+    assert "outside 1..3" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": outside}
+    )
+    two = [{"from_n": 1, "to_n": 2}, {"from_n": 1, "to_n": 3}]
+    assert "moved twice" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": two}
+    )
+    same = [{"from_n": 1, "to_n": 2}]
+    assert "same number" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": same}
+    )
+
+
+def test_remove_department_lists_every_use(held: SimpleNamespace) -> None:
+    uses = tools._department_uses(held.doc, "legal")
+    said = refused(held, "remove_department", {"key": "legal"})
+    assert len(uses) > 5 and all(u in said for u in uses)
+    for kind in (
+        "stage 'legal'",
+        "task legal_dd_checklist (performer)",
+        "page 'legal' (department)",
+        "menu item 'legal'",
+    ):
+        assert kind in said
+
+
+def test_remove_form_refused_while_a_task_uses_it(held: SimpleNamespace) -> None:
+    assert "task bd_upload_loi" in refused(held, "remove_form", {"form": "bd_upload_loi"})
+    assert "start of flow store_launch" in refused(held, "remove_form", {"form": "start"})
+
+
+def test_remove_page_refused_while_nav_uses_it(held: SimpleNamespace) -> None:
+    assert "menu item 'Legal'" in refused(held, "remove_page", {"page": "legal"})
+
+
+def test_update_document_slot_changes_only_the_given_rule_members(held: SimpleNamespace) -> None:
+    before = copy.deepcopy(held.doc["fields"]["loi_file"])
+    args = {
+        "key": "loi_file",
+        "label": None,
+        "accept": ["pdf"],
+        "max_mb": 10,
+        "keep_versions": None,
+        "required": True,
+    }
+    assert call(held, "update_document_slot", sent("update_document_slot", args))["ok"]
+    after = held.doc["fields"]["loi_file"]
+    assert after == {
+        **before,
+        "required": True,
+        "document": {**before["document"], "accept": ["pdf"], "max_mb": 10},
+    }
+    said = refused(held, "update_document_slot", {**args, "key": "site_name"})
+    assert "not a document slot" in said
+
+
+def test_add_and_remove_nav_item_keep_the_rest_of_the_menu(held: SimpleNamespace) -> None:
+    menu = copy.deepcopy(held.doc["apps"]["nav"])
+    args = {"page": "bd", "label": "Pipeline", "visible_to": ["bd"], "index": None}
+    assert call(held, "add_nav_item", sent("add_nav_item", args))["ok"]
+    assert held.doc["apps"]["nav"] == [
+        *menu,
+        {"page": "bd", "label": "Pipeline", "visible_to": ["bd"]},
+    ]
+    assert call(held, "remove_nav_item", sent("remove_nav_item", {"page": "bd"}))["ok"]
+    assert held.doc["apps"]["nav"] == [n for n in menu if n["page"] != "bd"]
+
+
+def test_add_nav_item_refuses_an_empty_audience_and_defaults_only_null_to_everyone(
+    held: SimpleNamespace,
+) -> None:
+    args = {"page": "bd", "label": "Pipeline", "visible_to": [], "index": None}
+    assert "can't be empty" in refused(held, "add_nav_item", args)
+    assert call(held, "add_nav_item", sent("add_nav_item", {**args, "visible_to": None}))["ok"]
+    assert held.doc["apps"]["nav"][-1]["visible_to"] == ["*"]
+
+
+def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(
+    held: SimpleNamespace,
+) -> None:
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal:2"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"] = {
+        "department": "legal",
+        "level": 2,
+    }
+    said = refused(held, "renumber_levels", swap)
+    assert "menu item 'legal'" in said and "section" in said and "legal_licensing" in said
+    # without the thresholds the same move goes through
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
+    del held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"]
+    assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
+
+
+def test_renumber_levels_names_the_people_and_open_tasks_it_does_not_move(
+    held: SimpleNamespace,
+) -> None:
+    held.ctx.db.levels = [1, 1, 2, 3]
+    held.tasks = {"legal__L2": 2}
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    result = call(held, "renumber_levels", sent("renumber_levels", swap))
+    assert result["ok"], result
+    assert (
+        "Not moved: 3 people at L1, L2 (re-assign them on People after publishing)"
+        in (result["summary"])
+    )
+    assert "2 open tasks at L2" in result["summary"]
+
+
+def test_set_show_and_set_performer_change_one_key(held: SimpleNamespace) -> None:
+    before = copy.deepcopy(task(held.doc, "legal_dd_checklist"))
+    assert call(held, "set_show", sent("set_show", {"task_id": "legal_dd_checklist", "show": []}))[
+        "ok"
+    ]
+    assert task(held.doc, "legal_dd_checklist") == {k: v for k, v in before.items() if k != "show"}
+    initiator = {"initiator": True}
+    assert call(
+        held,
+        "set_performer",
+        sent("set_performer", {"task_id": "legal_dd_checklist", "performer": initiator}),
+    )["ok"]
+    assert task(held.doc, "legal_dd_checklist") == {
+        **{k: v for k, v in before.items() if k != "show"},
+        "performer": initiator,
+    }
+
+
+def test_update_stage_keeps_task_performers(held: SimpleNamespace) -> None:
+    before = [t["performer"] for _, t in tools._tasks(held.doc) if t["id"].startswith("nso_")]
+    args = {
+        "flow": "store_launch",
+        "stage": "nso",
+        "name": None,
+        "department": "management",
+        "sla_days": None,
+    }
+    result = call(held, "update_stage", sent("update_stage", args))
+    assert result["ok"], result
+    assert stage(held.doc, "nso")["department"] == "management"
+    assert stage(held.doc, "nso")["name"] == "NSO - Opening readiness"
+    assert [
+        t["performer"] for _, t in tools._tasks(held.doc) if t["id"].startswith("nso_")
+    ] == before
+    assert "nso_comms" in result["summary"] and "keep their performers" in result["summary"]
+
+
+def test_a_checklist_field_needs_options_and_remove_field_says_values_stay() -> None:
+    assert "checklist" in tools.NewField.model_json_schema()["properties"]["options"]["description"]
+    assert "every stored value stay" in tools.TOOLS["remove_field"].description
 
 
 # --- flows as first-class (#222) -----------------------------------------------------------------
@@ -1331,3 +1818,38 @@ def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_th
     messages = [e["message"] for e in result["errors"]]
     assert any("page 'home'" in m and "block 'case_table'" in m for m in messages), messages
     assert held.doc == before and len(held.log) == logged
+
+
+def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNamespace) -> None:
+    PREP["remove_stage"](held.doc)
+    gone = {"flow": "store_launch", "stage": "scratch"}
+    held.doc["kpis"] = [
+        {"key": "k_scratch", "label": "S", "type": "count", "from": "scratch", "to": None}
+    ]
+    assert "KPI 'k_scratch' measures it" in refused(held, "remove_stage", gone)
+    held.doc["kpis"] = []
+    held.doc["apps"]["pages"][0]["regions"].setdefault("main", []).append(
+        {"block": "kpi_strip", "props": {"tiles": [{"label": "S", "stage": "scratch"}]}}
+    )
+    said = refused(held, "remove_stage", gone)
+    assert f"kpi_strip block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
+    held.doc["apps"]["pages"][0]["regions"]["main"].pop()
+    assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
+
+
+def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_threshold(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["bd_upload_loi"]
+    form["sections"].append(
+        {
+            "key": "documents",
+            "title": "Documents",
+            "hidden_below_level": {"department": "bd", "level": 2},
+            "rows": [[{"field": "site_name"}]],
+        }
+    )
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    assert call(held, "add_document_slot", sent("add_document_slot", args))["ok"]
+    sections = held.doc["forms"]["bd_upload_loi"]["sections"]
+    assert sections[-1]["key"] == "documents_2" and "hidden_below_level" not in sections[-1]
