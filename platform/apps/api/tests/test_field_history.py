@@ -98,3 +98,22 @@ def test_a_field_the_start_form_hides_is_hidden_even_if_a_task_form_shows_it() -
     assert "deal_notes" in cases.hidden_start_fields(form, {"legal": 1})
     assert "deal_notes" not in cases.hidden_start_fields(form, {"bd": 2})
     assert cases.hidden_start_fields(None, {"legal": 1}) == set()
+
+
+def test_a_field_only_in_a_hidden_task_section_is_hidden() -> None:
+    from zm_api import tasks
+
+    from .test_tasks_unit import matrix_retail
+
+    doc = matrix_retail()
+    doc["fields"]["audit_notes"] = {"type": "textarea", "label": "Audit notes"}
+    doc["forms"]["bd_site_details"]["sections"].append(
+        {
+            "key": "audit",
+            "title": "Audit",
+            "hidden_below_level": {"department": "bd", "level": 2},
+            "rows": [[{"field": "audit_notes"}]],
+        }
+    )
+    assert "audit_notes" in tasks.hidden_fields(doc, {"bd": 1})
+    assert "audit_notes" not in tasks.hidden_fields(doc, {"bd": 2})
