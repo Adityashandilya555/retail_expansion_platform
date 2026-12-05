@@ -79,6 +79,14 @@ export interface Flow {
    * `management` department; without that department, only platform owners.
    */
   repair_by?: LevelPerformer[] | null;
+  /**
+   * Who may reassign or delegate this flow's steps (#232). Unset: `level_above`.
+   */
+  reassign?: ReassignPolicy | null;
+  /**
+   * Who may correct a submitted value (#260). Unset: client admins only.
+   */
+  correct_by?: (LevelPerformer | RolePerformer)[] | null;
 }
 export interface CaseCode {
   /**
@@ -201,6 +209,10 @@ export interface ParallelGroup {
    * @minItems 2
    */
   parallel: [Task, Task, ...Task[]];
+}
+export interface ReassignPolicy {
+  by?: ("level_above" | "same_or_above") | (LevelPerformer | RolePerformer)[];
+  reason_required?: boolean;
 }
 export interface FieldDef {
   type:

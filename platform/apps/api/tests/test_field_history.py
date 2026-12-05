@@ -4,7 +4,14 @@ database or an engine."""
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from zm_api.field_history import Reassignment, Start, Submission, ValueRow, merge
+from zm_api.field_history import (
+    CorrectionRow,
+    Reassignment,
+    Start,
+    Submission,
+    ValueRow,
+    merge,
+)
 
 T0 = datetime(2026, 10, 18, 9, 0, tzinfo=UTC)
 BD, SUP = uuid4(), uuid4()
@@ -234,10 +241,11 @@ def world(monkeypatch: pytest.MonkeyPatch, *, found: bool = True, admits: bool =
     tables = {
         "releases": [release],
         "case_values": [
-            SimpleNamespace(field="rent", value=1, at=T0, submission_id=None),
-            SimpleNamespace(field="secret", value=2, at=T0, submission_id=None),
+            SimpleNamespace(field="rent", value=1, at=T0, submission_id=None, correction_id=None),
+            SimpleNamespace(field="secret", value=2, at=T0, submission_id=None, correction_id=None),
         ],
         "submissions": [],
+        "value_corrections": [],
         "task_reassignments": [],
         "cases": [SimpleNamespace(created_at=T0, created_by=BD)],
         "users": [SimpleNamespace(id=BD, name="BD Manager")],
@@ -329,3 +337,56 @@ def test_a_field_set_to_what_it_already_was_is_no_change_even_empty_at_start() -
     subs = {s1: Submission(BD, "bd_fill"), s2: Submission(SUP, "bd_fill")}
     found = merge(rows, subs, [], [], LABELS, STEPS)
     assert [(e.field, e.old, e.new) for e in found] == [("rent", None, 1)]
+
+
+def test_a_correction_shows_who_and_why() -> None:
+    s1 = uuid4()
+    rows = [
+        ValueRow("rent", 120000, T0, s1),
+        ValueRow("rent", 12000, T0 + timedelta(days=1), None, 7),
+    ]
+    asha = uuid4()
+    fixes = {7: CorrectionRow(asha, "Asha", "typo in LOI")}
+    found = merge(rows, {s1: Submission(BD, "bd_site_details")}, [], [], LABELS, STEPS, None, fixes)
+    new, first = found
+    assert (new.source, new.by, new.by_name, new.reason) == (
+        "correction",
+        asha,
+        "Asha",
+        "typo in LOI",
+    )
+    assert (new.old, new.new, new.step) == (120000, 12000, None)
+    assert first.source == "submission" and first.reason is None
+
+
+def test_a_correction_next_to_a_reassign_stays_a_correction() -> None:
+    asha = uuid4()
+    rows = [ValueRow("owner", "u2", T0, None, 3)]
+    moves = [Reassignment("bd_fill", "owner", T0 + timedelta(milliseconds=200), SUP)]
+    (e,) = merge(rows, {}, moves, [], {}, STEPS, Start(T0, BD), {3: CorrectionRow(asha, None, "x")})
+    assert (e.source, e.by, e.reason, e.step) == ("correction", asha, "x", None)
+    # a correction row whose correction row is missing is still one, by nobody
+    (e,) = merge(rows, {}, moves, [], {}, STEPS)
+    assert (e.source, e.by, e.reason) == ("correction", None, None)
+
+
+def test_history_reads_a_corrections_author_and_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch)
+    tables = ctx.db.conn.tables
+    later = T0 + timedelta(days=1)
+    tables["case_values"].append(
+        SimpleNamespace(field="rent", value=9, at=later, submission_id=None, correction_id=4)
+    )
+    tables["value_corrections"] += [
+        SimpleNamespace(id=4, by_user=SUP, by_kind="client", reason="typo", name="Asha"),
+        SimpleNamespace(id=5, by_user=uuid4(), by_kind="owner", reason="r", name=None),
+    ]
+    found = asyncio.run(field_history.history(ctx, BD, "MX-1", "rent"))
+    fixed = next(e for e in found if e.source == "correction")
+    assert (fixed.new, fixed.old, fixed.by, fixed.by_name, fixed.reason) == (
+        9,
+        5,  # the engine's update, an hour after the start
+        SUP,
+        "Asha",
+        "typo",
+    )

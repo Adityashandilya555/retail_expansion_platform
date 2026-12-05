@@ -411,6 +411,40 @@
           ],
           "default": null,
           "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of an entry at its level or above. Unset: the top level of the\n`management` department; without that department, only platform owners."
+        },
+        "reassign": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReassignPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."
+        },
+        "correct_by": {
+          "anyOf": [
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may correct a submitted value (#260). Unset: client admins only."
         }
       },
       "required": [
@@ -765,6 +799,42 @@
         "parallel"
       ],
       "title": "ParallelGroup",
+      "type": "object"
+    },
+    "ReassignPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "level_above",
+                "same_or_above"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ],
+          "default": "level_above"
+        },
+        "reason_required": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "title": "ReassignPolicy",
       "type": "object"
     },
     "Role": {

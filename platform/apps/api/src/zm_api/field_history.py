@@ -2,9 +2,10 @@
 
 The primary source is `app.case_values` (append-only): each row of a field is one change, and the
 old value is the previous row's. A row's author and step come from its submission, or from the
-`task_reassignments` row written with it (a reassign), else it is a correction (#260 will join
-its `value_corrections` row). Operaton's `history/detail` adds the routing variables the engine
-set itself, unless a `case_values` row records the same value within `DEDUPE`.
+`task_reassignments` row written with it (a reassign), else it is a correction (its
+`value_corrections` row, joined by `correction_id`, says who and why, #260). Operaton's
+`history/detail` adds the routing variables the engine set itself, unless a `case_values` row
+records the same value within `DEDUPE`.
 """
 
 from collections.abc import Mapping, Sequence
@@ -33,6 +34,16 @@ class ValueRow:
     value: Any
     at: datetime
     submission_id: UUID | None
+    correction_id: int | None = None
+
+
+@dataclass(frozen=True)
+class CorrectionRow:
+    """Who corrected a value, and why (`app.value_corrections`, #260)."""
+
+    by: UUID
+    by_name: str | None
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -69,6 +80,8 @@ class FieldChange:
     step: str | None
     step_name: str | None
     source: Source
+    reason: str | None = None
+    """A correction's reason."""
 
 
 def merge(
@@ -79,6 +92,7 @@ def merge(
     field_labels: Mapping[str, str],
     step_names: Mapping[str, str],
     started: Start | None = None,
+    corrections: Mapping[int, CorrectionRow] | None = None,
 ) -> list[FieldChange]:
     """Every change of the fields in `values_rows` and `engine_details`, newest first (at most
     `MAX_ENTRIES`); `old` is the previous change's value of the same field, null for the first."""
@@ -97,6 +111,13 @@ def merge(
         if sub is not None:
             found.append(entry(r.field, r.at, r.value, sub.by, sub.task_def_key, "submission"))
             continue
+        if r.correction_id is not None:  # never a reassign, whatever its time
+            c = (corrections or {}).get(r.correction_id)
+            change = entry(r.field, r.at, r.value, c.by if c else None, None, "correction")
+            if c is not None:
+                change.by_name, change.reason = c.by_name, c.reason
+            found.append(change)
+            continue
         move = next(
             (
                 m
@@ -110,7 +131,6 @@ def merge(
         elif started is not None and abs(started.at - r.at) <= REASSIGN_WINDOW:
             found.append(entry(r.field, r.at, r.value, started.by, "start", "start"))
         else:
-            # #260: join this row's `value_corrections` row (who corrected it, and why)
             found.append(entry(r.field, r.at, r.value, None, None, "correction"))
     for d in engine_details:
         field, at, value = d["variableName"], time_of(d["time"]), d.get("value")
@@ -192,10 +212,10 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         where = " and field = :f" if field is not None else ""
         params: dict[str, Any] = {"c": case.id, **({"f": field} if field is not None else {})}
         values = [
-            ValueRow(r.field, r.value, r.at, r.submission_id)
+            ValueRow(r.field, r.value, r.at, r.submission_id, r.correction_id)
             for r in await conn.execute(
                 text(
-                    "select field, value, at, submission_id from app.case_values"
+                    "select field, value, at, submission_id, correction_id from app.case_values"
                     f" where case_id = :c{where} order by at, id"
                 ),
                 params,
@@ -221,6 +241,19 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
                 {"c": case.id},
             )
         ]
+        fixes = {
+            r.id: CorrectionRow(
+                r.by_user, r.name or ("Owner" if r.by_kind == "owner" else None), r.reason
+            )
+            for r in await conn.execute(
+                text(
+                    "select c.id, c.by_user, c.by_kind, c.reason, u.name from"
+                    " app.value_corrections c left join app.users u on u.id = c.by_user"
+                    " where c.case_id = :c"
+                ),
+                {"c": case.id},
+            )
+        }
         instances = await _instances(conn, case)
         created = (
             await conn.execute(
@@ -242,10 +275,18 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
     steps = {t["id"]: t["name"] for t in tasks._flow_tasks(flow_def)} if flow_def else {}
     labels = tasks.field_labels(workflow, defs.keys())
     found = merge(
-        values, subs, moves, details, labels, steps, Start(created.created_at, created.created_by)
+        values,
+        subs,
+        moves,
+        details,
+        labels,
+        steps,
+        Start(created.created_at, created.created_by),
+        fixes,
     )
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, {e.by for e in found if e.by})
     for e in found:
-        e.by_name = names.get(str(e.by)) if e.by else None
+        if e.by:  # a correction by a platform owner has no user row: its name stands
+            e.by_name = names.get(str(e.by), e.by_name)
     return found

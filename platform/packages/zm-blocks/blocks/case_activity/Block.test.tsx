@@ -85,3 +85,19 @@ test("S3-53: Changes says when it could not load, and an engine change reads as 
   await userEvent.click(screen.getByRole("radio", { name: "Changes" }));
   expect(await screen.findByText("Couldn't load the changes.")).toBeDefined();
 });
+
+test("S3-61: a correction reads who, from what to what and why; hidden values are left out", async () => {
+  const base = { at: "2026-10-18T09:00:00Z", stage: null, task: null, task_name: null, by: "u-1", by_name: "Asha", from_name: null, to_name: null, action: null };
+  const events = [
+    { ...base, kind: "corrected", field: "city", label: "City", old: "Bengaluru", new: "Pune", reason: "typo in LOI" },
+    { ...base, kind: "corrected", field: "city", label: "City", old: null, new: null, reason: "hidden" },
+    { ...base, kind: "corrected", field: "city", label: "City", old: null, new: null, reason: null, by_name: null },
+  ];
+  drawPage(casePage({ activity: [{ block: "case_activity", props: {} }] }), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  const items = within(await screen.findByRole("list", { name: "Activity" })).getAllByRole("listitem");
+  expect(items.map((i) => i.querySelector(".mantine-Timeline-itemTitle")?.textContent)).toEqual([
+    "City corrected from Bengaluru to Pune by Asha: typo in LOI",
+    "City corrected by Asha: hidden",
+    "City corrected",
+  ]);
+});

@@ -1085,10 +1085,14 @@ def test_the_strict_tools_fit_the_api_limits() -> None:
     assert len(optional) <= OPTIONAL_PARAMETERS, len(optional)
 
 
+KEYS_OPTIONAL = {"set_flow_policy"}  # a key left out is unchanged, null removes it (#260)
+
+
 def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
     definitions = tools.definitions()
     assert [d["name"] for d in definitions] == list(tools.TOOLS)
-    assert sorted(tools.TOOLS) == sorted(ARGS)  # a row per tool, and no tool beyond the spec
+    # a row per tool, and no tool beyond the spec; but for the tools whose keys are optional
+    assert sorted(tools.TOOLS) == sorted([*ARGS, *KEYS_OPTIONAL])
     for d in definitions:
         objects = list(schemas(d["input_schema"]))
         # a block's props: free-form here, checked against its manifest when the draft validates
@@ -1102,7 +1106,8 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
         for schema in objects:
             properties = schema.get("properties", {})
             assert schema["additionalProperties"] is False or not properties, d["name"]
-            assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
+            if d["name"] not in KEYS_OPTIONAL:
+                assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
             assert not [p for p in properties if "client" in p or "tenant" in p], d["name"]
     # keywords strict tool schemas don't take: the draft's validation checks these instead
     assert not re.search(
@@ -1686,6 +1691,32 @@ def test_set_flow_start_replaces_performers_and_form(held: SimpleNamespace) -> N
     )
     assert held.doc["flows"][1]["start"] == {"performers": [buyer, MANAGER], "form": "intake"}
     assert held.doc["forms"]["intake"]["sections"][0]["title"] == "Vendor"
+
+
+def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
+    levels = [{"department": "legal", "level": 2, "or_above": False}]
+    by = [*levels, {"role": "cfo"}]
+    args = {"flow": "store_launch", "repair_by": levels, "correct_by": by}
+    result = call(held, "set_flow_policy", sent("set_flow_policy", args))
+    assert result["ok"], result
+    assert result["summary"] == "Set flow store_launch's policy: repair_by, correct_by"
+    flow = held.doc["flows"][0]
+    assert flow["repair_by"] == levels and flow["correct_by"] == by and "reassign" not in flow
+    # a key given as null is removed, one not given stays, one given is replaced
+    policy = {"by": ["level_above"][0], "reason_required": False}
+    args = {"flow": "store_launch", "correct_by": None, "reassign": policy}
+    result = call(held, "set_flow_policy", sent("set_flow_policy", args))
+    assert result["ok"], result
+    flow = held.doc["flows"][0]
+    assert "correct_by" not in flow and flow["repair_by"] == levels
+    assert flow["reassign"] == {"by": "level_above", "reason_required": False}
+    # removing a key the flow lacks changes nothing; so does naming none
+    assert call(held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch"}))["ok"]
+    args = {"flow": "store_launch", "correct_by": None}
+    assert call(held, "set_flow_policy", sent("set_flow_policy", args))["ok"]
+    assert not call(held, "set_flow_policy", sent("set_flow_policy", {**args, "flow": "nope"}))[
+        "ok"
+    ]
 
 
 def with_vendor_flow(held: SimpleNamespace) -> None:

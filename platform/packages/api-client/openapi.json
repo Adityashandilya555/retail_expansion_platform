@@ -413,6 +413,12 @@
       },
       "CaseDetail": {
         "properties": {
+          "can_correct": {
+            "default": false,
+            "description": "The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.",
+            "title": "Can Correct",
+            "type": "boolean"
+          },
           "can_repair": {
             "default": false,
             "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
@@ -1376,6 +1382,86 @@
         "title": "ConversationOut",
         "type": "object"
       },
+      "CorrectionIn": {
+        "properties": {
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "value",
+          "reason"
+        ],
+        "title": "CorrectionIn",
+        "type": "object"
+      },
+      "CorrectionOut": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "new": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "old": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "old",
+          "new"
+        ],
+        "title": "CorrectionOut",
+        "type": "object"
+      },
+      "CorrectionPreviewOut": {
+        "properties": {
+          "already_ran": {
+            "description": "Names of the finished stages whose routing read the field.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Already Ran",
+            "type": "array"
+          },
+          "routing": {
+            "description": "The new value reaches the engine: the field (or a computed one reading it) is read by a\nroute or a skip rule.",
+            "title": "Routing",
+            "type": "boolean"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when `already_ran` isn't empty.",
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "routing",
+          "already_ran",
+          "warning"
+        ],
+        "title": "CorrectionPreviewOut",
+        "type": "object"
+      },
       "DecisionOut": {
         "properties": {
           "at": {
@@ -1726,6 +1812,18 @@
             ],
             "title": "By Name"
           },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`corrected`: the field's key and label, and its values (null when hidden from the user).",
+            "title": "Field"
+          },
           "from_name": {
             "anyOf": [
               {
@@ -1747,10 +1845,42 @@
               "stage_closed",
               "submitted",
               "reassigned",
-              "repaired"
+              "repaired",
+              "corrected"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "old": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason": {
             "anyOf": [
@@ -1761,7 +1891,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: why.",
+            "description": "`repaired`, `corrected`: why.",
             "title": "Reason"
           },
           "stage": {
@@ -1876,6 +2006,18 @@
               }
             ],
             "description": "The value before (raw JSON); null for the first."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A correction's reason.",
+            "title": "Reason"
           },
           "source": {
             "enum": [
@@ -5819,6 +5961,129 @@
         ]
       }
     },
+    "/app/cases/{code}/fields/{field}/correct": {
+      "post": {
+        "description": "Replace the field's value with a reason; the old one stays in its history. 422 with the\nfield's error at `value` when it refuses the value, and for a value equal to the current.",
+        "operationId": "post_correction_app_cases__code__fields__field__correct_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Correction",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/fields/{field}/correct/preview": {
+      "get": {
+        "description": "What correcting the field to `value` (JSON) touches: whether it reaches the engine, and the\nfinished stages that already went by the old value. 404 out of the user's scope, 403 unless the\nflow's `correct_by` admits them or for a field hidden from them.",
+        "operationId": "preview_correction_app_cases__code__fields__field__correct_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "value",
+            "required": true,
+            "schema": {
+              "title": "Value",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Correction",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases/{code}/files": {
       "get": {
         "description": "The case's confirmed files by field, newest version first; a field whose rule doesn't\nkeep versions lists only its latest. Fields hidden from the user's level are left out.",
@@ -7643,6 +7908,149 @@
           }
         },
         "summary": "Send Message",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
+      "post": {
+        "description": "Correct a value of one of the client's cases as a platform owner (always allowed).",
+        "operationId": "post_correction_owner_clients__client_id__cases__code__fields__field__correct_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Correction",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct/preview": {
+      "get": {
+        "description": "What correcting the field to `value` (JSON) touches; changes nothing.",
+        "operationId": "get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "value",
+            "required": true,
+            "schema": {
+              "title": "Value",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Correction Preview",
         "tags": [
           "owner"
         ]

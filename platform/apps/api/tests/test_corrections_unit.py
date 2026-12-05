@@ -1,0 +1,387 @@
+"""#260 without the stack: who may correct a value, the value's rules, the engine variables and
+what is written, against a fake database and a fake engine."""
+
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import cases, corrections, field_history, tasks
+from zm_api.errors import Forbidden, NotFound, UnprocessableContent
+
+CASE = tasks.Case(
+    id=uuid.uuid4(),
+    code="MX-0001",
+    flow="f",
+    release_version=1,
+    process_instance_id="pi-1",
+    created_at=None,  # type: ignore[arg-type]
+)
+ASHA = uuid.uuid4()
+
+
+def _form(props: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "schema": {
+            "type": "object",
+            "properties": props,
+            "required": required,
+            "additionalProperties": False,
+        },
+        "layout": [],
+    }
+
+
+def workflow(correct_by: Any = None) -> dict[str, Any]:
+    flow: dict[str, Any] = {
+        "key": "f",
+        "stages": [
+            {
+                "key": "legal",
+                "name": "Legal",
+                "department": "legal",
+                "tasks": [
+                    {"id": "t1", "route": [{"when": "rent > 100000", "to": "t1", "label": "x"}]},
+                    {"parallel": [{"id": "t2", "skip_if": {"initiator_at_least": {}}}]},
+                ],
+            },
+            {"key": "bd", "name": "BD", "department": "bd", "tasks": [{"id": "t3"}]},
+        ],
+    }
+    if correct_by is not None:
+        flow["correct_by"] = correct_by
+    return {
+        "flows": [flow],
+        "fields": {
+            "rent": {"type": "number", "label": "Rent"},
+            "double": {"type": "computed", "label": "Double"},
+            "photo": {"type": "document", "label": "Photo"},
+            "name": {"type": "text", "label": "Name"},
+        },
+    }
+
+
+FORMS = {
+    "t1": _form(
+        {
+            "name": {"type": "string", "x-zm-type": "text"},
+            "photo": {"type": "object", "x-zm-type": "document"},
+        },
+        ["name"],
+    ),
+    "start:f": _form(
+        {
+            "rent": {"type": "number", "x-zm-type": "number", "minimum": 0},
+            "double": {"type": "number", "x-zm-type": "computed", "x-zm-formula": "rent * 2"},
+        },
+        ["rent"],
+    ),
+}
+
+
+class Result:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+
+    def __iter__(self) -> Any:
+        return iter(self.rows)
+
+    def one(self) -> Any:
+        return self.rows[0]
+
+    def scalar_one(self) -> Any:
+        return self.rows[0]
+
+
+class FakeConn:
+    def __init__(self, db: "FakeDb") -> None:
+        self.db = db
+
+    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
+        sql = str(stmt)
+        if "is_client_admin" in sql:
+            return Result([self.db.admin])
+        if "from app.releases" in sql:
+            return Result(
+                [
+                    SimpleNamespace(
+                        workflow=self.db.workflow,
+                        forms=FORMS,
+                        routing_vars={"t1": ["rent", "double"], "t3": []},
+                    )
+                ]
+            )
+        if "distinct on" in sql:
+            return Result([SimpleNamespace(field=k, value=v) for k, v in self.db.values.items()])
+        if "insert into app.case_values" in sql:
+            if self.db.fail_write:
+                raise RuntimeError("write failed")
+            self.db.writes.append(("value", params))
+            return Result([])
+        if "insert into app.value_corrections" in sql:
+            self.db.writes.append(("correction", params))
+            return Result([7])
+        raise AssertionError(sql)
+
+
+class FakeDb:
+    def __init__(self, values: dict[str, Any], wf: dict[str, Any], admin: bool = False) -> None:
+        self.values, self.workflow, self.admin = values, wf, admin
+        self.writes: list[tuple[str, Any]] = []
+        self.fail_write = False
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield FakeConn(self)
+
+    begin = connect
+
+
+class Engine:
+    def __init__(self, fail_on: int | None = None) -> None:
+        self.vars: dict[tuple[str, str], Any] = {
+            ("pi-1", "rent"): 120000,
+            ("pi-1", "double"): 240000,
+            ("pi-2", "rent"): 120000,
+            ("pi-2", "double"): 240000,
+        }
+        self.calls: list[tuple[str, dict]] = []
+        self.fail_on, self.n = fail_on, 0
+        self.queries: list[dict] = []
+
+    async def find_instances(self, query: dict) -> list[dict]:
+        self.queries.append(query)
+        return [{"id": "pi-1"}, {"id": "pi-2"}]
+
+    async def variable(self, instance: str, name: str) -> Any:
+        return self.vars.get((instance, name))
+
+    async def set_variables(self, instance: str, values: dict) -> None:
+        self.n += 1
+        if self.fail_on == self.n:
+            raise RuntimeError("engine down")
+        self.calls.append((instance, dict(values)))
+        for k, v in values.items():
+            self.vars[(instance, k)] = v
+
+    async def history_variables(self, ids: list[str], names: list[str], **_: Any) -> list[dict]:
+        return [{"processInstanceId": ids[0], "name": "case_status", "value": "open"}]
+
+    async def history_activities(self, pid: str) -> list[dict]:
+        return [
+            {
+                "id": "a1",
+                "activityId": "call_legal",
+                "startTime": "2026-10-18T09:00:00.000+0000",
+                "endTime": "2026-10-18T10:00:00.000+0000",
+            }
+        ]
+
+
+def world(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    correct_by: Any = None,
+    admin: bool = True,
+    levels: dict[str, int] | None = None,
+    roles: frozenset[str] = frozenset(),
+    hidden: set[str] | None = None,
+    visible: bool = True,
+    found: bool = True,
+    engine: Engine | None = None,
+) -> Any:
+    db = FakeDb({"rent": 120000, "double": 240000, "name": "A"}, workflow(correct_by), admin)
+
+    async def by_code(conn: Any, codes: Any) -> dict:
+        return {"MX-0001": CASE} if found else {}
+
+    async def person(conn: Any, uid: Any) -> Any:
+        return SimpleNamespace(levels=levels or {}, roles=roles)
+
+    async def is_visible(*_: Any) -> bool:
+        return visible
+
+    async def hidden_for(*_: Any) -> set[str]:
+        return hidden or set()
+
+    async def instances(conn: Any, case: Any) -> list[str]:
+        return ["pi-1"]
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(cases, "visible", is_visible)
+    monkeypatch.setattr(cases, "instances", instances)
+    monkeypatch.setattr(field_history, "hidden_for", hidden_for)
+    return SimpleNamespace(db=db, operaton=engine or Engine())
+
+
+def run(ctx: Any, field: str, value: Any, reason: str = "typo in LOI", kind: Any = "client") -> Any:
+    body = corrections.CorrectionIn(value=value, reason=reason)
+    return asyncio.run(corrections.correct(ctx, ASHA, kind, "MX-0001", field, body))
+
+
+def test_rent_corrected_keeps_the_old_value_and_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch)
+    out = run(ctx, "rent", 12000)
+    assert (out.id, out.field, out.old, out.new) == (7, "rent", 120000, 12000)
+    kinds = [(k, p) for k, p in ctx.db.writes]
+    assert kinds[0][0] == "correction"
+    assert kinds[0][1] | {} == {
+        "c": CASE.id,
+        "f": "rent",
+        "o": 120000,
+        "n": 12000,
+        "r": "typo in LOI",
+        "u": ASHA,
+        "k": "client",
+    }
+    # the field and the computed one reading it: each a row tied to the correction
+    rows = {p["f"]: (p["v"], p["x"]) for k, p in kinds[1:]}
+    assert rows == {"rent": (12000, 7), "double": (24000, 7)}
+    assert ctx.db.writes and all("submission" not in str(p) for _, p in kinds)
+
+
+def test_a_user_not_in_correct_by_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    by = [{"department": "bd", "level": 2}, {"role": "cfo"}]
+    for levels, roles in (({"bd": 1}, frozenset()), ({"legal": 3}, frozenset({"coo"}))):
+        ctx = world(monkeypatch, correct_by=by, admin=True, levels=levels, roles=roles)
+        with pytest.raises(Forbidden) as refused:
+            run(ctx, "rent", 1)
+        assert refused.value.status == 403
+        assert ctx.db.writes == []
+    for levels, roles in (({"bd": 2}, frozenset()), ({}, frozenset({"cfo"}))):  # a level, a role
+        ctx = world(monkeypatch, correct_by=by, admin=False, levels=levels, roles=roles)
+        assert run(ctx, "rent", 1).new == 1
+
+
+def test_default_policy_is_client_admins_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = workflow()
+    assert corrections.may_correct(doc, "f", {"management": 9}, frozenset(), True)
+    assert not corrections.may_correct(doc, "f", {"management": 9}, frozenset({"cfo"}), False)
+    ctx = world(monkeypatch, admin=False, levels={"management": 1})
+    with pytest.raises(Forbidden):
+        run(ctx, "rent", 1)
+    # a platform owner is always allowed, with no membership
+    ctx = world(monkeypatch, admin=False)
+    assert run(ctx, "rent", 1, kind="owner").field == "rent"
+    # an out of scope or unknown case is 404 before any 403
+    for kw in ({"visible": False}, {"found": False}):
+        with pytest.raises(NotFound):
+            run(world(monkeypatch, admin=False, **kw), "rent", 1)
+
+
+def test_routing_field_sets_every_active_instance_and_warns_when_its_branch_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Engine()
+    ctx = world(monkeypatch, engine=engine)
+    run(ctx, "rent", 12000)
+    assert engine.queries == [{"businessKey": "MX-0001", "active": "true"}]
+    assert engine.vars[("pi-1", "rent")] == engine.vars[("pi-2", "rent")] == 12000
+    assert engine.vars[("pi-1", "double")] == engine.vars[("pi-2", "double")] == 24000
+    # the preview: the Legal stage is done and a route of its reads rent
+    out = asyncio.run(corrections.preview(ctx, ASHA, "client", "MX-0001", "rent", 12000))
+    assert out.routing and out.already_ran == ["Legal"]
+    assert out.warning == (
+        "The case already went to Legal based on the old value. Use Repair to move it."
+    )
+    # a field no rule reads isn't routing: nothing for the engine, no warning
+    engine = Engine()
+    ctx = world(monkeypatch, engine=engine)
+    run(ctx, "name", "B")
+    assert engine.calls == [] and ctx.db.writes[0][1]["f"] == "name"
+    quiet = asyncio.run(corrections.preview(ctx, ASHA, "client", "MX-0001", "name", "B"))
+    assert (quiet.routing, quiet.already_ran, quiet.warning) == (False, [], None)
+
+
+def test_a_routing_field_whose_branch_has_not_run_warns_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = world(monkeypatch)
+
+    async def none(pid: str) -> list[dict]:
+        return []
+
+    ctx.operaton.history_activities = none
+    out = asyncio.run(corrections.preview(ctx, ASHA, "client", "MX-0001", "rent", 5))
+    assert (out.routing, out.already_ran, out.warning) == (True, [], None)
+
+
+def test_a_value_failing_its_rules_is_422_at_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch)
+    for bad in (-5, "lots", None):
+        with pytest.raises(UnprocessableContent) as refused:
+            run(ctx, "rent", bad)
+        assert refused.value.status == 422
+        assert [e.path for e in refused.value.errors] == ["/value"]
+    with pytest.raises(UnprocessableContent) as same:
+        run(ctx, "rent", 120000)
+    assert same.value.detail == "No change"
+    assert ctx.db.writes == [] and ctx.operaton.calls == []
+
+
+def test_a_document_or_computed_or_unknown_field_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = world(monkeypatch)
+    with pytest.raises(UnprocessableContent) as doc:
+        run(ctx, "photo", {})
+    assert doc.value.detail == "Documents are replaced through their slot"
+    with pytest.raises(UnprocessableContent):
+        run(ctx, "double", 1)
+    with pytest.raises(NotFound):
+        run(ctx, "nope", 1)
+    ctx.db.workflow["fields"]["orphan"] = {"type": "text", "label": "On no form"}
+    with pytest.raises(NotFound):
+        run(ctx, "orphan", "x")
+
+
+def test_an_engine_or_write_failure_leaves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the engine fails after the first instance took its variables: they are put back
+    engine = Engine(fail_on=3)
+    ctx = world(monkeypatch, engine=engine)
+    with pytest.raises(RuntimeError):
+        run(ctx, "rent", 12000)
+    assert ctx.db.writes == []
+    assert engine.vars[("pi-1", "rent")] == 120000 and engine.vars[("pi-1", "double")] == 240000
+    # the write fails after the engine took everything
+    engine = Engine()
+    ctx = world(monkeypatch, engine=engine)
+    ctx.db.fail_write = True
+    with pytest.raises(RuntimeError):
+        run(ctx, "rent", 12000)
+    assert all(v in (120000, 240000) for v in engine.vars.values())
+    assert engine.vars[("pi-2", "rent")] == 120000
+    # a restore that itself fails is logged, not raised over the cause
+    engine = Engine()
+    ctx = world(monkeypatch, engine=engine)
+    ctx.db.fail_write = True
+    original = engine.set_variables
+
+    async def flaky(instance: str, values: dict) -> None:
+        if values.get("rent") == 120000:
+            raise OSError("gone")
+        await original(instance, values)
+
+    engine.set_variables = flaky  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="write failed"):
+        run(ctx, "rent", 12000)
+
+
+def test_a_hidden_field_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch, hidden={"rent"}, levels={"bd": 1})
+    with pytest.raises(Forbidden) as refused:
+        run(ctx, "rent", 1)
+    assert refused.value.status == 403 and ctx.db.writes == []
+    # an owner sees every field
+    assert run(world(monkeypatch, hidden={"rent"}), "rent", 1, kind="owner").new == 1
+
+
+def test_a_value_query_is_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert corrections.parse_value('{"a": [1]}') == {"a": [1]}
+    with pytest.raises(UnprocessableContent) as refused:
+        corrections.parse_value("{nope")
+    assert [e.path for e in refused.value.errors] == ["/value"]
