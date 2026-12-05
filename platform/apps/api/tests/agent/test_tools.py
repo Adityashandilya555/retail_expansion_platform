@@ -1411,7 +1411,10 @@ def test_a_duplicate_nav_audience_is_deduped(held: SimpleNamespace) -> None:
         "index": None,
     }
     assert call(held, "add_nav_item", sent("add_nav_item", args))["ok"]
-    assert held.doc["apps"]["nav"][-1]["visible_to"] == ["bd", "management"]
+    # the draft keeps what was sent; the schema reads it back deduped
+    from zm_schema.models import WorkflowV1
+
+    assert WorkflowV1.model_validate(held.doc).apps.nav[-1].visible_to == ["bd", "management"]
     from zm_schema.models import NavItem
 
     item = NavItem.model_validate({"page": "x", "label": "X", "visible_to": ["a", "a", "b", "a"]})
