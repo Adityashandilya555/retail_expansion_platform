@@ -434,3 +434,20 @@ test("a type-only change remounts the form", async () => {
   const next = await screen.findByRole("dialog", { name: "New Site" });
   expect(within(next).getByLabelText<HTMLInputElement>(/Site name/).value).toBe("");
 });
+
+test("a schema change under a send in flight waits for the answer: the key stays", async () => {
+  let answer: (r: Response) => void = () => undefined;
+  const { calls, swap } = drawStart({ "POST /app/cases": () => new Promise<Response>((resolve) => (answer = resolve)) });
+  const { user, dialog } = await openStart();
+  await fill(user, dialog);
+  await user.click(within(dialog).getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(1));
+
+  swap((s) => ({ ...s, properties: { ...s.properties, site_name: { ...s.properties.site_name, title: "Site title" } } }));
+  // still the form that was sent, with what was typed
+  expect(within(screen.getByRole("dialog", { name: "New Site" })).getByLabelText<HTMLInputElement>(/Site name/).value).toBe(START.site_name);
+  await act(async () => answer(problem(503)));
+  // once the answer is in, the new release's form replaces it (empty, under its own key)
+  const next = await screen.findByRole("dialog", { name: "New Site" });
+  await waitFor(() => expect(within(next).getByLabelText<HTMLInputElement>(/Site title/).value).toBe(""));
+});
