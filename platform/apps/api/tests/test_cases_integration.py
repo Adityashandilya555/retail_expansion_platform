@@ -415,6 +415,29 @@ def test_scope_own_department_and_all(world: World) -> None:
     assert asyncio.run(opened("bd1")) == 200
 
 
+def test_a_department_list_counts_reached_cases_against_the_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#194 review: Legal L2's list pages its candidates until the cap's worth REACHED Legal.
+    A (an open task of Legal's stage) and C (a step committed there, then closed) are the two
+    candidate kinds this stack can drive; B, which never reached Legal, is no candidate and
+    never counts against the cap, with or without a `flow` filter (applied before the cap)."""
+
+    def listed(**params: Any) -> tuple[list[str], str | None]:
+        r = world.http.get("/app/cases", params=params, headers=world.auth("legal2"))
+        assert r.status_code == 200, r.text
+        return [c["code"] for c in r.json()], r.headers.get("x-truncated")
+
+    a, b, c = (world.codes[k] for k in "ABC")
+    monkeypatch.setattr(cases, "MAX_CASES", 2)
+    assert listed() == ([c, a], None)  # two reached, none cut: B isn't counted
+    assert listed(flow="store_launch") == ([c, a], None)
+    monkeypatch.setattr(cases, "MAX_CASES", 1)
+    assert listed() == ([c], "true")
+    assert listed(flow="store_launch") == ([c], "true")
+    assert b not in listed()[0]
+
+
 def test_my_tasks_count_in_the_list(world: World) -> None:
     found = rows(world, "legal1")
     assert found[world.codes["A"]]["my_tasks"] == 1  # legal_dd_checklist

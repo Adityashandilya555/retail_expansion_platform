@@ -97,7 +97,9 @@ async def reassignable(ctx: ClientContext, user_id: UUID, task_id: str) -> Reass
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         dept = names.get(stage.get("department", ""), stage.get("department", "its department"))
         raise Forbidden(f"Only a level-2 member of {dept} can reassign this step")
-    if field in view.hidden:  # who holds it is that field's value (this release's rules or the active one's)
+    if (
+        field in view.hidden
+    ):  # who holds it is that field's value (this release's rules or the active one's)
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
@@ -182,10 +184,10 @@ async def _reassign(
     done: _Done,
 ) -> None:
     """The reassignment, with the case's lock held by the caller on `conn`; `done` records each
-    change the engine takes. A short transaction reads the field's value; every Operaton call runs with no
-    transaction open (steps first: one completed meanwhile fails there, before anything changed;
-    then the field's variables); one short transaction then writes the rows. An engine failure
-    writes nothing."""
+    change the engine takes. A short transaction reads the field's value; every Operaton call
+    runs with no transaction open (steps first: one completed meanwhile fails there, before
+    anything changed; then the field's variables); one short transaction then writes the rows. An
+    engine failure writes nothing."""
     task_id, code, new = view.task["id"], view.case.code, str(to)
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
