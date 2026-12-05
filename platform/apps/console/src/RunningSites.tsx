@@ -27,7 +27,7 @@ export function moveLine(m: MoveOut): string {
 type RepairAction = "move" | "skip" | "reopen";
 const REPAIRS: Record<RepairAction, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
 
-/** #243: repair a running site as an owner (always allowed): move it to a stage, skip one, reopen a closed site.
+/** repair a running site as an owner (always allowed): move it to a stage, skip one, reopen a closed site.
  * The stages are the draft's for the site's flow, which is what the owner is configuring. */
 function RepairSite({ clientId, site }: { clientId: string; site: RunningOut }) {
   const queries = useQueryClient();

@@ -23,7 +23,7 @@ class StageOut(_Model):
     department: str
     state: Literal["queued", "open", "done", "closed", "skipped"]
     """`closed`: the case was closed in this stage, or the close cancelled it while it ran.
-    `skipped`: a repair skipped it (#243)."""
+    `skipped`: a repair skipped it."""
     started_at: datetime | None
     ended_at: datetime | None
 
@@ -104,14 +104,14 @@ class EventOut(_Model):
     to_name: str | None = None
     """`reassigned`: who holds it now."""
     action: Literal["move", "skip", "reopen"] | None = None
-    """`repaired` (#243): what was done; `stage` is its target."""
+    """`repaired`: what was done; `stage` is its target."""
     reason: str | None = None
     """`repaired`: why."""
 
 
 class CaseDetail(CaseRow):
     can_repair: bool = False
-    """The user may repair the case (#243): move it to a stage, skip one, reopen it. `POST
+    """The user may repair the case: move it to a stage, skip one, reopen it. `POST
     /app/cases/{code}/repair`."""
     sections: list[SectionOut]
     """The start form of the newer of the active release and the case's own, as the user sees

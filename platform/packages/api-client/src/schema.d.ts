@@ -912,7 +912,7 @@ export interface paths {
         put?: never;
         /**
          * Post Repair
-         * @description Repair one of the client's cases as a platform owner (always allowed, #243).
+         * @description Repair one of the client's cases as a platform owner (always allowed).
          */
         post: operations["post_repair_owner_clients__client_id__cases__code__repair_post"];
         delete?: never;
@@ -930,7 +930,7 @@ export interface paths {
         };
         /**
          * Get Repair Preview
-         * @description What a repair would cancel and start (#243); changes nothing.
+         * @description What a repair would cancel and start; changes nothing.
          */
         get: operations["get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get"];
         put?: never;
@@ -1488,7 +1488,7 @@ export interface components {
         CaseDetail: {
             /**
              * Can Repair
-             * @description The user may repair the case (#243): move it to a stage, skip one, reopen it. `POST
+             * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
              *     /app/cases/{code}/repair`.
              * @default false
              */
@@ -2037,7 +2037,7 @@ export interface components {
         EventOut: {
             /**
              * Action
-             * @description `repaired` (#243): what was done; `stage` is its target.
+             * @description `repaired`: what was done; `stage` is its target.
              */
             action?: ("move" | "skip" | "reopen") | null;
             /**
@@ -2979,7 +2979,7 @@ export interface components {
             /**
              * State
              * @description `closed`: the case was closed in this stage, or the close cancelled it while it ran.
-             *     `skipped`: a repair skipped it (#243).
+             *     `skipped`: a repair skipped it.
              * @enum {string}
              */
             state: "queued" | "open" | "done" | "closed" | "skipped";

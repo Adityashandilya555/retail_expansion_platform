@@ -415,7 +415,7 @@
         "properties": {
           "can_repair": {
             "default": false,
-            "description": "The user may repair the case (#243): move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
+            "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
             "title": "Can Repair",
             "type": "boolean"
           },
@@ -1694,7 +1694,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired` (#243): what was done; `stage` is its target.",
+            "description": "`repaired`: what was done; `stage` is its target.",
             "title": "Action"
           },
           "at": {
@@ -3994,7 +3994,7 @@
             "title": "Started At"
           },
           "state": {
-            "description": "`closed`: the case was closed in this stage, or the close cancelled it while it ran.\n`skipped`: a repair skipped it (#243).",
+            "description": "`closed`: the case was closed in this stage, or the close cancelled it while it ran.\n`skipped`: a repair skipped it.",
             "enum": [
               "queued",
               "open",
@@ -7336,7 +7336,7 @@
     },
     "/owner/clients/{client_id}/cases/{code}/repair": {
       "post": {
-        "description": "Repair one of the client's cases as a platform owner (always allowed, #243).",
+        "description": "Repair one of the client's cases as a platform owner (always allowed).",
         "operationId": "post_repair_owner_clients__client_id__cases__code__repair_post",
         "parameters": [
           {
@@ -7399,7 +7399,7 @@
     },
     "/owner/clients/{client_id}/cases/{code}/repair/preview": {
       "get": {
-        "description": "What a repair would cancel and start (#243); changes nothing.",
+        "description": "What a repair would cancel and start; changes nothing.",
         "operationId": "get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get",
         "parameters": [
           {

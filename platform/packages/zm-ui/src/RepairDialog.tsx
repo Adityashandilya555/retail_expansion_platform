@@ -2,7 +2,7 @@ import { Button, Group, List, Loader, Modal, Select, Stack, Text, Textarea } fro
 import { useState } from "react";
 import { Notice } from "./Notice";
 
-/** What a repair would do (#243), as the API's preview answers it. */
+/** What a repair would do, as the API's preview answers it. */
 export type RepairPreview = {
   cancels: { task_id: string; name: string; stage: string }[];
   starts: string[];

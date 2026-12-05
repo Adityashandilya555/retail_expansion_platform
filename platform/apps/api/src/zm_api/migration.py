@@ -740,7 +740,7 @@ async def get_repair_preview(
     stage: str,
     branches: Annotated[list[str] | None, Query()] = None,
 ) -> repair.RepairPreviewOut:
-    """What a repair would cancel and start (#243); changes nothing."""
+    """What a repair would cancel and start; changes nothing."""
     return await repair.preview(ctx, owner.owner_id, "owner", code, action, stage, branches)
 
 
@@ -748,5 +748,5 @@ async def get_repair_preview(
 async def post_repair(
     client_id: UUID, code: str, body: repair.RepairIn, ctx: OwnedClient, owner: OwnerCtx
 ) -> repair.RepairOut:
-    """Repair one of the client's cases as a platform owner (always allowed, #243)."""
+    """Repair one of the client's cases as a platform owner (always allowed)."""
     return await repair.repair(ctx, owner.owner_id, "owner", code, body)

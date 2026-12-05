@@ -10,7 +10,7 @@ const LOOK: Record<StageState, { icon: LucideIcon; color?: string; variant: "fil
   open: { icon: CircleDot, variant: "filled" }, // primary = the user's accent
   queued: { icon: Circle, color: TONE_COLORS.neutral, variant: "outline" },
   closed: { icon: X, color: TONE_COLORS.error, variant: "filled" },
-  skipped: { icon: SkipForward, color: TONE_COLORS.neutral, variant: "light" }, // a repair skipped it (#243)
+  skipped: { icon: SkipForward, color: TONE_COLORS.neutral, variant: "light" }, // a repair skipped it
 };
 
 /**

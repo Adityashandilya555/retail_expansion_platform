@@ -12,7 +12,7 @@ type Props = { title_field?: string; fields?: string[] };
 type Action = "move" | "skip" | "reopen";
 const ACTIONS: Record<Action, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
 
-/** #243: repair a case (move it to a stage, skip a running stage, reopen a closed case) behind a confirmation
+/** repair a case (move it to a stage, skip a running stage, reopen a closed case) behind a confirmation
  * that lists what will be cancelled and asks for a reason; offered when the API says `can_repair`. */
 function Repair({ c }: { c: CaseDetail }) {
   const api = useBlocksApi();
