@@ -209,6 +209,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
       { kind: "stage_done", at: AT, stage: "bd_qualification" },
       { kind: "stage_started", at: AT, stage: "legal" },
     ],
+    starting: [],
     ...over,
   };
 }

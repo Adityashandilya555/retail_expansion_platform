@@ -34,7 +34,7 @@ from zm_api.releases import cache_clear, seed_draft
 from zm_api.users import seed_users
 from zm_worker.reconcile import reconcile_all
 
-from .conftest import JWT_SECRET, bearer, token
+from .conftest import JWT_SECRET, bearer, eventually, token
 from .test_publish import (
     INI,
     PLATFORM_URL,
@@ -250,7 +250,11 @@ class World:
         return response.json()
 
     def task(self, user: str, form_key: str, case: str, scope: str = "mine") -> dict[str, Any]:
-        found = [t for t in self.tasks(user, scope=scope, case=case) if t["form_key"] == form_key]
+        found = eventually(
+            lambda: [
+                t for t in self.tasks(user, scope=scope, case=case) if t["form_key"] == form_key
+            ]
+        )
         assert len(found) == 1, (user, form_key, found)
         return found[0]
 

@@ -169,6 +169,9 @@ class _Compiler:
                 "call",
                 s.name,
                 called=f"{key}__{k}",
+                # #261: the step that finished the last stage commits before this one starts, so
+                # a failure here is a retried job (then an incident), never the user's rollback
+                async_before=True,
                 listeners=[
                     ("start", set_var("stage", s.name)),
                     ("start", set_var(f"m_{k}", "in progress")),

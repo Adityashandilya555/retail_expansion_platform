@@ -6,7 +6,8 @@ import type { BlockProps } from "../../src/registry";
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
 
-/** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker. */
+/** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker,
+ * and the stages the case is moving to (#261). */
 export function CaseHeader({ props, ui, page }: BlockProps) {
   const { title_field, fields = [] } = props as Props;
   const flow = flowOf(ui, page.flow);
@@ -36,6 +37,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 ))}
               </Group>
             )}
+            {c.starting.map((s) => (
+              <Text key={s.stage} size="sm" c={s.stuck ? "orange" : "dimmed"} role="status">
+                {s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`}
+              </Text>
+            ))}
             <StageTracker stages={trackerStages(c.stages)} label={`${label} stages`} />
           </Stack>
         );

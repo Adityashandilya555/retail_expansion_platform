@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, reassign, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
-from zm_api.operaton import Json, time_of, time_or_none
+from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -585,6 +585,17 @@ def events(created: Event, activities: list[Json], submitted: Iterable[Event]) -
     return [created, *sorted(found, key=lambda e: e.at)]
 
 
+@dataclass(frozen=True)
+class Starting:
+    """A stage the case is moving to (#261): its start is a job the engine runs seconds after the
+    step before it committed. `stuck`: the job failed every retry (an incident); the owner sees
+    the engine's message, this says only that it is waiting on them."""
+
+    stage: str
+    name: str
+    stuck: bool = False
+
+
 @dataclass
 class CaseDetail:
     row: CaseRow
@@ -592,6 +603,31 @@ class CaseDetail:
     open_tasks: list[OpenTask] = field(default_factory=list)
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
+    starting: list[Starting] = field(default_factory=list)
+
+
+async def starting(
+    ctx: ClientContext, instance_id: str, stages: list[Mapping[str, Any]]
+) -> list[Starting]:
+    """The stages a running case is moving to: the main process's asynchronous continuations
+    before `call_<stage>` (transition instances, not yet started), and whether one is stuck."""
+    try:
+        tree, incidents = await asyncio.gather(
+            ctx.operaton.activity_instances(instance_id), ctx.operaton.incidents(instance_id)
+        )
+    except OperatonError as e:
+        if e.upstream_status == 404:  # ended between reading its status and now
+            return []
+        raise
+    names = {s["key"]: s["name"] for s in stages}
+    failed = {i.get("activityId") for i in incidents}
+    out: list[Starting] = []
+    for t in tree.get("childTransitionInstances") or []:
+        activity = str(t.get("activityId", ""))
+        key = activity.removeprefix("call_")
+        if activity.startswith("call_") and key in names:
+            out.append(Starting(key, names[key], activity in failed))
+    return out
 
 
 def sections(
@@ -822,5 +858,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 )
                 for m in moves
             ],
+        ),
+        starting=(
+            await starting(ctx, case.process_instance_id, flow_def["stages"])
+            if row.status == "open"
+            else []
         ),
     )

@@ -324,6 +324,12 @@ class OperatonClient:
         path = f"process-instance/{_id(instance_id)}/activity-instances"
         return await self._call("activity_instances", "GET", path)
 
+    async def incidents(self, instance_id: str) -> list[Json]:
+        """`GET /incident` of one process instance: a job that ran out of retries (#261), with
+        its `activityId` and `incidentMessage`."""
+        params = {"processInstanceId": instance_id}
+        return await self._call("incidents", "GET", "incident", params=params)
+
     # Migration (#66): MigrationRestService.java:33-56, MigrationRestServiceImpl.java:51-138
     async def definitions_in(self, deployment_id: str) -> list[Json]:
         """Every process definition one deployment (a release) holds."""

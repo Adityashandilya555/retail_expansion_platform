@@ -18,6 +18,9 @@ operaton.bpm:
     auth.enabled: true
     example.enabled: false
   webapp.enabled: false
+  # Stage starts are async jobs (#261): the executor runs them seconds after a step commits. On by default; stated
+  # so nobody turns it off as unused.
+  job-execution.enabled: true
   generic-properties.properties:
     # The default [a-zA-Z0-9]+ rejects group ids like legal__L2 and UUID user ids (platform/AGENTS.md "Engine constraints").
     user-resource-whitelist-pattern: "[a-zA-Z0-9_-]+|operaton-admin"
