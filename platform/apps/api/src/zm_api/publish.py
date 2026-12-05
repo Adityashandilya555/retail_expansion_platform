@@ -52,6 +52,7 @@ from zm_api.operaton import OperatonError
 from zm_api.registry import get_client
 from zm_compiler import CompileError, Release, compile, process_key
 from zm_schema import SchemaVersionError, migrate
+from zm_schema.semantics import roles_used
 
 RELEASE_RESOURCE = "zm-release.json"
 SOURCE = "zm-publish"
@@ -64,6 +65,19 @@ class PublishResult:
     created: bool
     """False when the draft was unchanged and the existing release came back."""
     sha256: str
+    warnings: tuple[str, ...] = ()
+    """Roles a flow uses that no active user holds: the publish goes ahead."""
+
+
+def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
+    """One warning for each role in use that nobody holds; they never block a publish."""
+    names = {r.key: r.name for r in wf.org.roles}
+    return tuple(
+        f'Nobody holds the role "{names[key]}" ({key}), used by {", ".join(uses)}; its steps'
+        " reach no one until a client admin assigns it on People"
+        for key, uses in roles_used(wf).items()
+        if key not in held and key in names
+    )
 
 
 def release_json(release: Release) -> bytes:
@@ -259,6 +273,17 @@ async def publish(
             # read on every publish, not only a new release: a retry after the control plane
             # failed still ships them (`ship` only touches approved requests)
             shipping = await cr_review.carried(conn)
+            held = set(
+                (
+                    await conn.execute(
+                        text(
+                            "select distinct h.role from app.role_holders h"
+                            " join app.users u on u.id = h.user_id where u.status = 'active'"
+                        )
+                    )
+                ).scalars()
+            )
+            warnings = role_warnings(wf, held)
 
         async with platform.begin() as conn:
             await conn.execute(
@@ -275,7 +300,7 @@ async def publish(
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e
-    return PublishResult(row.version, row.deployment_id, created, row.sha256)
+    return PublishResult(row.version, row.deployment_id, created, row.sha256, warnings)
 
 
 # --- API: POST /owner/clients/{client_id}/publish ---------------------------------------------
@@ -289,6 +314,8 @@ class PublishOut(BaseModel):
     created: bool
     """False when nothing changed since the last publish (no new version)."""
     sha256: str
+    warnings: list[str] = []
+    """Roles a flow uses that nobody holds yet; shown after Publish, never blocking."""
 
 
 routes = owner_router()
