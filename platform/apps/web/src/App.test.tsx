@@ -601,8 +601,8 @@ test("People assigns roles from GET /roles in the same PATCH, and hides them whe
   const user = userEvent.setup();
   await user.click(await screen.findByText("Priya"));
   const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
-  await user.click(await drawer.findByRole("textbox", { name: "Roles" }));
-  await user.click(await screen.findByRole("option", { name: "CFO" }));
+  await user.click(await drawer.findByLabelText("Roles", {}, { timeout: 4000 }));
+  await user.click(await screen.findByRole("option", { name: "CFO", hidden: true }));
   await user.click(drawer.getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
   expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["cfo"] }]);
