@@ -8,10 +8,10 @@ from typing import Any
 import pytest
 
 from zm_api import repair, tasks
-from zm_api.errors import Forbidden, UnprocessableContent
+from zm_api.errors import Conflict, Forbidden, UnprocessableContent
 from zm_api.operaton import OperatonError
 
-from .test_repair_flow_unit import FakeDb
+from .test_repair_flow_unit import CASE, Engine, FakeDb, ctx
 from .test_tasks_unit import matrix_retail
 
 
@@ -77,3 +77,39 @@ def test_an_engine_failure_records_nothing(monkeypatch: pytest.MonkeyPatch) -> N
         asyncio.run(repair.repair(ctx, uuid.uuid4(), "client", "MX-0001", body))
     assert refused.value.status == 422
     assert "cannot cancel activity instance x" in str(refused.value.detail)
+
+
+def _with_subflow() -> dict[str, Any]:
+    doc = matrix_retail()
+    stage = doc["flows"][0]["stages"][0]
+    doc["subflows"] = {"kyc": {"name": "KYC", "stages": [{**stage, "key": "aml", "after": []}]}}
+    doc["flows"][0]["stages"].append({"use": "kyc", "key": "kyc_step", "after": [stage["key"]]})
+    return doc
+
+
+def test_repair_of_an_inner_stage_is_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = _with_subflow()
+
+    async def workflows(*_: Any) -> dict[int, Any]:
+        return {1: doc}
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    with pytest.raises(Conflict, match="Stage 'aml' is inside sub-flow 'kyc_step': move or skip"):
+        asyncio.run(repair.plan(ctx(Engine()), CASE, "move", "aml"))  # type: ignore[arg-type]
+    # the use itself is a stage; a stage the flow lacks is still 422
+    with pytest.raises(UnprocessableContent):
+        asyncio.run(repair.plan(ctx(Engine()), CASE, "move", "ghost"))  # type: ignore[arg-type]
+    assert [e["key"] for e in repair._entries(doc, CASE.flow)][-1] == "kyc_step"
+    assert repair._entries(doc, CASE.flow)[-1]["name"] == "KYC"
+
+
+def test_a_use_key_runs_and_cancels_as_a_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = _with_subflow()
+
+    async def workflows(*_: Any) -> dict[int, Any]:
+        return {1: doc}
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    engine = Engine(running=("kyc_step",))
+    found = asyncio.run(repair.plan(ctx(engine), CASE, "skip", "kyc_step"))  # type: ignore[arg-type]
+    assert found.starts == [] and found.stage == "kyc_step"

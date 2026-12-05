@@ -4416,6 +4416,30 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sub-flow use holding the stage, or None (S3-54).",
+            "title": "Via"
+          },
+          "via_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That sub-flow's name: shown as a group label over its stages.",
+            "title": "Via Name"
           }
         },
         "required": [
@@ -5136,6 +5160,28 @@
               }
             ],
             "title": "Sla Days"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via"
+          },
+          "via_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Name"
           }
         },
         "required": [

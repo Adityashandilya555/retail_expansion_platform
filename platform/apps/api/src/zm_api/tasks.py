@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, formula, group_id, role_group, submission_errors
+from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -128,8 +128,20 @@ def starter_groups(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> set[
     return out
 
 
+def flat_flow(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> dict[str, Any]:
+    """The flow with its stages flattened: each sub-flow use replaced by the sub-flow's stages,
+    every stage carrying `via` and `via_name` (S3-54). The one view every reader walks."""
+    return {**flow, "stages": flat_stages(workflow, flow)}
+
+
+def flat_flows(workflow: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [flat_flow(workflow, f) for f in workflow.get("flows", [])]
+
+
 def _flow(workflow: Mapping[str, Any], flow_key: str) -> dict[str, Any] | None:
-    return next((f for f in workflow["flows"] if f["key"] == flow_key), None)
+    """The flow (stages flattened, see `flat_flow`), or None."""
+    flow = next((f for f in workflow["flows"] if f["key"] == flow_key), None)
+    return None if flow is None else flat_flow(workflow, flow)
 
 
 def startable_flow(release: ReleaseRow, flow_key: str, groups: set[str]) -> dict[str, Any]:
@@ -240,7 +252,7 @@ async def people_for(
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
-    for flow in workflow["flows"]:
+    for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             for item in stage["tasks"]:
                 if any(t["id"] == task_id for t in item.get("parallel", [item])):

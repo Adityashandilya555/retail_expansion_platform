@@ -3,6 +3,7 @@
 Uses the service account and port overrides of docker-compose.yml, like infra/operaton/tests.
 """
 
+import copy
 import json
 import os
 import uuid
@@ -231,3 +232,73 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
     assert [t["taskDefinitionKey"] for t in lanes] == ["bd_lane_b"]
     complete(rest, business_key, "bd_lane_b")
     complete(rest, business_key, "legal_prep")
+
+
+def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
+    """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
+    instances run under the sub-flow's process), then moves on; a close inside it closes the case
+    as `closed:<inner stage>`."""
+    wf = copy.deepcopy(TWO_STAGE)
+    legal = wf["flows"][0]["stages"].pop()
+    wf["subflows"] = {
+        "kyc": {
+            "name": "KYC",
+            "stages": [
+                {**legal, "key": "id_check", "name": "ID check", "after": []}
+                | {
+                    "tasks": [
+                        {"id": "kyc_id", "name": "Check the ID", "performer": {"initiator": True}}
+                    ]
+                },
+                {**legal, "key": "aml", "name": "AML", "after": ["id_check"]}
+                | {
+                    "tasks": [
+                        {
+                            "id": "kyc_aml",
+                            "name": "Screen",
+                            "performer": {"initiator": True},
+                            "outcomes": [
+                                {"id": "ok", "label": "Clear"},
+                                {"id": "stop", "label": "Stop", "to": "@close"},
+                            ],
+                        }
+                    ]
+                },
+            ],
+        }
+    }
+    second = copy.deepcopy(wf["flows"][0])
+    second["key"] = "vendor"
+    second["stages"][0]["tasks"][0]["id"] = "vendor_task"
+    wf["flows"][0]["stages"].append({"use": "kyc", "key": "kyc_step", "after": ["bd"]})
+    second["stages"].append({"use": "kyc", "key": "kyc_step", "after": ["bd"]})
+    wf["flows"].append(second)
+    release = compile(doc(wf), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "subflow-test")
+
+    def start(flow: str) -> tuple[str, str]:
+        business_key = f"S-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys[flow]}/start",
+            json={
+                "businessKey": business_key,
+                "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+            },
+        )
+        assert started.status_code == 200, started.text
+        return business_key, started.json()["id"]
+
+    for flow, first, outcome, status in (
+        ("store_launch", "bd_task", "ok", "completed"),
+        ("vendor", "vendor_task", "ok", "completed"),
+        ("vendor", "vendor_task", "stop", "closed:aml"),
+    ):
+        key, main_id = start(flow)
+        complete(rest, key, first)
+        complete(rest, key, "kyc_id")
+        complete(rest, key, "kyc_aml", kyc_aml_outcome=outcome)
+        found = rest.get(
+            "/history/variable-instance",
+            params={"processInstanceId": main_id, "variableName": "case_status"},
+        ).json()
+        assert [v["value"] for v in found] == [status]

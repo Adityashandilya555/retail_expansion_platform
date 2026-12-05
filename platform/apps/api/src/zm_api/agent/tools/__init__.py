@@ -32,7 +32,7 @@ from zm_api import drafts, templates
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_compiler import process_key
-from zm_schema import audience, catalogue
+from zm_schema import audience, catalogue, flat_stages
 from zm_schema.errors import loc_to_path
 from zm_schema.models import FieldType
 
@@ -241,6 +241,53 @@ class FlowStart(_Edit):
 
 class FlowRef(_Edit):
     flow: str
+
+
+class SubflowStage(_Args):
+    key: str
+    name: str
+    department: str
+    after: list[str]
+    """Keys of stages of this sub-flow that must finish first; empty = it starts with the flow."""
+    tasks: list[NewTask]
+    """At least one, in order."""
+
+
+class NewSubflow(_Edit):
+    key: str
+    name: str
+    stages: list[SubflowStage]
+    """At least one. `after` names stages of this sub-flow only."""
+
+
+class SubflowChanges(_Edit):
+    key: str
+    name: str | None
+    """Null keeps the name."""
+    stages: list[SubflowStage] | None
+    """Null keeps the stages; a list replaces them all (how a step is added to a sub-flow)."""
+
+
+class SubflowRef(_Edit):
+    key: str
+
+
+class SubflowUseRef(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    key: str
+    """The use's key in the flow, from get_overview."""
+
+
+class SubflowUseIn(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    subflow: str
+    """Sub-flow key, from get_overview."""
+    key: str
+    """What the flow's other stages put in `after` to run after the sub-flow."""
+    after: list[str]
+    """Stages of the flow that must finish before the sub-flow starts; empty = none."""
 
 
 class StageAfter(_Edit):
@@ -568,15 +615,27 @@ def _flow(doc: Doc, flow: str) -> int:
 
 def _stage(doc: Doc, flow: str, stage: str) -> str:
     fi = _flow(doc, flow)
-    return _ptr("flows", fi, "stages", _index(doc["flows"][fi]["stages"], stage, "stage"))
+    si = _index(doc["flows"][fi]["stages"], stage, "stage")
+    if "use" in doc["flows"][fi]["stages"][si]:
+        raise UnprocessableContent(f"'{stage}' uses a sub-flow: change it with update_subflow")
+    return _ptr("flows", fi, "stages", si)
+
+
+def _stage_keys(doc: Doc, flow: Doc) -> set[str]:
+    """Every stage key of a flow: its own, its sub-flow uses and their stages."""
+    return {s["key"] for s in flat_stages(doc, flow)} | {e["key"] for e in flow["stages"]}
 
 
 def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
-    """(pointer, task) for every task of every flow."""
-    for fi, flow in enumerate(doc["flows"]):
-        for si, stage in enumerate(flow["stages"]):
+    """(pointer, task) for every task of every flow, and of every sub-flow."""
+    holders = [(_ptr("subflows", k), sub) for k, sub in doc.get("subflows", {}).items()]
+    holders += [(_ptr("flows", fi), flow) for fi, flow in enumerate(doc["flows"])]
+    for base, holder in holders:
+        for si, stage in enumerate(holder["stages"]):
+            if "use" in stage:  # a use holds the sub-flow's tasks, listed once under it
+                continue
             for i, item in enumerate(stage["tasks"]):
-                at = _ptr("flows", fi, "stages", si, "tasks", i)
+                at = f"{base}/stages/{si}/tasks/{i}"
                 if "parallel" in item:
                     yield from ((f"{at}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
                 else:
@@ -704,8 +763,12 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             if _hit(p.get("department"), p.get("level"), key, n):
                 uses.append(f"start of flow {flow['key']} (performer)")
         for st in flow["stages"] if n is None else []:
-            if st["department"] == key:
+            if st.get("department") == key:
                 uses.append(f"stage '{st['key']}'")
+    for sk, sub in doc.get("subflows", {}).items():
+        for st in sub["stages"] if n is None else []:
+            if st["department"] == key:
+                uses.append(f"stage '{st['key']}' of sub-flow '{sk}'")
     for _, t in _tasks(doc):
         p = t["performer"]
         if _hit(p.get("department"), p.get("level"), key, n):
@@ -904,8 +967,8 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
 def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
     """(index, kpi) of the KPIs measuring a stage only `flow` has: validation checks a KPI's
     stages against every flow's, so removing the flow would leave them unknown."""
-    keep = {s["key"] for f in doc["flows"] if f["key"] != flow for s in f["stages"]}
-    gone = {s["key"] for f in doc["flows"] if f["key"] == flow for s in f["stages"]} - keep
+    keep = {k for f in doc["flows"] if f["key"] != flow for k in _stage_keys(doc, f)}
+    gone = {k for f in doc["flows"] if f["key"] == flow for k in _stage_keys(doc, f)} - keep
     return [
         (n, k) for n, k in enumerate(doc.get("kpis", [])) if {k.get("from"), k.get("to")} & gone
     ]
@@ -949,14 +1012,77 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
 
 def set_delegable(doc: Doc, a: Delegable) -> Patch:
     fi = _flow(doc, a.flow)
-    prefix = _ptr("flows", fi) + "/"
+    prefixes = (_ptr("flows", fi) + "/",) + tuple(  # its own tasks and those of its sub-flows
+        _ptr("subflows", e["use"]) + "/" for e in doc["flows"][fi]["stages"] if "use" in e
+    )
     found = next(((at, t) for at, t in _tasks(doc) if t["id"] == a.task), None)
-    if found is None or not found[0].startswith(prefix):
+    if found is None or not found[0].startswith(prefixes):
         raise NotFound(f"No task '{a.task}' in flow '{a.flow}'")
     at, task = found
     if a.delegable:  # the default: the member goes
         return [{"op": "remove", "path": f"{at}/delegable"}] if "delegable" in task else []
     return [{"op": "add", "path": f"{at}/delegable", "value": False}]
+
+
+def _subflow(doc: Doc, key: str) -> str:
+    if key not in doc.get("subflows", {}):
+        raise NotFound(f"No sub-flow '{key}'")
+    return _ptr("subflows", key)
+
+
+def _subflow_users(doc: Doc, key: str) -> list[str]:
+    """The flows that use sub-flow `key`, in order."""
+    return [f["key"] for f in doc["flows"] if any(e.get("use") == key for e in f["stages"])]
+
+
+def add_subflow(doc: Doc, a: NewSubflow) -> Patch:
+    if a.key in doc.get("subflows", {}):
+        raise Conflict(f"Sub-flow '{a.key}' already exists")
+    value = {
+        "name": a.name,
+        "stages": [s.model_dump(exclude_none=True) for s in a.stages],
+    }
+    if "subflows" in doc:
+        return [{"op": "add", "path": _ptr("subflows", a.key), "value": value}]
+    return [{"op": "add", "path": "/subflows", "value": {a.key: value}}]
+
+
+def update_subflow(doc: Doc, a: SubflowChanges) -> Patch:
+    at = _subflow(doc, a.key)
+    patch: Patch = []
+    if a.name is not None:
+        patch.append({"op": "add", "path": f"{at}/name", "value": a.name})
+    if a.stages is not None:
+        value = [s.model_dump(exclude_none=True) for s in a.stages]
+        patch.append({"op": "add", "path": f"{at}/stages", "value": value})
+    return patch
+
+
+def remove_subflow(doc: Doc, a: SubflowRef) -> Patch:
+    at = _subflow(doc, a.key)
+    if users := _subflow_users(doc, a.key):
+        raise Conflict(f"Sub-flow '{a.key}' is used by flows: {', '.join(users)}")
+    return [{"op": "remove", "path": at}]
+
+
+def use_subflow(doc: Doc, a: SubflowUseIn) -> Patch:
+    fi = _flow(doc, a.flow)
+    _subflow(doc, a.subflow)
+    value = {"use": a.subflow, "key": a.key, "after": a.after}
+    return [{"op": "add", "path": _ptr("flows", fi, "stages", "-"), "value": value}]
+
+
+def remove_subflow_use(doc: Doc, a: SubflowUseRef) -> Patch:
+    fi = _flow(doc, a.flow)
+    stages = doc["flows"][fi]["stages"]
+    si = _index(stages, a.key, "stage")
+    if "use" not in stages[si]:
+        raise UnprocessableContent(f"'{a.key}' is a stage, not a sub-flow use: use remove_stage")
+    blockers = [f"stage '{s['key']}' runs after it" for s in stages if a.key in s.get("after", [])]
+    _must_be_unused(blockers, f"Sub-flow use '{a.key}'")
+    if len(stages) == 1:
+        raise Conflict(f"'{a.key}' is the only stage of flow '{a.flow}': a flow needs a stage")
+    return [{"op": "remove", "path": _ptr("flows", fi, "stages", si)}]
 
 
 def set_after(doc: Doc, a: StageAfter) -> Patch:
@@ -1032,7 +1158,7 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
         for f in t.get("show", [])
         if f in held
     ]
-    others = {s["key"] for f in doc["flows"] if f is not flow for s in f["stages"]}
+    others = {k for f in doc["flows"] if f is not flow for k in _stage_keys(doc, f)}
     if a.stage not in others:  # a KPI's stages are checked against every flow's
         blockers += [
             f"KPI '{k['key']}' measures it"
@@ -1414,9 +1540,6 @@ def overview(doc: Doc) -> Doc:
     them; departments, every flow's stages and tasks, and the fields. get_page, get_task and
     get_form then open them."""
 
-    def brief(t: Doc) -> Doc:
-        return {"id": t["id"], "name": t["name"]}
-
     uses = _role_uses(doc)
     return {
         "pages": [
@@ -1442,28 +1565,45 @@ def overview(doc: Doc) -> Doc:
                     for p in f["start"]["performers"]
                 ],
                 "stages": [
-                    {
-                        "key": s["key"],
-                        "name": s["name"],
-                        "department": s["department"],
-                        "after": s.get("after", []),
-                        "tasks": [
-                            {"parallel": [brief(t) for t in i["parallel"]]}
-                            if "parallel" in i
-                            else brief(i)
-                            for i in s["tasks"]
-                        ],
-                    }
+                    {"use": s["use"], "key": s["key"], "after": s.get("after", [])}
+                    if "use" in s
+                    else _stage_brief(s)
                     for s in f["stages"]
                 ],
             }
             for f in doc["flows"]
+        ],
+        "subflows": [
+            {
+                "key": k,
+                "name": sub["name"],
+                "used_by": _subflow_users(doc, k),
+                "stages": [_stage_brief(s) for s in sub["stages"]],
+            }
+            for k, sub in doc.get("subflows", {}).items()
         ],
         "fields": {
             k: {x: f[x] for x in ("type", "label", "hidden") if x in f}
             for k, f in doc.get("fields", {}).items()
         },
         "forms": sorted(doc.get("forms", {})),
+    }
+
+
+def brief(t: Doc) -> Doc:
+    return {"id": t["id"], "name": t["name"]}
+
+
+def _stage_brief(s: Doc) -> Doc:
+    return {
+        "key": s["key"],
+        "name": s["name"],
+        "department": s["department"],
+        "after": s.get("after", []),
+        "tasks": [
+            {"parallel": [brief(t) for t in i["parallel"]]} if "parallel" in i else brief(i)
+            for i in s["tasks"]
+        ],
     }
 
 
@@ -1563,7 +1703,10 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
         raise Conflict(f"Flow '{a.flow}' has {n} open cases; remove it once they close")
     doc = (await _draft(ctx))[0]
     gone = doc["flows"][_flow(doc, a.flow)]
-    rest = {"flows": [f for f in doc["flows"] if f is not gone]}
+    rest = {
+        "flows": [f for f in doc["flows"] if f is not gone],
+        "subflows": doc.get("subflows", {}),
+    }
     used = {f["start"]["form"] for f in rest["flows"]} | {
         t["form"] for _, t in _tasks(rest) if t.get("form")
     }
@@ -1815,6 +1958,46 @@ TOOLS: dict[str, Tool] = {
         edit=remove_flow,
         summary=lambda a: f"Removed flow: {a.flow}",
         check=_no_open_cases,
+        strict=False,
+    ),
+    "add_subflow": Tool(
+        "Add a shared sub-flow: stages (with tasks) that several flows use, kept in one place."
+        " Then use it in a flow with use_subflow. Its stages' `after` name stages of the"
+        " sub-flow only.",
+        NewSubflow,
+        edit=add_subflow,
+        summary=lambda a: f"Added sub-flow: {a.name}",
+        strict=False,
+    ),
+    "update_subflow": Tool(
+        "Change a sub-flow's name and/or replace all its stages (null keeps a value). Every flow"
+        " using it gets the change at the next publish; this is how a step is added to it.",
+        SubflowChanges,
+        edit=update_subflow,
+        summary=lambda a: f"Updated sub-flow: {a.key}",
+        strict=False,
+    ),
+    "remove_subflow": Tool(
+        "Remove a sub-flow no flow uses; the refusal names the flows that do.",
+        SubflowRef,
+        edit=remove_subflow,
+        summary=lambda a: f"Removed sub-flow: {a.key}",
+        strict=False,
+    ),
+    "use_subflow": Tool(
+        "Make a flow run a shared sub-flow as one of its stages. `key` is what other stages put"
+        " in `after` to follow it; `after` names the flow's stages it follows.",
+        SubflowUseIn,
+        edit=use_subflow,
+        summary=lambda a: f"{a.flow} uses sub-flow {a.subflow} as {a.key}",
+        strict=False,
+    ),
+    "remove_subflow_use": Tool(
+        "Stop a flow running a sub-flow: remove the use (the sub-flow itself stays). Refused"
+        " while another stage of the flow runs after it, or if it is the flow's only stage.",
+        SubflowUseRef,
+        edit=remove_subflow_use,
+        summary=lambda a: f"{a.flow} no longer uses sub-flow stage {a.key}",
         strict=False,
     ),
     "set_after": Tool(

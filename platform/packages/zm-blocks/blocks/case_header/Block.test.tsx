@@ -172,3 +172,16 @@ test("the dialog opens with an empty reason each time", async () => {
   dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
   expect((within(dialog).getByRole("textbox", { name: /Reason/ }) as HTMLTextAreaElement).value).toBe("");
 });
+
+test("S3-54: a sub-flow's stages group under its name in the tracker", async () => {
+  const base = sampleCase();
+  const stage = (key: string, name: string, via?: string) => ({ key, name, department: "legal", state: "queued" as const, started_at: null, ended_at: null, ...(via ? { via, via_name: "KYC" } : {}) });
+  drawPage(header(), {
+    path: PATH,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ stages: [stage("bd", "BD"), stage("id_check", "ID check", "kyc_step"), stage("aml", "AML", "kyc_step"), ...base.stages.slice(2)] }) },
+  });
+  const group = await screen.findByRole("list", { name: "KYC stages" });
+  expect(within(group).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ID check: queued", "AML: queued"]);
+  expect(screen.getAllByText("KYC")).toHaveLength(1);
+  expect(screen.getAllByRole("list", { name: "Site stages" })).toHaveLength(2); // before and after it
+});

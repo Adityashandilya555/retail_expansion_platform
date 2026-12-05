@@ -5,12 +5,12 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
-from zm_schema import WorkflowV1, group_id, role_group, validate
+from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.models import (
     FieldPerformer,
     Flow,
@@ -21,6 +21,7 @@ from zm_schema.models import (
     ParallelGroup,
     RolePerformer,
     Stage,
+    SubflowUse,
     Task,
 )
 from zm_schema.semantics import rule_problem
@@ -44,6 +45,11 @@ APPROVAL_OUTCOMES = {
 
 def process_key(client_slug: str, flow_key: str) -> str:
     return f"zm_{client_slug.replace('-', '_')}__{flow_key}"
+
+
+def subflow_process_key(client_slug: str, subflow_key: str) -> str:
+    """The process of a shared sub-flow (S3-54); `sub` is not a valid flow key, so no clash."""
+    return f"{process_key(client_slug, 'sub')}__{subflow_key}"
 
 
 def form_key(form_id: str) -> str:
@@ -98,7 +104,7 @@ class _Compiler:
             if key in self.wf.fields and key not in found:
                 found.append(key)
 
-        for stage in flow.stages:
+        for stage in flat_stage_models(self.wf, flow):
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
                 for rule in rules:
@@ -144,7 +150,28 @@ class _Compiler:
                 ("start", set_var("case_status", "open")),
             ],
         )
-        stages = flow.stages
+        last = self.wire(p, key, flow.stages)
+        p.flow(
+            last,
+            End("Completed", sets=[("stage", "Completed"), ("case_status", "completed")]),
+            hint="completed",
+        )
+
+        start_form = self.wf.forms.get(flow.start.form)
+        self.forms[f"start:{flow.key}"] = build_form(self.wf, start_form)
+        rule_fields = self.rule_fields(flow)
+        self.routing[f"start:{flow.key}"] = ["initiator", "initiator_groups"] + [
+            f for f in self.form_fields(flow.start.form) if f in rule_fields
+        ]
+        return p
+
+    def wire(
+        self, p: Proc, key: str, stages: Sequence[Stage | SubflowUse], *, in_sub: bool = False
+    ) -> str:
+        """The call activities of a flow's (or a sub-flow's) stages, joined by their `after`;
+        returns the node where the process ends. A use calls the shared sub-flow's process, and
+        catches the close of each of its stages. Inside a sub-flow a close is re-thrown as
+        `CLOSED_<stage>` for the using flow to catch."""
         preds = {s.key: list(s.after) for s in stages}
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
 
@@ -167,26 +194,32 @@ class _Compiler:
             if len(preds[k]) > 1:
                 p.node(f"join_{k}", "par")
                 p.flow(f"join_{k}", f"call_{k}")
-            p.node(
-                f"call_{k}",
-                "call",
-                s.name,
-                called=f"{key}__{k}",
-                listeners=[
-                    ("start", set_var("stage", s.name)),
-                    ("start", set_var(f"m_{k}", "in progress")),
-                    ("end", set_var(f"m_{k}", "done")),
-                ],
-            )
-            p.node(f"closed_{k}", "boundary", "Closed", host=f"call_{k}", error="CLOSED")
-            p.flow(
-                f"closed_{k}",
-                End(
-                    f"Closed in {s.name}",
-                    terminate=True,
-                    sets=[("stage", f"Closed in {s.name}"), ("case_status", f"closed:{k}")],
-                ),
-            )
+            if isinstance(s, SubflowUse):
+                sub = self.wf.subflows[s.use]
+                p.node(f"call_{k}", "call", sub.name, called=subflow_process_key(self.slug, s.use))
+                for inner in sub.stages:
+                    p.node(
+                        f"closed_{inner.key}",
+                        "boundary",
+                        "Closed",
+                        host=f"call_{k}",
+                        error=f"CLOSED_{inner.key}",
+                    )
+                    p.flow(f"closed_{inner.key}", self.closed(inner))
+            else:
+                p.node(
+                    f"call_{k}",
+                    "call",
+                    s.name,
+                    called=f"{key}__{k}",
+                    listeners=[
+                        ("start", set_var("stage", s.name)),
+                        ("start", set_var(f"m_{k}", "in progress")),
+                        ("end", set_var(f"m_{k}", "done")),
+                    ],
+                )
+                p.node(f"closed_{k}", "boundary", "Closed", host=f"call_{k}", error="CLOSED")
+                p.flow(f"closed_{k}", self.closed(s, rethrow=in_sub))
             if len(succs[k]) > 1:
                 p.node(f"split_{k}", "par")
                 p.flow(f"call_{k}", f"split_{k}")
@@ -197,27 +230,42 @@ class _Compiler:
             last = p.node("join_end", "par")
             for s in sinks:
                 p.flow(out(s), last)
-        p.flow(
-            last,
-            End("Completed", sets=[("stage", "Completed"), ("case_status", "completed")]),
-            hint="completed",
+        return last
+
+    @staticmethod
+    def closed(stage: Stage, *, rethrow: bool = False) -> End:
+        """Where a close in `stage` ends: the case (flow), or its code thrown on (sub-flow)."""
+        if rethrow:
+            return End(f"Closed in {stage.name}", error=f"CLOSED_{stage.key}")
+        return End(
+            f"Closed in {stage.name}",
+            terminate=True,
+            sets=[("stage", f"Closed in {stage.name}"), ("case_status", f"closed:{stage.key}")],
         )
 
-        start_form = self.wf.forms.get(flow.start.form)
-        self.forms[f"start:{flow.key}"] = build_form(self.wf, start_form)
-        rule_fields = self.rule_fields(flow)
-        self.routing[f"start:{flow.key}"] = ["initiator", "initiator_groups"] + [
-            f for f in self.form_fields(flow.start.form) if f in rule_fields
-        ]
+    def subflow(self, sub_key: str) -> Proc:
+        """A shared sub-flow: `main` without the start form and `case_status` (S3-54)."""
+        sub = self.wf.subflows[sub_key]
+        key = subflow_process_key(self.slug, sub_key)
+        p = Proc(key, sub.name, startable=False)
+        p.node("start", "start", "Start")
+        last = self.wire(p, key, sub.stages, in_sub=True)
+        p.flow(last, End("Done"), hint="done")
         return p
 
     # ── one process per stage (compile_module + add_task) ──
 
-    def stage(self, flow: Flow, stage: Stage) -> Proc:
-        key = f"{process_key(self.slug, flow.key)}__{stage.key}"
+    def stage(self, flow: Flow | str, stage: Stage) -> Proc:
+        """A stage's process; `flow` is its flow, or the key of the sub-flow that holds it."""
+        if isinstance(flow, Flow):
+            key = f"{process_key(self.slug, flow.key)}__{stage.key}"
+            rule_fields = self.rule_fields(flow)
+        else:
+            key = f"{subflow_process_key(self.slug, flow)}__{stage.key}"
+            users = [f for f in self.wf.flows if any(_uses(e, flow) for e in f.stages)]
+            rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
         steps = stage.tasks
-        rule_fields = self.rule_fields(flow)
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
 
         def entry(i: int) -> str:
@@ -349,15 +397,16 @@ class _Compiler:
 
     def stage_tasks(self, t: Task) -> list[Task]:
         """Every task of the stage that holds `t` (send-back targets are among them)."""
-        for flow in self.wf.flows:
-            for stage in flow.stages:
-                found = [
-                    x
-                    for item in stage.tasks
-                    for x in (item.parallel if hasattr(item, "parallel") else [item])
-                ]
-                if any(x.id == t.id for x in found):
-                    return found
+        every = [st for sub in self.wf.subflows.values() for st in sub.stages]
+        every += [st for flow in self.wf.flows for st in flow.stages if isinstance(st, Stage)]
+        for stage in every:
+            found = [
+                x
+                for item in stage.tasks
+                for x in (item.parallel if hasattr(item, "parallel") else [item])
+            ]
+            if any(x.id == t.id for x in found):
+                return found
         return []
 
     def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
@@ -434,6 +483,10 @@ def _filled(wf: WorkflowV1, t: Task) -> list[str]:
     return out
 
 
+def _uses(entry: Stage | SubflowUse, subflow: str) -> bool:
+    return isinstance(entry, SubflowUse) and entry.use == subflow
+
+
 def _tasks(stage: Stage) -> list[Task]:
     return [
         t
@@ -453,13 +506,32 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
     c = _Compiler(wf, client_slug, rules)
     bpmn: dict[str, bytes] = {}
     keys: dict[str, str] = {}
+    subflow_keys: dict[str, str] = {}
+
+    def add(proc: Proc) -> None:
+        name = f"{proc.pid}.bpmn"
+        if name in bpmn:  # two processes with one key: the second would silently replace the first
+            raise CompileError(f"two processes would have the key {proc.pid!r}")
+        bpmn[name] = proc.xml().encode()
+
     for flow in wf.flows:
         main = c.main(flow)
         keys[flow.key] = main.pid
-        bpmn[f"{main.pid}.bpmn"] = main.xml().encode()
+        add(main)
         for stage in flow.stages:
-            proc = c.stage(flow, stage)
-            bpmn[f"{proc.pid}.bpmn"] = proc.xml().encode()
+            if isinstance(stage, Stage):
+                proc = c.stage(flow, stage)
+                add(proc)
+    used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
+    for sub_key, sub in wf.subflows.items():
+        if sub_key not in used:
+            continue
+        subflow_keys[sub_key] = subflow_process_key(client_slug, sub_key)
+        sproc = c.subflow(sub_key)
+        add(sproc)
+        for stage in sub.stages:
+            proc = c.stage(sub_key, stage)
+            add(proc)
     groups = [
         Group(group_id(d.key, lv.n), f"{d.name} L{lv.n} · {lv.name}")
         for d in wf.org.departments
@@ -473,4 +545,5 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         groups=groups,
         routing_vars=c.routing,
         process_keys=keys,
+        subflow_keys=subflow_keys,
     )

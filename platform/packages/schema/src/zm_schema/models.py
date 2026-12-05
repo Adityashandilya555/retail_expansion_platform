@@ -254,6 +254,35 @@ class Stage(_Model):
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
 
 
+class Subflow(_Model):
+    """A set of stages several flows use (S3-54); one process, called by each user."""
+
+    name: Text
+    stages: list[Stage] = Field(min_length=1)
+    """Their `after` names stages of this sub-flow only."""
+
+
+class SubflowUse(_Model):
+    use: str
+    """The key of a `subflows` entry."""
+    key: Id
+    """What the flow's other stages put in `after`; also its call activity's name."""
+    after: list[str] = []
+    """Stage keys of the flow that must finish before the sub-flow starts."""
+
+
+def _stage_entry_tag(v: Any) -> str:
+    if isinstance(v, dict):
+        return "SubflowUse" if "use" in v else "Stage"
+    return type(v).__name__
+
+
+StageEntry = Annotated[
+    Annotated[Stage, Tag("Stage")] | Annotated[SubflowUse, Tag("SubflowUse")],
+    Discriminator(_stage_entry_tag),
+]
+
+
 class CaseCode(_Model):
     pattern: Annotated[str, StringConstraints(pattern=r"\{seq:[1-9]\}")]
     """e.g. `MX-{seq:4}`; must contain `{seq:N}`."""
@@ -271,7 +300,7 @@ class Flow(_Model):
     """What one case is called, e.g. "Site"."""
     case_code: CaseCode
     start: Start
-    stages: list[Stage] = Field(min_length=1)
+    stages: list[StageEntry] = Field(min_length=1)
     repair_by: list[LevelPerformer] | None = None
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
     user in the department of an entry at its level or above. Unset: the top level of the
@@ -390,6 +419,7 @@ class WorkflowV1(_Model):
     schema_version: Literal[1]
     org: Org
     flows: list[Flow] = Field(min_length=1)
+    subflows: dict[Id, Subflow] = {}
     fields: dict[str, FieldDef] = {}
     forms: dict[str, Form] = {}
     apps: Apps = Apps()
