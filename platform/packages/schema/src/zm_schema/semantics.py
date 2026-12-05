@@ -511,11 +511,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
     reported: set[str] = set()
 
-    def check_fillers(form_id: str | None, who: list[dict[str, int]]) -> None:
+    def check_fillers(
+        form_id: str | None, who: list[dict[str, int]], *, role: bool = False
+    ) -> None:
+        """`role`: a role holder's levels are unknown, so they count as the most restricted
+        viewer (no levels at all)."""
         form = doc.forms.get(form_id or "")
         if form is None:
             return
-        for lv in who:
+        for lv in [{}] if role else who:
             shown = {
                 c.field
                 for s in form.sections
@@ -539,6 +543,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 path = join("forms", form_id, "sections", si, key)
                 if needed and path not in reported:
                     reported.add(path)
+                    if role:
+                        err(
+                            path,
+                            f"a role holder may not see required field '{needed[0]}'"
+                            f" (section '{s.key}')",
+                        )
+                        continue
                     [(d, n)] = lv.items()
                     err(
                         path,
@@ -553,8 +564,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 picker.setdefault(t.performer.from_field, st.department)
         starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
         check_fillers(flow.start.form, starters)
+        if any(isinstance(p, RolePerformer) for p in flow.start.performers):
+            check_fillers(flow.start.form, [], role=True)
         for _, t in steps:
             check_fillers(t.form, fillers(t.performer, picker, starters))
+            if isinstance(t.performer, RolePerformer):
+                check_fillers(t.form, [], role=True)
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}
