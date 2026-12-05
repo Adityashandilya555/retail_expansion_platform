@@ -67,20 +67,33 @@ class Proc:
         return id_
 
     def flow(
-        self, src: str, tgt: str | End, cond: str | None = None, name: str = "", hint: str = ""
+        self,
+        src: str,
+        tgt: str | End,
+        cond: str | None = None,
+        name: str = "",
+        hint: str = "",
+        listeners: list[tuple[str, str]] | None = None,
     ) -> None:
         if isinstance(tgt, End):
-            listeners = [("start", set_var(k, v)) for k, v in tgt.sets]
+            on_end = [("start", set_var(k, v)) for k, v in tgt.sets]
             tgt = self.node(
                 (hint or src) + "_end",
                 "end",
                 tgt.name,
                 error=tgt.error,
                 terminate=tgt.terminate,
-                listeners=listeners,
+                listeners=on_end,
             )
         self.flows.append(
-            dict(id=f"f{len(self.flows) + 1}", src=src, tgt=tgt, cond=cond, name=name)
+            dict(
+                id=f"f{len(self.flows) + 1}",
+                src=src,
+                tgt=tgt,
+                cond=cond,
+                name=name,
+                listeners=listeners or [],
+            )
         )
 
     def xml(self) -> str:
@@ -108,12 +121,15 @@ class Proc:
             a = f'id="{f["id"]}" sourceRef="{f["src"]}" targetRef="{f["tgt"]}"'
             if f["name"]:
                 a += f" name={quoteattr(f['name'])}"
-            if f["cond"]:
-                body.append(
-                    f"<bpmn:sequenceFlow {a}>"
-                    '<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">'
-                    f"{escape(f['cond'])}</bpmn:conditionExpression></bpmn:sequenceFlow>"
-                )
+            ext = self._ext({"kind": "flow", "listeners": f["listeners"]})
+            cond = (
+                '<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">'
+                f"{escape(f['cond'])}</bpmn:conditionExpression>"
+                if f["cond"]
+                else ""
+            )
+            if ext or cond:
+                body.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
             else:
                 body.append(f"<bpmn:sequenceFlow {a} />")
         body += ["</bpmn:process>", self._di()]
@@ -136,6 +152,13 @@ class Proc:
             f'<operaton:executionListener event="{ev}" expression={quoteattr(ex)} />'
             for ev, ex in n.get("listeners", [])
         )
+        for id_, dur, ex in n.get("timeouts", []):  # #219: escalations, counted from creation
+            inner += (
+                f'<operaton:taskListener event="timeout" id="{id_}" expression={quoteattr(ex)}>'
+                f'<bpmn:timerEventDefinition id="{id_}_timer">'
+                f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
+                "</bpmn:timerEventDefinition></operaton:taskListener>"
+            )
         if n["kind"] == "call":
             inner += (
                 '<operaton:in businessKey="#{execution.processBusinessKey}" />'
@@ -165,8 +188,9 @@ class Proc:
                 if n.get("assignee")
                 else f' operaton:candidateGroups="{n["groups"]}"'
             )
+            due = f" operaton:dueDate={quoteattr(n['due'])}" if n.get("due") else ""
             return (
-                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}>'
+                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}>'
                 f"{ext}</bpmn:userTask>"
             )
         if k == "xor":
@@ -177,6 +201,14 @@ class Proc:
             return (
                 f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment">{ext}</bpmn:callActivity>'
+            )
+        if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
+            return (
+                f'<bpmn:boundaryEvent id="{id_}"{name} attachedToRef="{n["host"]}" '
+                'cancelActivity="true">'
+                f'<bpmn:timerEventDefinition id="{id_}_timer">'
+                f"<bpmn:timeDuration>{n['timer']}</bpmn:timeDuration>"
+                "</bpmn:timerEventDefinition></bpmn:boundaryEvent>"
             )
         if k == "boundary":
             return (

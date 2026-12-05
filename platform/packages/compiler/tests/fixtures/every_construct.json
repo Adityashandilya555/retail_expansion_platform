@@ -36,7 +36,16 @@
               "id": "bd_small",
               "name": "Small site check",
               "performer": {"department": "bd", "level": 1},
-              "outcomes": [{"id": "done", "label": "Done", "to": "@end"}]
+              "outcomes": [{"id": "done", "label": "Done", "to": "@end"}],
+              "sla": {
+                "due": "P2D",
+                "remind": ["PT4H"],
+                "escalate": [
+                  {"after": "P1D", "to": "next_level"},
+                  {"after": "P1DT12H", "to": {"role": "cfo"}}
+                ],
+                "on_breach": {"after": "P3D", "do": "close_case"}
+              }
             },
             {
               "id": "bd_large",
@@ -71,7 +80,8 @@
                 "chain": [{"department": "legal", "level": 2}],
                 "send_back_to": ["legal_prep", "legal_draft"],
                 "allow_reject": true,
-                "reject_reasons": [{"id": "price", "label": "Price too high"}]
+                "reject_reasons": [{"id": "price", "label": "Price too high"}],
+                "sla": {"due": "P1D", "on_breach": {"after": "P2D", "do": "reject"}}
               }
             },
             {
