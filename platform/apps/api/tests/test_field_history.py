@@ -317,3 +317,15 @@ def test_the_history_route_answers_empty_for_a_preview_and_wraps_entries(
         ("rent", "Monthly rent", "engine"),
         ("rent", "Monthly rent", "start"),
     ]
+
+
+def test_a_field_set_to_what_it_already_was_is_no_change_even_empty_at_start() -> None:
+    s1, s2 = uuid4(), uuid4()
+    rows = [
+        ValueRow("pe", None, T0, s1),  # unset -> null: nothing changed
+        ValueRow("rent", 1, T0, s1),
+        ValueRow("rent", 1, T0 + timedelta(days=1), s2),
+    ]
+    subs = {s1: Submission(BD, "bd_fill"), s2: Submission(SUP, "bd_fill")}
+    found = merge(rows, subs, [], [], LABELS, STEPS)
+    assert [(e.field, e.old, e.new) for e in found] == [("rent", None, 1)]
