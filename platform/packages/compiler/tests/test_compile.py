@@ -316,3 +316,16 @@ def test_a_close_inside_a_subflow_reaches_the_case() -> None:
         assert b.get("attachedToRef") == "call_kyc_step"
         assert f'errorRef="Error_CLOSED_{k}"' in text
         assert f"closed:{k}" in text
+
+
+def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Belt and braces behind validation: a flow `sub__kyc` and sub-flow `kyc` share a key."""
+    import sys
+
+    compiled = sys.modules["zm_compiler.compile"]
+
+    wf = every_construct()
+    wf.flows[0].key = "sub__kyc"
+    monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
+    with pytest.raises(CompileError, match="two processes would have the key"):
+        compile(wf, "ec")

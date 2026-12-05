@@ -606,6 +606,7 @@ ARGS |= {  # sub-flows: test_add_use_and_remove_subflow and its neighbours run t
     "add_subflow": sent("add_subflow", {"key": "kyc", "name": "KYC", "stages": [SUB_STAGE]}),
     "update_subflow": sent("update_subflow", {"key": "kyc", "name": None, "stages": None}),
     "remove_subflow": sent("remove_subflow", {"key": "kyc"}),
+    "remove_subflow_use": sent("remove_subflow_use", {"flow": "store_launch", "key": "kyc_step"}),
     "use_subflow": sent(
         "use_subflow", {"flow": "store_launch", "subflow": "kyc", "key": "kyc_step", "after": []}
     ),
@@ -1994,3 +1995,39 @@ def test_removing_a_flow_and_an_unused_subflow(held: SimpleNamespace) -> None:
     held.doc["flows"][1]["key"] = "vendor"
     assert call(held, "remove_subflow", sent("remove_subflow", {"key": "kyc"}))["ok"]
     assert held.doc["subflows"] == {}
+
+
+def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNamespace) -> None:
+    two_flows_with_kyc(held)
+    held.doc["flows"][0]["stages"].append(
+        {
+            **copy.deepcopy(stage(held.doc, "bd_qualification")),
+            "key": "after_kyc",
+            "after": ["kyc_step"],
+        }
+    )
+    for t in held.doc["flows"][0]["stages"][-1]["tasks"]:
+        t["id"] = "after_kyc_task"
+    held.doc["flows"][0]["stages"][-1]["tasks"] = held.doc["flows"][0]["stages"][-1]["tasks"][:1]
+    args = {"flow": "store_launch", "key": "kyc_step"}
+    refused = call(held, "remove_subflow_use", sent("remove_subflow_use", args))
+    assert refused["ok"] is False and "stage 'after_kyc' runs after it" in refused["summary"]
+    held.doc["flows"][0]["stages"].pop()
+    assert call(held, "remove_subflow_use", sent("remove_subflow_use", args))["ok"]
+    assert "kyc_step" not in [s["key"] for s in held.doc["flows"][0]["stages"]]
+    assert "kyc" in held.doc["subflows"]  # the sub-flow stays
+    # the only stage of a flow, a plain stage, an unknown key
+    only = call(
+        held,
+        "remove_subflow_use",
+        sent("remove_subflow_use", {"flow": "vendor", "key": "kyc_step"}),
+    )
+    assert only["ok"] is False and "only stage" in only["summary"]
+    plain = call(
+        held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "bd_qualification"})
+    )
+    assert plain["ok"] is False and "remove_stage" in plain["summary"]
+    assert (
+        call(held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "nope"}))["ok"]
+        is False
+    )

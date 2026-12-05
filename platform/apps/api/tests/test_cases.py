@@ -769,9 +769,12 @@ def test_a_close_inside_a_subflow_queues_what_follows_the_use() -> None:
 class _History:
     def __init__(self) -> None:
         self.asked: list[str] = []
+        self.rows: list[dict[str, Any]] | None = None
 
     async def history_activities(self, instance: str) -> list[dict[str, Any]]:
         self.asked.append(instance)
+        if self.rows is not None and instance == "p1":
+            return self.rows
         return [_call("call_aml")]
 
 
@@ -786,3 +789,83 @@ def test_inner_activities_follow_the_main_rows_of_each_use() -> None:
     out = asyncio.run(cases.with_inner_activities(ctx, rows, {"kyc_step"}))
     assert [a["activityId"] for a in out] == ["call_bd", "call_kyc_step", "call_design", "call_aml"]
     assert engine.asked == ["k1"]
+
+
+class _Counting:
+    """A history client counting reads and how many ran at once."""
+
+    def __init__(self) -> None:
+        self.reads: list[str] = []
+        self.now = self.most = 0
+
+    async def history_activities(self, instance: str) -> list[dict[str, Any]]:
+        self.reads.append(instance)
+        self.now += 1
+        self.most = max(self.most, self.now)
+        await asyncio.sleep(0)
+        self.now -= 1
+        return [_call("call_aml")]
+
+
+def test_a_list_reads_inner_history_only_for_uses_still_running_and_boundedly() -> None:
+    engine = _Counting()
+    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    flow = {"stages": _sub_flow()}
+    finished = [
+        _call("call_kyc_step", endTime="2026-01-03T00:00:00.000+0000", calledProcessInstanceId="x")
+    ]
+    running = [_call("call_kyc_step", calledProcessInstanceId="k")]
+    limit = asyncio.Semaphore(8)
+
+    async def go(rows: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+        return list(
+            await asyncio.gather(*(cases.list_activities(ctx, r, flow, limit) for r in rows))
+        )
+
+    done = asyncio.run(go([finished] * 500))
+    assert engine.reads == []  # no inner reads for 500 finished uses
+    assert {a["activityId"] for a in done[0]} == {"call_kyc_step", "call_id_check", "call_aml"}
+    found = cases.stage_states(_sub_flow(), {"case_status": "open"}, done[0])
+    assert states(found)["aml"] == "done" and states(found)["id_check"] == "done"
+    asyncio.run(go([running] * 50))
+    assert len(engine.reads) == 50  # one each
+    assert 1 < engine.most <= 8  # concurrent, bounded
+
+
+def test_department_reach_counts_a_stage_inside_a_running_subflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = lambda k, d: {"key": k, "name": k, "department": d}  # noqa: E731
+    doc = {
+        "subflows": {"kyc": {"name": "KYC", "stages": [stage("aml", "legal")]}},
+        "flows": [
+            {"key": "f", "stages": [stage("first", "bd"), {"use": "kyc", "key": "kyc_step"}]}
+        ],
+    }
+
+    async def workflows(*_: Any) -> dict[int, Any]:
+        return {1: doc}
+
+    async def variables(*_: Any, **__: Any) -> list[Any]:
+        return []  # the root has no marker for an inner stage yet
+
+    class Conn:
+        async def execute(self, *_: Any, **__: Any) -> list[Any]:
+            return []
+
+    engine = _History()
+    engine.rows = [_call("call_kyc_step", calledProcessInstanceId="k1")]
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(cases, "history_variables", variables)
+    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    case = tasks.Case(
+        id=uuid.uuid4(),
+        code="MX-1",
+        flow="f",
+        release_version=1,
+        process_instance_id="p1",
+        created_at=None,  # type: ignore[arg-type]
+    )
+    reach = lambda d: asyncio.run(cases._reach_of(ctx, Conn(), frozenset(d), [case]))  # type: ignore[arg-type]  # noqa: E731
+    assert reach({"legal"}) == {"MX-1"}
+    assert reach({"bd"}) == set()  # bd has no stage inside it

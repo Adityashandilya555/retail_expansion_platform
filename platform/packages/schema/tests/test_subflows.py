@@ -137,3 +137,10 @@ def test_show_sees_a_subflows_fields(doc: dict[str, Any]) -> None:
     assert validate(doc) == []
     doc["subflows"]["kyc"]["stages"][0]["tasks"][0].pop("form")
     assert [e.path for e in validate(doc)] == ["flows[0].stages[2].tasks[0].show[0]"]
+
+
+def test_a_flow_key_starting_sub_dunder_is_refused(doc: dict[str, Any]) -> None:
+    doc["flows"][0]["key"] = "sub__kyc"
+    errors = validate(doc)
+    assert [e.path for e in errors] == ["flows[0].key"]
+    assert "reserved" in errors[0].message

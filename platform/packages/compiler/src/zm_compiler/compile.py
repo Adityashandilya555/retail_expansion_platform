@@ -507,24 +507,31 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
     bpmn: dict[str, bytes] = {}
     keys: dict[str, str] = {}
     subflow_keys: dict[str, str] = {}
+
+    def add(proc: Proc) -> None:
+        name = f"{proc.pid}.bpmn"
+        if name in bpmn:  # two processes with one key: the second would silently replace the first
+            raise CompileError(f"two processes would have the key {proc.pid!r}")
+        bpmn[name] = proc.xml().encode()
+
     for flow in wf.flows:
         main = c.main(flow)
         keys[flow.key] = main.pid
-        bpmn[f"{main.pid}.bpmn"] = main.xml().encode()
+        add(main)
         for stage in flow.stages:
             if isinstance(stage, Stage):
                 proc = c.stage(flow, stage)
-                bpmn[f"{proc.pid}.bpmn"] = proc.xml().encode()
+                add(proc)
     used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
     for sub_key, sub in wf.subflows.items():
         if sub_key not in used:
             continue
         subflow_keys[sub_key] = subflow_process_key(client_slug, sub_key)
         sproc = c.subflow(sub_key)
-        bpmn[f"{sproc.pid}.bpmn"] = sproc.xml().encode()
+        add(sproc)
         for stage in sub.stages:
             proc = c.stage(sub_key, stage)
-            bpmn[f"{proc.pid}.bpmn"] = proc.xml().encode()
+            add(proc)
     groups = [
         Group(group_id(d.key, lv.n), f"{d.name} L{lv.n} · {lv.name}")
         for d in wf.org.departments

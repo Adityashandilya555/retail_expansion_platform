@@ -244,6 +244,13 @@ class SubflowRef(_Edit):
     key: str
 
 
+class SubflowUseRef(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    key: str
+    """The use's key in the flow, from get_overview."""
+
+
 class SubflowUseIn(_Edit):
     flow: str
     """Flow key, from get_overview."""
@@ -1002,6 +1009,19 @@ def use_subflow(doc: Doc, a: SubflowUseIn) -> Patch:
     _subflow(doc, a.subflow)
     value = {"use": a.subflow, "key": a.key, "after": a.after}
     return [{"op": "add", "path": _ptr("flows", fi, "stages", "-"), "value": value}]
+
+
+def remove_subflow_use(doc: Doc, a: SubflowUseRef) -> Patch:
+    fi = _flow(doc, a.flow)
+    stages = doc["flows"][fi]["stages"]
+    si = _index(stages, a.key, "stage")
+    if "use" not in stages[si]:
+        raise UnprocessableContent(f"'{a.key}' is a stage, not a sub-flow use: use remove_stage")
+    blockers = [f"stage '{s['key']}' runs after it" for s in stages if a.key in s.get("after", [])]
+    _must_be_unused(blockers, f"Sub-flow use '{a.key}'")
+    if len(stages) == 1:
+        raise Conflict(f"'{a.key}' is the only stage of flow '{a.flow}': a flow needs a stage")
+    return [{"op": "remove", "path": _ptr("flows", fi, "stages", si)}]
 
 
 def set_after(doc: Doc, a: StageAfter) -> Patch:
@@ -1909,6 +1929,14 @@ TOOLS: dict[str, Tool] = {
         SubflowUseIn,
         edit=use_subflow,
         summary=lambda a: f"{a.flow} uses sub-flow {a.subflow} as {a.key}",
+        strict=False,
+    ),
+    "remove_subflow_use": Tool(
+        "Stop a flow running a sub-flow: remove the use (the sub-flow itself stays). Refused"
+        " while another stage of the flow runs after it, or if it is the flow's only stage.",
+        SubflowUseRef,
+        edit=remove_subflow_use,
+        summary=lambda a: f"{a.flow} no longer uses sub-flow stage {a.key}",
         strict=False,
     ),
     "set_after": Tool(

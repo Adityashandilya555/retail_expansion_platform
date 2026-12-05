@@ -369,8 +369,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if flow.key in flow_keys:
                 err(join(fp, "key"), f"duplicate flow key '{flow.key}'")
             flow_keys.add(flow.key)
-            if flow.key == "sub":
-                err(join(fp, "key"), "'sub' is reserved for sub-flow processes")
+            if flow.key == "sub" or flow.key.startswith("sub__"):
+                err(
+                    join(fp, "key"),
+                    "'sub' and keys starting 'sub__' are reserved for sub-flow processes",
+                )
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
             start_fields = check_form(flow.start.form, join(fp, "start.form"))

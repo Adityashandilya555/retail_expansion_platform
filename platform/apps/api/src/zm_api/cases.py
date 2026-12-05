@@ -341,13 +341,25 @@ async def list_cases(
     # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
     # instance's activities.
     activities = await _closed_activities(ctx, closed)
-    for c in picked:  # a case in a sub-flow shows its inner stages from the called instance
-        flow_def = tasks._flow(workflows[c.release_version], c.flow)
-        if flow_def is not None and (uses := uses_of(flow_def)):
-            own = activities.get(c.process_instance_id)
-            if own is None:
+    limit = asyncio.Semaphore(CLOSED_READS)
+
+    async def expand(c: tasks.Case, flow_def: Mapping[str, Any]) -> None:
+        """A case in a sub-flow shows its inner stages: a use that is running (or was cut short)
+        from its called instance, a finished one as done from the root's row alone."""
+        own = activities.get(c.process_instance_id)
+        if own is None:
+            async with limit:
                 own = await ctx.operaton.history_activities(c.process_instance_id)
-            activities[c.process_instance_id] = await with_inner_activities(ctx, own, uses)
+        activities[c.process_instance_id] = await list_activities(ctx, own, flow_def, limit)
+
+    await asyncio.gather(
+        *(
+            expand(c, flow_def)
+            for c in picked
+            if (flow_def := tasks._flow(workflows[c.release_version], c.flow)) is not None
+            and uses_of(flow_def)
+        )
+    )
     open_counts = await _task_counts(ctx, [c.code for c in picked])
     mine: dict[str, int] = {}
     for t in inbox:
@@ -529,7 +541,7 @@ async def _reach_of(
         return {s["key"] for s in (flow or {}).get("stages", []) if s["department"] in departments}
 
     stages = {c.process_instance_id: (c, ours(c)) for c in found}
-    out = set()
+    out: set[str] = set()
     submitted = await conn.execute(
         text(
             "select distinct c.code, c.release_version, s.task_def_key from app.submissions s"
@@ -548,6 +560,33 @@ async def _reach_of(
         c, keys = stages[v["processInstanceId"]]
         if v["name"].removeprefix("m_") in keys:
             out.add(c.code)
+    # a stage inside a running sub-flow has no marker on the root until the sub-flow returns: its
+    # `call_<stage>` activity in the called instance says it was reached (S3-54)
+    limit = asyncio.Semaphore(CLOSED_READS)
+
+    async def inner(c: tasks.Case, keys: set[str]) -> None:
+        flow = tasks._flow(workflows[c.release_version], c.flow) or {"stages": []}
+        mine = {s["key"] for s in flow["stages"] if s.get("via") and s["key"] in keys}
+        async with limit:
+            own = await ctx.operaton.history_activities(c.process_instance_id)
+        rows = await list_activities(ctx, own, flow, limit)
+        if any(str(a.get("activityId", "")).removeprefix("call_") in mine for a in rows):
+            out.add(c.code)
+
+    await asyncio.gather(
+        *(
+            inner(c, keys)
+            for c, keys in stages.values()
+            if c.code not in out
+            and keys
+            and any(
+                s.get("via") and s["key"] in keys
+                for s in (tasks._flow(workflows[c.release_version], c.flow) or {"stages": []})[
+                    "stages"
+                ]
+            )
+        )
+    )
     return out
 
 
@@ -583,6 +622,44 @@ async def with_inner_activities(
         if called and str(a.get("activityId", "")).removeprefix("call_") in uses:
             inner += await ctx.operaton.history_activities(str(called))
     return [*activities, *inner]
+
+
+async def list_activities(
+    ctx: ClientContext,
+    own: list[Json],
+    flow_def: Mapping[str, Any],
+    limit: asyncio.Semaphore,
+) -> list[Json]:
+    """`own` (a case's root call activities) for a list row: each sub-flow use that is running or
+    was cut short adds its called instance's rows (one read, bounded by `limit`); a use that
+    finished adds a done row per inner stage without any read (S3-54)."""
+    inside: dict[str, list[str]] = {}
+    for s in flow_def["stages"]:
+        if s.get("via"):
+            inside.setdefault(s["via"], []).append(s["key"])
+
+    async def read(called: str) -> list[Json]:
+        async with limit:
+            return await ctx.operaton.history_activities(called)
+
+    reads, done = [], []
+    for a in own:
+        use = str(a.get("activityId", "")).removeprefix("call_")
+        if use not in inside:
+            continue
+        if a.get("endTime") and not a.get("canceled"):
+            done += [
+                {
+                    "activityId": f"call_{k}",
+                    "startTime": a.get("startTime"),
+                    "endTime": a["endTime"],
+                }
+                for k in inside[use]
+            ]
+        elif a.get("calledProcessInstanceId"):
+            reads.append(read(str(a["calledProcessInstanceId"])))
+    found = await asyncio.gather(*reads)
+    return [*own, *done, *(row for rows in found for row in rows)]
 
 
 async def _closed_activities(ctx: ClientContext, closed: list[tasks.Case]) -> dict[str, list[Json]]:
