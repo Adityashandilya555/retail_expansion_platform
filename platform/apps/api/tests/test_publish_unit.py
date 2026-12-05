@@ -399,6 +399,11 @@ def test_deploy_turns_the_engines_parse_report_into_a_400_and_passes_other_error
         )
     assert refused.value.engine == publish.engine_messages(PARSE_REFUSAL["details"])
 
+    unreadable = OperatonError("deploy", 400, "ParseException", {})
+    with pytest.raises(OperatonError) as kept:
+        asyncio.run(publish._deploy(_Engine(unreadable), "c", files))
+    assert kept.value is unreadable
+
     down = OperatonError("deploy", 503, None)
     with pytest.raises(OperatonError) as passed:
         asyncio.run(publish._deploy(_Engine(down), "c", files))

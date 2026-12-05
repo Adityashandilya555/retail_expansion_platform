@@ -209,3 +209,42 @@ def test_names_the_engine_evaluates_cannot_hold_an_expression(minimal: dict[str,
         "org.departments[0].levels[0].name",
         "org.departments[0].name",
     ]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    ["area > 100", "!(a && b)", "area >= 1.5 or not b", "name == 'Mumbai'", 'a != "x" || b'],
+)
+def test_a_text_rule_of_field_keys_literals_and_operators_passes(rule: str) -> None:
+    from zm_schema.semantics import rule_problem
+
+    assert rule_problem(rule, ["area", "a", "b", "name"]) is None
+
+
+@pytest.mark.parametrize(
+    ("rule", "why"),
+    [
+        ("area.getClass()", "'.' is not allowed"),
+        ("execution.getProcessEngineServices()", "'execution' is not a field key"),
+        ("${area > 1}", "'$' is not allowed"),
+        ("#{area}", "'#' is not allowed"),
+        ("area > 1) || (true", "no matching '('"),
+        ("(area > 1", "never closed"),
+        ("area(1) > 1", "calls a function"),
+        ("rent > 1", "'rent' is not a field key"),
+        ("area['x']", "'[' is not allowed"),
+        ("name == 'a${x}'", "is not allowed"),
+    ],
+)
+def test_a_text_rule_cannot_reach_the_engine_as_code(rule: str, why: str) -> None:
+    # the engine runs rules as JUEL with no sandbox (#213)
+    from zm_schema.semantics import rule_problem
+
+    assert why in (rule_problem(rule, ["area", "name"]) or "")
+
+
+def test_route_and_skip_rules_are_checked_at_their_path(minimal: dict[str, Any]) -> None:
+    task = minimal["flows"][0]["stages"][0]["tasks"][0]
+    task["skip_if"] = "x.getClass()"
+    paths = [e.path for e in validate(minimal)]
+    assert paths == ["flows[0].stages[0].tasks[0].skip_if"]

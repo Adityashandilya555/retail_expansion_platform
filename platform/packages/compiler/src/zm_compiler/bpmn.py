@@ -64,7 +64,7 @@ class Proc:
             raise ValueError(f"form key {kw['form']!r} must not contain an expression")
         if kind == "task" and any(e in name for e in EXPRESSION):
             # Operaton evaluates a user task's name when it creates the task (TaskDecorator)
-            raise ValueError(f"task name {name!r} of {id_} must not contain an expression")
+            raise CompileError(f"task name {name!r} of {id_} must not contain an expression")
         self.nodes[id_] = dict(kind=kind, name=name, **kw)
         return id_
 

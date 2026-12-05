@@ -146,11 +146,10 @@ async def _deploy(operaton: Any, slug: str, files: dict[str, str]) -> dict[str, 
     try:
         return await operaton.deploy(f"{slug}-release", files, source=SOURCE)
     except OperatonError as e:
-        if e.details is None:
+        messages = engine_messages(e.details) if e.details is not None else []
+        if not messages:  # no parse report we can read: keep the engine's own error
             raise
-        raise BadRequest(
-            "The process engine refused the release", engine=engine_messages(e.details)
-        ) from None
+        raise BadRequest("The process engine refused the release", engine=messages) from None
 
 
 def engine_messages(details: dict[str, Any]) -> list[EngineMessage]:

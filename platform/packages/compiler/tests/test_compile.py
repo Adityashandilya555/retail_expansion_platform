@@ -190,3 +190,24 @@ def test_a_task_name_cannot_be_an_expression() -> None:
 def test_stage_names_stay_inside_their_string_literal() -> None:
     assert set_var("stage", "Legal \\") == "${execution.setVariable('stage', 'Legal \\\\')}"
     assert set_var("stage", "it's") == "${execution.setVariable('stage', 'it\\'s')}"
+
+
+def test_a_rule_that_slips_past_validation_still_cannot_be_compiled() -> None:
+    from zm_compiler.compile import _Compiler
+
+    wf = every_construct()
+    c = _Compiler(wf, "ec")
+    assert c.cond("area > 100") == "area > 100"
+    with pytest.raises(CompileError, match="is not a field key"):
+        c.cond("execution.getProcessEngineServices()")
+
+
+def test_a_route_to_a_task_with_a_skip_rule_goes_through_its_skip_gateway() -> None:
+    # without it, a task reached by a route ignored its skip_if (found in #213's review)
+    root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    targets = {
+        f.get("name"): f.get("targetRef")
+        for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+        if f.get("sourceRef") == "bd_route_gw"
+    }
+    assert targets == {"Large": "bd_large_skip", "Otherwise": "bd_small"}

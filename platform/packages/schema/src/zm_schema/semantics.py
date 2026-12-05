@@ -5,7 +5,7 @@
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -33,6 +33,43 @@ TERMINALS = {"@close", "@end"}
 EXPRESSION = ("${", "#{")
 """Operaton evaluates a user task's name (and the approval task names built from department
 names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
+
+
+RULE_TOKEN = re.compile(
+    r"\s+|(?P<num>\d+(?:\.\d+)?)|(?P<str>'[^'\\$#{}]*'|\"[^\"\\$#{}]*\")"
+    r"|(?P<name>[A-Za-z_][A-Za-z0-9_]*)|(?P<op>==|!=|<=|>=|&&|\|\||[<>!()])"
+)
+RULE_WORDS = {"and", "or", "not", "true", "false", "null", "empty"}
+
+
+def rule_problem(rule: str, fields: Iterable[str]) -> str | None:
+    """Why a text rule can't go to the engine, or None. The engine runs it as JUEL with no
+    sandbox, so only field keys, literals, comparisons, logic and brackets are allowed: no
+    `.`, calls, `${` or `#{` (#213). shortcut: a token whitelist, replaced by #214's typed
+    conditions."""
+    known = set(fields)
+    depth, pos, prev = 0, 0, ""
+    while pos < len(rule):
+        m = RULE_TOKEN.match(rule, pos)
+        if m is None:
+            return (
+                f"'{rule[pos]}' is not allowed in a rule: use field keys, numbers, quoted text,"
+                " comparisons, && || ! and brackets"
+            )
+        tok, pos = m.group(), m.end()
+        if m.group("name") and tok not in known and tok.lower() not in RULE_WORDS:
+            return f"'{tok}' is not a field key"
+        if tok == "(":
+            if prev and (prev[0].isalpha() or prev[0] == "_") and prev.lower() not in RULE_WORDS:
+                return f"'{prev}(' calls a function: rules can't"
+            depth += 1
+        elif tok == ")":
+            depth -= 1
+            if depth < 0:
+                return "a ')' has no matching '('"
+        if tok.strip():
+            prev = tok
+    return "a '(' is never closed" if depth else None
 
 
 def group_id(department: str, level: int) -> str:
@@ -261,6 +298,8 @@ def semantic_errors(doc: WorkflowV1) -> list[Error]:
     def check_rule(rule: object, path: str) -> None:
         if isinstance(rule, InitiatorAtLeastRule):
             check_dept_level(rule.initiator_at_least, join(path, "initiator_at_least"))
+        elif isinstance(rule, str) and (problem := rule_problem(rule, doc.fields)):
+            err(path, problem)
 
     # ── flows ──
     flow_keys: set[str] = set()

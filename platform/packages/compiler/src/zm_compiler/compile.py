@@ -22,6 +22,7 @@ from zm_schema.models import (
     Stage,
     Task,
 )
+from zm_schema.semantics import rule_problem
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
@@ -83,6 +84,8 @@ class _Compiler:
                 for g in self.groups_for(dl.department, dl.level, or_above=True)
             ]
             return "(" + " || ".join(checks) + ")"
+        if problem := rule_problem(str(rule), self.wf.fields):
+            raise CompileError(f"rule {rule!r}: {problem}")
         return str(rule)
 
     def rule_fields(self, flow: Flow) -> list[str]:
@@ -211,6 +214,7 @@ class _Compiler:
         p = Proc(key, stage.name, startable=False)
         steps = stage.tasks
         rule_fields = self.rule_fields(flow)
+        skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
 
         def entry(i: int) -> str:
             if i >= len(steps):
@@ -230,13 +234,20 @@ class _Compiler:
                 p.node(f"join{i}", "par")
                 for t in s.parallel:
                     p.flow(f"split{i}", t.id)
-                    self.task(p, t, f"join{i}", rule_fields)
+                    self.task(p, t, f"join{i}", rule_fields, skips)
                 p.flow(f"join{i}", nxt)
             else:
-                self.task(p, s, nxt, rule_fields)
+                self.task(p, s, nxt, rule_fields, skips)
         return p
 
-    def task(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
+    def task(
+        self,
+        p: Proc,
+        t: Task,
+        nxt: str,
+        rule_fields: list[str],
+        skips: frozenset[str] | set[str] = frozenset(),
+    ) -> None:
         tid = t.id
         approval_ids = self.approval_ids(t)
         after = approval_ids[0] if approval_ids else nxt
@@ -248,7 +259,7 @@ class _Compiler:
                 return "done"
             if to == "@close":
                 return CLOSED
-            return to
+            return f"{to}_skip" if to in skips else to  # a route still honours the skip rule
 
         if t.skip_if is not None:
             c = self.cond(t.skip_if)

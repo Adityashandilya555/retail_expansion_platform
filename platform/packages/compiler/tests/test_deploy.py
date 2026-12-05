@@ -118,11 +118,8 @@ def complete(rest: httpx.Client, business_key: str, task_key: str, **values: str
     assert done.status_code == 204, done.text
 
 
-def test_every_construct_deploys_and_runs(rest, deploy) -> None:
-    """Every construct the compiler emits, in one release (#213): each new construct adds to the
-    fixture, so a shape the engine refuses fails here, not on a client's Publish."""
-    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
-    deploy(release, "every-construct-test")
+def start_every(rest: httpx.Client, release: Release, area: int) -> tuple[str, str]:
+    """Start the every-construct flow; return (business key, main process instance id)."""
     business_key = f"EC-{uuid.uuid4().hex[:6]}"
     started = rest.post(
         f"/process-definition/key/{release.process_keys['every']}/start",
@@ -130,17 +127,60 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
             "businessKey": business_key,
             "variables": {
                 "initiator_groups": {"value": ",bd__L1,", "type": "String"},
-                "area": {"value": 50, "type": "Long"},
+                "area": {"value": area, "type": "Long"},
                 "site_owner": {"value": "someone", "type": "String"},
             },
         },
     )
     assert started.status_code == 200, started.text
+    return business_key, started.json()["id"]
+
+
+def main_variable(rest: httpx.Client, main_id: str, name: str) -> list[Any]:
+    found = rest.get(
+        "/history/variable-instance", params={"processInstanceId": main_id, "variableName": name}
+    ).json()
+    return [v["value"] for v in found]
+
+
+def test_every_construct_deploys_and_runs(rest, deploy) -> None:
+    """Every construct the compiler emits, in one release (#213): each new construct adds to the
+    fixture, so a shape the engine refuses fails here, not on a client's Publish."""
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "every-construct-test")
+
+    # short path: one button, the route's otherwise, @end
+    business_key, main_id = start_every(rest, release, 50)
     complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")  # one button
     complete(rest, business_key, "bd_route")  # area 50: otherwise, the next step
     complete(rest, business_key, "bd_small", bd_small_outcome="done")  # @end: the stage is done
-    stage = rest.get(
-        "/history/variable-instance",
-        params={"processInstanceId": started.json()["id"], "variableName": "stage"},
-    ).json()
-    assert [v["value"] for v in stage] == ["Legal \\"]  # the backslash stayed in its literal
+    assert main_variable(rest, main_id, "stage") == ["Legal \\"]  # the backslash stayed put
+
+    # long path: route to a task with a skip rule, parallel lanes for a user field, then Legal's
+    # approval sends back once and rejects
+    business_key, main_id = start_every(rest, release, 500)
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+    complete(rest, business_key, "bd_route")  # area 500: Large, not skipped (< 1000)
+    complete(rest, business_key, "bd_large")
+    for lane in ("bd_lane_a", "bd_lane_b"):
+        (task,) = rest.get(
+            "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": lane}
+        ).json()
+        if lane == "bd_lane_b":
+            assert task["assignee"] == "someone"  # from_field site_owner
+        complete(rest, business_key, lane)
+    appr = "legal_draft__appr_legal_L2"
+    complete(rest, business_key, "legal_prep")
+    complete(rest, business_key, "legal_draft")
+    complete(rest, business_key, appr, **{f"{appr}_outcome": "send_back__legal_prep"})
+    complete(rest, business_key, "legal_prep")  # sent back here
+    complete(rest, business_key, "legal_draft")
+    complete(rest, business_key, appr, **{f"{appr}_outcome": "reject"})
+    assert main_variable(rest, main_id, "case_status") == ["closed:legal"]
+
+    # skip path: area over 1000 skips Large and goes straight to the lanes
+    business_key, _ = start_every(rest, release, 5000)
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+    complete(rest, business_key, "bd_route")
+    lanes = rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
+    assert sorted(t["taskDefinitionKey"] for t in lanes) == ["bd_lane_a", "bd_lane_b"]
