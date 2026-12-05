@@ -524,3 +524,21 @@ def test_the_closed_case_activity_ends_with_its_stages_closed(world: World) -> N
     assert ("submitted", "legal_change_request") in seen
     assert {("stage_closed", "legal"), ("stage_closed", "finance")} <= set(seen)
     assert ("stage_done", "legal") not in seen
+
+
+def test_field_history_of_monthly_rent_has_its_step_and_no_engine_copies(world: World) -> None:
+    """#251 acceptance: `monthly_rent` is set at `bd_site_details`, by BD L1; a stage's variable
+    copies (`in`/`out variables="all"`) are no changes: no entry repeats its field's value."""
+    path = f"/app/cases/{world.codes['A']}/history"
+    rent = world.get("bd2", path, field="monthly_rent")["entries"]
+    assert [(e["old"], e["source"], e["step"], e["by"]) for e in rent] == [
+        (None, "submission", "bd_site_details", str(world.users["bd1"]))
+    ]
+    every = world.get("bd2", path)["entries"]
+    for name in {e["field"] for e in every}:
+        mine = [e for e in every if e["field"] == name]
+        assert all(e["old"] != e["new"] for e in mine), (name, mine)
+    assert (
+        world.http.get(path, params={"field": "initiator"}, headers=world.auth("bd2")).status_code
+        == 404
+    )
