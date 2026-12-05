@@ -3,7 +3,7 @@ old one.
 
 A correction is a new `app.case_values` row for the field (and one per computed field that reads
 it, recomputed), with `correction_id` set, and one `app.value_corrections` row saying who, which
-field, from what to what and why (vault migration 0021). The old rows stay: the field's history
+field, from what to what and why (vault migration 0022). The old rows stay: the field's history
 (`field_history`) reads both. The value is parsed and validated with the case's own release's form
 definitions, through the path a submit uses (`tasks._validate`).
 

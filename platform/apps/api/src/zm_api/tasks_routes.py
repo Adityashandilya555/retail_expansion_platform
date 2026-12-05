@@ -189,7 +189,7 @@ async def list_tasks(
             # Legal L2 `own` sees Ops' team tasks, and only their own cases' in Legal)
             departments = {
                 st["key"]: st["department"]
-                for fl in (active.workflow["flows"] if active else [])
+                for fl in (tasks.flat_flows(active.workflow) if active else [])
                 for st in fl["stages"]
             }
             found = [

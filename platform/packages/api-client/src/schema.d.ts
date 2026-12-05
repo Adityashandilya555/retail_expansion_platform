@@ -3251,6 +3251,16 @@ export interface components {
              * @enum {string}
              */
             state: "queued" | "open" | "done" | "closed" | "skipped";
+            /**
+             * Via
+             * @description The sub-flow use holding the stage, or None (S3-54).
+             */
+            via?: string | null;
+            /**
+             * Via Name
+             * @description That sub-flow's name: shown as a group label over its stages.
+             */
+            via_name?: string | null;
         };
         /** StepOut */
         StepOut: {
@@ -3497,6 +3507,10 @@ export interface components {
             name: string;
             /** Sla Days */
             sla_days?: number | null;
+            /** Via */
+            via?: string | null;
+            /** Via Name */
+            via_name?: string | null;
         };
         /** UploadIn */
         UploadIn: {

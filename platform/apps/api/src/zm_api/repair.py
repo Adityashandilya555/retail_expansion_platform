@@ -200,7 +200,11 @@ async def plan(
     flow = tasks._flow(workflow, case.flow)
     if flow is None:
         raise NotFound("No such case")
-    stages: list[Mapping[str, Any]] = flow["stages"]
+    inside = {s["key"]: s["via"] for s in flow["stages"] if s.get("via")}
+    if stage in inside:  # the engine runs a sub-flow as one call activity of the main process
+        use = inside[stage]
+        raise Conflict(f"Stage '{stage}' is inside sub-flow '{use}': move or skip '{use}' instead")
+    stages = _entries(workflow, case.flow)
     if stage not in {s["key"] for s in stages}:
         raise UnprocessableContent(
             "No such stage", errors=[FieldError(path="/stage", message="Not a stage of this flow")]
@@ -249,7 +253,8 @@ async def plan(
         instructions += _joins(stages, {stage}, on - cut_stages, await _done(ctx, case))
     by_stage: dict[str, list[Json]] = {}
     for t in open_tasks:
-        k = (tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}).get("key")
+        found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
+        k = found_in.get("via") or found_in.get("key")  # a step in a sub-flow: its use is cut
         if k in cut_stages:
             by_stage.setdefault(k, []).append(t)
     return Plan(
@@ -273,6 +278,17 @@ async def plan(
         ],
         starts,
     )
+
+
+def _entries(workflow: Mapping[str, Any], flow_key: str) -> list[dict[str, Any]]:
+    """The flow's stages as its main process runs them: each sub-flow use is one stage, named
+    for its sub-flow (a repair can't reach inside it)."""
+    flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
+    subflows = workflow.get("subflows", {})
+    return [
+        {**e, "name": subflows.get(e["use"], {}).get("name", e["key"])} if "use" in e else e
+        for e in flow["stages"]
+    ]
 
 
 async def _plan_reopen(
@@ -351,7 +367,7 @@ async def stages(ctx: ClientContext, code: str) -> list[RepairStageOut]:
     flow = tasks._flow(workflow, case.flow)
     if flow is None:
         raise NotFound("No such case")
-    return [RepairStageOut(key=s["key"], name=s["name"]) for s in flow["stages"]]
+    return [RepairStageOut(key=s["key"], name=s["name"]) for s in _entries(workflow, case.flow)]
 
 
 async def preview(

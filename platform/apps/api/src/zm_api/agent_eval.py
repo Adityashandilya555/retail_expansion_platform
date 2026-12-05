@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zm_api import settings, templates
 from zm_api.agent import tools
 from zm_api.drafts import validate
+from zm_schema import flat_stages
 
 Doc = dict[str, Any]
 CASES = Path(__file__).parents[2] / "tests" / "agent_eval" / "cases"
@@ -225,7 +226,7 @@ def view(doc: Doc, start: Doc) -> Doc:
         placed[name] = [by_key[k] for k in dict.fromkeys(keys) if k in by_key]
     found = []
     for flow in doc.get("flows", []):
-        for stage in flow.get("stages", []):
+        for stage in flat_stages(doc, flow):
             for item in stage.get("tasks", []):
                 for task in item.get("parallel", [item]):
                     chain = (task.get("approval") or {}).get("chain", [])

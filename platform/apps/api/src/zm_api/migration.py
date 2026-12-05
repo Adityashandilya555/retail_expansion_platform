@@ -44,7 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import corrections, releases, repair
+from zm_api import corrections, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound
@@ -213,15 +213,36 @@ async def _assess(
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
     from `old` to `new`."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
-    stage_names = {s["key"]: s.get("name", s["key"]) for s in flow.get("stages", [])}
+    stage_names = {
+        s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
+    }
+    uses = {e["key"] for e in flow.get("stages", []) if "use" in e}
     out = Running(case.code, case.flow)
     main_key = old.process_keys.get(case.flow)
+    # a sub-flow's process (S3-54) runs its stages one level further down
+    subflows = (
+        {
+            f"{main_key.removesuffix('__' + case.flow)}__sub__{k}"
+            for k in old.workflow.get("subflows", {})
+        }
+        if main_key
+        else set()
+    )
     async with gate:
         children = await operaton.find_instances({"superProcessInstance": case.process_instance_id})
         trees = await asyncio.gather(
             operaton.activity_instances(case.process_instance_id),
             *(operaton.activity_instances(c["id"]) for c in children),
         )
+        inner: list[Json] = []
+        for c in children:
+            if plans.key_of.get(c.get("definitionId", "")) in subflows:
+                inner += await operaton.find_instances({"superProcessInstance": c["id"]})
+        trees = [
+            *trees,
+            *await asyncio.gather(*(operaton.activity_instances(c["id"]) for c in inner)),
+        ]
+        children = [*children, *inner]
     if main_key is None or main_key not in plans.target:
         out.problems.append(f"The {flow.get('name', case.flow)} flow isn't in v{new.version}")
     if instance.get("definitionId") not in plans.key_of:  # moved, and not recorded yet
@@ -242,6 +263,8 @@ async def _assess(
         for a in activities(tree):
             name = a.get("activityName") or a.get("activityId")
             kind = a.get("activityType")
+            if kind == "callActivity" and str(a["activityId"]).removeprefix("call_") in uses:
+                continue  # the use holds no stage of its own: its sub-flow's stages are listed
             if kind == "callActivity":
                 out.stages.append(stage_names.get(str(a["activityId"]).removeprefix("call_"), name))
             elif kind == "userTask":
