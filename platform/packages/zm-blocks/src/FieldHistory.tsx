@@ -89,7 +89,8 @@ export function FieldHistory({
               >
                 <Text size="sm" c="dimmed">
                   {e.by_name ?? "The system"}
-                  {e.step_name && ` · ${e.step_name}`} ·{" "}
+                  {e.step_name && ` · ${e.step_name}`}
+                  {e.reason && ` · ${e.reason}`} ·{" "}
                   <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
                 </Text>
               </Timeline.Item>

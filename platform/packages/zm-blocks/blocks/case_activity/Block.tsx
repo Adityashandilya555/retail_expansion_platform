@@ -1,7 +1,7 @@
 import { SegmentedControl, Stack, Text, Timeline } from "@mantine/core";
 import { useState } from "react";
 import { useFieldHistory } from "../../src/FieldHistory";
-import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, Loading, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 type CaseEvent = CaseDetail["events"][number];
@@ -39,6 +39,12 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // S3-12: names only when the user may see the person field; else just that it moved
     if (e.kind === "reassigned") return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}`;
     if (e.kind === "repaired") return `${REPAIRS[e.action ?? "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
+    // S3-61: "Rent corrected from 120000 to 12000 by Asha: typo in LOI"; no values when the field is hidden from the user
+    if (e.kind === "corrected") {
+      const key = e.field ?? "";
+      const values = e.old !== null && e.old !== undefined && e.new !== null && e.new !== undefined ? ` from ${startFieldText(flow, key, e.old)} to ${startFieldText(flow, key, e.new)}` : "";
+      return `${e.label ?? key} corrected${values}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    }
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;
   };
   const [view, setView] = useState<"All" | "Changes">("All");

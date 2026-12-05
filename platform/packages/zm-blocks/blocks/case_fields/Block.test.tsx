@@ -99,3 +99,68 @@ test("S3-53: a failed history offers Retry", async () => {
   await userEvent.keyboard("{Escape}"); // closes the drawer
   await waitFor(() => expect(screen.queryByText("Couldn't load this history.")).toBeNull());
 });
+
+test("S3-61: Correct value needs a reason and shows the routing warning", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  const asked: string[] = [];
+  const calls = drawPage(overview(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_correct: true }),
+      "GET /app/cases/MX-0001/fields/city/correct/preview": (req) => {
+        asked.push(new URL(req.url).searchParams.get("value") ?? "");
+        return { routing: true, already_ran: ["Legal"], warning: "The case already went to Legal based on the old value. Use Repair to move it." };
+      },
+      "POST /app/cases/MX-0001/fields/city/correct": (req) => {
+        sent.push(req);
+        return { id: 1, field: "city", old: "Bengaluru", new: "Pune" };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Options for City" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct value: City" });
+  const city = within(dialog).getByRole("textbox", { name: /City/ });
+  await user.clear(city);
+  await user.type(city, "Pune");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  expect(await within(dialog).findAllByText("Required")).toHaveLength(1); // no reason: nothing is asked or sent
+  expect(asked).toEqual([]);
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "typo in LOI");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  expect(await within(dialog).findByText(/Use Repair to move it/)).toBeDefined(); // the warning waits for a second Confirm
+  expect(asked).toEqual(['"Pune"']);
+  expect(sent).toHaveLength(0);
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ value: "Pune", reason: "typo in LOI" });
+});
+
+test("a refused correction keeps the dialog open with the field's error; documents and users without can_correct have no menu", async () => {
+  const user = userEvent.setup();
+  drawPage(overview(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => ({ ...withDocuments(), can_correct: true }),
+      "GET /app/cases/MX-0001/fields/city/correct/preview": () => ({ routing: false, already_ran: [], warning: null }),
+      "POST /app/cases/MX-0001/fields/city/correct": () => problem(422, [{ path: "/value", message: "No change" }]),
+    },
+  });
+  await screen.findByText("Signed LOI");
+  expect(screen.queryByRole("button", { name: "Options for GST certificate" })).toBeNull(); // a document: replaced through its slot
+  await user.click(await screen.findByRole("button", { name: "Options for City" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct value: City" });
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "same");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  expect(await within(dialog).findByText("No change")).toBeDefined();
+  expect(screen.getByRole("dialog", { name: "Correct value: City" })).toBeDefined();
+});
+
+test("without can_correct there is no menu", async () => {
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  await screen.findByText("Site name");
+  expect(screen.queryByRole("button", { name: /Options for/ })).toBeNull();
+});

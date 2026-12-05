@@ -1,5 +1,6 @@
 import { Group, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { flowOf, startFieldText, WithCase } from "../../src/cases";
+import { CorrectValue } from "../../src/CorrectValue";
 import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
 
@@ -44,6 +45,7 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                           )}
                         </Text>
                         <FieldHistory code={c.code} field={f.key} label={f.label} flow={flow} />
+                        {c.can_correct && f.type !== "document" && <CorrectValue code={c.code} field={f} flow={flow} />}
                       </Group>
                     </div>
                   ))}

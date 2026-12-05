@@ -28,6 +28,8 @@ export type ZmFormProps = {
   files?: FileApi;
   /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
   loadPeople?: (field: string) => Promise<People>;
+  /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
+  submitLabel?: string;
 };
 
 export type Person = { id: string; name: string; email: string };
@@ -219,7 +221,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval, submitLabel = "Submit" }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -395,7 +397,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
               ))
             ) : (
               <Button type="submit" loading={pending !== null} disabled={uploading > 0}>
-                Submit
+                {submitLabel}
               </Button>
             )}
           </Group>

@@ -211,6 +211,26 @@ class FlowStart(_Edit):
     """As `start_form` of add_flow."""
 
 
+class ReassignPolicyIn(_Args):
+    by: Literal["level_above", "same_or_above"] | list[StartPerformer] = "level_above"
+    """`level_above`: the level above the holder; `same_or_above`: their level or above; or
+    named levels and roles."""
+    reason_required: bool = True
+
+
+class FlowPolicy(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    repair_by: list[LevelPerformer] | None = None
+    """Who may repair a case (move it, skip a stage, reopen it): null removes the key, so the
+    default (the top level of management) applies; leave it out to keep it."""
+    reassign: ReassignPolicyIn | None = None
+    """Who may reassign or delegate its steps: null removes the key; leave it out to keep it."""
+    correct_by: list[StartPerformer] | None = None
+    """Who may correct a submitted value: null removes the key, so only client admins may; leave
+    it out to keep it."""
+
+
 class FlowRef(_Edit):
     flow: str
 
@@ -871,6 +891,30 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
     start = {"performers": [p.model_dump() for p in a.performers], "form": a.form}
     form = _start_form(doc, a.form, doc["flows"][i]["case_label"])
     return [*form, {"op": "replace", "path": _ptr("flows", i, "start"), "value": start}]
+
+
+POLICY_KEYS = ("repair_by", "reassign", "correct_by")
+
+
+def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
+    """Each key given is set (null removes it); a key not given stays as it is."""
+    i = _flow(doc, a.flow)
+    patch: Patch = []
+    for key in POLICY_KEYS:
+        if key not in a.model_fields_set:
+            continue
+        value = getattr(a, key)
+        path = _ptr("flows", i, key)
+        if value is not None:
+            dumped = (
+                value.model_dump()
+                if isinstance(value, BaseModel)
+                else [p.model_dump() for p in value]
+            )
+            patch.append({"op": "add", "path": path, "value": dumped})
+        elif key in doc["flows"][i]:
+            patch.append({"op": "remove", "path": path})
+    return patch
 
 
 def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
@@ -1745,6 +1789,17 @@ TOOLS: dict[str, Tool] = {
                 f"{p.department} L{p.level}{'+' if p.or_above else ''}" for p in a.performers
             )
             + f" with form {a.form}"
+        ),
+        strict=False,
+    ),
+    "set_flow_policy": Tool(
+        "Set who may repair a flow's cases, reassign its steps and correct a submitted value."
+        " A key given as null removes it (the default applies); a key left out is unchanged.",
+        FlowPolicy,
+        edit=set_flow_policy,
+        summary=lambda a: (
+            f"Set flow {a.flow}'s policy: "
+            + ", ".join(k for k in POLICY_KEYS if k in a.model_fields_set)
         ),
         strict=False,
     ),

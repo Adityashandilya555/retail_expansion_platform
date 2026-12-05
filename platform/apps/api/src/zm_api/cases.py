@@ -671,7 +671,14 @@ class Decision:
 
 
 EventKind = Literal[
-    "created", "stage_started", "stage_done", "stage_closed", "submitted", "reassigned", "repaired"
+    "created",
+    "stage_started",
+    "stage_done",
+    "stage_closed",
+    "submitted",
+    "reassigned",
+    "repaired",
+    "corrected",
 ]
 
 
@@ -693,7 +700,13 @@ class Event:
     action: str | None = None
     """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
     reason: str | None = None
-    """`repaired`: why, as the person wrote it."""
+    """`repaired`, `corrected`: why, as the person wrote it."""
+    field: str | None = None
+    """`corrected` (#260): the field's key and label; `old` and `new` are null when the field is
+    hidden from the viewer."""
+    label: str | None = None
+    old: Any = None
+    new: Any = None
 
 
 def events(
@@ -726,6 +739,9 @@ class CaseDetail:
     events: list[Event] = field(default_factory=list)
     can_repair: bool = False
     """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
+    can_correct: bool = False
+    """The user may correct a submitted value (#260): `corrections.may_correct`, whatever the
+    field."""
 
 
 async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
@@ -798,7 +814,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
     # repair imports this module; the other way round is a call-time import
-    from zm_api import repair
+    from zm_api import corrections, repair
 
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
@@ -868,6 +884,22 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
         ids = await instances(conn, case)
+        admin = (
+            await conn.execute(
+                text("select is_client_admin from app.users where id = :u"), {"u": user_id}
+            )
+        ).scalar_one_or_none()
+        fixes = (
+            await conn.execute(
+                text(
+                    "select r.field, r.old, r.new, r.reason, r.by_user, r.by_kind, r.at,"
+                    " b.name as by_name from app.value_corrections r"
+                    " left join app.users b on b.id = r.by_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         repairs = (
             await conn.execute(
                 text(
@@ -948,6 +980,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     return CaseDetail(
         row=row,
         can_repair=repair.may_repair(workflow, case.flow, me.levels),
+        can_correct=corrections.may_correct(workflow, case.flow, me.levels, me.roles, bool(admin)),
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
@@ -1016,6 +1049,21 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=r.reason,
                 )
                 for r in repairs
+            ]
+            + [
+                # the old and new value only for a user who may see the field
+                Event(
+                    "corrected",
+                    c.at,
+                    by=c.by_user,
+                    by_name=c.by_name or ("Owner" if c.by_kind == "owner" else None),
+                    reason=c.reason,
+                    field=c.field,
+                    label=tasks.field_labels(workflow, [c.field])[c.field],
+                    old=None if c.field in hidden else c.old,
+                    new=None if c.field in hidden else c.new,
+                )
+                for c in fixes
             ],
             repaired,
         ),

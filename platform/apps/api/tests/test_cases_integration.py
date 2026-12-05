@@ -547,6 +547,7 @@ def test_the_activity_is_created_then_stage_runs_and_submissions_in_order(world:
     # no values: what legal1 can't see on the case page can't leak through the timeline
     keys = {"kind", "at", "stage", "task", "task_name", "by", "by_name", "from_name", "to_name"}
     keys |= {"action", "reason"}  # repair events (#243): always present, null on the others
+    keys |= {"field", "label", "old", "new"}  # correction events (#260): likewise
     assert all(set(e) == keys for e in a["events"])
 
 
@@ -794,3 +795,39 @@ def test_field_history_of_monthly_rent_has_its_step_and_no_engine_copies(world: 
         world.http.get(path, params={"field": "initiator"}, headers=world.auth("bd2")).status_code
         == 404
     )
+
+
+def test_correct_rent_after_bd_submits(world: World) -> None:
+    """#260 AC1/AC3: with no `correct_by` only a client admin may correct a value; the correction
+    keeps the old one with who and why, and shows in the case's activity; BD L1 is refused (403)."""
+    code = world.codes["A"]
+    path = f"/app/cases/{code}"
+    entries = world.get("bd2", f"{path}/history", field="monthly_rent")["entries"]
+    old = entries[0]["new"]
+    body = {"value": old + 1, "reason": "typo in LOI"}
+    url = f"{path}/fields/monthly_rent/correct"
+    refused = world.http.post(url, json=body, headers=world.auth("bd1"))
+    assert refused.status_code == 403, refused.text
+    admin = world.users["bd2"]
+    vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", admin)
+    try:
+        assert world.get("bd2", path)["can_correct"] is True
+        done = world.http.post(url, json=body, headers=world.auth("bd2"))
+        assert done.status_code == 200, done.text
+        assert (done.json()["old"], done.json()["new"]) == (old, old + 1)
+        same = world.http.post(url, json=body, headers=world.auth("bd2"))
+        assert same.status_code == 422, same.text  # no change
+    finally:
+        vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
+    fixed = world.get("bd2", f"{path}/history", field="monthly_rent")["entries"][0]
+    assert (fixed["source"], fixed["old"], fixed["new"], fixed["reason"], fixed["by"]) == (
+        "correction",
+        old,
+        old + 1,
+        "typo in LOI",
+        str(admin),
+    )
+    events = [e for e in world.get("bd2", path)["events"] if e["kind"] == "corrected"]
+    assert [(e["field"], e["old"], e["new"], e["reason"]) for e in events] == [
+        ("monthly_rent", old, old + 1, "typo in LOI")
+    ]

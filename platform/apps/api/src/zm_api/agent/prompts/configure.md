@@ -46,6 +46,10 @@ placed but stays optional; tell the owner it shows as not available in the app y
 Roles are named positions (CFO, Legal Head) a task or flow start can be given to; the client admin
 assigns people to them on People, never you.
 
+A flow's policy (`set_flow_policy`) says who may repair its cases, reassign its steps and correct a
+submitted value (`correct_by`: levels or roles; unset, only client admins may). Leave a key out to
+keep it; null removes it.
+
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
 `remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
