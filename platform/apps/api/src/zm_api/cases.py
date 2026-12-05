@@ -46,6 +46,10 @@ class Stage:
     state: StageState
     started_at: datetime | None = None
     ended_at: datetime | None = None
+    via: str | None = None
+    """The sub-flow use that holds the stage (its key in the flow), or None (S3-54)."""
+    via_name: str | None = None
+    """That sub-flow's name, the group label over its stages."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -93,6 +97,9 @@ def stage_states(
     status = str(variables.get("case_status") or "")
     closing = status.removeprefix("closed:") if status.startswith("closed:") else None
     later = _after(stages, closing) if closing else set()
+    holder = next((s.get("via") for s in stages if s["key"] == closing), None)
+    if holder:  # a close inside a sub-flow: what follows the use follows the stage
+        later |= _after(stages, holder)
     calls: dict[str, Json] = {}
     for a in activities or []:  # sorted by start: the last run of a stage wins
         calls[str(a.get("activityId", "")).removeprefix("call_")] = a
@@ -123,6 +130,8 @@ def stage_states(
                 state=state,
                 started_at=time_or_none(a.get("startTime") if a else since),
                 ended_at=time_or_none(a.get("endTime") if a else None),
+                via=s.get("via"),
+                via_name=s.get("via_name"),
             )
         )
     return out
@@ -173,7 +182,7 @@ def masked_start_values(
 def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
     """A task's display name; approval steps are named as the compiler names them."""
     base, _, approval = task_def_key.partition("__appr_")
-    for flow in workflow["flows"]:
+    for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
             if t["id"] == base:
                 if not approval:
@@ -301,7 +310,10 @@ async def list_cases(
     if not cases:
         return [], False
     names = {"case_status"} | {
-        f"m_{s['key']}" for wf in workflows.values() for fl in wf["flows"] for s in fl["stages"]
+        f"m_{s['key']}"
+        for wf in workflows.values()
+        for fl in tasks.flat_flows(wf)
+        for s in fl["stages"]
     }
     found = await history_variables(ctx, [c.process_instance_id for c in cases], sorted(names))
     history, created = _by_instance(found), _by_instance(found, "createTime")
@@ -329,6 +341,13 @@ async def list_cases(
     # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
     # instance's activities.
     activities = await _closed_activities(ctx, closed)
+    for c in picked:  # a case in a sub-flow shows its inner stages from the called instance
+        flow_def = tasks._flow(workflows[c.release_version], c.flow)
+        if flow_def is not None and (uses := uses_of(flow_def)):
+            own = activities.get(c.process_instance_id)
+            if own is None:
+                own = await ctx.operaton.history_activities(c.process_instance_id)
+            activities[c.process_instance_id] = await with_inner_activities(ctx, own, uses)
     open_counts = await _task_counts(ctx, [c.code for c in picked])
     mine: dict[str, int] = {}
     for t in inbox:
@@ -431,7 +450,7 @@ async def _reached(
         past: set[str] = set()  # the stages at and after theirs, for the stage imports
         groups: set[str] = set()
         for wf in every.values():
-            for fl in wf["flows"]:
+            for fl in tasks.flat_flows(wf):
                 mine = {st["key"] for st in fl["stages"] if st["department"] in departments}
                 for k in list(mine):
                     mine |= _after(fl["stages"], k)
@@ -546,6 +565,24 @@ async def _start_forms(
         for key, form in r.forms.items()
         if key.startswith("start:")
     }
+
+
+def uses_of(flow_def: Mapping[str, Any]) -> set[str]:
+    """The sub-flow uses of a flattened flow: the keys its stages are `via`."""
+    return {s["via"] for s in flow_def["stages"] if s.get("via")}
+
+
+async def with_inner_activities(
+    ctx: ClientContext, activities: list[Json], uses: set[str]
+) -> list[Json]:
+    """`activities` (a case's call activities) followed by those of each sub-flow use's called
+    instance, whose `call_<stage>` rows are the sub-flow's stages (S3-54)."""
+    inner: list[Json] = []
+    for a in activities:
+        called = a.get("calledProcessInstanceId")
+        if called and str(a.get("activityId", "")).removeprefix("call_") in uses:
+            inner += await ctx.operaton.history_activities(str(called))
+    return [*activities, *inner]
 
 
 async def _closed_activities(ctx: ClientContext, closed: list[tasks.Case]) -> dict[str, list[Json]]:
@@ -888,6 +925,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
+    if uses := uses_of(flow_def):
+        activities = await with_inner_activities(ctx, activities, uses)
     key = f"start:{case.flow}"
     start = forms.get(key)
     shown = tasks.named(

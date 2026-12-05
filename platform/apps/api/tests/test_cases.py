@@ -686,3 +686,103 @@ def test_stage_states_merge_instances_so_earlier_stages_stay_done() -> None:
     assert found["bd_qualification"] == found["bd_loi"] == "done"
     assert found["legal"] == found["finance"] == "open"
     assert found["design"] == "queued"
+
+
+def _sub_flow() -> list[dict[str, Any]]:
+    """BD, then the shared `kyc` (two inner stages), then Design after the use."""
+    flat = [
+        {"key": "bd", "name": "BD", "department": "bd", "after": [], "via": None, "via_name": None},
+        {
+            "key": "id_check",
+            "name": "ID check",
+            "department": "legal",
+            "after": [],
+            "via": "kyc_step",
+            "via_name": "KYC",
+        },
+        {
+            "key": "aml",
+            "name": "AML",
+            "department": "legal",
+            "after": ["id_check"],
+            "via": "kyc_step",
+            "via_name": "KYC",
+        },
+        {
+            "key": "design",
+            "name": "Design",
+            "department": "bd",
+            "after": ["kyc_step"],
+            "via": None,
+            "via_name": None,
+        },
+    ]
+    return flat
+
+
+def _call(activity: str, **kw: Any) -> dict[str, Any]:
+    return {"id": f"{activity}:1", "activityId": activity, **kw}
+
+
+def test_stage_states_show_inner_stages_of_a_running_subflow() -> None:
+    """The main instance's rows, then those of the called sub-flow instance: its `call_<stage>`
+    rows are the inner stages, and each carries the sub-flow's name."""
+    main = [
+        _call(
+            "call_bd",
+            endTime="2026-01-02T00:00:00.000+0000",
+            startTime="2026-01-01T00:00:00.000+0000",
+        ),
+        _call("call_kyc_step", startTime="2026-01-02T00:00:00.000+0000"),
+    ]
+    inner = [
+        _call(
+            "call_id_check",
+            startTime="2026-01-02T00:00:01.000+0000",
+            endTime="2026-01-03T00:00:00.000+0000",
+        ),
+        _call("call_aml", startTime="2026-01-03T00:00:00.000+0000"),
+    ]
+    found = cases.stage_states(_sub_flow(), {"case_status": "open"}, [*main, *inner])
+    assert states(found) == {"bd": "done", "id_check": "done", "aml": "open", "design": "queued"}
+    assert [(s.key, s.via, s.via_name) for s in found] == [
+        ("bd", None, None),
+        ("id_check", "kyc_step", "KYC"),
+        ("aml", "kyc_step", "KYC"),
+        ("design", None, None),
+    ]
+
+
+def test_a_close_inside_a_subflow_queues_what_follows_the_use() -> None:
+    found = cases.stage_states(_sub_flow(), {"case_status": "closed:id_check"}, [])
+    assert states(found) == {
+        "bd": "queued",
+        "id_check": "closed",
+        "aml": "queued",
+        "design": "queued",
+    }
+    flow = [*_sub_flow()]
+    assert cases.uses_of({"stages": flow}) == {"kyc_step"}
+    assert cases.uses_of({"stages": flow[:1]}) == set()
+
+
+class _History:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def history_activities(self, instance: str) -> list[dict[str, Any]]:
+        self.asked.append(instance)
+        return [_call("call_aml")]
+
+
+def test_inner_activities_follow_the_main_rows_of_each_use() -> None:
+    engine = _History()
+    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    rows = [
+        _call("call_bd", calledProcessInstanceId="bd-instance"),
+        _call("call_kyc_step", calledProcessInstanceId="k1"),
+        _call("call_design"),
+    ]
+    out = asyncio.run(cases.with_inner_activities(ctx, rows, {"kyc_step"}))
+    assert [a["activityId"] for a in out] == ["call_bd", "call_kyc_step", "call_design", "call_aml"]
+    assert engine.asked == ["k1"]

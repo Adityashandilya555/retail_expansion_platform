@@ -22,7 +22,7 @@ from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
-from zm_schema import WorkflowV1, audience, group_id
+from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
 from zm_schema.models import Apps, NavItem, Page
 
 
@@ -46,6 +46,10 @@ class UiStage(BaseModel):
     """Days a case may spend in the stage before it shows as overdue (S2-29)."""
     after: list[str] = []
     """Stage keys that must finish first (the flow map's arrows, #53)."""
+    via: str | None = None
+    """The sub-flow use holding the stage, or None (S3-54)."""
+    via_name: str | None = None
+    """That sub-flow's name: the group label over its stages."""
 
 
 class UiField(BaseModel):
@@ -95,7 +99,7 @@ def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField
     without those hidden from the user (#53)."""
     forms = [flow.start.form] + [
         t.form
-        for s in flow.stages
+        for s in flat_stage_models(wf, flow)
         for item in s.tasks
         for t in (item.parallel if hasattr(item, "parallel") else [item])
         if t.form
@@ -128,6 +132,35 @@ def start_form(
     return None if form is None else FormOut(**tasks.visible_form(form, levels))
 
 
+def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiStage]:
+    """A flow's stages with each sub-flow use expanded (S3-54). A use has no node of its own, so
+    its arrows move to the stages: what ran `after` the use follows the sub-flow's last stages,
+    and the sub-flow's first stages follow what the use followed."""
+    flat = flat_stages(workflow, flow)
+    uses = {e["key"]: e for e in flow["stages"] if "use" in e}
+
+    def exits(use: str) -> list[str]:
+        inner = [s for s in flat if s["via"] == use]
+        return [s["key"] for s in inner if not any(s["key"] in o["after"] for o in inner)]
+
+    out = []
+    for s in flat:
+        after = s["after"] if s["after"] or not s["via"] else uses[s["via"]].get("after", [])
+        resolved = [k for a in after for k in (exits(a) if a in uses else [a])]
+        out.append(
+            UiStage(
+                key=s["key"],
+                name=s["name"],
+                department=s["department"],
+                sla_days=s.get("sla_days"),
+                after=resolved,
+                via=s["via"],
+                via_name=s["via_name"],
+            )
+        )
+    return out
+
+
 def visible_ui(
     client_name: str,
     release: ReleaseRow,
@@ -142,22 +175,14 @@ def visible_ui(
     nav = [n for n in apps.nav if audience.admits(n.visible_to, levels) and n.page in opens]
     hidden = tasks.hidden_fields(release.workflow, levels)
     shown, linked = {n.page for n in nav}, {n.page for n in apps.nav}
+    flows_raw = {f["key"]: f for f in release.workflow["flows"]}
     flows = [
         UiFlow(
             key=f.key,
             name=f.name,
             case_label=f.case_label,
             case_code=f.case_code.pattern,
-            stages=[
-                UiStage(
-                    key=s.key,
-                    name=s.name,
-                    department=s.department,
-                    sla_days=s.sla_days,
-                    after=list(s.after),
-                )
-                for s in f.stages
-            ],
+            stages=ui_stages(release.workflow, flows_raw[f.key]),
             start_fields=form_fields(wf, f.start.form),
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
