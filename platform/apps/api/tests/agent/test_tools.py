@@ -629,9 +629,6 @@ ARGS |= {  # sub-flows: test_add_use_and_remove_subflow and its neighbours run t
         "use_subflow", {"flow": "store_launch", "subflow": "kyc", "key": "kyc_step", "after": []}
     ),
 }
-# every key but `flow` is optional there (a key not given is unchanged): the argument checks below
-# drop and mistype each key, so its row is the bare call, which the other keys' rows extend
-ARGS["set_flow_policy"] = sent("set_flow_policy", {"flow": "store_launch"})
 # not in EDITS: removing the only flow is refused, so it has no row that applies on its own
 ARGS["remove_flow"] = sent("remove_flow", {"flow": "store_launch"})
 
@@ -1724,45 +1721,6 @@ def test_set_flow_start_replaces_performers_and_form(held: SimpleNamespace) -> N
     )
     assert held.doc["flows"][1]["start"] == {"performers": [buyer, MANAGER], "form": "intake"}
     assert held.doc["forms"]["intake"]["sections"][0]["title"] == "Vendor"
-
-
-def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
-    """Only the keys given change; a key given as null is removed, and clearing what isn't
-    there changes nothing."""
-    flow = lambda: held.doc["flows"][0]  # noqa: E731
-    cfo = {"role": "cfo"}
-    lead = {"department": "bd", "level": 2, "or_above": True}
-    first = call(
-        held,
-        "set_flow_policy",
-        sent(
-            "set_flow_policy",
-            {
-                "flow": "store_launch",
-                "reassign": {"by": [lead, cfo], "reason_required": True},
-                "repair_by": [lead],
-                "correct_by": [cfo],
-            },
-        ),
-    )
-    assert first["ok"], first
-    assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
-    assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
-    assert flow()["correct_by"] == [cfo]
-    # a key not given stays; a key given as null goes
-    second = call(
-        held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
-    )
-    assert second["ok"], second
-    assert "reassign" not in flow() and flow()["repair_by"] == [lead]
-    again = call(
-        held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
-    )
-    assert again["summary"] == "Nothing changed"
-    bad = call(
-        held, "set_flow_policy", sent("set_flow_policy", {"flow": "nope", "repair_by": None})
-    )
-    assert bad["ok"] is False
 
 
 def with_vendor_flow(held: SimpleNamespace) -> None:

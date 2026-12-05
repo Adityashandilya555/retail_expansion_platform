@@ -157,18 +157,6 @@ Performer = Annotated[
     ),
 ]
 
-PolicyPerformer = Annotated[
-    Annotated[LevelPerformer, Tag("LevelPerformer")]
-    | Annotated[RolePerformer, Tag("RolePerformer")],
-    Discriminator(_performer_tag),
-]
-"""Who a flow policy names: a department level (with `or_above`) or a role's holders."""
-
-
-class ReassignPolicy(_Model):
-    by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
-    reason_required: bool = True
-
 
 PolicyPerformer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
