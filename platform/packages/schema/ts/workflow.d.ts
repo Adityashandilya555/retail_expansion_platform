@@ -10,6 +10,9 @@ export interface WorkflowV1 {
    * @minItems 1
    */
   flows: [Flow, ...Flow[]];
+  subflows?: {
+    [k: string]: Subflow;
+  };
   fields?: {
     [k: string]: FieldDef;
   };
@@ -72,7 +75,7 @@ export interface Flow {
   /**
    * @minItems 1
    */
-  stages: [Stage, ...Stage[]];
+  stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
   /**
    * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
    * user in the department of an entry at its level or above. Unset: the top level of the
@@ -152,6 +155,10 @@ export interface Task {
   approval?: Approval | null;
   skip_if?: string | InitiatorAtLeastRule | null;
   route?: Route[];
+  /**
+   * Due date, reminders, escalation and breach of the performer's step (#219).
+   */
+  sla?: Sla | null;
 }
 export interface Outcome {
   id: string;
@@ -179,6 +186,10 @@ export interface Approval {
    * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
    */
   reject_reasons?: Option[];
+  /**
+   * Applies to every approval step of the chain (#219).
+   */
+  sla?: Sla | null;
 }
 export interface DeptLevel {
   department: string;
@@ -187,6 +198,45 @@ export interface DeptLevel {
 export interface Option {
   id: string;
   label: string;
+}
+export interface Sla {
+  /**
+   * A duration from the task's creation, or a date field.
+   */
+  due?: string | DueField | null;
+  /**
+   * Due-soon reminders: how long before `due` the worker sends each.
+   */
+  remind?: string[];
+  escalate?: Escalation[];
+  on_breach?: Breach | null;
+}
+export interface DueField {
+  /**
+   * A `date` field: the task is due on that date.
+   */
+  field: string;
+}
+export interface Escalation {
+  /**
+   * Time since the task was created.
+   */
+  after: string;
+  /**
+   * `next_level`: the level above the performer's (each chain link's, for an approval).
+   */
+  to: "next_level" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  /**
+   * `add`: the target may also do the task. `reassign`: only the target may.
+   */
+  action?: "add" | "reassign";
+}
+export interface Breach {
+  after: string;
+  /**
+   * On a task only `close_case`; on an approval, the outcome it takes.
+   */
+  do: "approve" | "reject" | "send_back" | "close_case";
 }
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
@@ -201,6 +251,35 @@ export interface ParallelGroup {
    * @minItems 2
    */
   parallel: [Task, Task, ...Task[]];
+}
+export interface SubflowUse {
+  /**
+   * The key of a `subflows` entry.
+   */
+  use: string;
+  /**
+   * What the flow's other stages put in `after`; also its call activity's name.
+   */
+  key: string;
+  /**
+   * Stage keys of the flow that must finish before the sub-flow starts.
+   */
+  after?: string[];
+}
+/**
+ * A set of stages several flows use (S3-54); one process, called by each user.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z][A-Za-z0-9_]{0,63}$".
+ */
+export interface Subflow {
+  name: string;
+  /**
+   * Their `after` names stages of this sub-flow only.
+   *
+   * @minItems 1
+   */
+  stages: [Stage, ...Stage[]];
 }
 export interface FieldDef {
   type:

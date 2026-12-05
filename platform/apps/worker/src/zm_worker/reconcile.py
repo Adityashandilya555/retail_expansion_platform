@@ -3,7 +3,8 @@
 For each client it finishes task submissions stuck between Operaton and the client's database
 (`zm_api.tasks.reconcile`), mirrors again the people changes Operaton missed
 (`zm_api.users.resync`), emails its pending invites (S2-23, `zm_worker.invites`) and due-soon
-reminders (#219, `zm_worker.reminders`), then records a move of running cases Operaton finished (#66, `zm_api.migration.settle`). One
+reminders (#219, `zm_worker.reminders`), then records a move of running cases Operaton
+finished (#66, `zm_api.migration.settle`). One
 client failing (vault or engine down) is logged and doesn't stop the others. Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the API.
 """

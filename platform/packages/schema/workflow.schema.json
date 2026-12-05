@@ -40,6 +40,18 @@
             "$ref": "#/$defs/Option"
           },
           "type": "array"
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Applies to every approval step of the chain (#219)."
         }
       },
       "required": [
@@ -103,6 +115,31 @@
         "block"
       ],
       "title": "BlockRef",
+      "type": "object"
+    },
+    "Breach": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "type": "string"
+        },
+        "do": {
+          "description": "On a task only `close_case`; on an approval, the outcome it takes.",
+          "enum": [
+            "approve",
+            "reject",
+            "send_back",
+            "close_case"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "do"
+      ],
+      "title": "Breach",
       "type": "object"
     },
     "CaseCode": {
@@ -215,6 +252,67 @@
         "accept"
       ],
       "title": "DocumentRule",
+      "type": "object"
+    },
+    "DueField": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "A `date` field: the task is due on that date.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "DueField",
+      "type": "object"
+    },
+    "Escalation": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "description": "Time since the task was created.",
+          "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "type": "string"
+        },
+        "to": {
+          "description": "`next_level`: the level above the performer's (each chain link's, for an approval).",
+          "oneOf": [
+            {
+              "const": "next_level",
+              "type": "string"
+            },
+            {
+              "const": "initiator",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
+            },
+            {
+              "$ref": "#/$defs/FieldPerformer"
+            }
+          ]
+        },
+        "action": {
+          "default": "add",
+          "description": "`add`: the target may also do the task. `reassign`: only the target may.",
+          "enum": [
+            "add",
+            "reassign"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "to"
+      ],
+      "title": "Escalation",
       "type": "object"
     },
     "FieldDef": {
@@ -392,7 +490,14 @@
         },
         "stages": {
           "items": {
-            "$ref": "#/$defs/Stage"
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Stage"
+              },
+              {
+                "$ref": "#/$defs/SubflowUse"
+              }
+            ]
           },
           "minItems": 1,
           "type": "array"
@@ -903,6 +1008,56 @@
       "title": "Section",
       "type": "object"
     },
+    "Sla": {
+      "additionalProperties": false,
+      "properties": {
+        "due": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DueField"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A duration from the task's creation, or a date field."
+        },
+        "remind": {
+          "default": [],
+          "description": "Due-soon reminders: how long before `due` the worker sends each.",
+          "items": {
+            "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "escalate": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Escalation"
+          },
+          "type": "array"
+        },
+        "on_breach": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Breach"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "Sla",
+      "type": "object"
+    },
     "Stage": {
       "additionalProperties": false,
       "properties": {
@@ -997,6 +1152,59 @@
       "title": "Start",
       "type": "object"
     },
+    "Subflow": {
+      "additionalProperties": false,
+      "description": "A set of stages several flows use (S3-54); one process, called by each user.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "stages": {
+          "description": "Their `after` names stages of this sub-flow only.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "stages"
+      ],
+      "title": "Subflow",
+      "type": "object"
+    },
+    "SubflowUse": {
+      "additionalProperties": false,
+      "properties": {
+        "use": {
+          "description": "The key of a `subflows` entry.",
+          "type": "string"
+        },
+        "key": {
+          "description": "What the flow's other stages put in `after`; also its call activity's name.",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "after": {
+          "default": [],
+          "description": "Stage keys of the flow that must finish before the sub-flow starts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "use",
+        "key"
+      ],
+      "title": "SubflowUse",
+      "type": "object"
+    },
     "Task": {
       "additionalProperties": false,
       "properties": {
@@ -1083,6 +1291,18 @@
             "$ref": "#/$defs/Route"
           },
           "type": "array"
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Due date, reminders, escalation and breach of the performer's step (#219)."
         }
       },
       "required": [
@@ -1110,6 +1330,15 @@
       },
       "minItems": 1,
       "type": "array"
+    },
+    "subflows": {
+      "default": {},
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Subflow"
+        }
+      },
+      "type": "object"
     },
     "fields": {
       "additionalProperties": {

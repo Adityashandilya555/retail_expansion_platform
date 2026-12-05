@@ -1,6 +1,6 @@
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -35,6 +35,8 @@ class Release:
     """Per task (and `start:<flow key>`): the variables its submission passes to Operaton (D5)."""
     process_keys: dict[str, str]
     """Flow key → main process key."""
+    subflow_keys: dict[str, str] = field(default_factory=dict)
+    """Sub-flow key → process key, for the sub-flows some flow uses (S3-54)."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -44,6 +46,7 @@ class Release:
             "groups": [{"id": g.id, "name": g.name} for g in self.groups],
             "routing_vars": self.routing_vars,
             "process_keys": self.process_keys,
+            **({"subflow_keys": self.subflow_keys} if self.subflow_keys else {}),
         }
 
     def digest(self) -> str:

@@ -26,6 +26,10 @@ class StageOut(_Model):
     `skipped`: a repair skipped it."""
     started_at: datetime | None
     ended_at: datetime | None
+    via: str | None = None
+    """The sub-flow use holding the stage, or None (S3-54)."""
+    via_name: str | None = None
+    """That sub-flow's name: shown as a group label over its stages."""
 
 
 class CaseRow(_Model):

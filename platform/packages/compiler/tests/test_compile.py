@@ -361,3 +361,67 @@ def test_approval_breach_reject_sets_the_outcome_and_enters_the_gateway() -> Non
     ]
     (t,) = [x for x in root.iter(f"{BPMN}userTask") if x.get("id") == aid]
     assert t.get(OP + "dueDate") == "P1D"
+
+
+def _node(root: ET.Element, tag: str, id_: str) -> ET.Element:
+    return next(n for n in root.iter(f"{{{NS['bpmn']}}}{tag}") if n.get("id") == id_)
+
+
+def test_a_subflow_is_one_process_called_by_each_user() -> None:
+    r = compile(every_construct(), "ec")
+    assert r.subflow_keys == {"kyc": "zm_ec__sub__kyc"}
+    assert "zm_ec__sub__kyc.bpmn" in r.bpmn
+    assert "zm_ec__sub__kyc__id_check.bpmn" in r.bpmn
+    assert "zm_ec__sub__kyc__aml.bpmn" in r.bpmn
+    main = ET.fromstring(r.bpmn["zm_ec__every.bpmn"])
+    call = _node(main, "callActivity", "call_kyc_step")
+    assert call.get("calledElement") == "zm_ec__sub__kyc"
+    assert call.get(f"{OP}calledElementBinding") == "deployment"
+    ext = [(e.tag.split("}")[1], e.get("variables")) for e in call.iter() if e.get("variables")]
+    assert ext == [("in", "all"), ("out", "all")]
+    sub = ET.fromstring(r.bpmn["zm_ec__sub__kyc.bpmn"])
+    inner = _node(sub, "callActivity", "call_aml")
+    assert inner.get("calledElement") == "zm_ec__sub__kyc__aml"
+    start = _node(sub, "startEvent", "start")
+    assert start.get(f"{OP}formKey") is None
+    assert "case_status" not in r.bpmn["zm_ec__sub__kyc.bpmn"].decode()
+    assert not any(k.startswith("start:kyc") for k in r.forms)
+
+
+def test_a_subflow_no_flow_uses_is_not_deployed() -> None:
+    wf = every_construct()
+    wf.flows[0].stages.pop()
+    r = compile(wf, "ec")
+    assert r.subflow_keys == {}
+    assert not any("__sub__" in k for k in r.bpmn)
+
+
+def test_a_close_inside_a_subflow_reaches_the_case() -> None:
+    r = compile(every_construct(), "ec")
+    text = r.bpmn["zm_ec__every.bpmn"].decode()
+    sub = ET.fromstring(r.bpmn["zm_ec__sub__kyc.bpmn"])
+    # the subflow re-throws each inner close under its own code
+    boundary = _node(sub, "boundaryEvent", "closed_aml")
+    assert boundary.get("attachedToRef") == "call_aml"
+    assert 'errorRef="Error_CLOSED_aml"' in r.bpmn["zm_ec__sub__kyc.bpmn"].decode()
+    assert "terminateEventDefinition" not in r.bpmn["zm_ec__sub__kyc.bpmn"].decode()
+    # the using flow catches both codes on the call and closes the case as main does
+    main = ET.fromstring(r.bpmn["zm_ec__every.bpmn"])
+    for k in ("id_check", "aml"):
+        b = _node(main, "boundaryEvent", f"closed_{k}")
+        assert b.get("attachedToRef") == "call_kyc_step"
+        assert f'errorRef="Error_CLOSED_{k}"' in text
+        assert f"closed:{k}" in text
+
+
+def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Belt and braces behind validation: a flow `sub__kyc` and sub-flow `kyc` share a key."""
+    import sys
+
+    compiled = sys.modules["zm_compiler.compile"]
+
+    wf = every_construct()
+    wf.flows[0].key = "sub__kyc"
+    monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
+    with pytest.raises(CompileError, match="two processes would have the key"):
+        compile(wf, "ec")

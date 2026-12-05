@@ -90,10 +90,31 @@
               "performer": {"role": "cfo"}
             }
           ]
-        }
+        },
+        {"use": "kyc", "key": "kyc_step", "after": ["legal"]}
       ]
     }
   ],
+  "subflows": {
+    "kyc": {
+      "name": "KYC",
+      "stages": [
+        {
+          "key": "id_check",
+          "name": "ID check",
+          "department": "legal",
+          "tasks": [{"id": "kyc_id", "name": "Check the ID", "performer": {"department": "legal", "level": 1}}]
+        },
+        {
+          "key": "aml",
+          "name": "AML screen",
+          "department": "legal",
+          "after": ["id_check"],
+          "tasks": [{"id": "kyc_aml", "name": "Screen", "performer": {"department": "legal", "level": 2}}]
+        }
+      ]
+    }
+  },
   "fields": {
     "site_name": {"type": "text", "label": "Site name", "required": true},
     "area": {"type": "number", "label": "Area", "required": true},

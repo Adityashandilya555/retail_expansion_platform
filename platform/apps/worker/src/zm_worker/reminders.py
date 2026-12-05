@@ -19,6 +19,7 @@ from zm_api.context import ClientContext
 from zm_compiler.compile import _Compiler
 from zm_schema import WorkflowV1
 from zm_schema.semantics import LEVEL_GROUP, ROLE_GROUP, duration_seconds, stage_tasks
+from zm_schema.subflows import flat_stage_models
 from zm_worker import invites
 
 log = logging.getLogger("zm_worker.reminders")
@@ -28,7 +29,7 @@ def windows(wf: WorkflowV1) -> dict[str, list[int]]:
     """Task definition key -> reminder windows in seconds, for tasks whose SLA has a due."""
     out: dict[str, list[int]] = {}
     for flow in wf.flows:
-        for stage in flow.stages:
+        for stage in flat_stage_models(wf, flow):  # a shared sub-flow's stages too (#252)
             for t, _, _ in stage_tasks(stage, ""):
                 if t.sla and t.sla.due is not None and t.sla.remind:
                     out[t.id] = [duration_seconds(w) for w in t.sla.remind]
