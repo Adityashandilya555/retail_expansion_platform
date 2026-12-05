@@ -1051,3 +1051,97 @@ test("/preview without a token goes to the landing page", async () => {
   renderAt("/preview");
   expect(await screen.findByLabelText(/Workspace code/)).toBeDefined();
 });
+
+// --- S3-34: the lead's Team page ------------------------------------------------------------------
+
+const LEAD = { ...ME, memberships: [{ department: "legal", level: 2, scope: "department" }] };
+const teamRow = (changes: Record<string, unknown>) => ({
+  id: "t1",
+  name: "Check invoice",
+  flow: "store_launch",
+  case_code: "MX-0001",
+  stage: "legal",
+  created: "2026-10-20T09:00:00Z",
+  assignee: "u-asha",
+  assignee_name: "Asha Rao",
+  form_key: "zm:check",
+  age_hours: 80,
+  ...changes,
+});
+
+test("S3-34: Team lists open steps with reassign", async () => {
+  let rows = [teamRow({}), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
+  const sent: unknown[] = [];
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => json(rows),
+    "GET /app/tasks/t1/assignee/candidates": () =>
+      json({
+        department: "Legal",
+        people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Asha Rao",
+        moves_field: false,
+        reason_required: true,
+        has_group: true,
+      }),
+    "POST /app/tasks/t1/assignee": async (r) => {
+      sent.push(await r.json());
+      rows = [teamRow({ assignee: "u-ravi", assignee_name: "Ravi Kumar" }), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
+      return json({ task_id: "t1", assignee: "u-ravi", assignee_name: "Ravi Kumar" });
+    },
+    "POST /app/tasks/t1/unclaim": () => json({ task_id: "t1", assignee: null, assignee_name: null }),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  const user = userEvent.setup();
+  await user.click(nav().getByRole("button", { name: "Team" }));
+  const table = await screen.findByRole("table", { name: "Team steps" });
+  expect(within(table).getByText("Asha Rao")).toBeDefined();
+  expect(within(table).getByText("Unassigned")).toBeDefined();
+  expect(within(table).getByText("3d")).toBeDefined(); // 80 hours
+  expect(within(table).getByText("5h")).toBeDefined();
+  expect(within(table).getAllByRole("button", { name: /^Release/ })).toHaveLength(1); // only a held step
+  expect(nav().getByRole("button", { name: "Team" }).getAttribute("aria-current")).toBe("page");
+
+  await user.click(within(table).getByRole("button", { name: "Reassign Check invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
+  expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/, hidden: true })); // the shell's own regions hide it from the tree
+  await user.type(within(dialog).getByRole("textbox", { name: "Why" }), "Asha is out");
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toEqual([{ user_id: "u-ravi", reason: "Asha is out" }]));
+  expect(await within(await screen.findByRole("table", { name: "Team steps" })).findByText("Ravi Kumar")).toBeDefined();
+
+  await user.click(screen.getByRole("button", { name: "Release Check invoice" }));
+  expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
+});
+
+test("Team: nothing open, and the page is for leads only", async () => {
+  signedInApi(sampleUi, { "GET /app/me": () => json(LEAD), "GET /app/team/tasks": () => json([]) });
+  renderAt("/app/team");
+  expect(await screen.findByText("No open steps in your departments.")).toBeDefined();
+
+  cleanup();
+  forget();
+  signedInApi(sampleUi);
+  renderAt("/app/team");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+  expect(nav().queryByRole("button", { name: "Team" })).toBeNull();
+});
+
+test("Team: a failed load retries, and a refused release says why", async () => {
+  let fail = true;
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => (fail ? problem(500, "down") : json([teamRow({})])),
+    "POST /app/tasks/t1/unclaim": () => problem(403, "Only whoever holds this step, or a supervisor, can release it"),
+  });
+  renderAt("/app/team");
+  expect(await screen.findByText("Couldn't load the team's steps.")).toBeDefined();
+  fail = false;
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await user.click(await screen.findByRole("button", { name: "Release Check invoice" }));
+  expect(await screen.findByText("Only whoever holds this step, or a supervisor, can release it")).toBeDefined();
+});

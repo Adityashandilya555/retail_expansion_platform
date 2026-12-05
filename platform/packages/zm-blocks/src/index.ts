@@ -1,6 +1,7 @@
 // @zm/blocks (#27): layouts and blocks, each with a manifest.json, and the renderer that draws a
 // release's page from them.
 export { BlocksApi, tasksQuery, useBlocksApi } from "./api";
+export { Reassign } from "../blocks/case_tasks/Block";
 export { PageRenderer, defaultCasePage } from "./PageRenderer";
 export {
   blocks,

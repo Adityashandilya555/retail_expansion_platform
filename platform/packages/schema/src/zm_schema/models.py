@@ -158,6 +158,19 @@ Performer = Annotated[
 ]
 
 
+PolicyPerformer = Annotated[
+    Annotated[LevelPerformer, Tag("LevelPerformer")]
+    | Annotated[RolePerformer, Tag("RolePerformer")],
+    Discriminator(_performer_tag),
+]
+"""Who a flow policy names: a department level (with `or_above`) or a role's holders."""
+
+
+class ReassignPolicy(_Model):
+    by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
+    reason_required: bool = True
+
+
 class InitiatorAtLeastRule(_Model):
     initiator_at_least: DeptLevel
 
@@ -210,6 +223,8 @@ class Task(_Model):
     approval: Approval | None = None
     skip_if: Rule | None = None
     route: list[Route] = []
+    delegable: bool = True
+    """False: nobody may ask a colleague to help with this step (#232)."""
 
 
 class ParallelGroup(_Model):
@@ -261,6 +276,10 @@ class Flow(_Model):
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
     user in the department of an entry at its level or above. Unset: the top level of the
     `management` department; without that department, only platform owners."""
+    reassign: ReassignPolicy | None = None
+    """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
+    correct_by: list[PolicyPerformer] | None = None
+    """Who may correct a submitted value (#260). Unset: client admins only."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
