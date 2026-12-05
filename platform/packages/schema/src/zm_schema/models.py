@@ -16,6 +16,7 @@ from pydantic import (
     StringConstraints,
     Tag,
     ValidationInfo,
+    field_validator,
     model_validator,
 )
 
@@ -298,6 +299,13 @@ class NavItem(_Model):
     label: Text
     visible_to: list[str] = Field(min_length=1)
     """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
+
+    @field_validator("visible_to")
+    @classmethod
+    def _no_duplicate_group(cls, v: list[str]) -> list[str]:
+        if dupes := sorted({x for x in v if v.count(x) > 1}):
+            raise ValueError(f"visible_to names {', '.join(dupes)} twice")
+        return v
 
 
 class Page(_Model):
