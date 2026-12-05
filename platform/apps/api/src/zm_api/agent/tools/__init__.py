@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from zm_api import drafts, templates
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
+from zm_compiler import process_key
 from zm_schema import catalogue
 from zm_schema.errors import loc_to_path
 from zm_schema.models import FieldType
@@ -141,6 +142,50 @@ class NewStage(_Edit):
     """Stage keys that must finish first; empty = it starts with the case."""
     tasks: list[NewTask]
     """At least one, in order."""
+
+
+StartPerformer = LevelPerformer
+"""Who starts a case: a level only (an initiator or a field means nothing before it exists)."""
+
+
+class FirstStage(_Args):
+    key: str
+    name: str
+    department: str
+    tasks: list[NewTask]
+    """At least one, in order."""
+
+
+class NewFlow(_Edit):
+    key: str
+    name: str
+    case_label: str
+    case_code: str
+    """e.g. `VN-{seq:4}`; must contain `{seq:N}`."""
+    start_performers: list[StartPerformer]
+    start_form: str
+    """Key of the form that starts a case; a new key makes one titled with `case_label` that asks
+    for a Title, an existing one is used as it is."""
+    first_stage: FirstStage
+    """A flow needs a stage to be saved; add more with add_stage."""
+
+
+class FlowChanges(_Edit):
+    flow: str
+    name: str
+    case_label: str
+    case_code: str
+
+
+class FlowStart(_Edit):
+    flow: str
+    performers: list[StartPerformer]
+    form: str
+    """As `start_form` of add_flow."""
+
+
+class FlowRef(_Edit):
+    flow: str
 
 
 class StageAfter(_Edit):
@@ -532,6 +577,66 @@ def add_stage(doc: Doc, a: NewStage) -> Patch:
     return [{"op": "add", "path": _ptr("flows", _flow(doc, a.flow), "stages", "-"), "value": value}]
 
 
+def _start_form(doc: Doc, form: str, label: str) -> Patch:
+    """What makes the start form `form` exist: nothing if it does; else a one-row form asking for
+    a Title (the field added too, unless the draft has one)."""
+    if form in doc.get("forms", {}):
+        return []
+    title = {"type": "text", "label": "Title", "required": True}
+    new = [] if "title" in doc.get("fields", {}) else _new_field(doc, "title", title)
+    value = {"sections": [{"key": "main", "title": label, "rows": [[{"field": "title"}]]}]}
+    return [*new, {"op": "add", "path": _ptr("forms", form), "value": value}]
+
+
+def add_flow(doc: Doc, a: NewFlow) -> Patch:
+    if a.key in [f["key"] for f in doc["flows"]]:
+        raise Conflict(f"Flow '{a.key}' already exists")
+    flow = {
+        "key": a.key,
+        "name": a.name,
+        "case_label": a.case_label,
+        "case_code": {"pattern": a.case_code},
+        "start": {
+            "performers": [p.model_dump() for p in a.start_performers],
+            "form": a.start_form,
+        },
+        "stages": [a.first_stage.model_dump(exclude_none=True)],
+    }
+    form = _start_form(doc, a.start_form, a.case_label)
+    return [*form, {"op": "add", "path": "/flows/-", "value": flow}]
+
+
+def update_flow(doc: Doc, a: FlowChanges) -> Patch:
+    at = _ptr("flows", _flow(doc, a.flow))
+    return [
+        {"op": "replace", "path": f"{at}/name", "value": a.name},
+        {"op": "replace", "path": f"{at}/case_label", "value": a.case_label},
+        {"op": "replace", "path": f"{at}/case_code", "value": {"pattern": a.case_code}},
+    ]
+
+
+def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
+    i = _flow(doc, a.flow)
+    start = {"performers": [p.model_dump() for p in a.performers], "form": a.form}
+    form = _start_form(doc, a.form, doc["flows"][i]["case_label"])
+    return [*form, {"op": "replace", "path": _ptr("flows", i, "start"), "value": start}]
+
+
+def remove_flow(doc: Doc, a: FlowRef) -> Patch:
+    """The flow, its pages and their menu items (no `remove_page` could clear a `case` page left
+    behind); each list's removes run last index first so the pointers hold."""
+    i = _flow(doc, a.flow)
+    apps = doc.get("apps", {})
+    pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
+    gone = {key for _, key in pages}
+    nav = [n for n, item in enumerate(apps.get("nav", [])) if item["page"] in gone]
+    return [
+        *({"op": "remove", "path": _ptr("apps", "nav", n)} for n in reversed(nav)),
+        *({"op": "remove", "path": _ptr("apps", "pages", n)} for n, _ in reversed(pages)),
+        {"op": "remove", "path": _ptr("flows", i)},
+    ]
+
+
 def set_after(doc: Doc, a: StageAfter) -> Patch:
     return [{"op": "add", "path": f"{_stage(doc, a.flow, a.stage)}/after", "value": a.after}]
 
@@ -691,6 +796,14 @@ def overview(doc: Doc) -> Doc:
             {
                 "key": f["key"],
                 "name": f["name"],
+                "case_label": f["case_label"],
+                "case_code": f["case_code"]["pattern"],
+                "starters": [
+                    f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
+                    if "department" in p
+                    else str(p)
+                    for p in f["start"]["performers"]
+                ],
                 "stages": [
                     {
                         "key": s["key"],
@@ -807,6 +920,46 @@ async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("The draft against the live release", found.model_dump())
 
 
+async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
+    n = await ctx.operaton.count_instances(process_key(ctx.client.slug, a.flow))
+    if n:
+        raise Conflict(f"Flow '{a.flow}' has {n} open cases; remove it once they close")
+    doc = (await _draft(ctx))[0]
+    gone = doc["flows"][_flow(doc, a.flow)]
+    rest = {"flows": [f for f in doc["flows"] if f is not gone]}
+    used = {f["start"]["form"] for f in rest["flows"]} | {
+        t["form"] for _, t in _tasks(rest) if t.get("form")
+    }
+    forms = {gone["start"]["form"]} | {
+        t["form"] for _, t in _tasks({"flows": [gone]}) if t.get("form")
+    }
+    unused = sorted(forms - used)
+    placed = {  # fields a remaining form places or a remaining task shows
+        c["field"]
+        for k, form in doc.get("forms", {}).items()
+        if k not in unused
+        for s in form["sections"]
+        for row in s["rows"]
+        for c in row
+    } | {x for _, t in _tasks(rest) for x in t.get("show", [])}
+    fields = sorted(
+        {
+            c["field"]
+            for k in unused
+            for s in doc["forms"][k]["sections"]
+            for row in s["rows"]
+            for c in row
+        }
+        - placed
+    )
+    notes = [
+        f"{what} {', '.join(found)}"
+        for what, found in (("forms", unused), ("fields", fields))
+        if found
+    ]
+    return f" Left unused (not removed): {'; '.join(notes)}" if unused else ""
+
+
 # --- the registry --------------------------------------------------------------------------------
 
 
@@ -820,8 +973,12 @@ class Tool:
     """The change chip."""
     read: Callable[[ClientContext, Any], Awaitable[Result]] | None = None
     strict: bool = True
-    """False for an edit taking a block's props: free-form, which a strict schema can't hold, so
-    the draft's validation checks them against the block's manifest."""
+    """False for an edit taking a block's props, or for one past the API's cap of 20 strict tools:
+    both are validated in `_call` (and the draft's validation checks a block's props against its
+    manifest)."""
+    check: Callable[[ClientContext, Any], Awaitable[str]] | None = None
+    """Before an edit, once its arguments are valid: raises an ApiError to refuse; else returns a
+    note appended to the result's summary ("" = none). A read ignores it."""
 
 
 TOOLS: dict[str, Tool] = {
@@ -880,6 +1037,47 @@ TOOLS: dict[str, Tool] = {
         NewStage,
         edit=add_stage,
         summary=lambda a: f"Added stage: {a.name}",
+    ),
+    "add_flow": Tool(
+        "Add a flow (its own kind of case, case code and starters) with its first stage; add more"
+        " with add_stage.",
+        NewFlow,
+        edit=add_flow,
+        summary=lambda a: (
+            f'Added flow: {a.name}. Add its case page: set_page with layout "case"'
+            f' and flow "{a.key}"'
+        ),
+        strict=False,
+    ),
+    "update_flow": Tool(
+        "Set a flow's name, case label and case code, all of them (start from get_overview).",
+        FlowChanges,
+        edit=update_flow,
+        summary=lambda a: (
+            f"Updated flow: {a.flow} (a new case code applies to cases started after the next"
+            " publish)"
+        ),
+        strict=False,
+    ),
+    "set_flow_start": Tool(
+        "Set who starts a flow's cases (levels of a department) and the form they fill.",
+        FlowStart,
+        edit=set_flow_start,
+        summary=lambda a: (
+            f"{a.flow} is started by: "
+            + ", ".join(f"{p.department} L{p.level}" for p in a.performers)
+            + f" with form {a.form}"
+        ),
+        strict=False,
+    ),
+    "remove_flow": Tool(
+        "Remove a flow, its stages, tasks and case pages; refused while it has open cases."
+        " Confirm with the owner first.",
+        FlowRef,
+        edit=remove_flow,
+        summary=lambda a: f"Removed flow: {a.flow}",
+        check=_no_open_cases,
+        strict=False,
     ),
     "set_after": Tool(
         "Set which stages must finish before a stage starts.",
@@ -1101,6 +1299,7 @@ async def _call(
         a = tool.args.model_validate(args)
         if tool.read is not None:
             return await tool.read(ctx, a)
+        note = await tool.check(ctx, a) if tool.check else ""
         change = await drafts.apply_change(
             ctx,
             author,
@@ -1121,7 +1320,7 @@ async def _call(
         return {"ok": True, "summary": "Nothing changed", "draft_sha256": a.draft_sha256}
     return {
         "ok": True,
-        "summary": tool.summary(a),
+        "summary": tool.summary(a) + note,
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }
