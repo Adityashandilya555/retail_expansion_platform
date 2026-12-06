@@ -1,0 +1,576 @@
+"""Notifications (#231), the worker's side: poll, fan out, mail.
+
+1. **Poll.** Events the API can't emit come from Operaton's history over REST: tasks started
+   (`task_assigned`), stage start and end (`call_<stage>` activities; they also apply
+   `Stage.sets_status`), the main process's completed end event (`case_completed`), a main
+   instance ended externally (`case_withdrawn`), escalations (`escalated`) and follow-ups now due
+   (`follow_up_due`). Each source has a watermark in `app.event_cursors`; a pass re-reads a
+   2-minute overlap and relies on the outbox's unique `dedupe`.
+2. **Fan out.** Every unprocessed `app.events` row becomes `app.notifications` rows, by the case's
+   release (`Flow.notify`; unset: the defaults), unique by (event, user, channel).
+3. **Mail.** Unsent email rows are claimed the way reminders are (`sent_at` set, put back when
+   Resend fails) and sent with `Idempotency-Key: zm-notify:<id>`, so an event reaches a person
+   once. Someone who switched mail off (`preferences.email_notifications = off`) has the row
+   settled without a mail; their bell still lists it.
+
+An escalation is a candidate or assignee the job executor added to a task (its identity-link log
+entry has no `assignerId`: the API's changes carry the service account) more than a second after
+the task began (its first candidates are added at creation) and that a target of the task's
+`Sla.escalate` names: the timeout-listener jobs themselves can't be told apart in the job log at
+Operaton v2.2.2 (no job definition).
+"""
+
+import logging
+import os
+from collections import Counter
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import httpx
+from sqlalchemy import text
+
+from zm_api import approvals, notifications, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import NotFound
+from zm_api.operaton import OperatonError, time_of
+from zm_schema import group_id, role_group
+from zm_worker import invites, reminders
+
+log = logging.getLogger("zm_worker.notify")
+
+OVERLAP = timedelta(minutes=2)
+FIRST_ACTIVITY = timedelta(seconds=1)
+SOURCES = (
+    "task_assigned",
+    "stage_started",
+    "stage_completed",
+    "case_completed",
+    "case_withdrawn",
+    "escalated",
+)
+BATCH = 500
+
+DEFAULTS: list[dict[str, Any]] = [
+    {"on": "task_assigned", "to": "performer", "channel": "in_app"},
+    {"on": "approved", "to": "initiator", "channel": "email"},
+    {"on": "rejected", "to": "initiator", "channel": "email"},
+    {"on": "escalated", "to": "performer", "channel": "in_app"},
+]
+"""What `Flow.notify` unset means."""
+
+
+# --- polling -----------------------------------------------------------------------------------
+
+
+async def _since(ctx: ClientContext, source: str, now: datetime) -> datetime:
+    async with ctx.db.connect() as conn:
+        at = (
+            await conn.execute(
+                text("select at from app.event_cursors where source = :s"), {"s": source}
+            )
+        ).scalar_one_or_none()
+    return (at or now) - OVERLAP
+
+
+async def _advance(ctx: ClientContext, source: str, now: datetime) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "insert into app.event_cursors (source, at) values (:s, :at)"
+                " on conflict (source) do update set at = excluded.at"
+            ),
+            {"s": source, "at": now},
+        )
+
+
+async def _cases(ctx: ClientContext, roots: set[str]) -> dict[str, Mapping[str, Any]]:
+    """Root process instance -> its case (any instance a case ran on, #243), and each case's
+    release workflow under `workflow`."""
+    if not roots:
+        return {}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select c.id, c.code, c.flow_key, c.release_version, c.created_by,"
+                " i.instance_id as root from app.cases c join lateral"
+                " (select c.process_instance_id as instance_id union all select instance_id"
+                " from app.case_instances where case_id = c.id) i on true"
+                " where i.instance_id = any(:roots)"
+            ),
+            {"roots": sorted(roots)},
+        )
+        found = {r["root"]: dict(r) for r in rows.mappings()}
+        workflows = await tasks._workflows(conn, {r["release_version"] for r in found.values()})
+    for r in found.values():
+        r["workflow"] = workflows.get(r["release_version"])
+    return found
+
+
+def _stage(case: Mapping[str, Any], key: str) -> dict[str, Any] | None:
+    flow = tasks._flow(case["workflow"], case["flow_key"]) if case["workflow"] else None
+    return next((s for s in (flow or {}).get("stages", []) if s["key"] == key), None)
+
+
+async def _task_assigned(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    found = await ctx.operaton.history_tasks_started_after(await _since(ctx, "task_assigned", now))
+    cases = await _cases(ctx, {t["rootProcessInstanceId"] for t in found})
+    async with ctx.db.begin() as conn:
+        for t in found:
+            case = cases.get(t["rootProcessInstanceId"])
+            if case is None:
+                continue
+            stage = (
+                tasks.stage_of(case["workflow"], t["taskDefinitionKey"])
+                if case["workflow"]
+                else None
+            )
+            if await notifications.emit(
+                conn,
+                "task_assigned",
+                case["id"],
+                f"task_assigned:{t['id']}",
+                task_id=t["id"],
+                task_key=t["taskDefinitionKey"],
+                stage=stage["key"] if stage else None,
+                payload={"assignee": t.get("assignee"), "name": t.get("name")},
+                at=time_of(t["startTime"]),
+            ):
+                out["events"] += 1
+
+
+async def _stages(ctx: ClientContext, now: datetime, out: Counter[str], *, end: bool) -> None:
+    """`call_<stage>` activities started (or finished, not cancelled) since the watermark: the
+    event, and the status the stage sets at that edge, unless a newer one stands."""
+    source = "stage_completed" if end else "stage_started"
+    since = await _since(ctx, source, now)
+    found = await ctx.operaton.history_activities_after(
+        **({"finished_after": since} if end else {"started_after": since})
+    )
+    found = [
+        a for a in found if a["activityId"].startswith("call_") and not (end and a.get("canceled"))
+    ]
+    cases = await _cases(ctx, {a["rootProcessInstanceId"] for a in found})
+    kind = "stage_completed" if end else "stage_started"
+    async with ctx.db.begin() as conn:
+        for a in found:
+            case = cases.get(a["rootProcessInstanceId"])
+            stage = _stage(case, a["activityId"].removeprefix("call_")) if case else None
+            if case is None or stage is None:
+                continue
+            at = time_of(a["endTime"] if end else a["startTime"])
+            if not await notifications.emit(
+                conn, kind, case["id"], f"{kind}:{a['id']}", stage=stage["key"], at=at
+            ):
+                continue
+            out["events"] += 1
+            key = (stage.get("sets_status") or {}).get("end" if end else "start")
+            label = (
+                notifications.status_label(case["workflow"], case["flow_key"], key) if key else None
+            )
+            if (
+                key
+                and label
+                and await notifications.set_case_status(conn, case["id"], key, label, at)
+            ):
+                await notifications.emit(
+                    conn,
+                    f"status_changed:{key}",
+                    case["id"],
+                    f"status_changed:{key}:{kind}:{a['id']}",
+                    stage=stage["key"],
+                    at=at,
+                )
+                out["events"] += 1
+
+
+async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    """The main process's `completed_end` event finished; a main instance deleted from outside."""
+    since = await _since(ctx, "case_completed", now)
+    done = await ctx.operaton.history_activities_after(
+        finished_after=since, activity_type="noneEndEvent", activity_id="completed_end"
+    )
+    gone = await ctx.operaton.history_ended_externally_after(
+        await _since(ctx, "case_withdrawn", now)
+    )
+    cases = await _cases(ctx, {a["rootProcessInstanceId"] for a in done} | {i["id"] for i in gone})
+    async with ctx.db.begin() as conn:
+        for kind, rows, root, end in (
+            ("case_completed", done, "rootProcessInstanceId", "endTime"),
+            ("case_withdrawn", gone, "id", "endTime"),
+        ):
+            for row in rows:
+                case = cases.get(row[root])
+                if case is None or (kind == "case_withdrawn" and row["id"] != row[root]):
+                    continue
+                if await notifications.emit(
+                    conn,
+                    kind,
+                    case["id"],
+                    f"{kind}:{case['id']}",
+                    payload={"reason": row.get("deleteReason")},
+                    at=time_of(row[end]) if row.get(end) else None,
+                ):
+                    out["events"] += 1
+
+
+async def _target_users(
+    ctx: ClientContext, case: Mapping[str, Any], to: Any, task_def: Mapping[str, Any], link: int
+) -> tuple[set[str], set[str]]:
+    """The groups and users an escalation target stands for."""
+    if to == "next_level":
+        performer = task_def.get("performer") or {}
+        chain = ((task_def.get("approval") or {}).get("chain")) if link >= 0 else None
+        step = (chain or [None])[link] if chain and link < len(chain) else performer
+        if step and "department" in step:
+            return {group_id(step["department"], step["level"] + 1)}, set()
+        return set(), set()
+    if to == "initiator":
+        return set(), {str(case["created_by"])}
+    if "role" in to:
+        return {role_group(to["role"])}, set()
+    if "department" in to:
+        return {group_id(to["department"], to["level"])}, set()
+    if "from_field" in to:
+        return set(), set(await _field_users(ctx, case["id"], to["from_field"]))
+    return set(), set()
+
+
+async def _field_users(ctx: ClientContext, case_id: UUID, field: str) -> list[str]:
+    async with ctx.db.connect() as conn:
+        value = (
+            await conn.execute(
+                text(
+                    "select value from app.case_values where case_id = :c and field = :f"
+                    " order by id desc limit 1"
+                ),
+                {"c": case_id, "f": field},
+            )
+        ).scalar_one_or_none()
+    return [str(v) for v in (value if isinstance(value, list) else [value]) if v]
+
+
+def _sla(workflow: Mapping[str, Any], flow_key: str, task_key: str) -> tuple[dict, Any, int]:
+    """The task definition, its SLA (an approval step's is the approval's) and the step's index
+    in the chain (-1: the task itself)."""
+    step = approvals.step_of(workflow, task_key)
+    if step is not None:
+        return step.task, (step.approval.get("sla") or None), step.ids.index(task_key)
+    flow = tasks._flow(workflow, flow_key)
+    found = next((t for t in tasks._flow_tasks(flow or {"stages": []}) if t["id"] == task_key), {})
+    return found, found.get("sla"), -1
+
+
+async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    entries = await ctx.operaton.identity_link_log_after(await _since(ctx, "escalated", now))
+    entries = [e for e in entries if e.get("assignerId") is None and e.get("taskId")]
+    histories: dict[str, dict[str, Any] | None] = {}
+    for e in entries:
+        if e["taskId"] not in histories:
+            found = await ctx.operaton.history_task(e["taskId"])
+            histories[e["taskId"]] = found[0] if found else None
+    cases = await _cases(
+        ctx, {h["rootProcessInstanceId"] for h in histories.values() if h is not None}
+    )
+    async with ctx.db.begin() as conn:
+        for e in entries:
+            task = histories[e["taskId"]]
+            case = cases.get(task["rootProcessInstanceId"]) if task else None
+            if task is None or case is None or not case["workflow"]:
+                continue
+            if time_of(e["time"]) - time_of(task["startTime"]) <= FIRST_ACTIVITY:
+                continue  # a candidate of the task's creation
+            task_def, sla, link = _sla(
+                case["workflow"], case["flow_key"], task["taskDefinitionKey"]
+            )
+            groups: set[str] = set()
+            users: set[str] = set()
+            for esc in (sla or {}).get("escalate", []):
+                g, u = await _target_users(ctx, case, esc["to"], task_def, link)
+                groups |= g
+                users |= u
+            if not (e.get("groupId") in groups or e.get("userId") in users):
+                continue
+            if await notifications.emit(
+                conn,
+                "escalated",
+                case["id"],
+                f"escalated:{e['taskId']}:{e['id']}",
+                task_id=e["taskId"],
+                task_key=task["taskDefinitionKey"],
+                payload={
+                    "group": e.get("groupId"),
+                    "user": e.get("userId"),
+                    "name": task.get("name"),
+                },
+                at=time_of(e["time"]),
+            ):
+                out["events"] += 1
+
+
+async def _follow_ups(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    """Follow-ups (#250) that have come due: back with their holder."""
+    found = await ctx.operaton.tasks_follow_up_before(now)
+    if not found:
+        return
+    async with ctx.db.begin() as conn:
+        for item, case, stage in await tasks._items(ctx, found, None):
+            if item.assignee is None or item.follow_up is None:
+                continue
+            if await notifications.emit(
+                conn,
+                "follow_up_due",
+                case.id,
+                f"follow_up:{item.id}:{item.follow_up.isoformat()}",
+                task_id=item.id,
+                stage=stage["key"] if stage else None,
+                payload={"user": item.assignee, "name": item.name},
+            ):
+                out["events"] += 1
+
+
+async def poll(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    """Read each source; one failing (the engine down) is logged and the watermark stays."""
+    steps = {
+        ("task_assigned",): lambda: _task_assigned(ctx, now, out),
+        ("stage_started",): lambda: _stages(ctx, now, out, end=False),
+        ("stage_completed",): lambda: _stages(ctx, now, out, end=True),
+        ("case_completed", "case_withdrawn"): lambda: _case_ends(ctx, now, out),
+        ("escalated",): lambda: _escalated(ctx, now, out),
+        ("follow_up_due",): lambda: _follow_ups(ctx, now, out),
+    }
+    for sources, step in steps.items():
+        try:
+            await step()
+        except (OperatonError, NotFound):
+            log.warning("history not read (%s)", sources[0], extra={"client": ctx.client.slug})
+            out["poll_failed"] += 1
+            continue
+        for source in sources:
+            if source in SOURCES:
+                await _advance(ctx, source, now)
+
+
+# --- fan out -----------------------------------------------------------------------------------
+
+
+def _name(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[str, Any]) -> str:
+    payload = event["payload"] or {}
+    if payload.get("name"):
+        return str(payload["name"])
+    if event["task_key"]:
+        task, _, _ = _sla(workflow, case["flow_key"], event["task_key"])
+        return str(task.get("name") or event["task_key"])
+    return ""
+
+
+def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[str, Any]) -> str:
+    code, kind, name = case["code"], event["kind"], _name(workflow, case, event)
+    if kind.startswith("status_changed:"):
+        label = notifications.status_label(workflow, case["flow_key"], kind.split(":", 1)[1])
+        return f"{code} is now {label or kind.split(':', 1)[1]}"
+    stage = (_stage({**case, "workflow": workflow}, event["stage"] or "") or {}).get("name", "")
+    return {
+        "task_assigned": f"New task: {name} ({code})",
+        "approved": f"{code} was approved",
+        "rejected": f"{code} was rejected",
+        "sent_back": f"{code} was sent back",
+        "stage_started": f"{code}: {stage} started",
+        "stage_completed": f"{code}: {stage} completed",
+        "case_completed": f"{code} is complete",
+        "case_withdrawn": f"{code} was withdrawn",
+        "due_soon": f"Due soon: {name} ({code})",
+        "escalated": f"Escalated to you: {name} ({code})",
+        "mentioned": f"You were mentioned on {code}",
+        "follow_up_due": f"Back on your list: {name} ({code})",
+    }.get(kind, f"{code}: {kind}")
+
+
+async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The task's assignee, else its candidates; for an escalation, whom it escalated to."""
+    payload = event["payload"] or {}
+    found: dict[str, str] = {}
+
+    async def add(target: Mapping[str, Any]) -> None:
+        for uid, email in await reminders.recipients_for(ctx, target):
+            found.setdefault(uid, email)
+
+    if event["kind"] == "escalated":
+        if payload.get("user"):
+            await add({"user": payload["user"]})
+        elif payload.get("group") and (target := reminders.group_target(payload["group"])):
+            await add(target)
+    elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
+        for user in filter(None, named):
+            await add({"user": user})
+    if not found and event["task_id"] and event["kind"] != "escalated":
+        try:  # a task still open: its assignee, else its candidates
+            task = await ctx.operaton.get_task(event["task_id"])
+            for uid, email in await reminders.people(ctx, task):
+                found.setdefault(uid, email)
+        except (NotFound, OperatonError):
+            pass
+    return list(found.items())
+
+
+async def _recipients(
+    ctx: ClientContext, to: Any, event: Mapping[str, Any], case: Mapping[str, Any]
+) -> list[tuple[str, str]]:
+    if to == "performer":
+        return await _performer(ctx, event)
+    if to == "initiator":
+        return await reminders.recipients_for(ctx, {"user": str(case["created_by"])})
+    if isinstance(to, dict) and "from_field" in to:
+        out: list[tuple[str, str]] = []
+        for user in await _field_users(ctx, case["id"], to["from_field"]):
+            out += await reminders.recipients_for(ctx, {"user": user})
+        return out
+    return await reminders.recipients_for(ctx, to)
+
+
+async def _wanted(
+    ctx: ClientContext, event: Mapping[str, Any], case: Mapping[str, Any], flow: Mapping[str, Any]
+) -> dict[tuple[str, str], str]:
+    """(user id, channel) -> email, for everyone the event is for: by the flow's rules (the
+    defaults when `notify` is unset), the mentioned user or the assignee for the two events no
+    rule drives. Active users only; never the one who did it."""
+    kind, payload = event["kind"], event["payload"] or {}
+    pairs: list[tuple[Any, str]]
+    if kind in ("mentioned", "follow_up_due"):
+        pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
+    else:
+        rules = DEFAULTS if flow.get("notify") is None else flow["notify"]
+        pairs = [(r["to"], r["channel"]) for r in rules if r["on"] == kind]
+    out: dict[tuple[str, str], str] = {}
+    actor = str(event["actor"]) if event["actor"] else None
+    for to, channel in pairs:
+        people = (
+            await reminders.recipients_for(ctx, to)
+            if isinstance(to, dict) and "user" in to
+            else await _recipients(ctx, to, event, case)
+        )
+        for uid, email in people:
+            if uid != actor:
+                out.setdefault((uid, channel), email)
+    return out
+
+
+async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
+    async with ctx.db.connect() as conn:
+        events = [
+            dict(e)
+            for e in (
+                await conn.execute(
+                    text(
+                        "select id, kind, case_id, task_id, task_key, stage, actor, payload, at"
+                        " from app.events where processed_at is null order by id limit :n"
+                    ),
+                    {"n": BATCH},
+                )
+            ).mappings()
+        ]
+        cases = {
+            c["id"]: dict(c)
+            for c in (
+                await conn.execute(
+                    text(
+                        "select id, code, flow_key, release_version, created_by from app.cases"
+                        " where id = any(:ids)"
+                    ),
+                    {"ids": sorted({e["case_id"] for e in events})},
+                )
+            ).mappings()
+        }
+        workflows = await tasks._workflows(conn, {c["release_version"] for c in cases.values()})
+    for event in events:
+        case = cases.get(event["case_id"])
+        workflow = workflows.get(case["release_version"]) if case else None
+        flow = tasks._flow(workflow, case["flow_key"]) if workflow else None
+        wanted = await _wanted(ctx, event, case, flow) if case and flow else {}
+        async with ctx.db.begin() as conn:
+            for (user, channel), _ in wanted.items():
+                await conn.execute(
+                    text(
+                        "insert into app.notifications (event_id, user_id, channel, case_id,"
+                        " title, link) values (:event, :user, :channel, :case, :title, :link)"
+                        " on conflict (event_id, user_id, channel) do nothing"
+                    ),
+                    {
+                        "event": event["id"],
+                        "user": user,
+                        "channel": channel,
+                        "case": case["id"],
+                        "title": title(workflow, case, event),
+                        "link": f"/app/cases/{case['code']}",
+                    },
+                )
+                out[f"notified_{channel}"] += 1
+            await conn.execute(
+                text("update app.events set processed_at = now() where id = :id"),
+                {"id": event["id"]},
+            )
+
+
+# --- mail --------------------------------------------------------------------------------------
+
+
+async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str]) -> None:
+    async with ctx.db.begin() as conn:
+        rows = [
+            dict(r)
+            for r in (
+                await conn.execute(
+                    text(
+                        "update app.notifications n set sent_at = now() from app.users u"
+                        " where u.id = n.user_id and n.id in (select id from app.notifications"
+                        " where channel = 'email' and sent_at is null order by id limit :n"
+                        " for update skip locked) returning n.id, n.title, n.link, u.email,"
+                        " u.preferences->>'email_notifications' as pref"
+                    ),
+                    {"n": BATCH},
+                )
+            ).mappings()
+        ]
+    base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
+    for row in rows:
+        if row["pref"] == "off":
+            out["email_skipped"] += 1  # settled above: nothing to send, nothing to retry
+            continue
+        try:
+            await invites.email(
+                mail,
+                row["email"],
+                row["title"],
+                f"{row['title']}\n\nOpen it: {base}{row['link']}\n",
+                f"zm-notify:{row['id']}",
+            )
+        except httpx.HTTPError as e:
+            status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+            log.warning(
+                "notification mail not sent (%s)",
+                status or type(e).__name__,
+                extra={"client": ctx.client.slug},
+            )
+            async with ctx.db.begin() as conn:
+                await conn.execute(
+                    text("update app.notifications set sent_at = null where id = :id"),
+                    {"id": row["id"]},
+                )
+            out["email_failed"] += 1
+            continue
+        out["emailed"] += 1
+
+
+async def send(
+    ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
+) -> Counter[str]:
+    """One pass: poll the engine's history, turn new events into notifications, mail the unsent.
+    Counts `events`, `notified_in_app`, `notified_email`, `emailed`, `email_failed`."""
+    now = now or datetime.now(UTC)
+    out: Counter[str] = Counter()
+    await poll(ctx, now, out)
+    await fan_out(ctx, out)
+    if mail is not None:
+        await mail_out(ctx, mail, out)
+    return out

@@ -3,18 +3,21 @@
 A window `w` of a task's SLA (`remind`) fires once, when `due - w <= now < due`. The pass claims
 (Operaton task id, `remind:<w>`) in `app.sla_notices` before sending, so the next pass skips it;
 a failed send deletes the claim, so the next pass retries. Escalation notices ("escalated to
-you") aren't sent here (#231 reads the same identity-link history).
+you") aren't sent here: `zm_worker.notify` reads the same identity-link history (#231), which
+also gives a claimed reminder an in-app `due_soon` event.
 """
 
 import logging
 import os
 from collections import Counter
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from sqlalchemy import text
 
+from zm_api import notifications
 from zm_api.context import ClientContext
 from zm_compiler.compile import _Compiler
 from zm_schema import WorkflowV1
@@ -44,32 +47,63 @@ def _operaton_time(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
 
+_ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active'"
+
+
+async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(user id, email) of the active people a target names: `{user: id}`, `{department, level}`
+    (that level's members, `app.memberships`) or `{role: key}` (`app.role_holders`). The one
+    resolution reminders (#219) and notifications (#231) share."""
+    if "user" in target:
+        where, params = "where u.id::text = :a", {"a": target["user"]}
+    elif "department" in target:
+        join = "join app.memberships m on m.user_id = u.id where m.department = :a"
+        where, params = (
+            f"{join} and m.level = :b",
+            {"a": target["department"], "b": target["level"]},
+        )
+    elif "role" in target:
+        join = "join app.role_holders h on h.user_id = u.id where h.role = :a"
+        where, params = join, {"a": target["role"]}
+    else:
+        return []
+    async with ctx.db.connect() as conn:
+        rows = (await conn.execute(text(_ACTIVE.format(where)), params)).all()
+    return [(str(uid), str(email)) for uid, email in rows]
+
+
+def group_target(group: str) -> dict[str, Any] | None:
+    """The target an Operaton candidate group stands for (`<dept>__L<n>`, `role__<key>`)."""
+    if LEVEL_GROUP.fullmatch(group):
+        dept, _, level = group.rpartition("__L")
+        return {"department": dept, "level": int(level)}
+    if ROLE_GROUP.fullmatch(group):
+        return {"role": group.removeprefix("role__")}
+    return None
+
+
+async def people(ctx: ClientContext, task: dict[str, Any]) -> list[tuple[str, str]]:
+    """The assignee, else the candidate users and the members of the candidate groups."""
+    targets: list[Mapping[str, Any]] = []
+    if task.get("assignee"):
+        targets.append({"user": task["assignee"]})
+    else:
+        for link in await ctx.operaton.identity_links(task["id"]):
+            if link.get("userId"):
+                targets.append({"user": link["userId"]})
+            elif found := group_target(link.get("groupId") or ""):
+                targets.append(found)
+    out: dict[str, str] = {}
+    for target in targets:
+        for uid, email in await recipients_for(ctx, target):
+            out.setdefault(email, uid)
+    return [(uid, email) for email, uid in out.items()]
+
+
 async def recipients(ctx: ClientContext, task: dict[str, Any]) -> list[str]:
     """Emails of the assignee, else of the candidate users and the members of the candidate
     groups (`<dept>__L<n>` from `app.memberships`, `role__<key>` from `app.role_holders`)."""
-    active = "select u.email from app.users u {} and u.status = 'active'"
-    queries: list[tuple[str, dict[str, Any]]] = []
-    if task.get("assignee"):
-        queries.append(("where u.id::text = :a", {"a": task["assignee"]}))
-    else:
-        for link in await ctx.operaton.identity_links(task["id"]):
-            group = link.get("groupId") or ""
-            if link.get("userId"):
-                queries.append(("where u.id::text = :a", {"a": link["userId"]}))
-            elif LEVEL_GROUP.fullmatch(group):
-                dept, _, level = group.rpartition("__L")
-                join = "join app.memberships m on m.user_id = u.id where m.department = :a"
-                queries.append((f"{join} and m.level = :b", {"a": dept, "b": int(level)}))
-            elif ROLE_GROUP.fullmatch(group):
-                join = "join app.role_holders h on h.user_id = u.id where h.role = :a"
-                queries.append((join, {"a": group.removeprefix("role__")}))
-    emails: list[str] = []
-    async with ctx.db.connect() as conn:
-        for where, params in queries:
-            for email in (await conn.execute(text(active.format(where)), params)).scalars():
-                if str(email) not in emails:
-                    emails.append(str(email))
-    return emails
+    return [email for _, email in await people(ctx, task)]
 
 
 async def send(
@@ -94,6 +128,7 @@ async def send(
         {"taskDefinitionKeyIn": list(wins), "dueBefore": _operaton_time(horizon)}
     )
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
+    cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
     for task in found:
         if not task.get("due"):
             continue
@@ -115,7 +150,8 @@ async def send(
             if claimed is None:
                 continue
             try:
-                for to in await recipients(ctx, task):
+                who = await people(ctx, task)
+                for _, to in who:
                     await invites.email(
                         mail,
                         to,
@@ -140,5 +176,36 @@ async def send(
                     )
                 out["remind_failed"] += 1
                 continue
+            if cases is None:
+                cases = await _cases_of(ctx, found)
+            if (case := cases.get(task["id"])) is not None:  # #231: the bell hears of it too
+                async with ctx.db.begin() as conn:
+                    await notifications.emit(
+                        conn,
+                        "due_soon",
+                        case.id,
+                        f"due_soon:{task['id']}:{w}",
+                        task_id=task["id"],
+                        task_key=task["taskDefinitionKey"],
+                        payload={"users": [uid for uid, _ in who], "name": task["name"]},
+                    )
             out["reminded"] += 1
     return out
+
+
+async def _cases_of(ctx: ClientContext, found: list[dict[str, Any]]) -> dict[str, Any]:
+    """Task id -> its case: a task of a stage process finds it through its instance's business
+    key; a task of no case of ours is left out."""
+    from zm_api import tasks
+
+    instances = await ctx.operaton.process_instances(
+        sorted({t["processInstanceId"] for t in found if t.get("processInstanceId")})
+    )
+    business = {i["id"]: i.get("businessKey") for i in instances}
+    async with ctx.db.connect() as conn:
+        by_code = await tasks._cases_by_code(conn, [k for k in business.values() if k])
+    return {
+        t["id"]: by_code[key]
+        for t in found
+        if (key := business.get(t.get("processInstanceId"))) in by_code
+    }

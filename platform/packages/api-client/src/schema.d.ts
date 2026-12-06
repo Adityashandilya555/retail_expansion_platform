@@ -182,8 +182,9 @@ export interface paths {
         };
         /**
          * List Cases
-         * @description Every case of the client (newest first, up to 500) with its stage states. Under a preview
-         *     token (#42): made-up cases of the draft's flows, one per stage.
+         * @description Every case of the client (newest first, up to 500) with its stage states. `status` is the
+         *     lifecycle; `status_key` a business status of the flow (#231). Under a preview token (#42):
+         *     made-up cases of the draft's flows, one per stage.
          */
         get: operations["list_cases_app_cases_get"];
         put?: never;
@@ -496,6 +497,63 @@ export interface paths {
          */
         put: operations["set_preferences_app_me_preferences_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Notifications
+         * @description My last 50 in-app notifications, newest first (`unread=true`: only the unread).
+         */
+        get: operations["list_notifications_app_notifications_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/notifications/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Unread Count */
+        get: operations["unread_count_app_notifications_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/notifications/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Read
+         * @description Mark some (or all) of my notifications read; someone else's id is ignored.
+         */
+        post: operations["mark_read_app_notifications_read_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1878,6 +1936,13 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "completed" | "closed";
+            /** Status Key */
+            status_key?: string | null;
+            /**
+             * Status Label
+             * @description The business status the flow's `sets_status` last set (#231); null before any.
+             */
+            status_label?: string | null;
             /** Tasks */
             tasks: components["schemas"]["OpenTaskOut"][];
             /**
@@ -1960,6 +2025,13 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "completed" | "closed";
+            /** Status Key */
+            status_key?: string | null;
+            /**
+             * Status Label
+             * @description The business status the flow's `sets_status` last set (#231); null before any.
+             */
+            status_label?: string | null;
             /**
              * Title
              * @description The case's first text start field (e.g. the site's name), else its code.
@@ -2951,6 +3023,27 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** NotificationOut */
+        NotificationOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Case Code */
+            case_code: string;
+            /** Id */
+            id: number;
+            /**
+             * Link
+             * @description Where it leads in the app: the case (`/cases/<code>`), or the task.
+             */
+            link: string;
+            /** Read */
+            read: boolean;
+            /** Title */
+            title: string;
+        };
         /** OpenTaskOut */
         OpenTaskOut: {
             /** Assignee */
@@ -3082,15 +3175,17 @@ export interface components {
         };
         /**
          * Preferences
-         * @description A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:
-         *     the client's, then the preset's). The shell skips accents it doesn't know, so the accent list
-         *     lives only there.
+         * @description A user's appearance (#93, D19) and notification mail (#231); null = no choice yet (scheme:
+         *     auto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so
+         *     the accent list lives only there.
          */
         Preferences: {
             /** Accent */
             accent?: string | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
+            /** Email Notifications */
+            email_notifications?: ("on" | "off") | null;
         };
         /**
          * PreferencesIn
@@ -3101,6 +3196,8 @@ export interface components {
             accent?: string | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
+            /** Email Notifications */
+            email_notifications?: ("on" | "off") | null;
         };
         /** PreviewAs */
         PreviewAs: {
@@ -3174,6 +3271,14 @@ export interface components {
              * @default []
              */
             warnings: string[];
+        };
+        /** ReadIn */
+        ReadIn: {
+            /**
+             * Ids
+             * @description The notifications to mark read; null: every one of mine.
+             */
+            ids?: number[] | null;
         };
         /** ReasonOut */
         ReasonOut: {
@@ -3870,6 +3975,11 @@ export interface components {
             /** Via Name */
             via_name?: string | null;
         };
+        /** UnreadOut */
+        UnreadOut: {
+            /** Unread */
+            unread: number;
+        };
         /** UploadIn */
         UploadIn: {
             /**
@@ -4339,6 +4449,7 @@ export interface operations {
             query?: {
                 flow?: string | null;
                 status?: ("open" | "completed" | "closed") | null;
+                status_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -4897,6 +5008,97 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Preferences"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_notifications_app_notifications_get: {
+        parameters: {
+            query?: {
+                unread?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unread_count_app_notifications_count_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreadOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    mark_read_app_notifications_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

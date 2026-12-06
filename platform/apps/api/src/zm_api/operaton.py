@@ -57,6 +57,11 @@ def time_or_none(value: str | None) -> datetime | None:
     return time_of(value) if value else None
 
 
+def operaton_time(at: datetime) -> str:
+    """A time as Operaton's query parameters read it (`2026-10-18T09:00:00.000+0000`)."""
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+
 class OperatonError(ApiError):
     """Operaton refused or failed: 400 when it rejected the values, else 502.
     `upstream_status` is None when it was unreachable or didn't answer JSON."""
@@ -516,6 +521,83 @@ class OperatonClient:
         return await self._call(
             "history_activities", "GET", "history/activity-instance", params=params
         )
+
+    async def _paged(
+        self, op: str, path: str, params: Mapping[str, Any], *, page: int = 200
+    ) -> list[Json]:
+        """Every row of a GET list, `page` at a time (the caller sorts, so pages don't shift)."""
+        out: list[Json] = []
+        while True:
+            found = await self._call(
+                op, "GET", path, params={**params, "firstResult": len(out), "maxResults": page}
+            )
+            out += found
+            if len(found) < page:
+                return out
+
+    async def history_tasks_started_after(self, at: datetime) -> list[Json]:
+        """`GET /history/task` of tasks created after `at`, oldest first: id, name,
+        taskDefinitionKey, assignee, startTime, rootProcessInstanceId (#231)."""
+        params = {
+            "startedAfter": operaton_time(at),
+            "sortBy": "startTime",
+            "sortOrder": "asc",
+        }
+        return await self._paged("history_tasks_started_after", "history/task", params)
+
+    async def history_activities_after(
+        self,
+        *,
+        started_after: datetime | None = None,
+        finished_after: datetime | None = None,
+        activity_type: str = "callActivity",
+        activity_id: str | None = None,
+    ) -> list[Json]:
+        """`GET /history/activity-instance` across instances: activities started or finished after
+        a time, oldest first, with `rootProcessInstanceId`, `activityId`, `startTime`, `endTime`,
+        `canceled` (#231: stage starts and ends, a case's completed end event)."""
+        params: dict[str, Any] = {
+            "activityType": activity_type,
+            "sortBy": "startTime" if started_after else "endTime",
+            "sortOrder": "asc",
+        }
+        if started_after:
+            params["startedAfter"] = operaton_time(started_after)
+        if finished_after:
+            params["finishedAfter"] = operaton_time(finished_after)
+            params["finished"] = "true"
+        if activity_id:
+            params["activityId"] = activity_id
+        return await self._paged("history_activities_after", "history/activity-instance", params)
+
+    async def history_ended_externally_after(self, at: datetime) -> list[Json]:
+        """`GET /history/process-instance` of instances someone deleted after `at` (state
+        EXTERNALLY_TERMINATED): id, endTime, deleteReason (#231: a withdrawn case)."""
+        params = {
+            "finishedAfter": operaton_time(at),
+            "externallyTerminated": "true",
+            "sortBy": "endTime",
+            "sortOrder": "asc",
+        }
+        return await self._paged(
+            "history_ended_externally_after", "history/process-instance", params
+        )
+
+    async def identity_link_log_after(self, at: datetime) -> list[Json]:
+        """`GET /history/identity-link-log` of added links after `at`, oldest first (query
+        params at v2.2.2: dateAfter, operationType, sortBy=time): id, time, type, userId,
+        groupId, taskId, operationType, assignerId (#231: an escalation adds a candidate)."""
+        params = {
+            "dateAfter": operaton_time(at),
+            "operationType": "add",
+            "sortBy": "time",
+            "sortOrder": "asc",
+        }
+        return await self._paged("identity_link_log_after", "history/identity-link-log", params)
+
+    async def tasks_follow_up_before(self, at: datetime) -> list[Json]:
+        """Open tasks whose follow-up (#250) has passed: they are due back with their holder."""
+        return await self.all_tasks({"followUpBefore": operaton_time(at)})
 
     # Identity (reads first: creating a user or group twice is a 400, a membership twice a 500)
     async def user_profile(self, user_id: str) -> Json:

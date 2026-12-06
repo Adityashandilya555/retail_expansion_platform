@@ -25,6 +25,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -32,7 +33,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, tasks
+from zm_api import approvals, notifications, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
 
@@ -512,7 +513,17 @@ async def record(
             "g": to_group,
         },
     )
-    # #231: notify
+    if kind == "reassign" and to_user is not None and to_user != by:  # #231
+        await notifications.emit(
+            conn,
+            "task_assigned",
+            view.case.id,
+            f"task_assigned:{task_id}:{to_user}:{int(datetime.now(UTC).timestamp() * 1000)}",
+            task_id=task_id,
+            task_key=task_def_key,
+            actor=by,
+            payload={"user": str(to_user)},
+        )
 
 
 def _uuid(value: Any) -> UUID | None:

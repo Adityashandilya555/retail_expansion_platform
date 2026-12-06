@@ -569,6 +569,29 @@
             "title": "Status",
             "type": "string"
           },
+          "status_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Key"
+          },
+          "status_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The business status the flow's `sets_status` last set (#231); null before any.",
+            "title": "Status Label"
+          },
           "tasks": {
             "items": {
               "$ref": "#/components/schemas/OpenTaskOut"
@@ -712,6 +735,29 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Key"
+          },
+          "status_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The business status the flow's `sets_status` last set (#231); null before any.",
+            "title": "Status Label"
           },
           "title": {
             "description": "The case's first text start field (e.g. the site's name), else its code.",
@@ -3283,6 +3329,46 @@
         "title": "NewOwnerToken",
         "type": "object"
       },
+      "NotificationOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "link": {
+            "description": "Where it leads in the app: the case (`/cases/<code>`), or the task.",
+            "title": "Link",
+            "type": "string"
+          },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "link",
+          "case_code",
+          "at",
+          "read"
+        ],
+        "title": "NotificationOut",
+        "type": "object"
+      },
       "OpenTaskOut": {
         "properties": {
           "assignee": {
@@ -3582,7 +3668,7 @@
         "type": "object"
       },
       "Preferences": {
-        "description": "A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:\nthe client's, then the preset's). The shell skips accents it doesn't know, so the accent list\nlives only there.",
+        "description": "A user's appearance (#93, D19) and notification mail (#231); null = no choice yet (scheme:\nauto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so\nthe accent list lives only there.",
         "properties": {
           "accent": {
             "anyOf": [
@@ -3611,6 +3697,21 @@
               }
             ],
             "title": "Color Scheme"
+          },
+          "email_notifications": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Notifications"
           }
         },
         "title": "Preferences",
@@ -3647,6 +3748,21 @@
               }
             ],
             "title": "Color Scheme"
+          },
+          "email_notifications": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Notifications"
           }
         },
         "title": "PreferencesIn",
@@ -3837,6 +3953,28 @@
           "sha256"
         ],
         "title": "PublishOut",
+        "type": "object"
+      },
+      "ReadIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The notifications to mark read; null: every one of mine.",
+            "title": "Ids"
+          }
+        },
+        "title": "ReadIn",
         "type": "object"
       },
       "ReasonOut": {
@@ -5520,6 +5658,19 @@
         "title": "UiStage",
         "type": "object"
       },
+      "UnreadOut": {
+        "properties": {
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread"
+        ],
+        "title": "UnreadOut",
+        "type": "object"
+      },
       "UploadIn": {
         "properties": {
           "case": {
@@ -6381,7 +6532,7 @@
     },
     "/app/cases": {
       "get": {
-        "description": "Every case of the client (newest first, up to 500) with its stage states. Under a preview\ntoken (#42): made-up cases of the draft's flows, one per stage.",
+        "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (#231). Under a preview token (#42):\nmade-up cases of the draft's flows, one per stage.",
         "operationId": "list_cases_app_cases_get",
         "parameters": [
           {
@@ -6419,6 +6570,22 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status Key"
             }
           }
         ],
@@ -7355,6 +7522,120 @@
           }
         },
         "summary": "Set Preferences",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/notifications": {
+      "get": {
+        "description": "My last 50 in-app notifications, newest first (`unread=true`: only the unread).",
+        "operationId": "list_notifications_app_notifications_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "unread",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Unread",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationOut"
+                  },
+                  "title": "Response List Notifications App Notifications Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Notifications",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/notifications/count": {
+      "get": {
+        "operationId": "unread_count_app_notifications_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Unread Count",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/notifications/read": {
+      "post": {
+        "description": "Mark some (or all) of my notifications read; someone else's id is ignored.",
+        "operationId": "mark_read_app_notifications_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Mark Read",
         "tags": [
           "app"
         ]

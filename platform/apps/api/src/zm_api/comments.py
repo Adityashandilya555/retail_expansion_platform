@@ -22,7 +22,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 
-from zm_api import cases, releases, scope, tasks
+from zm_api import cases, notifications, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     Conflict,
@@ -316,7 +316,19 @@ async def _insert(
                 },
             )
         ).one()
-    return Row(*found)
+        row = Row(*found)
+        for who in dict.fromkeys(mentions):  # #231: one event per mentioned user
+            await notifications.emit(
+                conn,
+                "mentioned",
+                case.id,
+                f"mentioned:{row.id}:{who}",
+                task_id=task[0] if task else None,
+                task_key=task[1] if task else None,
+                actor=author,
+                payload={"user": str(who), "comment": row.id},
+            )
+    return row
 
 
 async def _rows(ctx: ClientContext, case_id: UUID, task_id: str | None) -> list[Row]:
@@ -415,7 +427,6 @@ async def post(ctx: ClientContext, user_id: UUID, code: str, body: CommentIn) ->
             errors.append(FieldError(path=f"mentions.{i}", message=message))
     if errors:
         raise FormInvalid(errors)
-    # #231: notify mentions
     row = await _insert(
         ctx, case, user_id, body.body, task, mentions, list(dict.fromkeys(body.file_ids))
     )

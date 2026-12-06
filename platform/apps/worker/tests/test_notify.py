@@ -1,0 +1,406 @@
+"""Notifications (#231), worker side: a dict stands in for the client's database (it answers the
+statements `zm_worker.notify` issues), a fake engine for Operaton's history, a mail sink for Resend.
+The rules and the delivery are the real ones."""
+
+import asyncio
+import copy
+import json
+import uuid
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from zm_api.errors import NotFound
+from zm_schema import WorkflowV1
+from zm_worker import notify
+
+NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+ANA, BEN, CFO, EXEC = (str(uuid.uuid4()) for _ in range(4))
+RAW = {
+    "schema_version": 2,
+    "org": {
+        "departments": [
+            {
+                "key": "bd",
+                "name": "BD",
+                "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Lead"}],
+            }
+        ],
+        "roles": [{"key": "cfo", "name": "CFO"}],
+    },
+    "flows": [
+        {
+            "key": "f",
+            "name": "F",
+            "case_label": "Site",
+            "case_code": {"pattern": "T-{seq:3}"},
+            "start": {"performers": [{"initiator": True}], "form": "start"},
+            "statuses": [{"key": "in_s", "label": "In S"}],
+            "stages": [
+                {
+                    "key": "s",
+                    "name": "S",
+                    "department": "bd",
+                    "sets_status": {"start": "in_s"},
+                    "tasks": [
+                        {
+                            "id": "check",
+                            "name": "Check",
+                            "performer": {"department": "bd", "level": 1},
+                            "sla": {
+                                "due": "P2D",
+                                "escalate": [{"after": "PT1H", "to": {"role": "cfo"}}],
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+    ],
+    "fields": {"site": {"type": "text", "label": "Site"}},
+    "forms": {"start": {"sections": [{"key": "a", "title": "A", "rows": [[{"field": "site"}]]}]}},
+}
+
+
+def workflow(**flow: Any) -> dict[str, Any]:
+    raw = copy.deepcopy(RAW)
+    raw["flows"][0].update(flow)
+    return WorkflowV1.model_validate(raw).model_dump(mode="json")
+
+
+class Db:
+    """`ctx.db`: cases, the outbox, the notifications, people and the cursors."""
+
+    def __init__(self, wf: dict[str, Any] | None = None) -> None:
+        self.workflow = wf or workflow()
+        self.case_id = uuid.uuid4()
+        self.cases = [
+            {
+                "id": self.case_id,
+                "code": "T-001",
+                "flow_key": "f",
+                "release_version": 1,
+                "created_by": ANA,
+                "process_instance_id": "p1",
+                "status_key": None,
+                "status_label": None,
+                "status_at": None,
+            }
+        ]
+        self.users = {
+            ANA: {"email": "ana@x.test", "prefs": None},
+            BEN: {"email": "ben@x.test", "prefs": None},
+            CFO: {"email": "cfo@x.test", "prefs": None},
+            EXEC: {"email": "exec@x.test", "prefs": None},
+        }
+        self.roles = {"cfo": [CFO]}
+        self.levels = {("bd", 1): [EXEC]}
+        self.cursors = {
+            s: NOW - timedelta(minutes=1) for s in notify.SOURCES
+        }  # a worker that has run before
+        self.events: list[dict[str, Any]] = []
+        self.notifications: list[dict[str, Any]] = []
+
+    def connect(self) -> "Db":
+        return self
+
+    begin = connect
+
+    async def __aenter__(self) -> "Db":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    def kinds(self) -> list[str]:
+        return [e["kind"] for e in self.events]
+
+    async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:  # noqa: C901
+        sql, p = str(query), params or {}
+        R = SimpleNamespace
+        if "from app.event_cursors" in sql:
+            return R(scalar_one_or_none=lambda: self.cursors.get(p["s"]))
+        if "insert into app.event_cursors" in sql:
+            self.cursors[p["s"]] = p["at"]
+            return R()
+        if "from app.cases c join lateral" in sql:
+            rows = [{**c, "root": c["process_instance_id"]} for c in self.cases]
+            return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
+        if "from app.releases where version" in sql:
+            return iter([R(version=1, workflow=self.workflow)])
+        if "insert into app.events" in sql:
+            if any(e["dedupe"] == p["dedupe"] for e in self.events):
+                return R(scalar_one_or_none=lambda: None)
+            self.events.append(
+                {
+                    "id": len(self.events) + 1,
+                    "kind": p["kind"],
+                    "case_id": p["case"],
+                    "task_id": p["tid"],
+                    "task_key": p["tkey"],
+                    "stage": p["stage"],
+                    "actor": p["actor"],
+                    "payload": p["payload"],
+                    "dedupe": p["dedupe"],
+                    "at": p["at"] or NOW,
+                    "processed_at": None,
+                }
+            )
+            return R(scalar_one_or_none=lambda: len(self.events))
+        if "update app.cases set status_key" in sql:
+            case = next(c for c in self.cases if c["id"] == p["c"])
+            ok = case["status_at"] is None or case["status_at"] <= p["at"]
+            if ok:
+                case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
+            return R(rowcount=int(ok))
+        if "from app.events where processed_at is null" in sql:
+            rows = [e for e in self.events if e["processed_at"] is None]
+            return R(mappings=lambda: iter(rows))
+        if "from app.cases where id = any" in sql:
+            return R(mappings=lambda: iter(c for c in self.cases if c["id"] in p["ids"]))
+        if "update app.events set processed_at" in sql:
+            next(e for e in self.events if e["id"] == p["id"])["processed_at"] = NOW
+            return R()
+        if "app.memberships" in sql:
+            who = self.levels.get((p["a"], p["b"]), [])
+            return R(all=lambda: [(u, self.users[u]["email"]) for u in who])
+        if "app.role_holders" in sql:
+            return R(all=lambda: [(u, self.users[u]["email"]) for u in self.roles.get(p["a"], [])])
+        if "u.id::text = :a" in sql:
+            return R(
+                all=lambda: [(p["a"], self.users[p["a"]]["email"])] if p["a"] in self.users else []
+            )
+        if "insert into app.notifications" in sql:
+            key = (p["event"], p["user"], p["channel"])
+            if all((n["event"], n["user"], n["channel"]) != key for n in self.notifications):
+                self.notifications.append(
+                    {
+                        "id": len(self.notifications) + 1,
+                        "event": p["event"],
+                        "user": p["user"],
+                        "channel": p["channel"],
+                        "title": p["title"],
+                        "link": p["link"],
+                        "sent_at": None,
+                    }
+                )
+            return R()
+        if "update app.notifications n set sent_at = now()" in sql:
+            rows = []
+            for n in self.notifications:
+                if n["channel"] == "email" and n["sent_at"] is None:
+                    n["sent_at"] = NOW
+                    user = self.users[n["user"]]
+                    rows.append({**n, "email": user["email"], "pref": user["prefs"]})
+            return R(mappings=lambda: iter(rows))
+        if "set sent_at = null" in sql:
+            next(n for n in self.notifications if n["id"] == p["id"])["sent_at"] = None
+            return R()
+        raise AssertionError(sql)
+
+
+class Engine:
+    """Operaton's history, as it answers whatever is asked (the worker re-reads an overlap)."""
+
+    def __init__(self) -> None:
+        self.tasks: list[dict[str, Any]] = []
+        self.started: list[dict[str, Any]] = []
+        self.finished: list[dict[str, Any]] = []
+        self.links: list[dict[str, Any]] = []
+        self.open: dict[str, dict[str, Any]] = {}
+
+    async def history_tasks_started_after(self, at: datetime) -> list[dict[str, Any]]:
+        return self.tasks
+
+    async def history_activities_after(self, **kw: Any) -> list[dict[str, Any]]:
+        if kw.get("started_after"):
+            return self.started
+        if kw.get("activity_id") == "completed_end":
+            return []
+        return self.finished
+
+    async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
+        return []
+
+    async def identity_link_log_after(self, at: datetime) -> list[dict[str, Any]]:
+        return self.links
+
+    async def history_task(self, task_id: str) -> list[dict[str, Any]]:
+        return [t for t in self.tasks if t["id"] == task_id]
+
+    async def tasks_follow_up_before(self, at: datetime) -> list[dict[str, Any]]:
+        return []
+
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        if task_id not in self.open:
+            raise NotFound("Not found")
+        return self.open[task_id]
+
+    async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
+        return []
+
+
+def stamp(at: datetime) -> str:
+    return at.strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+
+def hist_task(task_id: str = "t1", **kw: Any) -> dict[str, Any]:
+    base = {
+        "id": task_id,
+        "taskDefinitionKey": "check",
+        "name": "Check",
+        "assignee": None,
+        "startTime": stamp(NOW - timedelta(minutes=30)),
+        "rootProcessInstanceId": "p1",
+        "processInstanceId": "c1",
+    }
+    return {**base, **kw}
+
+
+def cycle(db: Db, engine: Engine, now: datetime = NOW) -> tuple[Counter[str], list[httpx.Request]]:
+    sent: list[httpx.Request] = []
+
+    def sink(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"id": "e"})
+
+    async def go() -> Counter[str]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(sink)) as mail:
+            ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p"))
+            return await notify.send(ctx, mail, now=now)
+
+    return asyncio.run(go()), sent
+
+
+@pytest.fixture(autouse=True)
+def mail_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMAIL_FROM", "Z <noreply@x.test>")
+    monkeypatch.setenv("CLIENT_APP_BASE_URL", "https://app.x.test")
+
+
+def seed(db: Db, kind: str, **kw: Any) -> None:
+    db.events.append(
+        {
+            "id": len(db.events) + 1,
+            "kind": kind,
+            "case_id": db.case_id,
+            "task_id": None,
+            "task_key": None,
+            "stage": None,
+            "actor": None,
+            "payload": {},
+            "dedupe": f"{kind}:{len(db.events)}",
+            "at": NOW,
+            "processed_at": None,
+            **kw,
+        }
+    )
+
+
+def test_approved_to_initiator_sends_exactly_one_email_across_two_cycles() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    _, first = cycle(db, Engine())
+    assert [json.loads(r.content)["to"] for r in first] == [["ana@x.test"]]
+    assert first[0].headers["Idempotency-Key"] == f"zm-notify:{db.notifications[0]['id']}"
+    assert "T-001" in json.loads(first[0].content)["subject"]
+    _, second = cycle(db, Engine(), NOW + timedelta(minutes=1))
+    assert second == []
+    assert [(n["user"], n["channel"]) for n in db.notifications] == [(ANA, "email")]
+
+
+def test_escalation_to_role_cfo_notifies_the_cfo_in_app() -> None:
+    db = Db()
+    engine = Engine()
+    engine.tasks = [hist_task()]
+    link = {
+        "id": "L9",
+        "type": "candidate",
+        "groupId": "role__cfo",
+        "taskId": "t1",
+        "assignerId": None,
+        "time": stamp(NOW - timedelta(minutes=5)),
+    }
+    engine.links = [
+        link,
+        {**link, "id": "L1", "groupId": "bd__L1", "time": stamp(NOW - timedelta(minutes=30))},
+        {**link, "id": "L2", "assignerId": "zm-service"},  # a change the API made
+        {**link, "id": "L3", "time": stamp(NOW - timedelta(minutes=30))},  # at the task's creation
+        {**link, "id": "L4", "groupId": "bd__L2"},  # a group the SLA doesn't escalate to
+    ]
+    cycle(db, engine)
+    escalations = [e for e in db.events if e["kind"] == "escalated"]  # (and the task's own start)
+    assert [e["dedupe"] for e in escalations] == ["escalated:t1:L9"]
+    assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
+    cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
+    assert db.kinds().count("escalated") == 1 and len(db.notifications) == 1
+
+
+def test_email_off_still_gets_in_app() -> None:
+    both = [
+        {"on": "approved", "to": "initiator", "channel": "email"},
+        {"on": "approved", "to": "initiator", "channel": "in_app"},
+    ]
+    db = Db(workflow(notify=both))
+    db.users[ANA]["prefs"] = "off"
+    seed(db, "approved", actor=BEN)
+    _, sent = cycle(db, Engine())
+    assert sent == []  # no mail for someone who switched it off
+    kinds = {(n["channel"], n["sent_at"] is not None) for n in db.notifications}
+    assert kinds == {("in_app", False), ("email", True)}  # the mail row is settled, not retried
+    _, again = cycle(db, Engine(), NOW + timedelta(minutes=1))
+    assert again == []
+
+
+def test_stage_start_sets_status_unless_a_newer_api_status_exists() -> None:
+    db = Db()
+    db.cases.append(
+        {**db.cases[0], "id": uuid.uuid4(), "code": "T-002", "process_instance_id": "p2"}
+    )
+    db.cases[0].update(status_key="x", status_label="Newer", status_at=NOW)  # the API's, just now
+    engine = Engine()
+    start = stamp(NOW - timedelta(minutes=10))
+    engine.started = [
+        {"id": "a1", "activityId": "call_s", "rootProcessInstanceId": "p1", "startTime": start},
+        {"id": "a2", "activityId": "call_s", "rootProcessInstanceId": "p2", "startTime": start},
+        {"id": "a3", "activityId": "call_other", "rootProcessInstanceId": "p2", "startTime": start},
+    ]
+    cycle(db, engine)
+    assert db.cases[0]["status_key"] == "x"  # not overwritten by the late read
+    assert (db.cases[1]["status_key"], db.cases[1]["status_label"]) == ("in_s", "In S")
+    assert sorted(db.kinds()) == ["stage_started", "stage_started", "status_changed:in_s"]
+
+
+def test_default_rules_apply_when_notify_is_none() -> None:
+    db = Db()
+    assert db.workflow["flows"][0]["notify"] is None
+    engine = Engine()
+    engine.tasks = [hist_task(assignee=BEN)]
+    seed(db, "rejected", actor=BEN)
+    seed(db, "sent_back", actor=BEN)  # not in the defaults
+    _, sent = cycle(db, engine)
+    got = sorted((n["user"], n["channel"]) for n in db.notifications)
+    # the assignee in the app (task_assigned), the initiator by mail (rejected)
+    assert got == sorted([(BEN, "in_app"), (ANA, "email")])
+    assert len(sent) == 1 and json.loads(sent[0].content)["to"] == ["ana@x.test"]
+    # `[]` means none
+    quiet = Db(workflow(notify=[]))
+    engine.tasks = [hist_task(assignee=BEN)]
+    seed(quiet, "rejected", actor=BEN)
+    cycle(quiet, engine)
+    assert quiet.notifications == []
+
+
+def test_task_assigned_dedupes_across_overlapping_watermarks() -> None:
+    db = Db()
+    engine = Engine()
+    engine.tasks = [hist_task(assignee=BEN, startTime=stamp(NOW - timedelta(seconds=30)))]
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))  # the 2-minute overlap sees the task again
+    assert db.kinds() == ["task_assigned"] and db.events[0]["dedupe"] == "task_assigned:t1"
+    assert [(n["user"], n["channel"]) for n in db.notifications] == [(BEN, "in_app")]
+    assert db.cursors["task_assigned"] == NOW + timedelta(minutes=1)
