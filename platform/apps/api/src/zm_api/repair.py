@@ -35,7 +35,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from zm_api import cases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
-from zm_api.operaton import Json, OperatonError
+from zm_api.operaton import Json, OperatonError, variables
 
 _log = logging.getLogger(__name__)
 
@@ -193,7 +193,8 @@ async def _done(ctx: ClientContext, case: tasks.Case) -> set[str]:
     last: dict[str, Json] = {}
     for i in ids:
         for a in await ctx.operaton.history_activities(i):  # sorted by start
-            last[_stage_key(str(a.get("activityId", "")))] = a
+            # a stage skipped by its run_if (#216) passed `skip_<k>`, not `call_<k>`: done too
+            last[_stage_key(str(a.get("activityId", "")).removeprefix("skip_"))] = a
     return {k for k, a in last.items() if a.get("endTime") and not a.get("canceled")}
 
 
@@ -243,7 +244,11 @@ async def plan(
         # start first (#261): a stage start is async, and starting it after the last running stage
         # was cancelled makes the engine reuse the bare process instance, which has no parent (NPE)
         instructions: list[Json] = [
-            {"type": "startAfterActivity", "activityId": f"call_{stage}"},
+            {
+                "type": "startAfterActivity",
+                "activityId": f"call_{stage}",
+                "variables": variables({f"{stage}_result": "skipped"}),  # a run_if may read it
+            },
             *[_cancel(i, waiting) for i, _ in cut],
         ]
     else:

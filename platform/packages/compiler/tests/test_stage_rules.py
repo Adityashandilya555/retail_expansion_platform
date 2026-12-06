@@ -20,7 +20,7 @@ def test_run_if_puts_a_gateway_before_the_stage_and_a_skip_beside_it() -> None:
     assert 'id="run_finance" name="Run Finance?"' in xml
     # true: the stage; the default flow: a skip that marks it, then the same merge
     assert 'sourceRef="run_finance" targetRef="call_finance"><bpmn:conditionExpression' in xml
-    assert "(kyc_result == 'completed')" in xml
+    assert "(execution.getVariable('kyc_result') == 'completed')" in xml
     flow = re.search(r'id="(f\d+)" sourceRef="run_finance" targetRef="skip_finance"', xml)
     assert flow is not None
     assert f'id="run_finance" name="Run Finance?" default="{flow[1]}"' in xml

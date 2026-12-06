@@ -5,10 +5,11 @@ import "./Block.css";
 import { useMemo } from "react";
 import { Failed, flowOf, Loading, useCase, useCases, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+import { TONE_COLORS, type StageState } from "@zm/ui";
 
 type Props = { flow?: string };
 type Flow = NonNullable<ReturnType<typeof flowOf>>;
-type State = "done" | "open" | "queued" | "closed" | "skipped";
+type State = StageState;
 
 const WIDTH = 190;
 const GAP_X = 70;
@@ -44,7 +45,7 @@ export function layout(flow: Flow): Map<string, { x: number; y: number }> {
   return out;
 }
 
-const WORDS: Record<State, string> = { done: "Done", open: "In progress", queued: "Not started", closed: "Closed", skipped: "Skipped" };
+const WORDS: Record<State, string> = { done: "Done", open: "In progress", queued: "Not started", closed: "Closed", skipped: "Skipped", rejected: "Rejected" };
 // Mantine's own tokens: no colour of ours outside theme.ts; the word carries the meaning, the colour only repeats it
 const TINT: Record<State, string> = {
   done: "var(--mantine-color-green-light)",
@@ -52,6 +53,7 @@ const TINT: Record<State, string> = {
   queued: "var(--mantine-color-default)",
   closed: "var(--mantine-color-red-light)",
   skipped: "var(--mantine-color-default)",
+  rejected: `var(--mantine-color-${TONE_COLORS.warning}-light)`,
 };
 
 /** flow_map v1 (S2-12): the flow's stages and the arrows between them, with each stage's count of open cases on a

@@ -175,7 +175,11 @@ def test_move_guards() -> None:
 def test_skip_cancels_the_stage_and_continues_after_it() -> None:
     found = plan(Engine(), "skip", "legal")
     assert found.instructions == [
-        {"type": "startAfterActivity", "activityId": "call_legal"},
+        {
+            "type": "startAfterActivity",
+            "activityId": "call_legal",
+            "variables": {"legal_result": {"value": "skipped", "type": "String"}},
+        },
         {"type": "cancel", "activityInstanceId": "call_legal:1"},
     ]
     assert found.starts == ["design"]
@@ -361,6 +365,14 @@ def test_a_move_back_gives_the_join_the_token_of_a_branch_that_is_done() -> None
     # finance still running: it sends its own token
     open_finance = Engine(running=("legal", "finance"), history=[done("bd_loi", "h0")])
     assert start_join() not in plan(open_finance, "move", "design").instructions
+
+
+def test_a_branch_its_run_if_skipped_still_gives_the_join_its_token() -> None:
+    """issue 216: finance was skipped (`skip_finance`, no `call_finance`), design is running."""
+    skipped = {"activityId": "skip_finance", "endTime": "2026-12-01T10:00:00.000+0000"}
+    history = [done("bd_loi", "h0"), done("legal", "h1"), skipped]
+    found = plan(Engine(running=("design",), history=history), "move", "legal")
+    assert start_join() in found.instructions
 
 
 def test_a_reopen_gives_the_join_the_token_of_a_branch_that_finished_before_the_close() -> None:
