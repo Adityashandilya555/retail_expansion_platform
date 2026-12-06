@@ -105,6 +105,9 @@ class ResetDraft(_Args):
     source: ResetSource
     confirmed: bool
     """True only after the owner agreed to replace the whole draft."""
+    draft_sha256: str | None = Field(exclude=True)
+    """The `draft_sha256` your last read or edit returned; if the draft has changed since, the
+    reset is refused and you read it again. Null skips the check."""
 
 
 class FragmentSource(_Args):
@@ -154,6 +157,9 @@ class ImportFragment(_Args):
     into: Into
     prefix: Id | None
     """Colliding ids become `<prefix>_<id>`; needed only when some collide."""
+    draft_sha256: str | None = Field(exclude=True)
+    """The `draft_sha256` your last read or edit returned; if the draft has changed since, the
+    import is refused and you read it again. Null skips the check."""
 
 
 class NewDepartment(_Edit):
@@ -1829,7 +1835,12 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
         src = await _release_of(ctx, s.client, s.version)
         summary = f"Reset the draft: copied from {s.client} v{s.version}"
     change = await drafts.apply_change(
-        ctx, author, "reset_draft", [{"op": "replace", "path": "", "value": src}], summary
+        ctx,
+        author,
+        "reset_draft",
+        [{"op": "replace", "path": "", "value": src}],
+        summary,
+        draft_sha256=a.draft_sha256,
     )
     if change is None:
         return {"ok": True, "summary": "Nothing changed"}
@@ -1867,6 +1878,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
             fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch
         ),
         summary,
+        draft_sha256=a.draft_sha256,
     )
     if change is None:
         return {"ok": True, "summary": "Nothing changed"}

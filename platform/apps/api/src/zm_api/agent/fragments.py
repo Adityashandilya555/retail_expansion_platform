@@ -303,6 +303,17 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
                 taken(maps.tasks, t["id"])
     if collided and not prefix:
         raise Conflict(f"These ids exist already: {', '.join(collided)}. Pass a prefix")
+    # a generated name must be free too: an `add` would replace what is there
+    existing = (
+        (maps.fields, have_fields),
+        (maps.forms, have_forms),
+        (maps.subflows, have_subs),
+        (maps.stages, stage_keys),
+        (maps.tasks, task_ids),
+    )
+    clash = [new for kind, have in existing for new in kind.values() if new in have]
+    if clash:
+        raise Conflict(f"These names exist already: {', '.join(clash)}. Pass another prefix")
 
     # --- the copies, renamed -----------------------------------------------------------------
     fields = {

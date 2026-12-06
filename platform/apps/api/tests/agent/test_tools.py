@@ -651,12 +651,14 @@ ARGS["undo_change"] = {}
 ARGS["reset_draft"] = {
     "source": {"template": "blank", "client": None, "version": None},
     "confirmed": False,
+    "draft_sha256": None,
 }
 ARGS["import_fragment"] = {
     "source": {"draft": True, "template": None, "client": None, "version": None},
     "pick": {"flow": "store_launch", "stage": None},
     "into": {"flow": "copy", "after": []},
     "prefix": "c",
+    "draft_sha256": None,
 }
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
@@ -2340,7 +2342,10 @@ def blank() -> Doc:
 
 
 def reset_args(**source: Any) -> Doc:
-    return {"source": {"template": None, "client": None, "version": None, **source}}
+    return {
+        "source": {"template": None, "client": None, "version": None, **source},
+        "draft_sha256": None,
+    }
 
 
 def test_reset_draft_needs_confirmation(held: SimpleNamespace) -> None:
@@ -2409,3 +2414,22 @@ def test_list_templates_shows_client_templates(held: SimpleNamespace) -> None:
         "origin": "client",
         "source": "shop v2",
     }
+
+
+def test_reset_and_import_refuse_a_stale_draft(held: SimpleNamespace) -> None:
+    from .test_fragments import args as fragment_args
+
+    held.log.append({})  # keep `held` honest: nothing was changed before
+    held.log.clear()
+    before = copy.deepcopy(held.doc)
+    stale = "0" * 64
+    reset = {**reset_args(template="blank"), "confirmed": True, "draft_sha256": stale}
+    assert "changed since you read it" in refused(held, "reset_draft", reset)
+    imp = {
+        **fragment_args({"draft": True}, {"flow": "store_launch"}, {"flow": "copy"}, "c"),
+        "draft_sha256": stale,
+    }
+    assert "changed since you read it" in refused(held, "import_fragment", imp)
+    assert held.doc == before
+    fresh = {**reset, "draft_sha256": sha(held.doc)}
+    assert call(held, "reset_draft", fresh)["ok"]

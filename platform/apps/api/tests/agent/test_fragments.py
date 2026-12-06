@@ -23,6 +23,7 @@ def args(source: Doc, pick: Doc, into: Doc, prefix: str | None = None) -> Doc:
         "pick": {"flow": None, "stage": None, **pick},
         "into": {"after": [], **into},
         "prefix": prefix,
+        "draft_sha256": None,
     }
 
 
@@ -225,3 +226,13 @@ def test_a_pick_names_exactly_one(held: SimpleNamespace) -> None:  # noqa: F811
     assert call(held, "import_fragment", both)["ok"] is False
     neither = args({"draft": True}, {}, {"flow": "x"})
     assert call(held, "import_fragment", neither)["ok"] is False
+
+
+def test_a_generated_name_that_exists_is_refused(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc["fields"]["layout_file"] = {"type": "text", "label": "Layout notes"}
+    held.doc["fields"]["q_layout_file"] = {"type": "text", "label": "Mine"}
+    before = copy.deepcopy(held.doc)
+    result = call(held, "import_fragment", stage_of("store_design", prefix="q"))
+    assert result["ok"] is False
+    assert result["summary"] == "These names exist already: q_layout_file. Pass another prefix"
+    assert held.doc == before
