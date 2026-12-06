@@ -58,10 +58,13 @@ class FormOut(_Model):
 
 
 class ApprovalLinkOut(_Model):
-    department: str
-    department_name: str
-    level: int
-    status: Literal["approved", "pending", "sent_back", "rejected"]
+    name: str
+    """Who approves, in words: "Legal L2", "One level above the initiator", a field's label."""
+    department: str | None = None
+    department_name: str | None = None
+    level: int | None = None
+    """Set for a fixed department level approver only (#217)."""
+    status: Literal["approved", "pending", "sent_back", "rejected", "skipped"]
     """This approver's decision in the current round (a send back starts a new one)."""
     by: UUID | None = None
     by_name: str | None = None
@@ -255,13 +258,15 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     approval = None
     if step is not None:
         decided = [] if made_up is not None else await tasks.decisions(ctx, view.case.id)
+        wf = view.release.workflow
         approval = ApprovalOut(
             chain=[
                 ApprovalLinkOut(**link.__dict__)
                 for link in approvals.chain(
                     step,
                     decided,
-                    {d["key"]: d["name"] for d in view.release.workflow["org"]["departments"]},
+                    {d["key"]: d["name"] for d in wf["org"]["departments"]},
+                    tasks.field_labels(wf, wf.get("fields", {})),
                 )
             ],
             reasons=[ReasonOut(**r) for r in step.reasons],

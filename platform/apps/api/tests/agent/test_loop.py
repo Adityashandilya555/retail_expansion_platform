@@ -347,7 +347,9 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
         ("done", {"usage": events[-1][1]["usage"]}),
     ]
     assert held.doc["fields"]["fire_noc"]["type"] == "document"
-    assert task(held.doc, "legal_licensing")["approval"]["chain"] == L2["chain"]
+    assert task(held.doc, "legal_licensing")["approval"]["chain"] == [
+        {"approver": c} for c in L2["chain"]
+    ]
     assert [(c["tool"], c["conversation_id"]) for c in held.log] == [
         ("add_document_slot", cid),
         ("set_approval_chain", cid),
@@ -1132,7 +1134,9 @@ def test_a_turn_edits_the_vaults_draft_and_stores_the_conversation(
     events = sse(response.text)
     [(draft,)] = vault_sql("pilot", "select workflow from app.drafts")
     assert draft["fields"]["fire_noc"]["type"] == "document"
-    assert task(draft, "legal_licensing")["approval"]["chain"] == L2["chain"]
+    assert task(draft, "legal_licensing")["approval"]["chain"] == [
+        {"approver": c} for c in L2["chain"]
+    ]
     changes = vault_sql(
         "pilot", "select id, conversation_id::text from app.draft_changes order by id"
     )

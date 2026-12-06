@@ -352,7 +352,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "reject_reasons": [],
         },
         lambda d: task(d, "fc_send")["approval"],
-        {"chain": [{"department": "management", "level": 1}], "allow_reject": False},
+        {"chain": [{"approver": {"department": "management", "level": 1}}], "allow_reject": False},
     ),
     (
         "add_document_slot",
@@ -1482,8 +1482,8 @@ def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNa
     assert [lv["name"] for lv in dept(doc, "legal")["levels"]][0] == "Legal Trainee"
     assert task(doc, "legal_dd_checklist")["performer"]["level"] == 2
     assert task(doc, "nso_comms")["approval"]["chain"] == [
-        {"department": "legal", "level": 2},
-        {"department": "bd", "level": 1},  # another department's ladder is not touched
+        {"approver": {"department": "legal", "level": 2}},
+        {"approver": {"department": "bd", "level": 1}},  # another department's ladder: untouched
     ]
     # a plain department is every level: it stays as it is
     assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal", "management"]

@@ -1,0 +1,96 @@
+"""Approval steps (#217): one reading of a chain link for the compiler, the API and the agent.
+
+A chain link is `{approver, when}` from schema v3; a v2 link (still in releases stored before it)
+is the approver itself, `{department, level}`. Each step is the user task
+`<task>__appr_<key>` (a repeat gets `_<i>`), keyed by its approver."""
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from zm_schema.subflows import flat_stages
+
+ALLOW_SELF_FROM = 3
+"""The schema version from which an approval refuses its own submitter unless `allow_self`."""
+
+
+def approver(link: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The link's approver: `{department, level}`, `{relative: "initiator", up}` or
+    `{from_field}`."""
+    found = link.get("approver")
+    return found if isinstance(found, Mapping) else link
+
+
+def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
+    """`{department, level}` of a fixed level approver; None for a relative or field one."""
+    a = approver(link)
+    return {"department": a["department"], "level": a["level"]} if "department" in a else None
+
+
+def up_var(n: int) -> str:
+    """The case variable holding the group `n` levels above the initiator, set at case start."""
+    return f"initiator_up_{n}"
+
+
+def _key(a: Mapping[str, Any]) -> str:
+    if "department" in a:
+        return f"{a['department']}_L{a['level']}"
+    if "relative" in a:
+        return f"up{a['up']}"
+    return f"by_{a['from_field']}"
+
+
+def step_ids(task_id: str, chain: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The approval steps of `task_id`, in chain order, named as the compiler names them."""
+    ids: list[str] = []
+    for i, link in enumerate(chain):
+        aid = f"{task_id}__appr_{_key(approver(link))}"
+        ids.append(aid if aid not in ids else f"{aid}_{i}")
+    return ids
+
+
+def allows_self(approval: Mapping[str, Any], schema_version: int | None) -> bool:
+    """Whether whoever submitted the task may approve it too: an approval of a release before v3
+    always could (a running case isn't refused halfway)."""
+    if (schema_version or 1) < ALLOW_SELF_FROM:
+        return True
+    return bool(approval.get("allow_self", False))
+
+
+def start_department(flow: Mapping[str, Any]) -> str | None:
+    """The one department the flow's level starters belong to; None when there's none or more."""
+    found = {
+        p["department"] for p in flow.get("start", {}).get("performers", []) if "department" in p
+    }
+    return found.pop() if len(found) == 1 else None
+
+
+def relative_ups(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[int]:
+    """Every `up` a relative approver of the flow's tasks names (sub-flows included), sorted."""
+    ups: set[int] = set()
+    for stage in flat_stages(workflow, flow):
+        for item in stage.get("tasks", []):
+            for t in item.get("parallel", [item]):
+                for link in (t.get("approval") or {}).get("chain", []):
+                    a = approver(link)
+                    if "relative" in a:
+                        ups.add(int(a["up"]))
+    return sorted(ups)
+
+
+def initiator_ups(
+    department: Mapping[str, Any], groups: Iterable[str], ups: Iterable[int]
+) -> dict[str, str]:
+    """`initiator_up_<n>` → the group n levels above the initiator's (highest) level in
+    `department` (a `Department` as JSON). ValueError, in words, when there's no such level."""
+    key, levels = department["key"], {lv["n"]: lv["name"] for lv in department["levels"]}
+    mine = [int(g.rsplit("__L", 1)[1]) for g in groups if g.startswith(f"{key}__L")]
+    mine = [n for n in mine if n in levels]
+    out: dict[str, str] = {}
+    for up in ups:
+        if not mine:
+            raise ValueError(f"you have no level in {department['name']}")
+        n = max(mine)
+        if n + up not in levels:
+            raise ValueError(f"no level above {levels[n]}" + (f" by {up}" if up > 1 else ""))
+        out[up_var(up)] = f"{key}__L{n + up}"
+    return out

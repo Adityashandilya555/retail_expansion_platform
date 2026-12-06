@@ -41,6 +41,7 @@ from zm_api.errors import (
     Unauthorized,
     UnprocessableContent,
 )
+from zm_schema import approvals as policy
 
 _log = logging.getLogger(__name__)
 
@@ -152,10 +153,11 @@ def _task_def(view: tasks.TaskView) -> dict[str, Any]:
 
 
 def _approval_link(view: tasks.TaskView) -> dict[str, Any] | None:
-    """The chain link an approval step is for; None for any other step."""
+    """The `{department, level}` an approval step is for; None for any other step, and for a
+    relative or field approver (#217), which any colleague may be asked about like a field step."""
     key = view.task["taskDefinitionKey"]
     step = approvals.step_of(view.release.workflow, key)
-    return None if step is None else step.approval["chain"][step.ids.index(key)]
+    return None if step is None else policy.dept_level(step.approval["chain"][step.ids.index(key)])
 
 
 def _cannot(message: str, path: str = "/to") -> UnprocessableContent:

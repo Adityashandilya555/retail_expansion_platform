@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zm_api import settings, templates
 from zm_api.agent import tools
 from zm_api.drafts import validate
+from zm_schema import approvals as policy
 from zm_schema import flat_stages
 
 Doc = dict[str, Any]
@@ -235,7 +236,10 @@ def view(doc: Doc, start: Doc) -> Doc:
                             **task,
                             "_flow": flow.get("key"),
                             "_stage": stage.get("key"),
-                            "_chain": [f"{c.get('department')}:{c.get('level')}" for c in chain],
+                            "_chain": [
+                                f"{a.get('department')}:{a.get('level')}"
+                                for a in map(policy.approver, chain)
+                            ],
                             "_form_fields": placed.get(task.get("form") or "", []),
                         }
                     )

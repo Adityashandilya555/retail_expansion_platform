@@ -283,6 +283,7 @@ const STATUS: Record<Link["status"], { word: string; tone: "done" | "open" | "qu
   pending: { word: "pending", tone: "queued" },
   sent_back: { word: "sent back", tone: "open" },
   rejected: { word: "rejected", tone: "closed" },
+  skipped: { word: "not needed", tone: "queued" },
 };
 
 /** An approval's progress in this round, e.g. "Legal L2 approved · Legal L3 pending" (S2-11). */
@@ -297,7 +298,7 @@ function ChainProgress({ chain }: { chain: Link[] }) {
             </Text>
           )}
           <StatusPill tone={STATUS[link.status].tone}>
-            {link.department_name} L{link.level} {STATUS[link.status].word}
+            {link.name} {STATUS[link.status].word}
           </StatusPill>
           {link.by_name && (
             <Text size="xs" c="dimmed">

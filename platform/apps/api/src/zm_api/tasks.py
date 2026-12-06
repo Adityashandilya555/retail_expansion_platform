@@ -40,10 +40,12 @@ from zm_api.errors import (
     NotFound,
     ServiceUnavailable,
     Unauthorized,
+    UnprocessableContent,
 )
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
+from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
 from zm_schema.conditions import engine_value
 
@@ -103,6 +105,24 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
         {r.department: r.level for r in rows if r.department is not None},
         frozenset(held.all()),
     )
+
+
+def initiator_up(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], groups: Iterable[str]
+) -> dict[str, str]:
+    """`initiator_up_<n>`: the group n levels above the initiator, for each relative approver of
+    the flow (#217). 422 when there's no such level: the case would wait for nobody."""
+    ups = policy.relative_ups(workflow, flow)
+    if not ups:
+        return {}
+    key = policy.start_department(flow)
+    found = [d for d in workflow["org"]["departments"] if d["key"] == key]
+    try:
+        if not found:
+            raise ValueError("this flow's starters aren't in one department")
+        return policy.initiator_ups(found[0], groups, ups)
+    except ValueError as e:
+        raise UnprocessableContent(f"This case needs an approver above you: {e}") from None
 
 
 def initiator_groups(groups: Iterable[str]) -> str:
@@ -654,6 +674,7 @@ async def _start_case(
         me = await person(conn, user_id)
         release = await _active(conn)
     flow = startable_flow(release, flow_key, me.groups)
+    ups = initiator_up(release.workflow, flow, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
     values = without_computed(release.forms[key], values)
@@ -685,6 +706,7 @@ async def _start_case(
         # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
         "initiator": str(user_id),
         "initiator_groups": initiator_groups(me.groups),
+        **ups,
     }
     # the active release's own definition, not the latest by key: a deploy whose release
     # wasn't recorded (a publish that failed halfway) must not get cases
@@ -1218,6 +1240,22 @@ async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
         return [dict(r) for r in rows.mappings()]
 
 
+SELF_APPROVAL = "You submitted this; someone else must approve"
+
+
+async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UUID) -> None:
+    """Separation of duties (#217): 403 when the user completing an approval step was the last to
+    submit the task it approves, unless the approval allows it (every one before schema v3)."""
+    step = approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"])
+    if step is None or policy.allows_self(
+        step.approval, view.release.workflow.get("schema_version")
+    ):
+        return
+    done = [d for d in await decisions(ctx, view.case.id) if d["task_def_key"] == step.task["id"]]
+    if done and done[-1]["submitted_by"] == user_id:
+        raise Forbidden(SELF_APPROVAL)
+
+
 async def submit(
     ctx: ClientContext,
     user_id: UUID,
@@ -1244,6 +1282,7 @@ async def submit(
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason
     )
+    await refuse_self_approval(ctx, view, user_id)
 
     try:
         async with ctx.db.begin() as conn:

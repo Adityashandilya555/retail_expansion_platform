@@ -338,3 +338,51 @@ def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
     with pytest.raises(CompileError, match="two processes would have the key"):
         compile(wf, "ec")
+
+
+def _with_policy(two_stage: dict[str, Any]) -> dict[str, Any]:
+    """BD's task approved by BD L2 always, one level above the initiator when total > 500, and
+    by the person picked in `checker` (#217)."""
+    two_stage["fields"] |= {
+        "total": {"type": "number", "label": "Total"},
+        "checker": {"type": "user", "label": "Checker"},
+    }
+    two_stage["forms"]["start"]["sections"][0]["rows"] += [
+        [{"field": "total"}],
+        [{"field": "checker"}],
+    ]
+    two_stage["flows"][0]["stages"][0]["tasks"][0]["approval"] = {
+        "chain": [
+            {"approver": {"department": "bd", "level": 2}},
+            {
+                "approver": {"relative": "initiator", "up": 1},
+                "when": {"field": "total", "op": "gt", "value": 500},
+            },
+            {"approver": {"from_field": "checker"}},
+        ],
+        "allow_self": False,
+    }
+    return two_stage
+
+
+def test_approval_steps_conditional_relative_and_by_field(two_stage: dict[str, Any]) -> None:
+    r = compile(doc(_with_policy(two_stage)), "t")
+    xml = r.bpmn["zm_t__store_launch__bd.bpmn"]
+    found = tasks(xml)
+    fixed, up, by = "bd_task__appr_bd_L2", "bd_task__appr_up1", "bd_task__appr_by_checker"
+    assert found[fixed].get(OP + "candidateGroups") == "bd__L2"
+    assert found[up].get(OP + "candidateGroups") == "${initiator_up_1}"
+    assert found[up].get("name") == "BD task: approval one level above the initiator"
+    assert found[by].get(OP + "assignee") == "${checker}"
+    assert found[by].get("name") == "BD task: approval by Checker"
+    # the conditional step sits behind a gateway: run it, or go straight to the next step
+    root = ET.fromstring(xml)
+    flows = {
+        (f.get("sourceRef"), f.get("targetRef")): (f.findtext("bpmn:conditionExpression", "", NS))
+        for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    }
+    assert ("bd_task__appr_bd_L2_gw", f"{up}_when") in flows  # BD L2 approves into the gateway
+    assert flows[(f"{up}_when", up)] == "${(total != null && total > 500)}"
+    assert flows[(f"{up}_when", by)] == "${!((total != null && total > 500))}"
+    # what the rule and the picked approver read reaches the engine at start
+    assert {"total", "checker"} <= set(r.routing_vars["start:store_launch"])

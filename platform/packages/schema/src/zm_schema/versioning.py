@@ -37,8 +37,45 @@ def _v1_to_v2(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-CURRENT_VERSION = 2
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _v1_to_v2}
+def _tasks(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every task dict of the document's flows and sub-flows, parallel ones included."""
+    subflows = doc.get("subflows")
+    units = [*(doc.get("flows") or [])]
+    units += list(subflows.values()) if isinstance(subflows, dict) else []
+    out: list[dict[str, Any]] = []
+    for unit in units:
+        for stage in (unit.get("stages") or []) if isinstance(unit, dict) else []:
+            for item in (stage.get("tasks") or []) if isinstance(stage, dict) else []:
+                group = item.get("parallel", [item]) if isinstance(item, dict) else []
+                out += [
+                    t for t in (group if isinstance(group, list) else []) if isinstance(t, dict)
+                ]
+    return out
+
+
+def _v2_to_v3(doc: dict[str, Any]) -> dict[str, Any]:
+    """#217: a chain link becomes a step `{approver, when: null}`, and an approval that already
+    existed keeps letting its submitter approve (`allow_self: true`) until the owner turns the
+    check on."""
+    doc = copy.deepcopy(doc)
+    for task in _tasks(doc):
+        approval = task.get("approval")
+        if not isinstance(approval, dict):
+            continue
+        chain = approval.get("chain")
+        if isinstance(chain, list):
+            approval["chain"] = [
+                {"approver": link, "when": None}
+                if isinstance(link, dict) and "approver" not in link
+                else link
+                for link in chain
+            ]
+        approval.setdefault("allow_self", True)
+    return doc
+
+
+CURRENT_VERSION = 3
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _v1_to_v2, 2: _v2_to_v3}
 
 
 class SchemaVersionError(ValueError):

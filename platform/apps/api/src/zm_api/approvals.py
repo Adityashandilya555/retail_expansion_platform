@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from zm_api.errors import FieldError, FormInvalid
+from zm_schema import approvals as policy
 from zm_schema import flat_stages
 
 SEND_BACK = "send_back"
@@ -32,11 +33,7 @@ def _tasks(workflow: Mapping[str, Any]) -> Iterable[tuple[dict[str, Any], list[d
 
 def step_ids(task: Mapping[str, Any]) -> list[str]:
     """The approval steps of `task`, in chain order, named as the compiler names them."""
-    ids: list[str] = []
-    for i, link in enumerate((task.get("approval") or {}).get("chain", [])):
-        aid = f"{task['id']}__appr_{link['department']}_L{link['level']}"
-        ids.append(aid if aid not in ids else f"{aid}_{i}")
-    return ids
+    return policy.step_ids(task["id"], (task.get("approval") or {}).get("chain", []))
 
 
 @dataclass(frozen=True)
@@ -91,14 +88,16 @@ def check_reason(step: Step | None, outcome: str | None, reason: str | None) -> 
         )
 
 
-Status = Literal["approved", "pending", "sent_back", "rejected"]
+Status = Literal["approved", "pending", "sent_back", "rejected", "skipped"]
 
 
 @dataclass(frozen=True)
 class Link:
-    department: str
-    department_name: str
-    level: int
+    name: str
+    """Who approves, in words: "Legal L2", "One level above the initiator", a field's label."""
+    department: str | None
+    department_name: str | None
+    level: int | None
     status: Status
     by: UUID | None = None
     by_name: str | None = None
@@ -115,8 +114,23 @@ def status_of(outcome: str | None) -> Status:
     return "pending"
 
 
+def approver_name(
+    link: Mapping[str, Any], names: Mapping[str, str], fields: Mapping[str, str]
+) -> str:
+    a = policy.approver(link)
+    if "department" in a:
+        return f"{names.get(a['department'], a['department'])} L{a['level']}"
+    if "relative" in a:
+        up = int(a["up"])
+        return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"
+    return fields.get(a["from_field"], a["from_field"])
+
+
 def chain(
-    step: Step, decisions: Iterable[Mapping[str, Any]], names: Mapping[str, str] | None = None
+    step: Step,
+    decisions: Iterable[Mapping[str, Any]],
+    names: Mapping[str, str] | None = None,
+    fields: Mapping[str, str] | None = None,
 ) -> list[Link]:
     """Each approver's state in the current round: the decisions after the approved task's last
     submission (a send back, and the task again, starts a new round). `decisions`: the case's
@@ -126,15 +140,22 @@ def chain(
     starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
     current = seen[starts[-1] + 1 :] if starts else seen
     latest = {d["task_def_key"]: d for d in current if d["task_def_key"] in step.ids}
+    links = step.approval["chain"]
     out = []
-    for aid, link in zip(step.ids, step.approval["chain"], strict=True):
+    for i, (aid, link) in enumerate(zip(step.ids, links, strict=True)):
         d = latest.get(aid)
+        fixed = policy.dept_level(link)
+        status: Status = status_of(d["outcome"]) if d else "pending"
+        # a conditional step (#217) a later one already decided past was skipped
+        if d is None and link.get("when") and any(x in latest for x in step.ids[i + 1 :]):
+            status = "skipped"
         out.append(
             Link(
-                department=link["department"],
-                department_name=(names or {}).get(link["department"], link["department"]),
-                level=link["level"],
-                status=status_of(d["outcome"]) if d else "pending",
+                name=approver_name(link, names or {}, fields or {}),
+                department=fixed["department"] if fixed else None,
+                department_name=(names or {}).get(fixed["department"]) if fixed else None,
+                level=fixed["level"] if fixed else None,
+                status=status,
                 by=d["submitted_by"] if d else None,
                 by_name=d["name"] if d else None,
                 at=d["created_at"] if d else None,

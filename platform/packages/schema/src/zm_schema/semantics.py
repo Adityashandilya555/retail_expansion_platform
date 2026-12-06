@@ -29,6 +29,7 @@ from zm_schema.models import (
     AnyOf,
     Condition,
     DeptLevel,
+    FieldApprover,
     FieldCondition,
     FieldPerformer,
     FieldRef,
@@ -40,6 +41,7 @@ from zm_schema.models import (
     NotOf,
     OutcomeRule,
     ParallelGroup,
+    RelativeApprover,
     RolePerformer,
     Section,
     Stage,
@@ -182,6 +184,36 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(path, "department"), f"unknown department '{dl.department}'")
         elif dl.level not in levels[dl.department]:
             err(join(path, "level"), f"department '{dl.department}' has no level {dl.level}")
+
+    def check_relative(a: RelativeApprover, path: str, flow: Flow) -> None:
+        """#217: the initiator's level is read in the flow's one starting department."""
+        found = {p.department for p in flow.start.performers if isinstance(p, LevelPerformer)}
+        if len(found) != 1:
+            err(
+                path,
+                "a relative approver needs the flow's starters in one department's levels",
+            )
+            return
+        d = found.pop()
+        n = len(levels.get(d, ()))
+        if a.up >= n:
+            err(
+                join(path, "up"),
+                f"department '{d}' has {n} levels: none is {a.up} above a starter",
+            )
+
+    def check_approver(a: object, path: str, unit: object) -> None:
+        if isinstance(a, DeptLevel):
+            check_dept_level(a, path)
+        elif isinstance(a, FieldApprover):
+            f = doc.fields.get(a.from_field)
+            if f is None or f.type != "user":
+                err(join(path, "from_field"), f"'{a.from_field}' is not a user-type field")
+            elif rules and a.from_field in unreadable:  # the assignee is `${<from_field>}`
+                msg = f"'{a.from_field}' {UNREADABLE_WHY}: rename the field to assign from it"
+                err(join(path, "from_field"), msg)
+        elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
+            check_relative(a, path, unit)
 
     def check_audience(visible_to: list[str] | None, path: str) -> None:
         """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
@@ -470,6 +502,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(sp, "use"), f"sub-flow '{u.use}' is used twice in {label}")
             else:
                 used_subflows.add(u.use)
+                if isinstance(flow, Flow):  # a sub-flow's relative approvers read this flow's start
+                    for inner_stage in sub.stages:
+                        for t, _, _ in stage_tasks(inner_stage, ""):
+                            for step in t.approval.chain if t.approval else []:
+                                if isinstance(step.approver, RelativeApprover):
+                                    check_relative(step.approver, join(sp, "use"), flow)
                 for inner in sub.stages:
                     stage_keys_all.add(inner.key)
                     if inner.key in seen_keys:
@@ -557,8 +595,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     elif to in in_parallel:
                         err(path, f"'{to}' is inside a parallel group and can't be a branch target")
                 if t.approval:
-                    for ci, link in enumerate(t.approval.chain):
-                        check_dept_level(link, join(tp, "approval.chain", ci))
+                    for ci, step in enumerate(t.approval.chain):
+                        at = join(tp, "approval.chain", ci, "approver")
+                        check_approver(step.approver, at, flow)
 
         # stage order: no cycles
         graph = {s.key: set(s.after) & set(keys) for s in flow.stages if isinstance(s, Stage)}
@@ -605,6 +644,22 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
                     for ri, r in enumerate(t.route):
                         check_rule(r.when, join(tp, "route", ri, "when"), before | mine, decided)
+                    for ci, step in enumerate(t.approval.chain if t.approval else []):
+                        # an approval step runs after its task: it reads what the task filled
+                        at = join(tp, "approval.chain", ci)
+                        if step.when is not None:
+                            check_rule(step.when, join(at, "when"), before | mine, decided | {t.id})
+                        a = step.approver
+                        if (
+                            rules
+                            and isinstance(a, FieldApprover)
+                            and a.from_field in doc.fields
+                            and a.from_field not in before | mine
+                        ):
+                            err(
+                                join(at, "approver.from_field"),
+                                f"field '{a.from_field}' is not filled by this or an earlier step",
+                            )
                     group_filled |= mine
                 before |= group_filled
                 decided |= {t.id for t in group}

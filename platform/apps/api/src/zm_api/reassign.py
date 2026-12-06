@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
+from zm_schema import approvals as policy
 
 _log = logging.getLogger(__name__)
 
@@ -78,8 +79,8 @@ def _performer(
     """The `{department, level}` a step names: its performer's, or an approval step's chain link.
     None for a field, role or initiator step."""
     step = approvals.step_of(workflow, task_def_key)
-    if step is not None:
-        return dict(step.approval["chain"][step.ids.index(task_def_key)])
+    if step is not None:  # a relative or field approver (#217) names no level: None
+        return policy.dept_level(step.approval["chain"][step.ids.index(task_def_key)])
     found = _step_def(flow, task_def_key)
     performer = found["performer"] if found else {}
     return performer if "department" in performer else None

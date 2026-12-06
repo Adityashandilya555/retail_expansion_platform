@@ -170,16 +170,43 @@
             "title": "By Name"
           },
           "department": {
-            "title": "Department",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
           },
           "department_name": {
-            "title": "Department Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department Name"
           },
           "level": {
-            "title": "Level",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set for a fixed department level approver only (#217).",
+            "title": "Level"
+          },
+          "name": {
+            "description": "Who approves, in words: \"Legal L2\", \"One level above the initiator\", a field's label.",
+            "title": "Name",
+            "type": "string"
           },
           "status": {
             "description": "This approver's decision in the current round (a send back starts a new one).",
@@ -187,16 +214,15 @@
               "approved",
               "pending",
               "sent_back",
-              "rejected"
+              "rejected",
+              "skipped"
             ],
             "title": "Status",
             "type": "string"
           }
         },
         "required": [
-          "department",
-          "department_name",
-          "level",
+          "name",
           "status"
         ],
         "title": "ApprovalLinkOut",
