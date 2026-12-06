@@ -162,6 +162,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 })}
               </Group>
             )}
+            {c.started_automatically && (
+              <Text size="sm" c="dimmed">
+                Started automatically: {c.started_automatically.label}
+              </Text>
+            )}
             <Linked c={c} />
             {c.starting.map((s) => (
               <Text key={s.stage} size="sm" c={s.stuck ? TONE_COLORS.warning : "dimmed"} role="status">
