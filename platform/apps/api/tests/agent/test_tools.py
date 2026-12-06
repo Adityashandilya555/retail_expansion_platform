@@ -553,7 +553,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                 "after": ["bd_qualification"],
                 "tasks": [
                     {"id": "bd_upload_loi", "name": "Upload LOI"},
-                    {"id": "bd_send_legal", "name": "Send to Legal and Finance"},
+                    {"id": "bd_send_legal", "name": "Send to Legal and Finance", "flags": "out:4"},
                 ],
             },
             {"type": "number", "label": "Frontage (ft)"},
@@ -631,6 +631,18 @@ ARGS |= {  # sub-flows: test_add_use_and_remove_subflow and its neighbours run t
 }
 # not in EDITS: removing the only flow is refused, so it has no row that applies on its own
 ARGS["remove_flow"] = sent("remove_flow", {"flow": "store_launch"})
+ADD_FIELD = {k: v for k, v in ARGS["add_field"].items() if k != "draft_sha256"}
+# #224: a batch and an undo need a log, a flow read and the change list a vault: own tests below
+ARGS["apply_batch"] = sent(
+    "apply_batch",
+    {
+        "label": "Added a field",
+        "ops": [{"tool": "add_field", "args": dict(ADD_FIELD)}],
+    },
+)
+ARGS["get_flow"] = {"flow": "store_launch"}
+ARGS["list_changes"] = {"limit": 5}
+ARGS["undo_change"] = {}
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
 BAD: Doc = {
@@ -1141,7 +1153,8 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
             assert not [p for p in properties if "client" in p or "tenant" in p], d["name"]
     # keywords strict tool schemas don't take: the draft's validation checks these instead
     assert not re.search(
-        r'"(minLength|maxLength|minimum|maximum|pattern)":', json.dumps(definitions)
+        r'"(minLength|maxLength|minimum|maximum|pattern)":',
+        json.dumps([d for d in definitions if d["strict"]]),  # #224's bounds are not strict
     )
 
 
@@ -1888,6 +1901,180 @@ def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_thresho
     assert call(held, "add_document_slot", sent("add_document_slot", args))["ok"]
     sections = held.doc["forms"]["bd_upload_loi"]["sections"]
     assert sections[-1]["key"] == "documents_2" and "hidden_below_level" not in sections[-1]
+
+
+# --- #224: atomic batches, full reads, change log and undo ----------------------------------------
+
+
+def undoable(state: SimpleNamespace) -> None:
+    """`drafts.undo` runs as it is on the log kept in `state`: the vault's one query is answered
+    with the newest change not yet undone."""
+
+    @asynccontextmanager
+    async def begin() -> AsyncIterator[SimpleNamespace]:
+        undone = {c.get("undoes") for c in state.log}
+        rows = [
+            {**c, "id": i, "current": True}
+            for i, c in enumerate(state.log, 1)
+            if "undoes" not in c and i not in undone
+        ]
+        last = rows[-1] if rows else None
+
+        async def execute(*_: Any) -> SimpleNamespace:
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: last))
+
+        yield SimpleNamespace(execute=execute)
+
+    state.ctx.db.begin = begin
+
+
+def add_fields(n: int, start: int = 0) -> list[Doc]:
+    return [
+        {"tool": "add_field", "args": {**ADD_FIELD, "key": f"extra_{i}"}}
+        for i in range(start, start + n)
+    ]
+
+
+def batch(ops: list[Doc], label: str = "Added fields") -> Doc:
+    return sent("apply_batch", {"label": label, "ops": ops})
+
+
+def test_a_batch_of_36_add_fields_is_one_change_and_one_undo_restores_the_draft(
+    held: SimpleNamespace,
+) -> None:
+    undoable(held)
+    before = sha(held.doc)
+    result = call(held, "apply_batch", batch(add_fields(36)))
+    assert result["ok"] and result["summary"] == "Added fields", result
+    assert len(held.log) == 1 and held.log[0]["tool"] == "apply_batch"
+    assert all(f"extra_{i}" in held.doc["fields"] for i in range(36))
+    undone = call(held, "undo_change", {})
+    assert undone["ok"] and undone["summary"] == "Undo: Added fields", undone
+    assert sha(held.doc) == before == undone["draft_sha256"]
+
+
+def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace) -> None:
+    ops = add_fields(36)
+    ops[17] = {"tool": "add_field", "args": {**ADD_FIELD, "key": "site_name"}}  # taken
+    said = refused(held, "apply_batch", {"label": "x", "ops": ops})
+    assert said.startswith("op 17 (add_field)")
+
+
+def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:
+    for i, op in enumerate(
+        [
+            {"tool": "remove_task", "args": {"task_id": "bd_upload_loi"}},
+            {"tool": "get_task", "args": {"task_id": "bd_upload_loi"}},
+            {"tool": "apply_batch", "args": {"label": "x", "ops": add_fields(1)}},
+            {"tool": "undo_change", "args": {}},
+            {"tool": "nope", "args": {}},
+        ]
+    ):
+        said = refused(held, "apply_batch", {"label": "x", "ops": [*add_fields(2), op]})
+        assert said.startswith(f"op 2 ({op['tool']})"), (i, said)
+
+
+def test_a_batch_names_the_bad_args_path(held: SimpleNamespace) -> None:
+    ops = add_fields(3)
+    ops.append({"tool": "add_field", "args": {k: v for k, v in ADD_FIELD.items() if k != "label"}})
+    ops[3]["args"]["key"] = "extra_3"
+    result = call(held, "apply_batch", batch(ops))
+    assert result["ok"] is False and result["summary"].startswith("op 3 (add_field)")
+    assert [e["path"] for e in result["errors"]] == ["ops[3].args.label"]
+    assert "extra_0" not in held.doc["fields"] and not held.log
+
+
+def test_get_flow_returns_every_task_in_full_and_cuts_with_truncated(
+    held: SimpleNamespace,
+) -> None:
+    result = call(held, "get_flow", {"flow": "store_launch"})
+    assert result["data"] == held.doc["flows"][0]
+    assert result["draft_sha256"] == sha(held.doc)
+    assert call(held, "get_flow", {"flow": "nope"})["ok"] is False
+    tools.MAX_DATA, was = 100, tools.MAX_DATA
+    try:
+        cut = call(held, "get_flow", {"flow": "store_launch"})
+    finally:
+        tools.MAX_DATA = was
+    assert cut["truncated"] is True and "draft_sha256" not in cut
+
+
+def test_list_changes_newest_first_with_limit(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [
+        drafts.ChangeOut(
+            id=i,
+            at="2026-01-01T00:00:00Z",
+            author_owner_id=OWNER,
+            conversation_id=None,
+            change_request_id=None,
+            tool="add_field",
+            patch=[],
+            summary=f"c{i}",
+            undoes=None,
+            after_sha256="x",
+        )
+        for i in (3, 2, 1)
+    ]
+
+    async def changes(_conn: Any, limit: int) -> list[Any]:
+        return rows[:limit]
+
+    monkeypatch.setattr(drafts, "changes", changes)
+    result = call(held, "list_changes", {"limit": 2})
+    assert [c["id"] for c in result["data"]] == [3, 2]
+    assert set(result["data"][0]) == {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    assert result["data"][0]["author_owner_id"] == str(OWNER)
+    assert call(held, "list_changes", {"limit": 0})["ok"] is False
+
+
+def test_undo_change_refuses_someone_elses_last_change(held: SimpleNamespace) -> None:
+    undoable(held)
+    assert call(held, "undo_change", {})["summary"] == "Nothing to undo"
+    held.log.append(
+        {
+            "tool": "set_theme",
+            "author_owner_id": uuid.uuid4(),
+            "summary": "x",
+            "patch": [],
+            "inverse": [],
+        }
+    )
+    before = copy.deepcopy(held.doc)
+    result = call(held, "undo_change", {})
+    assert result["ok"] is False and "someone else" in result["summary"]
+    assert held.doc == before and len(held.log) == 1
+
+
+def test_overview_has_task_flags_and_form_section_audiences(held: SimpleNamespace) -> None:
+    task(held.doc, "bd_send_legal")["skip_if"] = {"initiator_in": "legal"}
+    task(held.doc, "bd_send_legal")["route"] = [
+        {"when": "true", "to": "bd_upload_loi", "label": "x"}
+    ]
+    task(held.doc, "bd_send_legal")["approval"] = {
+        "chain": [MANAGER, MANAGER],
+        "send_back_to": "bd_upload_loi",
+    }
+    sections = held.doc["forms"]["legal_licensing"]["sections"]
+    sections[0]["visible_to"] = ["legal"]
+    sections[0]["hidden_below_level"] = {"department": "legal", "level": 2}
+    out = tools.overview(held.doc)
+    flat = {t["id"]: t for s in out["flows"][0]["stages"] for t in s["tasks"] if "id" in t}
+    assert flat["bd_send_legal"]["flags"] == "appr:2,out:4,skip,route"
+    assert "flags" not in flat["bd_upload_loi"]
+    assert out["forms"]["legal_licensing"][0] == {
+        "key": sections[0]["key"],
+        "visible_to": ["legal"],
+        "hidden_below_level": {"department": "legal", "level": 2},
+    }
+    assert out["forms"]["legal_licensing"][1:] == [{"key": s["key"]} for s in sections[1:]]
+
+
+def test_apply_batch_and_undo_change_are_listed_not_strict() -> None:
+    by_name = {d["name"]: d for d in tools.definitions()}
+    for n in ("apply_batch", "undo_change", "get_flow", "list_changes"):
+        assert by_name[n]["strict"] is False
 
 
 def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
