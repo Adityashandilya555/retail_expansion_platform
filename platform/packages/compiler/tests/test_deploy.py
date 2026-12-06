@@ -171,9 +171,12 @@ def test_delegate_resolve_complete_on_the_engine(rest, deploy) -> None:
         },
     )
     assert started.status_code == 200, started.text
-    found = rest.get(
-        "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_task"}
-    ).json()
+    found = eventually(  # the first stage starts as a job (#261)
+        lambda: rest.get(
+            "/task",
+            params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_task"},
+        ).json()
+    )
     assert len(found) == 1
     task_id = found[0]["id"]
 

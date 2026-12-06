@@ -240,9 +240,11 @@ async def plan(
             raise Conflict("That stage isn't running, so it can't be skipped")
         cut = [r for r in running if r[1] == stage]
         starts = [s["key"] for s in stages if stage in s.get("after", [])]
+        # start first (#261): a stage start is async, and starting it after the last running stage
+        # was cancelled makes the engine reuse the bare process instance, which has no parent (NPE)
         instructions: list[Json] = [
-            *[_cancel(i, waiting) for i, _ in cut],
             {"type": "startAfterActivity", "activityId": f"call_{stage}"},
+            *[_cancel(i, waiting) for i, _ in cut],
         ]
     else:
         if not running:
@@ -261,10 +263,7 @@ async def plan(
         if stage in on and stage not in {k for _, k in cut}:
             raise Conflict("That stage is running and isn't among the ones to cancel")
         starts = [stage]
-        instructions = [
-            *[_cancel(i, waiting) for i, _ in cut],
-            _start(stage),
-        ]
+        instructions = [_start(stage), *[_cancel(i, waiting) for i, _ in cut]]  # start first: above
     cut_stages = {k for _, k in cut}
     if action == "move":  # a skip continues through the join itself, as the stage finishing does
         instructions += _joins(stages, {stage}, on - cut_stages, await _done(ctx, case))
