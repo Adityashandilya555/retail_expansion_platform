@@ -44,11 +44,29 @@ def workflow(correct_by: Any = None) -> dict[str, Any]:
                 "name": "Legal",
                 "department": "legal",
                 "tasks": [
-                    {"id": "t1", "route": [{"when": "rent > 100000", "to": "t1", "label": "x"}]},
-                    {"parallel": [{"id": "t2", "skip_if": {"initiator_at_least": {}}}]},
+                    {
+                        "id": "t1",
+                        "performer": {"role": "r"},
+                        "route": [{"when": "rent > 100000", "to": "t1", "label": "x"}],
+                    },
+                    {
+                        "parallel": [
+                            {
+                                "id": "t2",
+                                "performer": {"role": "r"},
+                                "skip_if": {"initiator_at_least": {}},
+                            }
+                        ]
+                    },
+                    {"id": "t4", "performer": {"from_field": "owner"}},
                 ],
             },
-            {"key": "bd", "name": "BD", "department": "bd", "tasks": [{"id": "t3"}]},
+            {
+                "key": "bd",
+                "name": "BD",
+                "department": "bd",
+                "tasks": [{"id": "t3", "performer": {"role": "r"}}],
+            },
         ],
     }
     if correct_by is not None:
@@ -60,6 +78,7 @@ def workflow(correct_by: Any = None) -> dict[str, Any]:
             "double": {"type": "computed", "label": "Double"},
             "photo": {"type": "document", "label": "Photo"},
             "name": {"type": "text", "label": "Name"},
+            "owner": {"type": "user", "label": "Owner"},
         },
     }
 
@@ -75,6 +94,7 @@ FORMS = {
     "start:f": _form(
         {
             "rent": {"type": "number", "x-zm-type": "number", "minimum": 0},
+            "owner": {"type": "string", "x-zm-type": "user"},
             "double": {"type": "number", "x-zm-type": "computed", "x-zm-formula": "rent * 2"},
         },
         ["rent"],
@@ -94,6 +114,9 @@ class Result:
 
     def scalar_one(self) -> Any:
         return self.rows[0]
+
+    def scalar_one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
 
 
 class FakeConn:
@@ -116,6 +139,11 @@ class FakeConn:
             )
         if "distinct on" in sql:
             return Result([SimpleNamespace(field=k, value=v) for k, v in self.db.values.items()])
+        if "for update" in sql:
+            self.db.locked = True
+            return Result([])
+        if "limit 1" in sql:
+            return _Rows([self.db.fresh.get(params["f"], self.db.values.get(params["f"]))])
         if "insert into app.case_values" in sql:
             if self.db.fail_write:
                 raise RuntimeError("write failed")
@@ -132,6 +160,9 @@ class FakeDb:
         self.values, self.workflow, self.admin = values, wf, admin
         self.writes: list[tuple[str, Any]] = []
         self.fail_write = False
+        self.locked = False
+        self.fresh: dict[str, Any] = {}
+        """What another correction wrote since this one read (field → value)."""
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -192,6 +223,7 @@ def world(
     visible: bool = True,
     found: bool = True,
     engine: Engine | None = None,
+    people: set[str] | None = None,
 ) -> Any:
     db = FakeDb({"rent": 120000, "double": 240000, "name": "A"}, workflow(correct_by), admin)
 
@@ -210,6 +242,10 @@ def world(
     async def instances(conn: Any, case: Any) -> list[str]:
         return ["pi-1"]
 
+    async def people_for(ctx: Any, flow: Any, form: Any) -> dict[str, set[str]]:
+        return {f: people or set() for f in tasks.user_fields(form)}
+
+    monkeypatch.setattr(tasks, "people_for", people_for)
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(cases, "visible", is_visible)
@@ -279,7 +315,7 @@ def test_routing_field_sets_every_active_instance_and_warns_when_its_branch_ran(
     engine = Engine()
     ctx = world(monkeypatch, engine=engine)
     run(ctx, "rent", 12000)
-    assert engine.queries == [{"businessKey": "MX-0001", "active": "true"}]
+    assert engine.queries == [{"businessKey": "MX-0001"}]
     assert engine.vars[("pi-1", "rent")] == engine.vars[("pi-2", "rent")] == 12000
     assert engine.vars[("pi-1", "double")] == engine.vars[("pi-2", "double")] == 24000
     # the preview: the Legal stage is done and a route of its reads rent
@@ -529,6 +565,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
 
     monkeypatch.setattr(tasks, "list_tasks", noop_tasks)
     monkeypatch.setattr(tasks, "person", person)
+
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "names_of", names)
     monkeypatch.setattr(cases, "viewer", viewer)
@@ -545,3 +582,40 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         ("rent", "Rent", 2, 3, "again", "Owner"),
         ("secret", "secret", None, None, "r", "Asha"),  # hidden from the viewer: no values
     ]
+
+
+def test_a_user_field_goes_through_the_people_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch, people={"u-member"})
+    for bad in ("u-outsider", ""):  # a non-member; empty, though it assigns a later step
+        with pytest.raises(UnprocessableContent) as refused:
+            run(ctx, "owner", bad)
+        assert [e.path for e in refused.value.errors] == ["/value"]
+    assert ctx.db.writes == []
+    assert run(ctx, "owner", "u-member").new == "u-member"
+
+
+def test_a_suspended_instance_gets_the_variable_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = Engine()
+    run(world(monkeypatch, engine=engine), "rent", 12000)
+    assert all("active" not in q for q in engine.queries)
+
+
+def test_the_case_row_is_locked_and_a_value_changed_meanwhile_is_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from zm_api.errors import Conflict
+
+    ctx = world(monkeypatch)
+    run(ctx, "rent", 12000)
+    assert ctx.db.locked  # the case row is locked before the value is re-read
+    # another correction landed between the read and the write: roll the engine back
+    engine = Engine()
+    ctx = world(monkeypatch, engine=engine)
+    ctx.db.fresh["rent"] = 99
+    with pytest.raises(Conflict) as stale:
+        run(ctx, "rent", 12000)
+    assert stale.value.status == 409
+    assert stale.value.detail == "The value changed meanwhile; reload"
+    assert ctx.db.writes == []
+    assert engine.vars[("pi-1", "rent")] == engine.vars[("pi-2", "rent")] == 120000
+    assert engine.vars[("pi-1", "double")] == 240000

@@ -1,4 +1,4 @@
--- 0022: correcting a submitted value (#260). A correction is a new app.case_values row (the old
+-- 0023: correcting a submitted value (#260). A correction is a new app.case_values row (the old
 -- one stays: the field's history reads both) and one row here saying who corrected it, which
 -- field, from what to what, and why. Appended only; a case's rows go with it.
 create table app.value_corrections (

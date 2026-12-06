@@ -45,7 +45,7 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                           )}
                         </Text>
                         <FieldHistory code={c.code} field={f.key} label={f.label} flow={flow} />
-                        {c.can_correct && f.type !== "document" && <CorrectValue code={c.code} field={f} flow={flow} />}
+                        {c.can_correct && f.type !== "document" && f.type !== "computed" && <CorrectValue code={c.code} field={f} flow={flow} />}
                       </Group>
                     </div>
                   ))}

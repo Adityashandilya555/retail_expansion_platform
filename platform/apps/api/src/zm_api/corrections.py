@@ -3,7 +3,7 @@ old one.
 
 A correction is a new `app.case_values` row for the field (and one per computed field that reads
 it, recomputed), with `correction_id` set, and one `app.value_corrections` row saying who, which
-field, from what to what and why (vault migration 0022). The old rows stay: the field's history
+field, from what to what and why (migration 0023). The old rows stay: the field's history
 (`field_history`) reads both. The value is parsed and validated with the case's own release's form
 definitions, through the path a submit uses (`tasks._validate`).
 
@@ -31,7 +31,14 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from zm_api import cases, field_history, tasks
 from zm_api.context import ClientContext
-from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    FormInvalid,
+    NotFound,
+    UnprocessableContent,
+)
 from zm_api.repair import Kind
 
 _log = logging.getLogger(__name__)
@@ -178,11 +185,18 @@ def _schema_of(found: _Load, name: str) -> dict[str, Any]:
     raise NotFound("No such field")
 
 
-def _validated(found: _Load, name: str, value: Any) -> None:
-    """The submit path's validation on a one-field value map; a failure is 422 at `value`."""
+async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) -> None:
+    """The submit path's validation on a one-field value map (a `user` field is checked against
+    the people it may pick, as a submit does); a failure is 422 at `value`."""
     form = {"schema": _schema_of(found, name)}
+    flow = tasks._flow(found.workflow, found.case.flow) or {}
     try:
-        tasks._validate(form, tasks.without_computed(form, {name: value}))
+        tasks._validate(
+            form,
+            tasks.without_computed(form, {name: value}),
+            tasks.assignee_fields(flow),
+            people=await tasks.people_for(ctx, flow, form),
+        )
     except FormInvalid as e:
         raise UnprocessableContent(
             "The value is not valid",
@@ -284,7 +298,7 @@ async def correct(
     error at `value`) and for one equal to the current. An engine or write failure changes
     nothing (the variables are put back)."""
     found = await _load(ctx, actor, kind, code, name)
-    _validated(found, name, body.value)
+    await _validated(ctx, found, name, body.value)
     old = found.current.get(name)
     if name in found.current and old == body.value:
         raise UnprocessableContent(
@@ -296,14 +310,28 @@ async def correct(
     done = _Done()
     try:
         if sent:
-            for instance in await ctx.operaton.find_instances(
-                {"businessKey": code, "active": "true"}
-            ):
+            # every instance of the case, suspended ones too: it would bring the old value back
+            for instance in await ctx.operaton.find_instances({"businessKey": code}):
                 for var, new in sent.items():
                     before = await ctx.operaton.variable(instance["id"], var)
                     await ctx.operaton.set_variables(instance["id"], {var: new})
                     done.changed.append((instance["id"], var, before))
         async with ctx.db.begin() as conn:
+            # two corrections of one field queue here; the second sees the first's value
+            await conn.execute(
+                text("select id from app.cases where id = :c for update"), {"c": found.case.id}
+            )
+            latest = (
+                await conn.execute(
+                    text(
+                        "select value from app.case_values where case_id = :c and field = :f"
+                        " order by at desc, id desc limit 1"
+                    ),
+                    {"c": found.case.id, "f": name},
+                )
+            ).scalar_one_or_none()
+            if latest != old:
+                raise Conflict("The value changed meanwhile; reload")
             row = (
                 await conn.execute(
                     text(

@@ -164,3 +164,44 @@ test("without can_correct there is no menu", async () => {
   await screen.findByText("Site name");
   expect(screen.queryByRole("button", { name: /Options for/ })).toBeNull();
 });
+
+// monthly_rent is a currency field of a step form (site_details), so it sits in `_other`, not in the start form
+const withStepRent = () =>
+  sampleCase({
+    can_correct: true,
+    sections: [
+      ...sampleCase().sections,
+      {
+        key: "_other",
+        title: "Other details",
+        fields: [
+          { key: "monthly_rent", label: "Monthly rent", type: "currency", value: 120000, since: null },
+          { key: "rent_total", label: "Rent total", type: "computed", value: 1440000, since: null },
+        ],
+      },
+    ],
+  });
+
+test("S3-61: a step-form currency field is corrected as a number, and a computed one has no menu", async () => {
+  const user = userEvent.setup();
+  const calls = drawPage(overview(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": withStepRent,
+      "GET /app/cases/MX-0001/fields/monthly_rent/correct/preview": () => ({ routing: false, already_ran: [], warning: null }),
+      "POST /app/cases/MX-0001/fields/monthly_rent/correct": () => ({ id: 2, field: "monthly_rent", old: 120000, new: 12000 }),
+    },
+  });
+  await screen.findByText("Monthly rent");
+  expect(screen.queryByRole("button", { name: "Options for Rent total" })).toBeNull(); // computed: it follows its inputs
+  await user.click(screen.getByRole("button", { name: "Options for Monthly rent" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct value: Monthly rent" });
+  const rent = within(dialog).getByRole("textbox", { name: /Monthly rent/ });
+  await user.clear(rent);
+  await user.type(rent, "12000");
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "typo in LOI");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  await vi.waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeDefined());
+  expect(await calls.find((c) => c.method === "POST")?.clone().json()).toEqual({ value: 12000, reason: "typo in LOI" });
+});

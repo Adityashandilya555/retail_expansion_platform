@@ -4,17 +4,31 @@
 import { ActionIcon, Alert, Menu, Modal, Text } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { ZmForm, type FieldError, type FieldSchema } from "@zm/forms";
-import { EditIcon, notifyError, notifyInfo } from "@zm/ui";
+import { EditIcon, notifyError, notifyInfo, TONE_COLORS } from "@zm/ui";
 import { useRef, useState } from "react";
 import { useBlocksApi } from "./api";
 import type { CaseDetail, FlowOf } from "./cases";
 
 type Field = CaseDetail["sections"][number]["fields"][number];
 
-/** The field's schema as its start form has it (options, bounds); a field of another form is plain text. */
+/** What each workflow field type is as a form property, for a field the start form doesn't have. */
+const BY_TYPE: Record<string, FieldSchema> = {
+  number: { type: "number", "x-zm-type": "number" },
+  currency: { type: "number", "x-zm-type": "currency" },
+  percent: { type: "number", "x-zm-type": "percent" },
+  yes_no: { type: "boolean", "x-zm-type": "yes_no" },
+  date: { type: "string", "x-zm-type": "date" },
+  textarea: { type: "string", "x-zm-type": "textarea" },
+  select: { type: "string", "x-zm-type": "select" },
+  user: { type: "string", "x-zm-type": "user" },
+};
+
+/** The field's schema as its start form has it (options, bounds); a field of a step form is
+ * built from its workflow type (a number is a number, not text). */
 function propertyOf(flow: FlowOf, field: Field): FieldSchema {
   const properties = (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties;
-  return { ...(properties?.[field.key] ?? { type: "string", "x-zm-type": "text" }), title: field.label };
+  const known = properties?.[field.key] ?? BY_TYPE[field.type ?? ""] ?? { type: "string", "x-zm-type": "text" };
+  return { ...known, title: field.label };
 }
 
 export function CorrectValue({ code, field, flow }: { code: string; field: Field; flow: FlowOf }) {
@@ -87,12 +101,12 @@ export function CorrectValue({ code, field, flow }: { code: string; field: Field
       </Menu>
       <Modal opened={opened} onClose={close} title={`Correct value: ${field.label}`}>
         {warning && (
-          <Alert color="yellow" title="Check before you confirm" mb="md">
+          <Alert color={TONE_COLORS.warning} title="Check before you confirm" mb="md">
             {warning}
           </Alert>
         )}
         {refused && (
-          <Text size="sm" c="red" mb="md" role="alert">
+          <Text size="sm" c={TONE_COLORS.error} mb="md" role="alert">
             {refused}
           </Text>
         )}
