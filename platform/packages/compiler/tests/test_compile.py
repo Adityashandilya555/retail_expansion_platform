@@ -370,9 +370,34 @@ def test_wait_adds_a_message_catch_named_for_the_step() -> None:
         (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
     }
     assert ("bd_open_follow_up", "bd_open_follow_up_wait") in flows
-    assert ("bd_open_follow_up_wait", "done") in flows
+    assert ("bd_open_follow_up_wait", "bd_after_follow_up_skip") in flows
     # without `wait` there is no catch and no message
     wf = json.loads(EVERY.read_text())
-    wf["flows"][0]["stages"][0]["tasks"][-1]["start_case"]["wait"] = False
+    step = next(
+        t for t in wf["flows"][0]["stages"][0]["tasks"] if t.get("id") == "bd_open_follow_up"
+    )
+    step["start_case"]["wait"] = False
+    wf["flows"][0]["stages"][0][
+        "tasks"
+    ].pop()  # its rule reads the result: a step that doesn't wait has none
     xml = compile(doc(wf), "ec").bpmn["zm_ec__every__bd.bpmn"]
     assert b"intermediateCatchEvent" not in xml and b"<bpmn:message " not in xml
+
+
+def test_a_rule_on_a_steps_result_reads_the_result_variable() -> None:
+    root = _every_bd()
+    flows = list(root.iter(f"{{{NS['bpmn']}}}sequenceFlow"))
+    skips = [
+        f.find("bpmn:conditionExpression", NS).text
+        for f in flows
+        if f.get("sourceRef") == "bd_after_follow_up_skip"
+        and f.find("bpmn:conditionExpression", NS) is not None
+    ]
+    assert "${(bd_open_follow_up_result == 'rejected')}" in skips
+    # a task's outcome still reads `<task>_outcome`
+    from zm_compiler.conditions import juel
+    from zm_schema.models import OutcomeRule
+
+    rule = OutcomeRule.model_validate({"outcome": {"task": "t", "is": "ok"}})
+    assert juel(rule, {}, {}) == "(t_outcome == 'ok')"
+    assert juel(rule, {}, {}, {"t"}) == "(t_result == 'ok')"

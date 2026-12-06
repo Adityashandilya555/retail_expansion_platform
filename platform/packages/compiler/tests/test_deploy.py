@@ -275,6 +275,7 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
             assert task["assignee"] == "someone"  # from_field site_owner
         complete(rest, business_key, lane)
     linked_step(rest, business_key, "completed")  # the worker opens the follow-up; it ends well
+    complete(rest, business_key, "bd_after_follow_up")  # completed: not skipped
     appr = "legal_draft__appr_legal_L2"
     complete(rest, business_key, "legal_prep")
     complete(rest, business_key, "legal_draft")
@@ -333,7 +334,8 @@ def linked_step(rest: httpx.Client, business_key: str, result: str) -> str:
 def test_linked_case_walk(rest, deploy) -> None:
     """#223: a step opens a case of another flow and waits for it. The stage holds at the
     external task, then at the message catch; the result the message carries is on the stage
-    instance, and the stage goes on, for a child that completed and for one that was rejected."""
+    instance, and the task after it branches on it: done for a child that completed, skipped
+    for one that was rejected."""
     release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "linked-case-test")
     for result in ("completed", "rejected"):
@@ -350,7 +352,18 @@ def test_linked_case_walk(rest, deploy) -> None:
             params={"processInstanceId": stage_id, "variableName": "bd_open_follow_up_result"},
         ).json()
         assert [v["value"] for v in values] == [result]
-        complete(rest, business_key, "legal_prep")  # the parent went on to Legal
+        if result == "completed":  # the completed branch: the task after the step is asked
+            complete(rest, business_key, "bd_after_follow_up")
+        else:  # the rejected branch skips it: Legal is next
+            after = rest.get(
+                "/task",
+                params={
+                    "processInstanceBusinessKey": business_key,
+                    "taskDefinitionKey": "bd_after_follow_up",
+                },
+            ).json()
+            assert after == []
+        complete(rest, business_key, "legal_prep")  # either way the parent went on to Legal
 
 
 def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:

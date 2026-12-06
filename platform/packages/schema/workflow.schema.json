@@ -975,7 +975,7 @@
           "type": "string"
         },
         "is": {
-          "description": "One of the task's outcome ids.",
+          "description": "One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or\nwithdrawn.",
           "type": "string"
         }
       },

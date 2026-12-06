@@ -86,7 +86,21 @@ class _Compiler:
     def cond(self, rule: Condition) -> str:
         """A rule as JUEL (without `${}`), null-safe and escaped (#214)."""
         types = {k: f.type for k, f in self.wf.fields.items()}
-        return juel(rule, types, self.levels)
+        steps = {
+            item.id
+            for sub in self.wf.subflows.values()
+            for st in sub.stages
+            for item in st.tasks
+            if isinstance(item, StartCaseStep)
+        } | {
+            item.id
+            for flow in self.wf.flows
+            for st in flow.stages
+            if isinstance(st, Stage)
+            for item in st.tasks
+            if isinstance(item, StartCaseStep)
+        }
+        return juel(rule, types, self.levels, steps)
 
     def rule_fields(self, flow: Flow) -> list[str]:
         """Fields any rule or assignee of the flow reads: they must reach Operaton (D5)."""

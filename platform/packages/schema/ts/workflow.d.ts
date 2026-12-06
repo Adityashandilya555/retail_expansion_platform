@@ -276,7 +276,8 @@ export interface OutcomeRule {
 export interface OutcomeRef {
   task: string;
   /**
-   * One of the task's outcome ids.
+   * One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+   * withdrawn.
    */
   is: string;
 }

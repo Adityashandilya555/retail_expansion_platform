@@ -307,3 +307,36 @@ def test_start_case_step_id_is_unique_with_the_task_ids(two_flows: dict[str, Any
     doc = _with_start_case(copy.deepcopy(two_flows))
     doc["flows"][0]["stages"][0]["tasks"][1]["id"] = "bd_qualify"
     assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].id"]
+
+
+def _skip_on_step(doc: dict[str, Any], result: str = "rejected") -> dict[str, Any]:
+    """The step (waiting, first of BD qualification) and a later stage's task skipped on it."""
+    doc["flows"][0]["stages"][1]["tasks"][0]["skip_if"] = {
+        "outcome": {"task": "open_closure", "is": result}
+    }
+    return doc
+
+
+def test_outcome_rule_reads_a_waiting_steps_result(two_flows: dict[str, Any]) -> None:
+    doc = _with_start_case(copy.deepcopy(two_flows), wait=True)
+    for result in ("completed", "rejected", "withdrawn"):
+        assert validate(_skip_on_step(copy.deepcopy(doc), result)) == []
+    errors = validate(_skip_on_step(copy.deepcopy(doc), "approved"))
+    assert [e.path for e in errors] == ["flows[0].stages[1].tasks[0].skip_if.outcome.is"]
+    # a step of the same stage that comes after the rule's task isn't decided yet
+    late = _with_start_case(copy.deepcopy(two_flows), at=1, wait=True)
+    late["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {
+        "outcome": {"task": "open_closure", "is": "rejected"}
+    }
+    assert [e.path for e in validate(late)] == ["flows[0].stages[0].tasks[0].skip_if.outcome.task"]
+
+
+def test_outcome_rule_on_a_step_that_does_not_wait_is_refused(two_flows: dict[str, Any]) -> None:
+    doc = _skip_on_step(_with_start_case(copy.deepcopy(two_flows), wait=False))
+    errors = validate(doc)
+    assert [(e.path, e.message) for e in errors] == [
+        (
+            "flows[0].stages[1].tasks[0].skip_if.outcome.task",
+            "Step 'open_closure' doesn't wait, so it has no result",
+        )
+    ]

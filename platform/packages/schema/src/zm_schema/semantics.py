@@ -57,6 +57,8 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@close", "@end"}
+CASE_RESULTS = ("completed", "rejected", "withdrawn")
+"""How a case a waiting start-case step opened can end: what a rule may read of the step."""
 EXPRESSION = ("${", "#{")
 """Operaton evaluates a user task's name (and the approval task names built from department
 names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
@@ -335,10 +337,19 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     outcomes_of = {
         t.id: {o.id for o in t.outcomes} for s in real_stages for t, _, _ in stage_tasks(s, "")
     }
+    # a start-case step's "outcome" is how the case it opened ended (#223); only a waiting step has
+    waits = {
+        i.id: i.start_case.wait
+        for s in real_stages
+        for i in s.tasks
+        if isinstance(i, StartCaseStep)
+    }
+    outcomes_of |= dict.fromkeys(waits, set(CASE_RESULTS))
     # what a field so named would read instead of its value: EL words, the engine's own objects,
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
     unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
+    unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
 
     def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
@@ -368,6 +379,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             task, outcome = c.outcome.task, c.outcome.is_
             if task not in outcomes_of:
                 err(join(path, "outcome.task"), f"unknown task '{task}'")
+            elif waits.get(task) is False:
+                err(join(path, "outcome.task"), f"Step '{task}' doesn't wait, so it has no result")
             elif rules and task not in decided:
                 err(join(path, "outcome.task"), f"task '{task}' is not decided before this point")
             elif outcome not in outcomes_of[task]:
@@ -537,6 +550,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for i, item in enumerate(stage.tasks):
                 if isinstance(item, StartCaseStep):
                     check_text(item.name, join(sp, "tasks", i, "name"))
+                    tasks_by_stage.setdefault(stage.key, set()).add(item.id)
             # ids of tasks and steps share one namespace (a step's `<id>_result` is a variable too)
             for i, item in enumerate(stage.tasks):
                 for pt, ident in (
@@ -639,6 +653,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for i, item in enumerate(stage.tasks):
                 if isinstance(item, StartCaseStep):
                     check_start_case(item, join(sp, "tasks", i, "start_case"), flow, before)
+                    decided.add(item.id)
                     continue
                 group = item.parallel if isinstance(item, ParallelGroup) else [item]
                 group_filled: set[str] = set()

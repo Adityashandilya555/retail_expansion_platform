@@ -58,6 +58,12 @@
                 "map": {"site_name": "site_name", "area": "area", "site_owner": "site_owner"},
                 "wait": true
               }
+            },
+            {
+              "id": "bd_after_follow_up",
+              "name": "Act on the follow-up",
+              "performer": {"department": "bd", "level": 1},
+              "skip_if": {"outcome": {"task": "bd_open_follow_up", "is": "rejected"}}
             }
           ]
         },

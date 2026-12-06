@@ -245,7 +245,8 @@ class OutcomeRef(_Model):
 
     task: str
     is_: str = Field(alias="is")
-    """One of the task's outcome ids."""
+    """One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+    withdrawn."""
 
 
 class OutcomeRule(_Model):
