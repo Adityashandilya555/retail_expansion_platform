@@ -229,6 +229,8 @@ def view(doc: Doc, start: Doc) -> Doc:
         for stage in flat_stages(doc, flow):
             for item in stage.get("tasks", []):
                 for task in item.get("parallel", [item]):
+                    if "start_case" in task:
+                        continue
                     chain = (task.get("approval") or {}).get("chain", [])
                     found.append(
                         {

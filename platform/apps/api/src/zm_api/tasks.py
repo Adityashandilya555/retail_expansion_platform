@@ -145,22 +145,26 @@ def _flow(workflow: Mapping[str, Any], flow_key: str) -> dict[str, Any] | None:
     return None if flow is None else flat_flow(workflow, flow)
 
 
-def startable_flow(release: ReleaseRow, flow_key: str, groups: set[str]) -> dict[str, Any]:
+def startable_flow(
+    release: ReleaseRow, flow_key: str, groups: set[str], *, check_starter: bool = True
+) -> dict[str, Any]:
     """The flow a user in `groups` may start on `release`: 404 when the release has no such flow
     or never deployed it, 403 when the groups aren't among its starter groups. `GET /app/ui`
-    offers a start form by the same rule (#170)."""
+    offers a start form by the same rule (#170). `check_starter=False`: a linked start (#223)."""
     flow = _flow(release.workflow, flow_key)
     if flow is None or flow_key not in release.process_keys:
         raise NotFound("No such flow")
-    if not starter_groups(release.workflow, flow) & groups:
+    if check_starter and not starter_groups(release.workflow, flow) & groups:
         raise Forbidden("You can't start this flow")
     return flow
 
 
 def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """Every task of the flow; a start-case step (#223) has no performer and isn't one."""
     for stage in flow["stages"]:
         for item in stage["tasks"]:
-            yield from item.get("parallel", [item])
+            if "start_case" not in item:
+                yield from item.get("parallel", [item])
 
 
 def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str, Any]) -> set[str]:
@@ -168,6 +172,7 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     them set to null, so a rule reading one that no form has filled yet sees null instead of
     failing, and a later form that leaves it out doesn't overwrite it."""
     ids = {t["id"] for t in _flow_tasks(flow)}
+    ids |= {i["id"] for st in flow["stages"] for i in st["tasks"] if "start_case" in i}
     names: set[str] = set()
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
@@ -192,7 +197,11 @@ def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
     # client needs another list
     for stage in flow["stages"]:
         for item in stage["tasks"]:
-            if any(t["performer"].get("from_field") == field for t in item.get("parallel", [item])):
+            if any(
+                t["performer"].get("from_field") == field
+                for t in item.get("parallel", [item])
+                if "start_case" not in t
+            ):
                 return stage["department"]
     return None
 
@@ -622,21 +631,25 @@ async def start_case(
     flow_key: str,
     values: Mapping[str, Any],
     start_key: str | None = None,
+    *,
+    check_starter: bool = True,
 ) -> tuple[Case, bool]:
-    """Start a case of `flow_key` on the active release, as its initiator. With `start_key` (the
+    """Start a case of `flow_key` on the active release, as its initiator. `check_starter=False`
+    skips the starter-group check: a linked start (#223), where the parent flow's step is the
+    permission. With `start_key` (the
     request's Idempotency-Key, #184), a repeat by the same user with the same values returns the
     case the first one started (other values: 409); the bool says whether this call started it.
     Requests with one key run one at a time: a retry sent while the first is still running (a
     server slower than the browser's wait) waits for it, so it never starts a second process."""
     if start_key is None:
-        return await _start_case(ctx, user_id, flow_key, values, None)
+        return await _start_case(ctx, user_id, flow_key, values, None, check_starter)
     async with ctx.db.begin() as conn:
         # held until the first request's case is committed (its own transaction, below)
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"zm_start:{user_id}:{start_key}"},
         )
-        return await _start_case(ctx, user_id, flow_key, values, start_key)
+        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter)
 
 
 async def _start_case(
@@ -645,6 +658,7 @@ async def _start_case(
     flow_key: str,
     values: Mapping[str, Any],
     start_key: str | None,
+    check_starter: bool = True,
 ) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
@@ -653,7 +667,7 @@ async def _start_case(
             return _same_start(first, flow_key, values), False
         me = await person(conn, user_id)
         release = await _active(conn)
-    flow = startable_flow(release, flow_key, me.groups)
+    flow = startable_flow(release, flow_key, me.groups, check_starter=check_starter)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
     values = without_computed(release.forms[key], values)
@@ -1122,6 +1136,19 @@ _SUB_COLUMNS = (
     "id, case_id, operaton_task_id, form_key, release_version, values, outcome, comment, status,"
     " attempts, submitted_by, idempotency_key"
 )
+
+
+async def latest_submitter(conn: AsyncConnection, case_id: UUID) -> UUID | None:
+    """Who submitted the case's latest step, or None when none has been submitted (#223)."""
+    return (
+        await conn.execute(
+            text(
+                "select submitted_by from app.submissions where case_id = :c"
+                " order by created_at desc, id desc limit 1"
+            ),
+            {"c": case_id},
+        )
+    ).scalar_one_or_none()
 
 
 async def _submission(conn: AsyncConnection, where: str, value: Any) -> Submission | None:

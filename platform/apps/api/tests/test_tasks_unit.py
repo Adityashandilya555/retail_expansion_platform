@@ -613,3 +613,66 @@ def test_starter_groups_include_role_starters() -> None:
     flow = doc["flows"][0]
     flow["start"]["performers"] = [{"department": "legal", "level": 1}, {"role": "cfo"}]
     assert tasks.starter_groups(doc, flow) == {"legal__L1", "role__cfo"}
+
+
+def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#223: the parent flow's step is the permission, so a worker's linked start passes
+    `check_starter=False`; a person's start still needs a starter group."""
+    from contextlib import asynccontextmanager
+
+    from zm_api.errors import Forbidden
+    from zm_api.releases import ReleaseRow
+
+    release = ReleaseRow(
+        version=1,
+        deployment_id="d",
+        workflow=matrix_retail(),
+        forms={},
+        ui={},
+        routing_vars={},
+        process_keys={"store_launch": "p"},
+        blocks_used={},
+        sha256="x",
+        published_by=None,
+        published_at=None,  # type: ignore[arg-type]
+        active=True,
+    )
+    outsider = SimpleNamespace(groups={"legal__L1"}, levels={"legal": 1})
+
+    async def person(conn: Any, user_id: Any) -> Any:
+        return outsider
+
+    async def active(conn: Any) -> ReleaseRow:
+        return release
+
+    class Stop(Exception):
+        pass
+
+    real = tasks.startable_flow
+
+    def startable(rel: Any, key: str, groups: Any, **kw: Any) -> Any:
+        found = real(rel, key, groups, **kw)  # raises Forbidden for a person who may not start
+        raise Stop(found["key"])
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "_active", active)
+    monkeypatch.setattr(tasks, "startable_flow", startable)
+    ctx = SimpleNamespace(db=SimpleNamespace(connect=connect))
+
+    with pytest.raises(Forbidden):
+        asyncio.run(tasks.start_case(ctx, uuid.uuid4(), "store_launch", START))  # type: ignore[arg-type]
+    with pytest.raises(Stop, match="store_launch"):  # past the check: only the stub stops it
+        asyncio.run(
+            tasks.start_case(
+                ctx,  # type: ignore[arg-type]
+                uuid.uuid4(),
+                "store_launch",
+                START,
+                start_key=None,
+                check_starter=False,
+            )
+        )

@@ -120,7 +120,20 @@ class StartingOut(_Model):
     """The stage's start failed every retry: it waits for the owner (issue 261)."""
 
 
+class LinkedCase(_Model):
+    id: UUID
+    code: str
+    step: str
+    """The parent's step that opened the child."""
+    result: Literal["completed", "rejected", "withdrawn"] | None = None
+    """How the child ended; null while it runs."""
+
+
 class CaseDetail(CaseRow):
+    started_from: LinkedCase | None = None
+    """The case whose step opened this one (issue 223), with the child's own result."""
+    linked: list[LinkedCase] = []
+    """The cases this case's steps opened, oldest first."""
     can_repair: bool = False
     """The user may repair the case: move it to a stage, skip one, reopen it. `POST
     /app/cases/{code}/repair`."""
@@ -177,6 +190,8 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
     return CaseDetail(
         **_row(detail.row),
         can_repair=detail.can_repair,
+        started_from=None if detail.started_from is None else detail.started_from.__dict__,
+        linked=[c.__dict__ for c in detail.linked],
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],

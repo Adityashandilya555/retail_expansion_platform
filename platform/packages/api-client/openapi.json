@@ -523,6 +523,15 @@
             "title": "History",
             "type": "array"
           },
+          "linked": {
+            "default": [],
+            "description": "The cases this case's steps opened, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/LinkedCase"
+            },
+            "title": "Linked",
+            "type": "array"
+          },
           "my_tasks": {
             "title": "My Tasks",
             "type": "integer"
@@ -550,6 +559,17 @@
             },
             "title": "Stages",
             "type": "array"
+          },
+          "started_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkedCase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case whose step opened this one (issue 223), with the child's own result."
           },
           "starting": {
             "default": [],
@@ -2683,6 +2703,48 @@
           "name"
         ],
         "title": "Level",
+        "type": "object"
+      },
+      "LinkedCase": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "enum": [
+                  "completed",
+                  "rejected",
+                  "withdrawn"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the child ended; null while it runs.",
+            "title": "Result"
+          },
+          "step": {
+            "description": "The parent's step that opened the child.",
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "step"
+        ],
+        "title": "LinkedCase",
         "type": "object"
       },
       "LoginIn": {

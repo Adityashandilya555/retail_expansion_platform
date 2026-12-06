@@ -13,6 +13,7 @@ log = logging.getLogger("zm_worker")
 RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
 RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
 RELAY_FULL_EVERY = 24  # every 24th pass (and the first) reads every row, not only the changed
+EXTERNAL_EVERY = 5.0  # seconds between external task passes (#223)
 RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 # all set (and PLATFORM_DATABASE_URL, SECRETS_ENCRYPTION_KEY), or no provisioning, e.g. in compose
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
@@ -144,14 +145,41 @@ def start_relay(stop: threading.Event) -> threading.Thread | None:
     return thread
 
 
+def external_pass() -> None:
+    """One pass over the engines' external tasks (#223); a failure is logged and waits."""
+    try:
+        from zm_worker import external_tasks
+
+        external_tasks.run_once()
+    except Exception:
+        log.exception("external tasks pass failed")
+
+
+def external_loop(stop: threading.Event, every: float = EXTERNAL_EVERY) -> None:
+    """The external tasks in their own thread, so a slow client never holds up the reconciler."""
+    while not stop.is_set():
+        external_pass()
+        stop.wait(every)
+
+
+def start_external(stop: threading.Event) -> threading.Thread | None:
+    """None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
+        return None
+    thread = threading.Thread(target=external_loop, args=(stop,), name="external", daemon=True)
+    thread.start()
+    return thread
+
+
 def run(stop: threading.Event, interval: float) -> None:
     log.info("worker started")
     provisioner = start_provisioner(stop, interval)
     relay = start_relay(stop)
+    external = start_external(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
-    for thread in (provisioner, relay):  # each hands itself back at its next wait or call
+    for thread in (provisioner, relay, external):  # each hands itself back at its next wait or call
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")

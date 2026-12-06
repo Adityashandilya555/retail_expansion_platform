@@ -1760,6 +1760,12 @@ export interface components {
              * @description Committed submissions, oldest first.
              */
             history: components["schemas"]["DecisionOut"][];
+            /**
+             * Linked
+             * @description The cases this case's steps opened, oldest first.
+             * @default []
+             */
+            linked: components["schemas"]["LinkedCase"][];
             /** My Tasks */
             my_tasks: number;
             /** Open Tasks */
@@ -1778,6 +1784,8 @@ export interface components {
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
             stages: components["schemas"]["StageOut"][];
+            /** @description The case whose step opened this one (issue 223), with the child's own result. */
+            started_from?: components["schemas"]["LinkedCase"] | null;
             /**
              * Starting
              * @description Stages the case is moving to (issue 261): the step before them is done, and the engine starts
@@ -2632,6 +2640,26 @@ export interface components {
              * @enum {string}
              */
             scope: "own" | "department" | "all";
+        };
+        /** LinkedCase */
+        LinkedCase: {
+            /** Code */
+            code: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Result
+             * @description How the child ended; null while it runs.
+             */
+            result?: ("completed" | "rejected" | "withdrawn") | null;
+            /**
+             * Step
+             * @description The parent's step that opened the child.
+             */
+            step: string;
         };
         /** LoginIn */
         LoginIn: {

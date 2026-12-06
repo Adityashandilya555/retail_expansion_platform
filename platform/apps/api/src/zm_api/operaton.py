@@ -383,6 +383,69 @@ class OperatonClient:
         body = {"variables": variables(values)}
         await self._call("complete", "POST", f"task/{_id(task_id)}/complete", json=body)
 
+    # External tasks and messages (#223): the worker's start-case steps
+    async def fetch_and_lock(
+        self, worker_id: str, topics: list[str], lock_ms: int, max_tasks: int
+    ) -> list[Json]:
+        """`POST /external-task/fetchAndLock`: up to `max_tasks` open tasks of the topics, locked
+        to `worker_id` for `lock_ms`; each with `id`, `topicName`, `activityId`, `retries`,
+        `processInstanceId` and `businessKey` (the case code)."""
+        body = {
+            "workerId": worker_id,
+            "maxTasks": max_tasks,
+            "topics": [{"topicName": t, "lockDuration": lock_ms} for t in topics],
+        }
+        return await self._call("fetch_and_lock", "POST", "external-task/fetchAndLock", json=body)
+
+    async def complete_external(
+        self, task_id: str, worker_id: str, values: Mapping[str, Any]
+    ) -> None:
+        """`POST /external-task/{id}/complete`; the variables are set on the stage's instance."""
+        body = {"workerId": worker_id, "variables": variables(values)}
+        await self._call(
+            "complete_external", "POST", f"external-task/{_id(task_id)}/complete", json=body
+        )
+
+    async def external_failure(
+        self, task_id: str, worker_id: str, message: str, retries: int, retry_timeout_ms: int
+    ) -> None:
+        """`POST /external-task/{id}/failure`: with `retries` 0 an incident carrying `message`
+        (`errorMessage`); else the task is fetched again after `retry_timeout_ms`."""
+        body = {
+            "workerId": worker_id,
+            "errorMessage": message[:500],
+            "retries": retries,
+            "retryTimeout": retry_timeout_ms,
+        }
+        await self._call(
+            "external_failure", "POST", f"external-task/{_id(task_id)}/failure", json=body
+        )
+
+    async def correlate(
+        self, message: str, process_instance_id: str, values: Mapping[str, Any]
+    ) -> bool:
+        """`POST /message` to one instance. False on a 400: nothing waits for it yet (the stage
+        hasn't reached the catch event); the caller tries again."""
+        body = {
+            "messageName": message,
+            "processInstanceId": process_instance_id,
+            "processVariables": variables(values),
+        }
+        try:
+            await self._call("correlate", "POST", "message", json=body)
+        except OperatonError as e:
+            if e.upstream_status == 400:
+                return False
+            raise
+        return True
+
+    async def history_instance(self, instance_id: str) -> Json:
+        """`GET /history/process-instance/{id}`: its `state` (ACTIVE, COMPLETED,
+        EXTERNALLY_TERMINATED, ...) and `endTime`."""
+        return await self._call(
+            "history_instance", "GET", f"history/process-instance/{_id(instance_id)}"
+        )
+
     async def activity_instances(self, instance_id: str) -> Json:
         """`GET /process-instance/{id}/activity-instances`: the instance's activity tree, each
         node with `activityId`, `activityName`, `activityType`, `childActivityInstances` and

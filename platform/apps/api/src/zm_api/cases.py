@@ -842,6 +842,54 @@ class Starting:
     stuck: bool = False
 
 
+@dataclass(frozen=True)
+class LinkedCase:
+    """A case on the other end of a link (#223): the parent (`started_from`) or a child."""
+
+    id: UUID
+    code: str
+    step: str
+    """The parent's step that opened the child."""
+    result: str | None
+    """The child's end: completed, rejected or withdrawn; None while it runs."""
+
+
+async def case_links(
+    conn: AsyncConnection, case_id: UUID
+) -> tuple[LinkedCase | None, list[LinkedCase]]:
+    """(the case that opened this one, the cases this one opened), oldest link first."""
+    rows = (
+        (
+            await conn.execute(
+                text(
+                    "select l.parent_case_id, l.child_case_id, l.step, l.result,"
+                    " p.code as parent_code, c.code as child_code from app.case_links l"
+                    " join app.cases p on p.id = l.parent_case_id"
+                    " join app.cases c on c.id = l.child_case_id"
+                    " where l.parent_case_id = :c or l.child_case_id = :c order by l.id"
+                ),
+                {"c": case_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    from_ = next(
+        (
+            LinkedCase(r["parent_case_id"], r["parent_code"], r["step"], r["result"])
+            for r in rows
+            if r["child_case_id"] == case_id
+        ),
+        None,
+    )
+    mine = [
+        LinkedCase(r["child_case_id"], r["child_code"], r["step"], r["result"])
+        for r in rows
+        if r["parent_case_id"] == case_id
+    ]
+    return from_, mine
+
+
 @dataclass
 class CaseDetail:
     row: CaseRow
@@ -852,6 +900,8 @@ class CaseDetail:
     starting: list[Starting] = field(default_factory=list)
     can_repair: bool = False
     """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
+    started_from: LinkedCase | None = None
+    linked: list[LinkedCase] = field(default_factory=list)
 
 
 async def starting(
@@ -1018,6 +1068,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
         ids = await instances(conn, case)
+        started_from, linked = await case_links(conn, case.id)
         repairs = (
             await conn.execute(
                 text(
@@ -1100,6 +1151,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     return CaseDetail(
         row=row,
         can_repair=repair.may_repair(workflow, case.flow, me.levels),
+        started_from=started_from,
+        linked=linked,
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank

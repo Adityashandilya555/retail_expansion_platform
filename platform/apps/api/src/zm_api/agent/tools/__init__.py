@@ -307,6 +307,18 @@ class TaskIn(_Edit):
     """Insert before this task of the stage; null = at its end."""
 
 
+class StepIn(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+    step: dict[str, Any]
+    """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
+    child's start-form field <- a field of this case filled before the step; the draft's
+    validation checks it."""
+    before: str | None
+    """Insert before this task of the stage; null = at its end."""
+
+
 class TaskChanges(_Edit):
     task_id: str
     name: str
@@ -636,6 +648,8 @@ def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
                 continue
             for i, item in enumerate(stage["tasks"]):
                 at = f"{base}/stages/{si}/tasks/{i}"
+                if "start_case" in item:  # a step has no performer or form (#223)
+                    continue
                 if "parallel" in item:
                     yield from ((f"{at}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
                 else:
@@ -1094,6 +1108,10 @@ def add_task(doc: Doc, a: TaskIn) -> Patch:
     return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": value}]
 
 
+def add_step(doc: Doc, a: StepIn) -> Patch:
+    return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": a.step}]
+
+
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
     at, task = _task(doc, a.task_id)
     return _set(at, task, a.model_dump(exclude={"task_id"}))
@@ -1128,6 +1146,7 @@ def explain_stage(doc: Doc, a: StageChanges) -> str:
         f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
         for item in stage["tasks"]
         for t in (item["parallel"] if "parallel" in item else [item])
+        if "start_case" not in t
         if t["performer"].get("department", a.department) != a.department
     ]
     if not others:
@@ -1143,7 +1162,10 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
         f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
     ]
     mine = [
-        t for item in stage["tasks"] for t in (item["parallel"] if "parallel" in item else [item])
+        t
+        for item in stage["tasks"]
+        for t in (item["parallel"] if "parallel" in item else [item])
+        if "start_case" not in t
     ]
     here = {t["id"] for t in mine}
     held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
@@ -2011,6 +2033,14 @@ TOOLS: dict[str, Tool] = {
         TaskIn,
         edit=add_task,
         summary=lambda a: f"Added task: {a.task.name}",
+    ),
+    "add_step": Tool(
+        "Add a step that is not a task to a stage: one that opens a case of another flow"
+        " (`start_case`: flow, map, wait). With wait the stage waits until that case ends.",
+        StepIn,
+        edit=add_step,
+        summary=lambda a: f"Added step: {a.step.get('name', a.step.get('id', ''))}",
+        strict=False,
     ),
     "update_task": Tool(
         "Set a task's name, performer, form and shown fields, all of them (start from get_task):"
