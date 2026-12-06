@@ -340,3 +340,90 @@ def test_outcome_rule_on_a_step_that_does_not_wait_is_refused(two_flows: dict[st
             "Step 'open_closure' doesn't wait, so it has no result",
         )
     ]
+
+
+def _with_date_rule(doc: dict[str, Any], **rule: Any) -> dict[str, Any]:
+    """`contract_end` (a date) is filled by site_launch's qualify form; a renewal opens one"""
+    doc["fields"]["contract_end"] = {"type": "date", "label": "Contract end"}
+    doc["fields"]["site_name"]["required"] = False
+    doc["forms"]["qualify"]["sections"][0]["rows"].append([{"field": "contract_end"}])
+    spec = {
+        "key": "renewal",
+        "flow": "site_launch",
+        "field": "contract_end",
+        "offset": "-P30D",
+        "start_flow": "store_closure",
+    }
+    doc["date_rules"] = [{**spec, **rule}]
+    return doc
+
+
+def test_date_rule_field_must_be_a_date_of_its_flow(two_flows: dict[str, Any]) -> None:
+    assert validate(_with_date_rule(copy.deepcopy(two_flows))) == []
+
+    def paths(**rule: Any) -> list[str]:
+        return [e.path for e in validate(_with_date_rule(copy.deepcopy(two_flows), **rule))]
+
+    assert paths(field="site_name") == ["date_rules[0].field"]  # not a date
+    assert paths(field="ghost") == ["date_rules[0].field"]
+    assert paths(flow="store_closure") == ["date_rules[0].field"]  # a date, but not filled there
+    assert paths(flow="nope") == ["date_rules[0].flow"]
+    assert paths(start_flow="nope") == ["date_rules[0].start_flow"]
+    assert paths(offset="30 days") == ["date_rules[0].offset"]
+    assert paths(offset="P1M2D") == ["date_rules[0].offset"]  # one unit only
+    assert paths(copy_fields=["contract_end"]) == ["date_rules[0].copy_fields[0]"]  # not in both
+    assert paths(copy_fields=["site_name"]) == []
+
+
+def test_a_child_start_form_s_required_fields_must_be_copied(two_flows: dict[str, Any]) -> None:
+    doc = _with_date_rule(copy.deepcopy(two_flows))
+    doc["fields"]["site_name"]["required"] = True
+    assert [e.path for e in validate(doc)] == ["date_rules[0].copy_fields"]
+    doc["date_rules"][0]["copy_fields"] = ["site_name"]
+    assert validate(doc) == []
+
+
+def test_automatic_flow_cannot_give_a_step_to_the_initiator(two_flows: dict[str, Any]) -> None:
+    # site_launch's first step is the initiator's: the system user can't sign in to do it
+    doc = _with_date_rule(copy.deepcopy(two_flows), start_flow="site_launch", flow="store_closure")
+    doc["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "contract_end"}])
+    errors = validate(doc)
+    assert [(e.path, e.message) for e in errors] == [
+        (
+            "date_rules[0].start_flow",
+            "A flow started automatically can't give a step to its initiator",
+        )
+    ]
+    sched = copy.deepcopy(two_flows)
+    sched["fields"]["site_name"]["required"] = False
+    sched["flows"][0]["schedule"] = {"every": "P1M"}
+    assert [e.path for e in validate(sched)] == ["flows[0].schedule"]
+    sched["flows"][0]["schedule"] = {"every": "P1M", "starts": "2026-01-01"}
+    sched["flows"][1]["schedule"] = {"every": "P3M", "for_each": {"flow": "site_launch"}}
+    assert [e.path for e in validate(sched)] == ["flows[0].schedule"]
+    sched["flows"][0].pop("schedule")
+    assert validate(sched) == []
+    sched["flows"][1]["schedule"] = {"every": "P3M", "for_each": {"flow": "nope"}}
+    assert [e.path for e in validate(sched)] == ["flows[1].schedule.for_each.flow"]
+    sched["flows"][1]["schedule"] = {"every": "weekly"}
+    assert [e.path for e in validate(sched)] == ["flows[1].schedule.every"]
+    for every in ("-P1M", "P0D"):  # a schedule moves forward
+        sched["flows"][1]["schedule"] = {"every": every}
+        assert [e.path for e in validate(sched)] == ["flows[1].schedule.every"]
+
+
+def test_add_period_clamps_to_month_end() -> None:
+    from datetime import date
+
+    from zm_schema.semantics import add_period, calendar_period
+
+    assert add_period(date(2026, 1, 31), calendar_period("P1M")) == date(2026, 2, 28)
+    assert add_period(date(2028, 1, 31), calendar_period("P1M")) == date(2028, 2, 29)
+    assert add_period(date(2028, 2, 29), calendar_period("P1Y")) == date(2029, 2, 28)
+    assert add_period(date(2026, 3, 31), calendar_period("-P1M")) == date(2026, 2, 28)
+    assert add_period(date(2026, 3, 1), calendar_period("-P30D")) == date(2026, 1, 30)
+    assert add_period(date(2026, 3, 1), calendar_period("P2W")) == date(2026, 3, 15)
+    assert add_period(date(2026, 3, 1), calendar_period("P0D")) == date(2026, 3, 1)
+    for bad in ("", "P", "P1M2D", "1M", "PT5M", "P-1D", "P1.5D", "--P1D"):
+        with pytest.raises(ValueError):
+            calendar_period(bad)

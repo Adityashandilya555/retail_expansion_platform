@@ -21,6 +21,7 @@ export interface WorkflowV1 {
   };
   apps?: Apps;
   kpis?: Kpi[];
+  date_rules?: DateRule[];
 }
 export interface Org {
   /**
@@ -90,6 +91,10 @@ export interface Flow {
    * Who may correct a submitted value (#260). Unset: client admins only.
    */
   correct_by?: (LevelPerformer | RolePerformer)[] | null;
+  /**
+   * Cases of this flow start by themselves, every period (issue 246).
+   */
+  schedule?: Schedule | null;
 }
 export interface CaseCode {
   /**
@@ -342,6 +347,37 @@ export interface ReassignPolicy {
   reason_required?: boolean;
 }
 /**
+ * Start a case of the flow every period (issue 246), by the system user.
+ */
+export interface Schedule {
+  /**
+   * `[-]P<n>Y|M|W|D`, one unit, e.g. `P3M`.
+   */
+  every: string;
+  /**
+   * The cycles' anchor; unset, 2000-01-01 (calendar-aligned). A future date runs nothing.
+   */
+  starts?: string | null;
+  /**
+   * One case per matching case of that flow, instead of one case per cycle.
+   */
+  for_each?: ForEach | null;
+  /**
+   * With `for_each`: fields copied from that case, under the same ids.
+   */
+  copy_fields?: string[];
+}
+export interface ForEach {
+  /**
+   * The flow whose cases each get one scheduled case.
+   */
+  flow: string;
+  /**
+   * Which of them: ended well, still running, or every one.
+   */
+  status?: "completed" | "open" | "any";
+}
+/**
  * A set of stages several flows use (S3-54); one process, called by each user.
  *
  * This interface was referenced by `undefined`'s JSON-Schema definition
@@ -492,4 +528,31 @@ export interface Kpi {
    */
   from?: string | null;
   to?: string | null;
+}
+/**
+ * When a case's date field falls due, start a case of another flow (issue 246).
+ */
+export interface DateRule {
+  key: string;
+  /**
+   * The flow whose cases the rule watches.
+   */
+  flow: string;
+  /**
+   * A `date` field filled in `flow`; its latest value plus `offset` is the due date.
+   */
+  field: string;
+  /**
+   * `[-]P<n>Y|M|W|D`, e.g. `-P30D` for 30 days before.
+   */
+  offset?: string;
+  start_flow: string;
+  /**
+   * Fields copied from the source case, under the same ids.
+   */
+  copy_fields?: string[];
+  /**
+   * Show the new case as started from the source case.
+   */
+  link?: boolean;
 }

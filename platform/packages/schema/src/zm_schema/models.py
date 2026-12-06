@@ -7,6 +7,7 @@ shared fields and forms, the UI arrangement (`apps`) and KPIs. The exported JSON
 Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has passed both.
 """
 
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -438,6 +439,26 @@ class Start(_Model):
     form: str
 
 
+class ForEach(_Model):
+    flow: str
+    """The flow whose cases each get one scheduled case."""
+    status: Literal["completed", "open", "any"] = "completed"
+    """Which of them: ended well, still running, or every one."""
+
+
+class Schedule(_Model):
+    """Start a case of the flow every period (issue 246), by the system user."""
+
+    every: str
+    """`[-]P<n>Y|M|W|D`, one unit, e.g. `P3M`."""
+    starts: date | None = None
+    """The cycles' anchor; unset, 2000-01-01 (calendar-aligned). A future date runs nothing."""
+    for_each: ForEach | None = None
+    """One case per matching case of that flow, instead of one case per cycle."""
+    copy_fields: list[str] = []
+    """With `for_each`: fields copied from that case, under the same ids."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -454,6 +475,8 @@ class Flow(_Model):
     """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
     correct_by: list[PolicyPerformer] | None = None
     """Who may correct a submitted value (#260). Unset: client admins only."""
+    schedule: Schedule | None = None
+    """Cases of this flow start by themselves, every period (issue 246)."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
@@ -553,6 +576,23 @@ class Kpi(_Model):
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
 
+class DateRule(_Model):
+    """When a case's date field falls due, start a case of another flow (issue 246)."""
+
+    key: Id
+    flow: str
+    """The flow whose cases the rule watches."""
+    field: str
+    """A `date` field filled in `flow`; its latest value plus `offset` is the due date."""
+    offset: str = "P0D"
+    """`[-]P<n>Y|M|W|D`, e.g. `-P30D` for 30 days before."""
+    start_flow: str
+    copy_fields: list[str] = []
+    """Fields copied from the source case, under the same ids."""
+    link: bool = True
+    """Show the new case as started from the source case."""
+
+
 # ── document ────────────────────────────────────────────────────────────────
 
 
@@ -569,6 +609,7 @@ class WorkflowV1(_Model):
     forms: dict[str, Form] = {}
     apps: Apps = Apps()
     kpis: list[Kpi] = []
+    date_rules: list[DateRule] = []
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

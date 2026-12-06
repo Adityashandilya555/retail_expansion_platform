@@ -223,6 +223,53 @@
       "title": "Cell",
       "type": "object"
     },
+    "DateRule": {
+      "additionalProperties": false,
+      "description": "When a case's date field falls due, start a case of another flow (issue 246).",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "flow": {
+          "description": "The flow whose cases the rule watches.",
+          "type": "string"
+        },
+        "field": {
+          "description": "A `date` field filled in `flow`; its latest value plus `offset` is the due date.",
+          "type": "string"
+        },
+        "offset": {
+          "default": "P0D",
+          "description": "`[-]P<n>Y|M|W|D`, e.g. `-P30D` for 30 days before.",
+          "type": "string"
+        },
+        "start_flow": {
+          "type": "string"
+        },
+        "copy_fields": {
+          "default": [],
+          "description": "Fields copied from the source case, under the same ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "link": {
+          "default": true,
+          "description": "Show the new case as started from the source case.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "flow",
+        "field",
+        "start_flow"
+      ],
+      "title": "DateRule",
+      "type": "object"
+    },
     "Department": {
       "additionalProperties": false,
       "properties": {
@@ -630,6 +677,18 @@
           ],
           "default": null,
           "description": "Who may correct a submitted value (#260). Unset: client admins only."
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Schedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cases of this flow start by themselves, every period (issue 246)."
         }
       },
       "required": [
@@ -641,6 +700,30 @@
         "stages"
       ],
       "title": "Flow",
+      "type": "object"
+    },
+    "ForEach": {
+      "additionalProperties": false,
+      "properties": {
+        "flow": {
+          "description": "The flow whose cases each get one scheduled case.",
+          "type": "string"
+        },
+        "status": {
+          "default": "completed",
+          "description": "Which of them: ended well, still running, or every one.",
+          "enum": [
+            "completed",
+            "open",
+            "any"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "flow"
+      ],
+      "title": "ForEach",
       "type": "object"
     },
     "Form": {
@@ -1215,6 +1298,54 @@
       "title": "Route",
       "type": "object"
     },
+    "Schedule": {
+      "additionalProperties": false,
+      "description": "Start a case of the flow every period (issue 246), by the system user.",
+      "properties": {
+        "every": {
+          "description": "`[-]P<n>Y|M|W|D`, one unit, e.g. `P3M`.",
+          "type": "string"
+        },
+        "starts": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The cycles' anchor; unset, 2000-01-01 (calendar-aligned). A future date runs nothing."
+        },
+        "for_each": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForEach"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "One case per matching case of that flow, instead of one case per cycle."
+        },
+        "copy_fields": {
+          "default": [],
+          "description": "With `for_each`: fields copied from that case, under the same ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "every"
+      ],
+      "title": "Schedule",
+      "type": "object"
+    },
     "Section": {
       "additionalProperties": false,
       "properties": {
@@ -1651,6 +1782,13 @@
       "default": [],
       "items": {
         "$ref": "#/$defs/Kpi"
+      },
+      "type": "array"
+    },
+    "date_rules": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/DateRule"
       },
       "type": "array"
     }

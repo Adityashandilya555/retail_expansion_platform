@@ -4,8 +4,10 @@
 `flows[0].stages[2].tasks[0].outcomes[1].to`, so the agent and the owner console can point at it.
 """
 
+import calendar
 import re
 from collections.abc import Iterator
+from datetime import date, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -35,6 +37,7 @@ from zm_schema.models import (
     Flow,
     InitiatorAtLeastRule,
     InitiatorInRule,
+    InitiatorPerformer,
     LegacyRule,
     LevelPerformer,
     NotOf,
@@ -76,6 +79,31 @@ ROLE_GROUP = re.compile(r"^role__[a-z][a-z0-9_]{0,39}$")
 def role_group(key: str) -> str:
     """Operaton candidate group for a role, e.g. `role__cfo`."""
     return f"role__{key}"
+
+
+PERIOD = re.compile(r"^(-?)P([0-9]{1,4})([YMWD])$")
+
+
+def calendar_period(s: str) -> tuple[int, int, int, int]:
+    """`[-]P<n>Y|P<n>M|P<n>W|P<n>D` (one unit) as (sign, years, months, days); ValueError else.
+    Calendar units, unlike the engine's durations (`duration_seconds`): a month is a month."""
+    m = PERIOD.fullmatch(s)
+    if m is None:
+        raise ValueError(f"'{s}' is not a period: use P<n>Y, P<n>M, P<n>W or P<n>D, e.g. P3M")
+    n, unit = int(m.group(2)), m.group(3)
+    years, months, days = {"Y": (n, 0, 0), "M": (0, n, 0), "W": (0, 0, 7 * n), "D": (0, 0, n)}[unit]
+    return (-1 if m.group(1) else 1), years, months, days
+
+
+def add_period(day: date, period: tuple[int, int, int, int]) -> date:
+    """`day` plus a `calendar_period`; a month or year that lacks the day clamps to month end
+    (Jan 31 + P1M = Feb 28 or 29)."""
+    sign, years, months, days = period
+    total = day.year * 12 + (day.month - 1) + sign * (years * 12 + months)
+    year, month = divmod(total, 12)
+    month += 1
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day.day, last)) + timedelta(days=sign * days)
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
@@ -812,6 +840,98 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             check_comment(t, tp, who)
             if isinstance(t.performer, RolePerformer):
                 check_fillers(t.form, [], role=True)
+
+    # ── date rules and schedules (issue 246) ──
+    flows_by_key = {f.key: f for f in doc.flows}
+
+    def flow_fields(flow: Flow) -> set[str]:
+        """Every field a flow's forms place: its start form's and each step's."""
+        used = set(form_fields.get(flow.start.form, set()))
+        for st in flat_stage_models(doc, flow):
+            for t, _, _ in stage_tasks(st, ""):
+                used |= form_fields.get(t.form or "", set())
+        return used
+
+    def check_period(value: str, path: str) -> None:
+        try:
+            calendar_period(value)
+        except ValueError as e:
+            err(path, str(e))
+
+    def check_copy(src: Flow | None, dst: Flow, copy: list[str], path: str) -> None:
+        """Copied fields exist on both flows and aren't computed; the child's required start
+        fields are all copied (nobody fills its start form)."""
+        theirs = flow_fields(dst)
+        mine = flow_fields(src) if src is not None else set()
+        for i, name in enumerate(copy):
+            f = doc.fields.get(name)
+            if src is None or name not in mine or name not in theirs:
+                err(join(path, i), f"'{name}' is not a field of both flows")
+            elif f is not None and f.type == "computed":
+                err(join(path, i), f"'{name}' is computed: it is never copied")
+        form = doc.forms.get(dst.start.form)
+        accepted = (
+            {c.field for s in form.sections for row in s.rows for c in row} if form else set()
+        )
+        missing = sorted(
+            k
+            for k in accepted
+            if (f := doc.fields.get(k)) is not None
+            and f.required
+            and not f.hidden
+            and f.type not in {"info", "computed"}
+            and k not in copy
+        )
+        if missing:
+            err(path, f"copy the required start fields of '{dst.key}': {missing}")
+
+    def check_automatic(target: Flow, path: str) -> None:
+        for st in flat_stage_models(doc, target):
+            if any(isinstance(t.performer, InitiatorPerformer) for t, _, _ in stage_tasks(st, "")):
+                err(path, "A flow started automatically can't give a step to its initiator")
+                return
+
+    for i, rule in enumerate(doc.date_rules):
+        rp = join("date_rules", i)
+        if any(r.key == rule.key for r in doc.date_rules[:i]):
+            err(join(rp, "key"), f"duplicate date rule key '{rule.key}'")
+        check_period(rule.offset, join(rp, "offset"))
+        src, dst = flows_by_key.get(rule.flow), flows_by_key.get(rule.start_flow)
+        if src is None:
+            err(join(rp, "flow"), f"unknown flow '{rule.flow}'")
+        else:
+            f = doc.fields.get(rule.field)
+            if f is None or f.type != "date" or rule.field not in flow_fields(src):
+                err(join(rp, "field"), f"'{rule.field}' is not a date field filled in '{src.key}'")
+        if dst is None:
+            err(join(rp, "start_flow"), f"unknown flow '{rule.start_flow}'")
+            continue
+        check_copy(src, dst, rule.copy_fields, join(rp, "copy_fields"))
+        check_automatic(dst, join(rp, "start_flow"))
+
+    for i, flow in enumerate(doc.flows):
+        sched = flow.schedule
+        if sched is None:
+            continue
+        sp = join("flows", i, "schedule")
+        check_period(sched.every, join(sp, "every"))
+        try:
+            if calendar_period(sched.every)[0] < 0 or not any(calendar_period(sched.every)[1:]):
+                err(join(sp, "every"), "a schedule's period must be positive")
+        except ValueError:
+            pass  # said above
+        each = None
+        if sched.for_each is not None:
+            each = flows_by_key.get(sched.for_each.flow)
+            if each is None:
+                err(join(sp, "for_each", "flow"), f"unknown flow '{sched.for_each.flow}'")
+        elif sched.copy_fields:
+            err(
+                join(sp, "copy_fields"), "copy_fields needs for_each: there is no case to copy from"
+            )
+        if sched.for_each is None or each is not None:
+            check_copy(each, flow, sched.copy_fields, join(sp, "copy_fields"))
+        check_automatic(flow, sp)
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}
