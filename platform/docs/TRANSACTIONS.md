@@ -10,7 +10,13 @@ This note decides where that path is cut.
 |---|---|---|
 | Each stage's call activity in the main process (`call_<stage>`) | `asyncBefore`, retry `R3/PT1M` | Finishing a stage commits the user's work. The next stage starts as a job seconds later, so a failure there doesn't undo the submit. |
 | Business rule tasks (#228), compensation handlers (#247) | `asyncBefore` (when they land) | Same reason: work after the user's step. |
-| User tasks, gateways, routes and `skip_if` inside a stage | no | A branch is decided in the user's request, so a bad condition fails there, where the person can see it. |
+| User tasks, gateways, routes and `skip_if` inside a stage | no | A branch is decided in the user's request, so a bad condition fails there, where the person can see it. Except a stage's **first** step: see below. |
+
+The job runs the call activity, and with it the stage process up to its first wait state. So the first step's `skip_if`
+gateway and the creation of its task (a `from_field` assignee, candidate groups) run inside the job: a rule that
+throws there, or an assignee that resolves to null, doesn't fail the previous user's submit. It becomes an incident on
+`call_<stage>`, like any other failed start. Every later step's `skip_if`, routes and outcomes still run in the request
+of the person who finishes the step before them.
 
 The compiler emits these attributes (`zm_compiler.compile`, `bpmn.RETRY_CYCLE`). No other node is async. A test
 (`test_only_a_stage_start_is_asynchronous`) holds that rule.

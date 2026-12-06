@@ -2,10 +2,10 @@
 // route), its loading and error states, and how stages, statuses and values read; one
 // `GET /app/cases` per flow, and which cases a KPI tile counts (#94).
 import { Alert, Button, Group, Loader, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useParams } from "react-router";
 import { useBlocksApi } from "./api";
 import type { AppUi, UiPage } from "./registry";
@@ -145,11 +145,18 @@ export function inTile(t: Tile, c: CaseRow, flow: Flow): boolean {
   }
 }
 
+/** How often the case page looks again while a stage is starting (issue 261): every 3 s for the
+ * first two minutes, then every 30 s; every 30 s too once the start is stuck, so the owner's retry
+ * shows without a reload. */
+export const STARTING_POLL = { fast: 3000, slow: 30000, fastFor: 120000 } as const;
+
 /** `/app/cases/:code`'s case: every case block on the page shares this one request. */
 export function useCase() {
   const { code = "" } = useParams();
   const api = useBlocksApi();
-  return useQuery({
+  const queries = useQueryClient();
+  const since = useRef<number | null>(null); // when this case was first seen moving to a stage
+  const query = useQuery({
     queryKey: ["app", "case", code],
     queryFn: async () => {
       const { data, response } = await api.GET("/app/cases/{code}", { params: { path: { code } } });
@@ -157,8 +164,28 @@ export function useCase() {
       return data;
     },
     // issue 261: the next stage starts seconds after the step before it; look again until it has
-    refetchInterval: (query) => (query.state.data?.starting?.some((s) => !s.stuck) ? 3000 : false),
+    refetchInterval: (q) => {
+      const starting = q.state.data?.starting ?? [];
+      if (starting.length === 0) {
+        since.current = null;
+        return false;
+      }
+      if (starting.every((s) => s.stuck)) return STARTING_POLL.slow;
+      since.current ??= Date.now();
+      return Date.now() - since.current < STARTING_POLL.fastFor ? STARTING_POLL.fast : STARTING_POLL.slow;
+    },
   });
+  // once a stage has started, its first task exists: My work and the case lists read it now
+  const moving = (query.data?.starting?.length ?? 0) > 0;
+  const wasMoving = useRef(false);
+  useEffect(() => {
+    if (wasMoving.current && !moving) {
+      void queries.invalidateQueries({ queryKey: ["app", "tasks"] });
+      void queries.invalidateQueries({ queryKey: ["app", "cases"] });
+    }
+    wasMoving.current = moving;
+  }, [moving, queries]);
+  return query;
 }
 
 /** An inline error with Retry, as `DataTable` shows one. */

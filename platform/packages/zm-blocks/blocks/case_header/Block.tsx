@@ -1,6 +1,6 @@
 import { Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill } from "@zm/ui";
+import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
@@ -131,7 +131,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               </Group>
             )}
             {c.starting.map((s) => (
-              <Text key={s.stage} size="sm" c={s.stuck ? "orange" : "dimmed"} role="status">
+              <Text key={s.stage} size="sm" c={s.stuck ? TONE_COLORS.warning : "dimmed"} role="status">
                 {s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`}
               </Text>
             ))}
