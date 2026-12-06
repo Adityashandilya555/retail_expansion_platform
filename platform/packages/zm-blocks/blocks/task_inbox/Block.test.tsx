@@ -204,6 +204,41 @@ test("S3-52: urgent first, Later holds followed-up tasks", async () => {
   expect(cells(screen.getByRole("table")).map((r) => [r[1], r[4]])).toEqual([["Aside one", "High"]]);
 });
 
+test("S3-52: the assignee sets a follow-up and the task moves to Later", async () => {
+  let aside: string | null = null;
+  const puts: unknown[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (`${request.method} ${url.pathname}` === "PUT /app/tasks/t1/follow-up") {
+        const body = (await request.json()) as { at: string | null };
+        puts.push(body);
+        aside = body.at;
+        return json(task({ id: "t1", assignee: "me", follow_up: aside }));
+      }
+      if (`${request.method} ${url.pathname}` === "GET /app/tasks") return json([task({ id: "t1", assignee: "me", follow_up: aside })]);
+      return problem(404);
+    }),
+  );
+  draw({ scope: "mine" });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Actions for DD checklist" }));
+  expect(screen.queryByRole("menuitem", { name: "Clear follow-up" })).toBeNull();
+  await user.click(await screen.findByRole("menuitem", { name: "Follow up…" }));
+  const next = new Date(Date.now() + 3 * 86_400_000).toLocaleDateString("en-CA");
+  await user.type(await screen.findByLabelText("Bring it back on"), next);
+  await user.click(screen.getByRole("button", { name: "Confirm" }));
+  await screen.findByRole("radio", { name: "Later (1)" });
+  expect(puts).toEqual([{ at: new Date(`${next}T09:00:00`).toISOString() }]);
+  expect(screen.queryByText("DD checklist")).toBeNull(); // no longer under Now
+  await user.click(screen.getByRole("radio", { name: "Later (1)" }));
+  await user.click(await screen.findByRole("button", { name: "Actions for DD checklist" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Clear follow-up" }));
+  await screen.findByRole("radio", { name: "Later" });
+  expect(puts.at(-1)).toEqual({ at: null });
+});
+
 test("S3-52: the priority column stays hidden while every task is normal", async () => {
   tasksApi(() => json([task()]));
   draw({ scope: "mine", group_by: "none" });

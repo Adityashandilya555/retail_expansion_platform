@@ -1,7 +1,7 @@
-import { Badge, Code, Group, SegmentedControl, Stack, Title, VisuallyHidden } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { ActionIcon, Badge, Button, Code, Group, Menu, Modal, SegmentedControl, Stack, TextInput, Title, VisuallyHidden } from "@mantine/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, StatusPill, type Column } from "@zm/ui";
+import { DataTable, notifyError, StatusPill, type Column } from "@zm/ui";
 import { useId, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { tasksQuery, useBlocksApi } from "../../src/api";
@@ -36,7 +36,28 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const headingId = useId();
   const [now] = useState(() => Date.now());
   const [when, setWhen] = useState<"now" | "later">("now");
+  const queries = useQueryClient();
+  const [aside, setAside] = useState<TaskItem | null>(null);
+  const [day, setDay] = useState("");
+  const [saving, setSaving] = useState(false);
+  const followUp = async (t: TaskItem, at: string | null) => {
+    setSaving(true);
+    try {
+      const { data, error } = await api.PUT("/app/tasks/{task_id}/follow-up", { params: { path: { task_id: t.id } }, body: { at } });
+      if (!data) {
+        notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't set the follow-up.");
+        return;
+      }
+      setAside(null);
+      await queries.invalidateQueries({ queryKey: ["app", "tasks"] });
+    } finally {
+      setSaving(false);
+    }
+  };
+  const tomorrow = new Date(now + 86_400_000).toLocaleDateString("en-CA");
   const tasks = useQuery(tasksQuery(api, scope, flow));
+  // `mine` lists a task with an assignee only when it is the user's own: those can be put aside
+  const mine = (tasks.data?.scope ?? scope) === "mine";
 
   // ponytail: no case title in the header until GET /app/tasks sends one (#91 defines it)
   const stageName = (t: TaskItem) =>
@@ -71,17 +92,43 @@ export function TaskInbox({ props, ui }: BlockProps) {
       sortValue: (t) => -priorityOf(t),
     },
   };
+  const actions: Column<TaskItem> = {
+    key: "follow_up",
+    header: "Actions",
+    render: (t) =>
+      mine && t.assignee ? (
+        <Menu position="bottom-end">
+          <Menu.Target>
+            <ActionIcon variant="subtle" color="gray" aria-label={`Actions for ${t.name}`} onClick={(e) => e.stopPropagation()}>
+              ⋯
+            </ActionIcon>
+          </Menu.Target>
+          <Menu.Dropdown onClick={(e) => e.stopPropagation()}>
+            <Menu.Item
+              onClick={() => {
+                setDay("");
+                setAside(t);
+              }}
+            >
+              Follow up…
+            </Menu.Item>
+            {t.follow_up && <Menu.Item onClick={() => void followUp(t, null)}>Clear follow-up</Menu.Item>}
+          </Menu.Dropdown>
+        </Menu>
+      ) : null,
+  };
   const grouped = group_by === "case";
   const title = (tasks.data?.scope ?? scope) === "team" ? "Team queue" : "My work";
   const everything = [...(tasks.data?.rows ?? [])].sort(byUrgency);
   // Now: no follow-up, or one that has come; Later: put aside until a time still ahead
   const later = (t: TaskItem) => t.follow_up != null && Date.parse(t.follow_up) > now;
   const rows = everything.filter((t) => later(t) === (when === "later"));
-  const aside = everything.filter(later).length;
+  const asideCount = everything.filter(later).length;
   // Due shows by default once a task has an SLA (SLA); priority once any task is not normal
   const due: ColumnKey[] = rows.some((t) => t.due) ? ["due"] : [];
   const priority: ColumnKey[] = everything.some((t) => priorityOf(t) !== 50) ? ["priority"] : [];
   const shown = (columns ?? [...(grouped ? [] : (["case"] as const)), "task", "stage", "created", ...priority, ...due]).map((k) => all[k]);
+  if (!columns && mine && rows.some((t) => t.assignee)) shown.push(actions); // `columns` is taken as written
 
   const table = (caption: ReactNode, items: TaskItem[], key?: string) => (
     <DataTable
@@ -113,9 +160,21 @@ export function TaskInbox({ props, ui }: BlockProps) {
         onChange={(v) => setWhen(v === "later" ? "later" : "now")}
         data={[
           { value: "now", label: "Now" },
-          { value: "later", label: aside > 0 ? `Later (${aside})` : "Later" },
+          { value: "later", label: asideCount > 0 ? `Later (${asideCount})` : "Later" },
         ]}
       />
+      <Modal opened={aside !== null} onClose={() => setAside(null)} title={aside ? `Follow up: ${aside.name}` : ""}>
+        <Stack>
+          <TextInput type="date" label="Bring it back on" min={tomorrow} value={day} onChange={(e) => setDay(e.currentTarget.value)} />
+          <Button
+            disabled={day === "" || day < tomorrow}
+            loading={saving}
+            onClick={() => aside && void followUp(aside, new Date(`${day}T09:00:00`).toISOString())}
+          >
+            Confirm
+          </Button>
+        </Stack>
+      </Modal>
       {grouped && rows.length > 0
         ? [...byCase].map(([code, items]) => {
             const stages = [...new Set(items.map(stageName))].filter((s): s is string => s !== null);
