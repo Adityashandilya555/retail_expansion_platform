@@ -530,8 +530,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(rp, "Reminders already email the performer")
         return keys
 
-    def check_status(key: str | None, keys: set[str], path: str) -> None:
-        if key is not None and key not in keys:
+    def check_status(key: str | None, keys: set[str] | None, path: str) -> None:
+        if key is not None and keys is not None and key not in keys:
             err(path, f"'{key}' is not a status of this flow")
 
     # ── flows ──
@@ -562,9 +562,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         else:
             label = f"sub-flow '{ref}'"
             start_fields = set()
-            # a shared sub-flow may only set what every flow using it defines (#231)
+            # a shared sub-flow may only set what every flow using it defines (#231); one no flow
+            # uses yet is not checked (removing the last flow that used it can't leave an error)
             users = [f.statuses for f in doc.flows if any(_uses(f, ref))]
-            status_keys = set.intersection(*({s.key for s in x} for x in users)) if users else set()
+            status_keys = set.intersection(*({s.key for s in x} for x in users)) if users else None
 
         own = [(si, st) for si, st in enumerate(flow.stages) if isinstance(st, Stage)]
         uses = [(si, u) for si, u in enumerate(flow.stages) if isinstance(u, SubflowUse)]
@@ -631,7 +632,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
                 for oi, o in enumerate(t.outcomes):
-                    check_status(o.sets_status, status_keys, join(tp, "outcomes", oi, "sets_status"))
+                    check_status(
+                        o.sets_status, status_keys, join(tp, "outcomes", oi, "sets_status")
+                    )
                 if t.approval and t.approval.sets_status is not None:
                     for name in ("approved", "rejected", "sent_back"):
                         at = join(tp, "approval.sets_status", name)

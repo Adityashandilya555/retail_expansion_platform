@@ -53,6 +53,10 @@ assigns people to them on People, never you.
 Who may repair, reassign, delegate or correct in a flow is its policy (`set_flow_policy`; unset
 keys keep their defaults). `set_delegable` forbids asking a colleague about one task.
 
+A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
+result or stage edge) is what the case header and table show; who is notified of what is
+`set_notifications` (null keeps the defaults).
+
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
 `remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
