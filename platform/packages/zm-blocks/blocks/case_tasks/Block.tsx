@@ -361,8 +361,9 @@ export function CaseTasks({ ui, page }: BlockProps) {
                       <Accordion.Panel>
                         {open === t.id && (
                           <Stack gap="lg">
-                            <TaskForm id={t.id} caseLabel={label} />
+                            {/* above the form: its Submit stays the panel's last button */}
                             <CommentThread code={c.code} taskId={t.id} title="Task comments" />
+                            <TaskForm id={t.id} caseLabel={label} />
                           </Stack>
                         )}
                       </Accordion.Panel>

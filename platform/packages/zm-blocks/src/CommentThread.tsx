@@ -78,7 +78,7 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
         <Stack gap="xs" component="ul" m={0} p={0} style={{ listStyle: "none" }}>
           {(thread.data ?? []).map((c) => (
           <Paper component="li" key={c.id} withBorder p="sm">
-            <Text size="xs" c="dimmed">
+            <Text size="xs">
               {label(c)}
               {!taskId && c.task_def_key ? ` · on ${c.task_def_key}` : ""}
             </Text>
@@ -86,12 +86,12 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
               {c.body}
             </Text>
             {c.mentions.length > 0 && (
-              <Text size="xs" c="dimmed">
+              <Text size="xs">
                 Mentions {c.mentions.map((m) => m.name).join(", ")}
               </Text>
             )}
             {c.files.length > 0 && (
-              <Text size="xs" c="dimmed">
+              <Text size="xs">
                 Files {c.files.map((f) => f.name).join(", ")}
               </Text>
             )}
@@ -100,12 +100,12 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
         </Stack>
       )}
       {thread.isSuccess && thread.data.length === 0 && (
-        <Text size="sm" c="dimmed">
+        <Text size="sm">
           No comments yet
         </Text>
       )}
       {thread.isError && (
-        <Text size="sm" c="red">
+        <Text size="sm" role="alert">
           Couldn't load the comments.
         </Text>
       )}

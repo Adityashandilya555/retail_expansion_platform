@@ -12,7 +12,7 @@ from zm_schema import migrate
 
 pytestmark = pytest.mark.integration
 EVERY = (
-    Path(__file__).parents[2]
+    Path(__file__).parents[3]
     / "packages"
     / "compiler"
     / "tests"

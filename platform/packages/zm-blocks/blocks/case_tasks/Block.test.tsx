@@ -176,7 +176,8 @@ test("a document slot uploads for the task, lists the case's versions and submit
   });
   await screen.findByRole("group", { name: "Fill DD checklist" });
   const user = userEvent.setup();
-  const input = document.querySelector("input[type=file]") as HTMLInputElement;
+  // the form's own file input: the comment thread above it has one too
+  const input = screen.getByRole("group", { name: "Fill DD checklist" }).querySelector("input[type=file]") as HTMLInputElement;
   await user.upload(input, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
 
   expect(await screen.findByRole("button", { name: "Download dd.pdf v1" })).toBeDefined();
