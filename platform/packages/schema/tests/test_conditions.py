@@ -388,3 +388,11 @@ def test_matrix_retail_v1_migrates_its_rules_and_validates() -> None:
         "not": {"all": [{"field": k, "op": "is_true"} for k in licences]}
     }
     assert validate(v1) == []
+
+
+def test_a_stage_rule_reads_the_stage_result() -> None:
+    """#216: `{stage, is}` holds when `<stage>_result` is that result; unset, it doesn't."""
+    rule = TypeAdapter(Condition).validate_python({"stage": "kyc", "is": "completed"})
+    assert evaluate(rule, {"kyc_result": "completed"}, {})
+    assert not evaluate(rule, {"kyc_result": "rejected"}, {})
+    assert not evaluate(rule, {}, {})

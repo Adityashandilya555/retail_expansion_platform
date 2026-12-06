@@ -18,7 +18,7 @@ import pytest
 
 from zm_compiler import Release, compile
 
-from .conftest import TWO_STAGE, doc, template
+from .conftest import TWO_STAGE, doc, template, two_tracks
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -531,3 +531,56 @@ def test_decisions_and_lanes_run_on_the_engine(rest, deploy) -> None:
         assert open_now(business_key) == ["check"]  # the other lane is done, the join waits
         complete(rest, business_key, "check", check_outcome="ok")
         assert open_now(business_key) == ["after"]
+
+
+def test_a_rejected_kyc_ends_the_vendor_track_while_the_site_track_goes_on(rest, deploy) -> None:
+    """#216: KYC's approval `on_reject: end_stage` ends the KYC stage with `kyc_result =
+    rejected`; Finance setup's `run_if: {stage: kyc, is: completed}` skips it, the site track
+    goes on and the case stays open until the survey is done. Approved, Finance runs."""
+    release = compile(doc(two_tracks()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "stage-rules-test")
+    appr = "kyc_check__appr_legal_L2"
+
+    for outcome in ("reject", "approve"):
+        business_key = f"K-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={
+                "businessKey": business_key,
+                "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+            },
+        )
+        assert started.status_code == 200, started.text
+        main_id = started.json()["id"]
+
+        def open_now(want: list[str], key: str = business_key) -> list[str]:
+            found = eventually(
+                lambda: sorted(
+                    t["taskDefinitionKey"]
+                    for t in rest.get("/task", params={"processInstanceBusinessKey": key}).json()
+                ),
+                lambda got: got == want,
+            )
+            return found
+
+        complete(rest, business_key, "bd_task")
+        assert open_now(["kyc_check", "site_survey"]) == ["kyc_check", "site_survey"]
+        complete(rest, business_key, "kyc_check")
+        complete(rest, business_key, appr, **{f"{appr}_outcome": outcome})
+        if outcome == "reject":
+            assert open_now(["site_survey"]) == ["site_survey"], outcome  # Finance skipped
+            assert main_variable(rest, main_id, "kyc_result") == ["rejected"]
+            assert main_variable(rest, main_id, "finance_result") == ["skipped"]
+            assert main_variable(rest, main_id, "m_finance") == ["skipped"]
+            assert main_variable(rest, main_id, "case_status") == ["open"]
+        else:
+            assert open_now(["fin_setup", "site_survey"]) == ["fin_setup", "site_survey"]
+            complete(rest, business_key, "fin_setup")
+        complete(rest, business_key, "site_survey")
+        status = eventually(
+            lambda m=main_id: main_variable(rest, m, "case_status"), lambda v: v == ["completed"]
+        )
+        assert status == ["completed"], outcome
+        if outcome == "approve":
+            assert main_variable(rest, main_id, "kyc_result") == ["completed"]
+            assert main_variable(rest, main_id, "finance_result") == ["completed"]

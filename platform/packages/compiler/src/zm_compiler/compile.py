@@ -26,6 +26,7 @@ from zm_schema.models import (
     LevelPerformer,
     Outcome,
     Parallel,
+    RejectTo,
     RelativeApprover,
     RolePerformer,
     Stage,
@@ -74,6 +75,17 @@ class _Compiler:
         self.levels = {d.key: sorted(lv.n for lv in d.levels) for d in wf.org.departments}
         self.forms: dict[str, FormSpec] = {}
         self.routing: dict[str, list[str]] = {}
+        every = [st for f in wf.flows for st in f.stages if isinstance(st, Stage)]
+        every += [st for sub in wf.subflows.values() for st in sub.stages]
+        self.results = any(
+            st.run_if is not None
+            or any(t.approval and t.approval.on_reject != "close_case" for t in _tasks(st))
+            for st in every
+        )
+        """#216: stages set `<stage>_result`. Off when nothing reads or sets one, so such a
+        draft compiles byte-identically to the compiler before it."""
+        self.stage_key = ""
+        """The stage being compiled, whose result an `end_stage` reject sets."""
 
     # ── helpers ──
 
@@ -94,6 +106,8 @@ class _Compiler:
                 found.append(key)
 
         for stage in flat_stage_models(self.wf, flow):
+            for name in fields_read(stage.run_if) if stage.run_if is not None else []:
+                add(name)  # #216: read at the main process's gateway
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
                 for rule in rules:
@@ -173,15 +187,22 @@ class _Compiler:
         """The call activities of a flow's (or a sub-flow's) stages, joined by their `after`;
         returns the node where the process ends. A use calls the shared sub-flow's process, and
         catches the close of each of its stages. Inside a sub-flow a close is re-thrown as
-        `CLOSED_<stage>` for the using flow to catch."""
+        `CLOSED_<stage>` for the using flow to catch. A stage with `run_if` sits between an
+        exclusive gateway, whose default flow skips it, and an XOR merge (#216)."""
         preds = {s.key: list(s.after) for s in stages}
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
+        guarded = {s.key for s in stages if isinstance(s, Stage) and s.run_if is not None}
+
+        def entry(k: str) -> str:
+            return f"run_{k}" if k in guarded else f"call_{k}"
 
         def inn(k: str) -> str:
-            return f"join_{k}" if len(preds[k]) > 1 else f"call_{k}"
+            return f"join_{k}" if len(preds[k]) > 1 else entry(k)
 
         def out(k: str) -> str:
-            return f"split_{k}" if len(succs[k]) > 1 else f"call_{k}"
+            if len(succs[k]) > 1:
+                return f"split_{k}"
+            return f"ran_{k}" if k in guarded else f"call_{k}"
 
         roots = [k for k in preds if not preds[k]]
         sinks = [k for k in preds if not succs[k]]
@@ -195,7 +216,10 @@ class _Compiler:
             k = s.key
             if len(preds[k]) > 1:
                 p.node(f"join_{k}", "par")
-                p.flow(f"join_{k}", f"call_{k}")
+                p.flow(f"join_{k}", entry(k))
+            if k in guarded:
+                assert isinstance(s, Stage) and s.run_if is not None
+                p.node(f"run_{k}", "xor", f"Run {s.name}?")
             if isinstance(s, SubflowUse):
                 sub = self.wf.subflows[s.use]
                 p.node(
@@ -232,9 +256,18 @@ class _Compiler:
                 )
                 p.node(f"closed_{k}", "boundary", "Closed", host=f"call_{k}", error="CLOSED")
                 p.flow(f"closed_{k}", self.closed(s, rethrow=in_sub))
+            if k in guarded:
+                assert isinstance(s, Stage) and s.run_if is not None
+                p.flow(f"run_{k}", f"call_{k}", f"${{{self.cond(s.run_if)}}}", hint=f"run_{k}")
+                skipped = [set_var(f"m_{k}", "skipped"), set_var(f"{k}_result", "skipped")]
+                p.node(f"skip_{k}", "xor", "Skipped", listeners=[("start", x) for x in skipped])
+                p.flow(f"run_{k}", f"skip_{k}", name="Skip", default=True)
+                p.node(f"ran_{k}", "xor")
+                p.flow(f"call_{k}", f"ran_{k}")
+                p.flow(f"skip_{k}", f"ran_{k}")
             if len(succs[k]) > 1:
                 p.node(f"split_{k}", "par")
-                p.flow(f"call_{k}", f"split_{k}")
+                p.flow(f"ran_{k}" if k in guarded else f"call_{k}", f"split_{k}")
             for nxt in succs[k]:
                 p.flow(out(k), inn(nxt))
         last = out(sinks[0])
@@ -277,10 +310,12 @@ class _Compiler:
             users = [f for f in self.wf.flows if any(_uses(e, flow) for e in f.stages)]
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
+        self.stage_key = stage.key
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
         p.node("start", "start", "Start")
         p.flow("start", self.entry(stage.tasks[0]))
-        p.node("done", "end", "Done")
+        done = [("start", set_var(f"{stage.key}_result", "completed"))] if self.results else []
+        p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, skips)
         return p
 
@@ -492,6 +527,16 @@ class _Compiler:
                 return found
         return []
 
+    def rejected(self, on_reject: str | RejectTo) -> str | End:
+        """Where an approval's reject goes (#216): the case's close, the stage's end with the
+        result `rejected` (a terminate end: lanes still open in the stage end too), or a task
+        of the stage, straight, as a send-back."""
+        if isinstance(on_reject, RejectTo):
+            return on_reject.to
+        if on_reject == "end_stage":
+            return End("Rejected", terminate=True, sets=[(f"{self.stage_key}_result", "rejected")])
+        return CLOSED
+
     def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
         """One user task + gateway per approval chain entry after `t` (send back, reject)."""
         assert t.approval is not None
@@ -541,7 +586,11 @@ class _Compiler:
                     outcomes.append(Outcome(id=oid, label=label, comment_required=True))
             if t.approval.allow_reject:
                 p.flow(
-                    gw, CLOSED, f"${{{aid}_outcome == 'reject'}}", "Reject", hint=f"{aid}_reject"
+                    gw,
+                    self.rejected(t.approval.on_reject),
+                    f"${{{aid}_outcome == 'reject'}}",
+                    "Reject",
+                    hint=f"{aid}_reject",
                 )
                 outcomes.append(
                     Outcome(id="reject", label=APPROVAL_OUTCOMES["reject"], comment_required=True)

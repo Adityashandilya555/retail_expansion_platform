@@ -113,6 +113,39 @@ def test_explain_reads_decisions_lanes_and_approvals() -> None:
     )
 
 
+def test_explain_reads_run_if_and_on_reject() -> None:
+    """Issue 216: a stage's run_if on its heading; what a reject does, after its approvers."""
+    who = {"department": "bd", "level": 1}
+    approval = {"chain": [{"approver": who}], "allow_self": True, "on_reject": "end_stage"}
+    flow = {
+        "key": "f",
+        "name": "Vendors",
+        "start": {"performers": [who]},
+        "stages": [
+            {
+                "key": "kyc",
+                "name": "KYC",
+                "department": "bd",
+                "tasks": [{"id": "k", "name": "Check", "performer": who, "approval": approval}],
+            },
+            {
+                "key": "fin",
+                "name": "Finance",
+                "department": "bd",
+                "after": ["kyc"],
+                "run_if": {"stage": "kyc", "is": "completed"},
+                "tasks": [{"id": "f", "name": "Set up", "performer": who}],
+            },
+        ],
+    }
+    wf = {"flows": [flow], "org": {"departments": [{"key": "bd", "name": "BD"}]}}
+    text = sandbox.explain(wf, "f")
+    assert "then approved by: BD L1; a reject ends only this stage" in text
+    assert "Stage Finance (BD), after kyc, only if stage kyc was completed (else skipped):" in text
+    approval["on_reject"] = {"to": "k"}
+    assert "; a reject sends it back to k" in sandbox.explain(wf, "f")
+
+
 class FakeEngine:
     """Just enough engine for `simulate`: bd_review_draft is open, completing it opens
     bd_site_details; one stage start waits as a job, one timer is due."""

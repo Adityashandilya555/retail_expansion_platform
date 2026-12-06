@@ -187,7 +187,10 @@ class Proc:
             )
         if k == "xor":
             default = f' default="{n["default"]}"' if n.get("default") else ""
-            return f'<bpmn:exclusiveGateway id="{id_}"{name}{default} />'
+            gw = f'<bpmn:exclusiveGateway id="{id_}"{name}{default}'
+            if ext:  # a skipped stage's markers (#216); other gateways have none
+                return f"{gw}>{ext}</bpmn:exclusiveGateway>"
+            return f"{gw} />"
         if k == "par":
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":

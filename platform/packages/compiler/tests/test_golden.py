@@ -113,3 +113,22 @@ def test_shared_form_fixtures(key: str, form_id: str) -> None:
     r = compile(template(key), key)
     blob = json.dumps(r.forms[form_id].schema, indent=2, sort_keys=True) + "\n"
     check(FORM_FIXTURES / f"{form_id}.schema.json", blob.encode())
+
+
+def test_drafts_without_stage_rules_compile_as_before() -> None:
+    """#216: a draft with no `run_if` and no `on_reject` compiles byte-identically to the
+    compiler before them: every template's and the every-construct fixture's BPMN, by hash."""
+    import hashlib
+
+    from .conftest import TEMPLATES
+
+    every = Path(__file__).parent / "fixtures" / "every_construct.json"
+    keys = sorted(p.parent.name for p in TEMPLATES.glob("*/workflow.json"))
+    wfs = {k: template(k) for k in keys}
+    wfs["every_construct"] = doc(json.loads(every.read_text()))
+    hashes = {
+        f"{k}/{name}": hashlib.sha256(xml).hexdigest()
+        for k, wf in wfs.items()
+        for name, xml in sorted(compile(wf, "golden").bpmn.items())
+    }
+    check(GOLDEN / "bpmn_hashes.json", (json.dumps(hashes, indent=2) + "\n").encode())

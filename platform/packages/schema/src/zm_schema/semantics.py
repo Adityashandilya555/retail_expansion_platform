@@ -43,10 +43,12 @@ from zm_schema.models import (
     NotOf,
     OutcomeRule,
     Parallel,
+    RejectTo,
     RelativeApprover,
     RolePerformer,
     Section,
     Stage,
+    StageRule,
     Subflow,
     SubflowUse,
     Task,
@@ -404,26 +406,43 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
     unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
+    unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
 
-    def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
+    def check_rule(
+        cond: Condition,
+        path: str,
+        before: set[str],
+        decided: set[str],
+        stages: frozenset[str] = frozenset(),
+    ) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
         before the rule runs (`before`); every outcome it reads is of a task decided by then.
         Without `rules` (a live release's deploy gate) only what the compiler needs is checked:
-        a migrated v1 rule ran before, and a field filled later reads null, as it always did."""
+        a migrated v1 rule ran before, and a field filled later reads null, as it always did.
+        `stages`: the stages whose result it may read (a stage's `run_if`: those before it)."""
         depth, count = depth_and_leaves(cond)
         if rules and depth > MAX_DEPTH:
             err(path, f"nests {depth} levels deep: {MAX_DEPTH} at most")
         if rules and count > MAX_LEAVES:
             err(path, f"has {count} conditions: {MAX_LEAVES} at most")
-        check_condition(cond, path, before, decided)
+        check_condition(cond, path, before, decided, stages)
 
-    def check_condition(c: Condition, path: str, before: set[str], decided: set[str]) -> None:
+    def check_condition(
+        c: Condition, path: str, before: set[str], decided: set[str], stages: frozenset[str]
+    ) -> None:
         if isinstance(c, AllOf | AnyOf):
             key = "all" if isinstance(c, AllOf) else "any"
             for i, x in enumerate(c.all if isinstance(c, AllOf) else c.any):
-                check_condition(x, join(path, key, i), before, decided)
+                check_condition(x, join(path, key, i), before, decided, stages)
         elif isinstance(c, NotOf):
-            check_condition(c.not_, join(path, "not"), before, decided)
+            check_condition(c.not_, join(path, "not"), before, decided, stages)
+        elif isinstance(c, StageRule):
+            # its `<stage>_result` is set when that stage ends or is skipped: only a stage after
+            # it can read it, at its gateway (#216)
+            if "run_if" not in path:
+                err(path, "a stage's result is read only by a later stage's run_if")
+            elif c.stage not in stages:
+                err(join(path, "stage"), f"'{c.stage}' is not a stage this one runs after")
         elif isinstance(c, InitiatorAtLeastRule):
             check_dept_level(c.initiator_at_least, join(path, "initiator_at_least"))
         elif isinstance(c, InitiatorInRule):
@@ -512,6 +531,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             start_fields = set()
 
         own = [(si, st) for si, st in enumerate(flow.stages) if isinstance(st, Stage)]
+        real_keys = {st.key for _, st in own}
         uses = [(si, u) for si, u in enumerate(flow.stages) if isinstance(u, SubflowUse)]
         # keys the flow's stages may name in `after`: its stages and its sub-flow uses
         keys = [st.key for _, st in own] + [u.key for _, u in uses]
@@ -617,6 +637,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                     f"'{b}' is too long to send back to: 53 characters at most",
                                 )
                             targets.append((b, at_b))
+                on_reject = t.approval.on_reject if t.approval else "close_case"
+                if on_reject != "close_case" and t.approval and not t.approval.allow_reject:
+                    err(join(tp, "approval.on_reject"), "on_reject needs allow_reject")
+                if isinstance(on_reject, RejectTo):  # a rework loop, as a send-back (#216)
+                    targets.append((on_reject.to, join(tp, "approval.on_reject.to")))
                 if t.approval and t.approval.reject_reasons:
                     reasons = t.approval.reject_reasons
                     if not t.approval.allow_reject:
@@ -725,6 +750,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for a in ancestors(graph, stage.key):
                 before |= filled_by_stage.get(a, set())
                 decided |= tasks_by_stage.get(a, set())
+            if stage.run_if is not None:  # #216: at the gateway before the stage's call
+                runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
+                check_rule(stage.run_if, join(sp, "run_if"), before, decided, runs_after)
             walk(stage.tasks, join(sp, "tasks"), before, decided)
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())

@@ -3346,10 +3346,11 @@ export interface components {
             /**
              * State
              * @description `closed`: the case was closed in this stage, or the close cancelled it while it ran.
-             *     `skipped`: a repair skipped it.
+             *     `skipped`: a repair skipped it, or its run_if didn't hold. `rejected`: an approval rejected
+             *     it and ended only this stage (`on_reject: end_stage`); the case goes on.
              * @enum {string}
              */
-            state: "queued" | "open" | "done" | "closed" | "skipped";
+            state: "queued" | "open" | "done" | "closed" | "skipped" | "rejected";
             /**
              * Via
              * @description The sub-flow use holding the stage, or None (S3-54).
