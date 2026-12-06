@@ -57,34 +57,65 @@ def test_sync_twice_keeps_one_row_per_key_and_version() -> None:
     ]
 
 
+async def run(statement: str, **params: object) -> list[dict]:
+    engine = create_async_engine(URL)
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(text(statement), params)
+            return [dict(r) for r in result.mappings()] if result.returns_rows else []
+    finally:
+        await engine.dispose()
+
+
+def save_client_template(key: str, version: int = 1) -> None:
+    """A template an owner saved from a release (what the save-as-template route writes)."""
+    asyncio.run(
+        run(
+            "insert into platform.templates (key, version, name, workflow_json, origin,"
+            " source_client, source_version) values (:key, :v, 'Saved', '{}'::jsonb, 'client',"
+            " 'shop', 2)",
+            key=key,
+            v=version,
+        )
+    )
+
+
+def forget_client_templates() -> None:
+    asyncio.run(run("delete from platform.templates where origin = 'client'"))
+
+
 def test_sync_leaves_client_templates() -> None:
     """A template an owner saved from a release (#227) is never touched by the disk sync."""
-
-    async def run(statement: str) -> None:
-        engine = create_async_engine(URL)
-        try:
-            async with engine.begin() as conn:
-                await conn.execute(text(statement))
-        finally:
-            await engine.dispose()
-
-    asyncio.run(run("delete from platform.templates where key = 'qsr' and origin = 'client'"))
-    asyncio.run(
-        run("update platform.templates set origin = 'client', name = 'Saved' where key = 'qsr'")
-    )
+    forget_client_templates()
+    save_client_template("saved_by_an_owner")  # a key no folder in packages/templates has
     try:
         assert cli.main(["templates", "sync"]) == 0
-        engine = create_async_engine(URL)
-
-        async def name() -> str:
-            async with engine.connect() as conn:
-                return (
-                    await conn.execute(
-                        text("select name from platform.templates where key = 'qsr'")
-                    )
-                ).scalar_one()
-
-        assert asyncio.run(name()) == "Saved"
+        found = asyncio.run(
+            run(
+                "select name, origin, workflow_json::text as wf from platform.templates"
+                " where key = 'saved_by_an_owner'"
+            )
+        )
+        assert found == [{"name": "Saved", "origin": "client", "wf": "{}"}]
+        assert len(asyncio.run(rows())) == 2  # the disk ones are synced as before
     finally:
-        asyncio.run(run("update platform.templates set origin = 'disk' where key = 'qsr'"))
+        forget_client_templates()
+
+
+def test_sync_refuses_a_disk_key_saved_as_a_client_template(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A client template under a key a folder now has would disagree with the disk one: sync
+    fails naming the key, and writes nothing."""
+    forget_client_templates()
+    save_client_template("qsr", version=2)  # the disk row is (qsr, 1)
+    try:
+        assert cli.main(["templates", "sync"]) == 1
+        assert "qsr" in capsys.readouterr().err
+        found = asyncio.run(
+            run("select version from platform.templates where key = 'qsr' order by 1")
+        )
+        assert [r["version"] for r in found] == [1, 2]
+    finally:
+        forget_client_templates()
         assert cli.main(["templates", "sync"]) == 0
