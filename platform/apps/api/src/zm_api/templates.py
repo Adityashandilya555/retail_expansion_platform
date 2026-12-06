@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 TEMPLATES_DIR = Path(__file__).resolve().parents[4] / "packages" / "templates"
 TEMPLATE_VERSION = 1
 TEMPLATE_NAMES = {
+    "blank": "Blank: one flow, one stage, one task",
     "matrix-retail": "Matrix Retail: gated retail store launch",
     "qsr": "QSR store launch (local isolation)",
 }
@@ -25,7 +26,8 @@ _UPSERT = text(
     "insert into platform.templates (key, version, name, workflow_json) "
     "values (:key, :version, :name, cast(:workflow_json as jsonb)) "
     "on conflict (key, version) do update "
-    "set name = excluded.name, workflow_json = excluded.workflow_json"
+    "set name = excluded.name, workflow_json = excluded.workflow_json "
+    "where platform.templates.origin = 'disk'"
 )
 
 
@@ -35,6 +37,18 @@ class Template:
     version: int
     name: str
     workflow: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class TemplateRow:
+    """A row of `platform.templates` (disk or client origin) as the agent lists and copies it."""
+
+    key: str
+    name: str
+    origin: str
+    workflow: dict[str, Any]
+    source_client: str | None = None
+    source_version: int | None = None
 
 
 class TemplateError(ValueError):

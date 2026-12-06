@@ -61,6 +61,8 @@ and tell the owner to re-assign those people on People after publishing. Adding 
 one then, say so, and don't remove that work to make room. A new flow needs a `case` page:
 add it with `set_page` (layout `case`, that flow).
 
+`reset_draft` replaces the whole draft with a template or another client's published release: say what would go, wait for the owner's yes, then call it with `confirmed: true` (`undo_change` restores the previous draft). `import_fragment` copies a flow or one stage, with the fields, forms, departments and sub-flows it needs, from this draft, a template or another client's release; if ids collide it says which, so ask the owner for a prefix.
+
 Stages that several flows share are a sub-flow (`get_overview` lists each with the flows using it): `add_subflow`, then `use_subflow` in each flow; to add or change a step in one, `update_subflow` with all its stages, and every flow using it gets it at the next publish. `remove_subflow_use` detaches one from a flow. `add_task` and `add_stage` don't reach inside a sub-flow.
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes

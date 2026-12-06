@@ -6,11 +6,11 @@ import pytest
 from zm_api import cli, templates
 
 
-def test_loads_both_templates() -> None:
+def test_loads_the_disk_templates() -> None:
     found = templates.load_templates()
-    assert [t.key for t in found] == ["matrix-retail", "qsr"]
+    assert [t.key for t in found] == ["blank", "matrix-retail", "qsr"]
     assert all(t.version == 1 and t.workflow["schema_version"] == 1 for t in found)
-    assert found[0].name == templates.TEMPLATE_NAMES["matrix-retail"]
+    assert found[1].name == templates.TEMPLATE_NAMES["matrix-retail"]
 
 
 def test_invalid_template_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

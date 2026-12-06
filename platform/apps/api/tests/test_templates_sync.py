@@ -55,3 +55,36 @@ def test_sync_twice_keeps_one_row_per_key_and_version() -> None:
         ("matrix-retail", 1, "store_launch"),
         ("qsr", 1, "store_launch"),
     ]
+
+
+def test_sync_leaves_client_templates() -> None:
+    """A template an owner saved from a release (#227) is never touched by the disk sync."""
+
+    async def run(statement: str) -> None:
+        engine = create_async_engine(URL)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(statement))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run("delete from platform.templates where key = 'qsr' and origin = 'client'"))
+    asyncio.run(
+        run("update platform.templates set origin = 'client', name = 'Saved' where key = 'qsr'")
+    )
+    try:
+        assert cli.main(["templates", "sync"]) == 0
+        engine = create_async_engine(URL)
+
+        async def name() -> str:
+            async with engine.connect() as conn:
+                return (
+                    await conn.execute(
+                        text("select name from platform.templates where key = 'qsr'")
+                    )
+                ).scalar_one()
+
+        assert asyncio.run(name()) == "Saved"
+    finally:
+        asyncio.run(run("update platform.templates set origin = 'disk' where key = 'qsr'"))
+        assert cli.main(["templates", "sync"]) == 0

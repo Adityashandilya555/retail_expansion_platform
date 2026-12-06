@@ -1,0 +1,227 @@
+"""`import_fragment` (#227): a flow or one stage copied with what it needs, from this draft, a
+template or another client's published release."""
+
+import copy
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import drafts
+from zm_api.agent import fragments
+from zm_compiler import compile as compile_release
+from zm_schema import migrate
+
+from .test_tools import FakeSources, call, held, qsr, stage  # noqa: F401
+
+Doc = dict[str, Any]
+
+
+def args(source: Doc, pick: Doc, into: Doc, prefix: str | None = None) -> Doc:
+    return {
+        "source": {"draft": False, "template": None, "client": None, "version": None, **source},
+        "pick": {"flow": None, "stage": None, **pick},
+        "into": {"after": [], **into},
+        "prefix": prefix,
+    }
+
+
+def stage_of(key: str, into: str = "store_launch", **more: Any) -> Doc:
+    return args(
+        {"template": "qsr"}, {"stage": {"flow": "store_launch", "key": key}}, {"flow": into}, **more
+    )
+
+
+def keys(doc: Doc) -> list[str]:
+    return [s["key"] for s in doc["flows"][0]["stages"]]
+
+
+def test_import_stage_adds_fields_forms_and_missing_departments(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc["org"]["departments"] = [
+        d for d in held.doc["org"]["departments"] if d["key"] != "design"
+    ]
+    for s in held.doc["flows"][0]["stages"]:  # nothing of the draft uses design now
+        if s["department"] == "design":
+            s["department"] = "bd"
+    result = call(
+        held,
+        "import_fragment",
+        args(
+            {"template": "qsr"},
+            {"stage": {"flow": "store_launch", "key": "store_design"}},
+            {"flow": "store_launch", "after": ["bd_qualification"]},
+        ),
+    )
+    assert result["ok"], result
+    assert keys(held.doc)[-1] == "store_design"
+    imported = stage(held.doc, "store_design")
+    assert imported["after"] == ["bd_qualification"]
+    assert "layout_file" in held.doc["fields"] and "qsr_layout" in held.doc["forms"]
+    assert any(d["key"] == "design" for d in held.doc["org"]["departments"])
+    assert result["summary"].startswith(
+        "Imported stage store_design from template qsr into store_launch: added "
+    )
+    assert "department design" in result["summary"] and "renamed" not in result["summary"]
+    assert held.log[-1]["tool"] == "import_fragment"
+
+
+def test_collisions_need_a_prefix_and_are_renamed_everywhere(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc["fields"]["layout_file"] = {"type": "text", "label": "Layout notes"}
+    before = copy.deepcopy(held.doc)
+    refused = call(held, "import_fragment", stage_of("store_design"))
+    assert refused["ok"] is False
+    assert refused["summary"] == "These ids exist already: layout_file. Pass a prefix"
+    assert held.doc == before
+    done = call(held, "import_fragment", stage_of("store_design", prefix="q"))
+    assert done["ok"], done
+    assert "renamed layout_file→q_layout_file" in done["summary"]
+    review = stage(held.doc, "store_design")["tasks"][1]
+    assert review["show"] == ["q_layout_file"]
+    cells = held.doc["forms"]["qsr_layout"]["sections"][0]["rows"][0]
+    assert cells == [{"field": "q_layout_file"}]
+    assert held.doc["fields"]["q_layout_file"]["type"] == "document"
+    assert held.doc["fields"]["layout_file"] == before["fields"]["layout_file"]
+
+
+def test_ids_inside_the_stage_are_renamed_with_their_references() -> None:
+    src = {
+        "org": {"departments": [{"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}]},
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {
+                        "key": "s",
+                        "department": "d",
+                        "tasks": [
+                            {
+                                "id": "a",
+                                "performer": {"from_field": "who"},
+                                "form": "frm",
+                                "show": ["amt"],
+                                "route": [
+                                    {"when": "amt > 5 and amt < who", "to": "b", "label": "x"}
+                                ],
+                                "skip_if": "amt == 0",
+                            },
+                            {
+                                "id": "b",
+                                "performer": {"initiator": True},
+                                "outcomes": [{"id": "o", "to": "a"}],
+                                "approval": {"chain": [], "send_back_to": ["a"]},
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+        "fields": {"amt": {"type": "number"}, "who": {"type": "user"}},
+        "forms": {"frm": {"sections": [{"rows": [[{"field": "amt"}]]}]}},
+    }
+    doc = copy.deepcopy(src)
+    doc["fields"]["amt"] = {"type": "currency"}
+    doc["forms"]["frm"] = {"sections": []}
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    into = SimpleNamespace(flow="f", after=[])
+    with pytest.raises(
+        Exception, match="These ids exist already: amt, frm, s, a, b. Pass a prefix"
+    ):
+        fragments.plan(doc, src, pick, into, None)
+    out = fragments.plan(doc, src, pick, into, "p")
+    new = out.patch[-1]["value"]
+    assert new["key"] == "p_s"
+    a, b = new["tasks"]
+    assert (a["id"], a["form"], a["show"]) == ("p_a", "p_frm", ["p_amt"])
+    assert a["route"] == [{"when": "p_amt > 5 and p_amt < who", "to": "p_b", "label": "x"}]
+    assert a["skip_if"] == "p_amt == 0"
+    assert b["outcomes"][0]["to"] == "p_a" and b["approval"]["send_back_to"] == ["p_a"]
+    assert out.remaps == {"amt": "p_amt", "frm": "p_frm", "s": "p_s", "a": "p_a", "b": "p_b"}
+
+
+def test_same_definition_field_is_reused(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc["fields"]["layout_file"] = copy.deepcopy(qsr()["fields"]["layout_file"])
+    done = call(held, "import_fragment", stage_of("store_design"))  # no prefix needed
+    assert done["ok"], done
+    assert "field layout_file" not in done["summary"] and "renamed" not in done["summary"]
+    assert "form qsr_layout" in done["summary"]
+
+
+def test_stage_inside_a_subflow_is_refused(held: SimpleNamespace) -> None:  # noqa: F811
+    inner = copy.deepcopy(stage(qsr_doc := {"flows": [held.doc["flows"][0]]}, "bd_qualification"))
+    inner["key"], inner["after"] = "id_check", []
+    for t in inner["tasks"]:
+        t["id"] = f"kyc_{t['id']}"
+    src = copy.deepcopy(held.doc)
+    src["subflows"] = {"kyc": {"name": "KYC", "stages": [inner]}}
+    src["flows"][0]["stages"].append({"use": "kyc", "key": "kyc_step", "after": []})
+    held.ctx.sources = FakeSources({("shop", 1): src})
+    result = call(
+        held,
+        "import_fragment",
+        args(
+            {"client": "shop", "version": 1},
+            {"stage": {"flow": "store_launch", "key": "id_check"}},
+            {"flow": "store_launch"},
+        ),
+    )
+    assert result["ok"] is False
+    assert result["summary"] == "Stage 'id_check' is inside sub-flow 'kyc_step': pick 'kyc_step'"
+    assert qsr_doc
+
+
+def test_import_fragment_from_another_client_validates_and_compiles(
+    held: SimpleNamespace,  # noqa: F811
+) -> None:
+    held.ctx.sources = FakeSources({("shop", 2): qsr()})
+    done = call(
+        held,
+        "import_fragment",
+        args(
+            {"client": "shop", "version": 2},
+            {"stage": {"flow": "store_launch", "key": "store_design"}},
+            {"flow": "store_launch", "after": ["launch"]},
+        ),
+    )
+    assert done["ok"], done
+    assert "from shop v2 into store_launch" in done["summary"]
+    # #226: check_publish
+    import asyncio
+
+    assert asyncio.run(drafts.validate_draft(held.ctx)) == []
+    assert compile_release(migrate(held.doc), "held")
+
+
+def test_import_a_flow_from_this_draft(held: SimpleNamespace) -> None:  # noqa: F811
+    done = call(
+        held,
+        "import_fragment",
+        args(
+            {"draft": True},
+            {"flow": "store_launch"},
+            {"flow": "second"},
+            "two",
+        ),
+    )
+    assert done["ok"], done
+    assert [f["key"] for f in held.doc["flows"]] == ["store_launch", "second"]
+    second = held.doc["flows"][1]
+    assert "two_" + keys(held.doc)[0] in [s["key"] for s in second["stages"]]
+    taken = call(
+        held, "import_fragment", args({"draft": True}, {"flow": "second"}, {"flow": "second"}, "x")
+    )
+    assert taken["ok"] is False and "exists already" in taken["summary"]
+    after = call(
+        held,
+        "import_fragment",
+        args({"draft": True}, {"flow": "second"}, {"flow": "t", "after": ["a"]}, "x"),
+    )
+    assert after["ok"] is False
+
+
+def test_a_pick_names_exactly_one(held: SimpleNamespace) -> None:  # noqa: F811
+    both = args(
+        {"draft": True}, {"flow": "store_launch", "stage": {"flow": "a", "key": "b"}}, {"flow": "x"}
+    )
+    assert call(held, "import_fragment", both)["ok"] is False
+    neither = args({"draft": True}, {}, {"flow": "x"})
+    assert call(held, "import_fragment", neither)["ok"] is False
