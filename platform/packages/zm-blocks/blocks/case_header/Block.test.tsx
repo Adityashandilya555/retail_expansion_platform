@@ -201,3 +201,12 @@ test("S3-54: a sub-flow's stages group under its name in the tracker", async () 
   expect(screen.getAllByText("KYC")).toHaveLength(1);
   expect(screen.getAllByRole("list", { name: "Site stages" })).toHaveLength(2); // before and after it
 });
+
+test("S3-33: the business status shows beside the status pill, and only when there is one", async () => {
+  drawPage(header(), {
+    path: PATH,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ status_key: "vendor_changes", status_label: "Vendor requested changes" }) },
+  });
+  expect(await screen.findByLabelText("Business status: Vendor requested changes")).toBeDefined();
+  expect(screen.getByText("Open")).toBeDefined();
+});

@@ -514,10 +514,14 @@ class Case:
     started_version: int | None = None
     """The release the case started on (0018); `release_version` moves when it is migrated (#66).
     None where a caller built the case itself (preview)."""
+    status_key: str | None = None
+    status_label: str | None = None
+    """The business status (#231, 0026): what `sets_status` last set, as the release labelled it."""
 
 
 _CASE_COLUMNS = (
-    "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version"
+    "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
+    " status_key, status_label"
 )
 
 
@@ -1263,6 +1267,35 @@ async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[s
         )
 
 
+async def _decided(conn: AsyncConnection, sub: Submission) -> None:
+    """#231: the status this decision sets and the events it emits, in the commit's transaction."""
+    from zm_api import notifications  # it reads the workflow through this module
+
+    row = (
+        await conn.execute(
+            text(
+                "select c.flow_key, c.release_version, s.task_def_key, r.workflow"
+                " from app.submissions s join app.cases c on c.id = s.case_id"
+                " join app.releases r on r.version = :v where s.id = :id"
+            ),
+            {"id": sub.id, "v": sub.release_version},
+        )
+    ).one_or_none()
+    if row is None:
+        return
+    await notifications.record_commit(
+        conn,
+        case_id=sub.case_id,
+        flow_key=row.flow_key,
+        workflow=row.workflow,
+        submission_id=sub.id,
+        task_id=sub.operaton_task_id,
+        task_def_key=row.task_def_key,
+        outcome=sub.outcome,
+        actor=sub.submitted_by,
+    )
+
+
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field)."""
@@ -1279,6 +1312,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"id": sub.id},
             )
+            await _decided(conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
 
@@ -1435,7 +1469,7 @@ async def set_follow_up(
     if at is not None and at <= datetime.now(UTC):
         raise FormInvalid([FieldError(path="/at", message="Pick a time in the future")])
     await ctx.operaton.set_follow_up(task_id, at)
-    # #231: notify on follow-up (the holder, when it returns)
+    # the holder hears when it returns: the worker emits `follow_up_due` (zm_worker.notify)
     return replace(view.item, follow_up=at)
 
 

@@ -211,6 +211,9 @@ class CaseRow:
     my_tasks: int
     created_at: datetime
     release_version: int
+    status_key: str | None = None
+    status_label: str | None = None
+    """The business status (#231): what the flow's `sets_status` last set."""
 
 
 async def _start_values(conn: AsyncConnection, case_ids: Iterable[UUID]) -> dict[UUID, dict]:
@@ -272,6 +275,7 @@ async def list_cases(
     user_id: UUID,
     flow: str | None = None,
     status: CaseStatus | None = None,
+    status_key: str | None = None,
 ) -> tuple[list[CaseRow], bool]:
     """Cases, newest first: stages, start values (masked by level) and task counts, and whether
     more matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before
@@ -289,14 +293,14 @@ async def list_cases(
                 await conn.execute(
                     text(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                        " or flow_key = :f)"
+                        " or flow_key = :f) and (cast(:sk as text) is null or status_key = :sk)"
                         # a restricted scope is a list of codes: filtered here, under the cap
                         + ("" if who.scope == "all" else " and code = any(:seen)")
                         + " order by created_at desc, code desc"
                         + ("" if status else " limit :n")
                     ),
                     # one more tells a cut-off list
-                    {"f": flow, "n": MAX_CASES + 1, "seen": sorted(who.seen)},
+                    {"f": flow, "sk": status_key, "n": MAX_CASES + 1, "seen": sorted(who.seen)},
                 )
             )
             .mappings()
@@ -400,6 +404,8 @@ async def list_cases(
                 my_tasks=mine.get(c.code, 0),
                 created_at=c.created_at,
                 release_version=c.release_version,
+                status_key=c.status_key,
+                status_label=c.status_label,
             )
         )
     return out, truncated
@@ -1114,6 +1120,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         my_tasks=0,
         created_at=case.created_at,
         release_version=case.release_version,
+        status_key=case.status_key,
+        status_label=case.status_label,
     )
 
     seen = {t.id: t for t in mine}

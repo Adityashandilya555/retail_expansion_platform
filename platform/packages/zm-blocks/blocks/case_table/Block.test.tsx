@@ -170,3 +170,41 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   await within(await screen.findByRole("table", { name: "Sites" })).findByText("Indiranagar");
   await expectNoAxeViolations();
 });
+
+const withStatuses: AppUi = {
+  ...sampleUi,
+  flows: sampleUi.flows.map((f) => ({
+    ...f,
+    statuses: [
+      { key: "vendor_changes", label: "Vendor requested changes" },
+      { key: "signed", label: "Signed" },
+    ],
+  })),
+};
+
+test("S3-33: the status filter asks the API for that status, options from the flow's statuses", async () => {
+  const labelled = sampleCases.map((c) => ({ ...c, status_key: "vendor_changes", status_label: "Vendor requested changes" }));
+  const calls = drawPage(sitesPage({ ...SITES, columns: ["code", "status_label"] }), {
+    path: "/app/sites",
+    ui: withStatuses,
+    routes: {
+      "GET /app/cases": (req) => (new URL(req.url).searchParams.get("status_key") === "vendor_changes" ? [labelled[0]] : labelled),
+    },
+  });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0003");
+  expect(headers(table)).toEqual(["Code", "Business status"]);
+  expect(new URL(calls[0]?.url ?? "").searchParams.has("status_key")).toBe(false);
+  await userEvent.setup().click(screen.getAllByLabelText("Filter by business status")[0] as HTMLElement);
+  await userEvent.setup().click(await screen.findByRole("option", { name: "Vendor requested changes" }));
+  expect(location()).toBe("/app/sites?status=vendor_changes");
+  await vi.waitFor(() => expect(codes(table)).toEqual(["MX-0001"]));
+  expect(new URL(calls.at(-1)?.url ?? "").searchParams.get("status_key")).toBe("vendor_changes");
+});
+
+test("S3-33: no Business status filter while the flow has no statuses", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(screen.queryAllByLabelText("Filter by business status")).toEqual([]);
+});

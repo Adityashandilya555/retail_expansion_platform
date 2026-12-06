@@ -486,6 +486,54 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
 
+    def _uses(flow: Flow, sub: str) -> Iterator[bool]:
+        return (True for st in flow.stages if isinstance(st, SubflowUse) and st.use == sub)
+
+    NOTIFY_ON = {
+        "task_assigned",
+        "approved",
+        "rejected",
+        "sent_back",
+        "stage_completed",
+        "case_completed",
+        "case_withdrawn",
+        "due_soon",
+        "escalated",
+    }
+
+    def check_statuses_and_notify(flow: Flow, fp: str) -> set[str]:
+        """#231: unique status keys; every notify rule names a real event and recipient."""
+        keys: set[str] = set()
+        for i, st in enumerate(flow.statuses):
+            check_text(st.label, join(fp, "statuses", i, "label"))
+            if st.key in keys:
+                err(join(fp, "statuses", i, "key"), f"duplicate status key '{st.key}'")
+            keys.add(st.key)
+        for i, rule in enumerate(flow.notify or []):
+            rp = join(fp, "notify", i)
+            if rule.on.startswith("status_changed:"):
+                if rule.on.removeprefix("status_changed:") not in keys:
+                    err(join(rp, "on"), f"'{rule.on}' does not name a status of this flow")
+            elif rule.on not in NOTIFY_ON:
+                err(join(rp, "on"), f"unknown event '{rule.on}'")
+            to = rule.to
+            if isinstance(to, DeptLevel):
+                check_dept_level(to, join(rp, "to"))
+            elif isinstance(to, RolePerformer):
+                if to.role not in role_keys:
+                    err(join(rp, "to"), f"role '{to.role}' is not in org.roles")
+            elif isinstance(to, FieldPerformer):
+                f = doc.fields.get(to.from_field)
+                if f is None or f.type != "user":
+                    err(join(rp, "to", "from_field"), f"'{to.from_field}' is not a user field")
+            if rule.on == "due_soon" and to == "performer" and rule.channel == "email":
+                err(rp, "Reminders already email the performer")
+        return keys
+
+    def check_status(key: str | None, keys: set[str] | None, path: str) -> None:
+        if key is not None and keys is not None and key not in keys:
+            err(path, f"'{key}' is not a status of this flow")
+
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
@@ -510,9 +558,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
+            status_keys = check_statuses_and_notify(flow, fp)
         else:
             label = f"sub-flow '{ref}'"
             start_fields = set()
+            # a shared sub-flow may only set what every flow using it defines (#231); one no flow
+            # uses yet is not checked (removing the last flow that used it can't leave an error)
+            users = [f.statuses for f in doc.flows if any(_uses(f, ref))]
+            status_keys = set.intersection(*({s.key for s in x} for x in users)) if users else None
 
         own = [(si, st) for si, st in enumerate(flow.stages) if isinstance(st, Stage)]
         uses = [(si, u) for si, u in enumerate(flow.stages) if isinstance(u, SubflowUse)]
@@ -565,6 +618,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if a not in keys:
                     err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
 
+            if stage.sets_status is not None:
+                check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
+                check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id for t, _, _ in tasks}
             in_parallel = {t.id for t, _, par in tasks if par}
@@ -574,6 +630,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 else:
                     task_seen[t.id] = join(tp, "id")
                 check_text(t.name, join(tp, "name"))
+                check_status(t.sets_status, status_keys, join(tp, "sets_status"))
+                for oi, o in enumerate(t.outcomes):
+                    check_status(
+                        o.sets_status, status_keys, join(tp, "outcomes", oi, "sets_status")
+                    )
+                if t.approval and t.approval.sets_status is not None:
+                    for name in ("approved", "rejected", "sent_back"):
+                        at = join(tp, "approval.sets_status", name)
+                        check_status(getattr(t.approval.sets_status, name), status_keys, at)
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
                 filled_by_stage.setdefault(stage.key, set()).update(filled)

@@ -101,6 +101,9 @@ PREP: dict[str, Callable[[Doc], None]] = {
             "tasks": [{"id": "scratch_task", "name": "Scratch", "performer": {"initiator": True}}],
         }
     ),
+    "set_sets_status": lambda d: d["flows"][0].update(  # needs a status of the flow to name
+        statuses=[{"key": "vendor_changes", "label": "Vendor requested changes"}]
+    ),
     "remove_form": lambda d: d["forms"].update(
         {"scratch": {"sections": [{"key": "s", "title": "S", "rows": [[{"field": "site_name"}]]}]}}
     ),
@@ -305,6 +308,40 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],
         False,
+    ),
+    (
+        "set_statuses",
+        {
+            "flow": "store_launch",
+            "statuses": [{"key": "vendor_changes", "label": "Vendor requested changes"}],
+        },
+        lambda d: d["flows"][0]["statuses"],
+        [{"key": "vendor_changes", "label": "Vendor requested changes"}],
+    ),
+    (
+        "set_sets_status",
+        {
+            "target": {
+                "flow": "store_launch",
+                "task": "bd_upload_loi",
+                "outcome": None,
+                "stage": None,
+                "at": None,
+                "result": None,
+            },
+            "key": "vendor_changes",
+        },
+        lambda d: task(d, "bd_upload_loi")["sets_status"],
+        "vendor_changes",
+    ),
+    (
+        "set_notifications",
+        {
+            "flow": "store_launch",
+            "rules": [{"on": "approved", "to": "initiator", "channel": "email"}],
+        },
+        lambda d: d["flows"][0]["notify"],
+        [{"on": "approved", "to": "initiator", "channel": "email"}],
     ),
     (
         "set_performer",
@@ -1356,6 +1393,9 @@ NEW_TOOLS = [
     "remove_form",
     "remove_page",
     "renumber_levels",
+    "set_statuses",
+    "set_sets_status",
+    "set_notifications",
 ]
 
 
@@ -2358,3 +2398,118 @@ def test_set_sla_inside_a_batch_is_one_change(held: SimpleNamespace) -> None:
     assert call(held, "apply_batch", batch(bad, "SLAs"))["ok"] is False
     assert len(held.log) == 1
     assert call(held, "undo_change", {})["ok"] and sha(held.doc) == before
+
+
+# --- #231: statuses, what sets them, and who is notified ------------------------------------------
+
+
+def status_target(**kw: Any) -> Doc:
+    base = {
+        "flow": "store_launch",
+        "task": None,
+        "outcome": None,
+        "stage": None,
+        "at": None,
+        "result": None,
+    }
+    return {**base, **kw}
+
+
+def test_set_statuses_and_sets_status_and_notifications(held: SimpleNamespace) -> None:
+    flow = lambda: held.doc["flows"][0]  # noqa: E731
+    first = call(
+        held,
+        "set_statuses",
+        sent(
+            "set_statuses",
+            {
+                "flow": "store_launch",
+                "statuses": [
+                    {"key": "in_design", "label": "In design"},
+                    {"key": "vendor_changes", "label": "Vendor requested changes"},
+                ],
+            },
+        ),
+    )
+    assert first["ok"], first
+    assert first["summary"] == "Statuses of store_launch: in_design, vendor_changes"
+
+    def sets(target: Doc, key: str | None) -> Doc:
+        return call(
+            held, "set_sets_status", sent("set_sets_status", {"target": target, "key": key})
+        )
+
+    # a task, an outcome of it, an approval's result, a stage's edge
+    assert sets(status_target(task="bd_upload_loi"), "in_design")["ok"]
+    assert task(held.doc, "bd_upload_loi")["sets_status"] == "in_design"
+    outcomes = [{"id": "ok", "label": "OK", "to": None, "comment_required": False}]
+    assert call(
+        held,
+        "set_outcomes",
+        sent("set_outcomes", {"task_id": "bd_upload_loi", "outcomes": outcomes}),
+    )["ok"]
+    assert sets(status_target(task="bd_upload_loi", outcome="ok"), "vendor_changes")["ok"]
+    assert task(held.doc, "bd_upload_loi")["outcomes"][0]["sets_status"] == "vendor_changes"
+    # replacing the outcomes keeps the status an outcome that stays sets
+    again = [{**outcomes[0], "label": "Okay"}]
+    call(
+        held, "set_outcomes", sent("set_outcomes", {"task_id": "bd_upload_loi", "outcomes": again})
+    )
+    assert task(held.doc, "bd_upload_loi")["outcomes"][0]["sets_status"] == "vendor_changes"
+    assert sets(status_target(stage="design", at="start"), "in_design")["ok"]
+    assert stage(held.doc, "design")["sets_status"] == {"start": "in_design"}
+    assert sets(status_target(stage="design", at="end"), "vendor_changes")["ok"]
+    assert stage(held.doc, "design")["sets_status"] == {
+        "start": "in_design",
+        "end": "vendor_changes",
+    }
+    assert sets(status_target(stage="design", at="start"), None)["ok"]  # clears one edge
+    assert stage(held.doc, "design")["sets_status"] == {"end": "vendor_changes"}
+    # refusals: a key the flow lacks, a result on a task with no approval, an unnamed target
+    assert sets(status_target(task="bd_upload_loi"), "nope")["ok"] is False
+    assert sets(status_target(task="bd_upload_loi", result="approved"), "in_design")["ok"] is False
+    assert sets(status_target(), "in_design")["ok"] is False
+    # notifications: rules, none (empty) and the defaults (null)
+    rules = [{"on": "status_changed:in_design", "to": {"role": "nobody"}, "channel": "in_app"}]
+    bad = call(
+        held,
+        "set_notifications",
+        sent("set_notifications", {"flow": "store_launch", "rules": rules}),
+    )
+    assert bad["ok"] is False  # the draft is checked: no such role
+    ok = [{"on": "status_changed:in_design", "to": "initiator", "channel": "in_app"}]
+    assert call(
+        held, "set_notifications", sent("set_notifications", {"flow": "store_launch", "rules": ok})
+    )["ok"]
+    assert flow()["notify"] == ok
+    assert call(
+        held, "set_notifications", sent("set_notifications", {"flow": "store_launch", "rules": []})
+    )["ok"]
+    assert flow()["notify"] == []
+    assert call(
+        held,
+        "set_notifications",
+        sent("set_notifications", {"flow": "store_launch", "rules": None}),
+    )["ok"]
+    assert "notify" not in flow()
+
+
+def test_remove_task_drops_its_sets_status(held: SimpleNamespace) -> None:
+    call(
+        held,
+        "set_statuses",
+        sent("set_statuses", {"flow": "store_launch", "statuses": [{"key": "a", "label": "A"}]}),
+    )
+    assert call(
+        held,
+        "set_sets_status",
+        sent("set_sets_status", {"target": status_target(task="nso_project_signoff"), "key": "a"}),
+    )["ok"]
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "nso_project_signoff"}))["ok"]
+    assert all("nso_project_signoff" not in json.dumps(f) for f in held.doc["flows"])
+    # the status stays: other steps may set it
+    assert held.doc["flows"][0]["statuses"] == [{"key": "a", "label": "A"}]
+    assert call(held, "validate_draft", {})["ok"] in (True, False)  # no dangling key to report
+    assert not [
+        e for e in call(held, "validate_draft", {}).get("errors", []) if "sets_status" in e["path"]
+    ]

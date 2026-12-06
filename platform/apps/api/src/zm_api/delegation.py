@@ -22,7 +22,7 @@ import logging
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -30,7 +30,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, reassign, releases, tasks
+from zm_api import approvals, notifications, reassign, releases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -199,7 +199,6 @@ async def delegate(
         except Exception:
             _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
         raise
-    # #231: notify
     return Delegated(task_id, str(to), (await _name(ctx, to)))
 
 
@@ -249,6 +248,21 @@ async def _insert(
             "r": reason,
         },
     )
+    if delegate_ != by:  # #231: the colleague asked (or the cover) hears of it
+        await notifications.emit(
+            conn,
+            "task_assigned",
+            view.case.id,
+            f"task_assigned:{view.task['id']}:{delegate_}:{_epoch_ms()}",
+            task_id=view.task["id"],
+            task_key=view.task["taskDefinitionKey"],
+            actor=by,
+            payload={"user": str(delegate_)},
+        )
+
+
+def _epoch_ms() -> int:
+    return int(datetime.now(UTC).timestamp() * 1000)
 
 
 @dataclass(frozen=True)
@@ -471,7 +485,6 @@ async def _hand_to_cover(
             view = _Row(case, task)
             async with ctx.db.begin() as conn:
                 await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
-            # #231: notify
             out["delegated"] += 1
         except Exception:
             _log.exception("away: couldn't delegate task %s", item.id)

@@ -134,12 +134,14 @@ class ClientInfo(BaseModel):
 
 
 class Preferences(BaseModel):
-    """A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:
-    the client's, then the preset's). The shell skips accents it doesn't know, so the accent list
-    lives only there."""
+    """A user's appearance (#93, D19) and notification mail (S3-33); null = no choice yet (scheme:
+    auto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so
+    the accent list lives only there."""
 
     color_scheme: Literal["light", "dark", "auto"] | None = None
     accent: str | None = Field(default=None, pattern=r"^[a-z]{2,20}$")
+    email_notifications: Literal["on", "off"] | None = None
+    """`off`: no notification mail (S3-33); the bell still lists them. null: no choice yet (on)."""
 
 
 class PreferencesIn(Preferences):

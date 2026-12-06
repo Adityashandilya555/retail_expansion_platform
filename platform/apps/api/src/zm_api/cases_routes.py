@@ -46,6 +46,9 @@ class CaseRow(_Model):
     created_at: datetime
     release_version: int
     """The release the case started on, which its start values were captured on."""
+    status_key: str | None = None
+    status_label: str | None = None
+    """The business status the flow's `sets_status` last set (S3-33); null before any."""
 
 
 class FieldOut(_Model):
@@ -157,13 +160,15 @@ async def list_cases(
     response: Response,
     flow: str | None = None,
     status: Literal["open", "completed", "closed"] | None = None,
+    status_key: str | None = None,
 ) -> list[CaseRow]:
-    """Every case of the client (newest first, up to 500) with its stage states. Under a preview
-    token (#42): made-up cases of the draft's flows, one per stage."""
+    """Every case of the client (newest first, up to 500) with its stage states. `status` is the
+    lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
+    made-up cases of the draft's flows, one per stage."""
     if isinstance(uid, Preview):
         release = await preview.draft_release(ctx)
         return [CaseRow(**_row(r)) for r in preview.list_cases(release, uid, flow, status)]
-    found, truncated = await cases.list_cases(ctx, uid, flow, status)
+    found, truncated = await cases.list_cases(ctx, uid, flow, status, status_key)
     if truncated:
         response.headers["X-Truncated"] = "true"
     return [CaseRow(**_row(r)) for r in found]

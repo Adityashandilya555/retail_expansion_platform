@@ -3,7 +3,8 @@
 For each client it finishes task submissions stuck between Operaton and the client's database
 (`zm_api.tasks.reconcile`), mirrors again the people changes Operaton missed
 (`zm_api.users.resync`), emails its pending invites (S2-23, `zm_worker.invites`) and due-soon
-reminders (#219, `zm_worker.reminders`), then records a move of running cases Operaton
+reminders (#219, `zm_worker.reminders`), notifications from the engine's history and the outbox
+(#231, `zm_worker.notify`), then records a move of running cases Operaton
 finished (#66, `zm_api.migration.settle`). One
 client failing (vault or engine down) is logged and doesn't stop the others. Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the API.
@@ -18,7 +19,7 @@ import sentry_sdk
 from zm_api import migration, tasks, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
-from zm_worker import invites, reminders
+from zm_worker import invites, notify, reminders
 
 log = logging.getLogger("zm_worker.reconcile")
 
@@ -43,7 +44,10 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await users.resync(ctx, older_than=older_than)
                     if mail is not None:
                         out[row.slug] += await invites.send(ctx, mail)
-                        out[row.slug] += await reminders.send(ctx, mail)
+                    # due_soon events are emitted every pass; the reminder email only with mail
+                    out[row.slug] += await reminders.send(ctx, mail)
+                    # the bell fills without mail; mail rows wait until there is a sender (#231)
+                    out[row.slug] += await notify.send(ctx, mail)
                     await migration.settle(ctx)
                 except Exception:
                     log.exception("reconcile failed", extra={"client": row.slug})
