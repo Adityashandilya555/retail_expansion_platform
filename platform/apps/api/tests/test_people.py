@@ -76,7 +76,9 @@ def workflow() -> dict[str, Any]:
             "key": "statutory",
             "name": "Statutory licences",
             "department": "legal",
-            "tasks": [{"parallel": [{**t, "form": "qsr_licences"} for t in legal]}],
+            "tasks": [
+                {"key": "licences", "lanes": [[{**t, "form": "qsr_licences"}] for t in legal]}
+            ],
         }
     ]
     return doc
@@ -530,8 +532,8 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     async def publish_roles() -> None:
         doc = workflow()
         doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
-        doc["flows"][0]["stages"][0]["tasks"][0]["parallel"].append(  # open from the start
-            {"id": "ppl_cfo", "name": "CFO sign-off", "performer": {"role": "cfo"}}
+        doc["flows"][0]["stages"][0]["tasks"][0]["lanes"].append(  # open from the start
+            [{"id": "ppl_cfo", "name": "CFO sign-off", "performer": {"role": "cfo"}}]
         )
         vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
         async with Stack() as stack:
