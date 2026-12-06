@@ -574,7 +574,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: [(t["type"], t["v1_renders"]) for t in r["data"]],
         [(t, t in drafts.FILLABLE) for t in get_args(FieldType)],
     ),
-    ("list_templates", {}, lambda r: [t["key"] for t in r["data"]], ["matrix-retail", "qsr"]),
+    (
+        "list_templates",
+        {},
+        lambda r: [t["key"] for t in r["data"]],
+        ["blank", "matrix-retail", "qsr"],
+    ),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     (
@@ -643,6 +648,18 @@ ARGS["apply_batch"] = sent(
 ARGS["get_flow"] = {"flow": "store_launch"}
 ARGS["list_changes"] = {"limit": 5}
 ARGS["undo_change"] = {}
+ARGS["reset_draft"] = {
+    "source": {"template": "blank", "client": None, "version": None},
+    "confirmed": False,
+    "draft_sha256": None,
+}
+ARGS["import_fragment"] = {
+    "source": {"draft": True, "template": None, "client": None, "version": None},
+    "pick": {"flow": "store_launch", "stage": None},
+    "into": {"flow": "copy", "after": []},
+    "prefix": "c",
+    "draft_sha256": None,
+}
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
 BAD: Doc = {
@@ -816,6 +833,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.ctx = SimpleNamespace(
         db=FakeDb(),
         client=SimpleNamespace(slug="held"),
+        sources=None,
         operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
 
@@ -1150,7 +1168,10 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
             assert schema["additionalProperties"] is False or not properties, d["name"]
             if d["name"] != "set_flow_policy":  # its keys are optional, as it says
                 assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
-            assert not [p for p in properties if "client" in p or "tenant" in p], d["name"]
+            # reset_draft and import_fragment name the client they read a release from (#227), never
+            # the one they edit: that is the console's or the MCP's `client_id`
+            reads = d["name"] in ("reset_draft", "import_fragment")
+            assert not [p for p in properties if "tenant" in p or ("client" in p and not reads)]
     # keywords strict tool schemas don't take: the draft's validation checks these instead
     assert not re.search(
         r'"(minLength|maxLength|minimum|maximum|pattern)":',
@@ -2296,3 +2317,186 @@ def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNa
         call(held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "nope"}))["ok"]
         is False
     )
+
+
+# --- #227: reset_draft, list_templates with another client's templates ---------------------------
+
+
+class FakeSources:
+    """`ctx.sources`: another client's published releases and the saved templates, in memory."""
+
+    def __init__(self, releases: dict[tuple[str, int], Doc] | None = None, rows: Any = ()) -> None:
+        self.releases, self.rows = releases or {}, list(rows)
+
+    async def release(self, client: str, version: int) -> Doc:
+        if (client, version) not in self.releases:
+            raise tools.NotFound(f"No release v{version} of {client}")
+        return copy.deepcopy(self.releases[client, version])
+
+    async def templates(self) -> list[Any]:
+        return self.rows
+
+
+def blank() -> Doc:
+    return next(t.workflow for t in load_templates() if t.key == "blank")
+
+
+def reset_args(**source: Any) -> Doc:
+    return {
+        "source": {"template": None, "client": None, "version": None, **source},
+        "draft_sha256": None,
+    }
+
+
+def test_reset_draft_needs_confirmation(held: SimpleNamespace) -> None:
+    said = refused(held, "reset_draft", {**reset_args(template="blank"), "confirmed": False})
+    assert said.startswith("This replaces the whole draft. Ask the owner")
+    assert "undo_change restores it" in said
+
+
+def test_reset_draft_to_blank_then_undo_restores(held: SimpleNamespace) -> None:
+    undoable(held)
+    before = copy.deepcopy(held.doc)
+    result = call(held, "reset_draft", {**reset_args(template="blank"), "confirmed": True})
+    assert result["ok"], result
+    assert result["summary"] == "Reset the draft to template blank"
+    assert held.doc == blank() and held.log[-1]["tool"] == "reset_draft"
+    assert "stages" in result["diff"]
+    undone = call(held, "undo_change", {})
+    assert undone["ok"], undone
+    assert held.doc == before
+
+
+def test_reset_draft_from_another_client_logs_the_source(held: SimpleNamespace) -> None:
+    held.ctx.sources = FakeSources({("shop", 3): qsr()})
+    result = call(held, "reset_draft", {**reset_args(client="shop", version=3), "confirmed": True})
+    assert result["ok"], result
+    assert held.log[-1]["summary"].startswith("Reset the draft: copied from shop v3")
+    assert {**held.doc, "apps": None} == {**qsr(), "apps": None}
+    missing = call(held, "reset_draft", {**reset_args(client="shop", version=9), "confirmed": True})
+    assert missing["ok"] is False and missing["summary"] == "No release v9 of shop"
+
+
+def test_reset_draft_from_a_client_needs_an_owner(held: SimpleNamespace) -> None:
+    said = refused(held, "reset_draft", {**reset_args(client="shop", version=1), "confirmed": True})
+    assert said == "Another client's release can only be read by an owner"
+
+
+def test_reset_and_import_are_listed_not_strict() -> None:
+    by_name = {d["name"]: d for d in tools.definitions()}
+    for n in ("reset_draft", "import_fragment"):
+        assert by_name[n]["strict"] is False and not tools.TOOLS[n].strict
+        assert tools.TOOLS[n].act is not None and tools.TOOLS[n].edit is None
+
+
+def test_a_source_names_exactly_one_kind(held: SimpleNamespace) -> None:
+    for source in (
+        {},
+        {"template": "blank", "client": "shop", "version": 1},
+        {"client": "shop"},
+    ):
+        result = call(held, "reset_draft", {**reset_args(**source), "confirmed": True})
+        assert result["ok"] is False and held.doc == matrix_retail()
+
+
+def test_list_templates_shows_client_templates(held: SimpleNamespace) -> None:
+    row = SimpleNamespace(
+        key="shop_v2", name="Shop v2", origin="client", source_client="shop", source_version=2
+    )
+    plain = call(held, "list_templates", {})
+    assert {t["key"] for t in plain["data"]} == {"blank", "matrix-retail", "qsr"}
+    assert all(t["origin"] == "disk" and t["source"] is None for t in plain["data"])
+    held.ctx.sources = FakeSources(rows=[row])
+    found = {t["key"]: t for t in call(held, "list_templates", {})["data"]}
+    assert found["shop_v2"] == {
+        "key": "shop_v2",
+        "name": "Shop v2",
+        "origin": "client",
+        "source": "shop v2",
+    }
+
+
+def test_reset_and_import_refuse_a_stale_draft(held: SimpleNamespace) -> None:
+    from .test_fragments import args as fragment_args
+
+    held.log.append({})  # keep `held` honest: nothing was changed before
+    held.log.clear()
+    before = copy.deepcopy(held.doc)
+    stale = "0" * 64
+    reset = {**reset_args(template="blank"), "confirmed": True, "draft_sha256": stale}
+    assert "changed since you read it" in refused(held, "reset_draft", reset)
+    imp = {
+        **fragment_args({"draft": True}, {"flow": "store_launch"}, {"flow": "copy"}, "c"),
+        "draft_sha256": stale,
+    }
+    assert "changed since you read it" in refused(held, "import_fragment", imp)
+    assert held.doc == before
+    fresh = {**reset, "draft_sha256": sha(held.doc)}
+    assert call(held, "reset_draft", fresh)["ok"]
+
+
+# --- #276 review: published fields, the target's look -----------------------------------------
+
+
+def published(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *docs: Doc) -> None:
+    """The client has published `docs` (oldest first): `releases.published_fields` answers their
+    fields, as `drafts.patched` checks a change against them."""
+
+    async def found(_conn: Any) -> list[Doc]:
+        return [copy.deepcopy(d["fields"]) for d in docs]
+
+    monkeypatch.setattr(releases, "published_fields", found)
+
+
+def test_reset_draft_on_a_client_with_a_release_keeps_published_fields_hidden(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    undoable(held)
+    live = qsr()
+    live["fields"]["title"] = {"type": "number", "label": "Title as a number"}
+    published(held, monkeypatch, live)
+    held.doc = copy.deepcopy(live)  # the draft is what was published, plus work
+    held.doc["fields"]["extra"] = {"type": "text", "label": "Extra"}
+    before = copy.deepcopy(held.doc)
+    result = call(held, "reset_draft", {**reset_args(template="blank"), "confirmed": True})
+    assert result["ok"], result
+    fields = held.doc["fields"]
+    assert all(fields[k]["hidden"] is True for k in live["fields"] if k != "title")
+    assert fields["title"]["type"] == "number"  # the published definition wins
+    assert "kept published field title (type number)" in result["summary"]
+    # the same change passes the draft's own check against the published fields
+    drafts.patched(before, [{"op": "replace", "path": "", "value": held.doc}], [live["fields"]])
+    assert call(held, "undo_change", {})["ok"] and held.doc == before
+
+
+def test_a_reset_from_another_client_keeps_this_drafts_look(held: SimpleNamespace) -> None:
+    source = qsr()
+    source["apps"]["theme"], source["apps"]["accent"] = "other", "teal"
+    held.doc["apps"]["theme"], held.doc["apps"]["accent"] = "quartz", "slate"
+    held.ctx.sources = FakeSources({("shop", 1): source})
+    result = call(held, "reset_draft", {**reset_args(client="shop", version=1), "confirmed": True})
+    assert result["ok"], result
+    assert (held.doc["apps"]["theme"], held.doc["apps"]["accent"]) == ("quartz", "slate")
+    assert held.doc["apps"]["pages"] == source["apps"]["pages"]
+    assert result["summary"].endswith("kept this draft's look")
+    # a disk template brings its own look
+    again = call(held, "reset_draft", {**reset_args(template="qsr"), "confirmed": True})
+    assert again["ok"] and "look" not in again["summary"]
+
+
+def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNamespace) -> None:
+    source = qsr()
+    source["apps"]["accent"] = "teal"
+    row = SimpleNamespace(
+        key="shop_v1",
+        name="S",
+        origin="client",
+        workflow=source,
+        source_client="s",
+        source_version=1,
+    )
+    held.ctx.sources = FakeSources(rows=[row])
+    held.doc["apps"]["accent"] = "slate"
+    result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
+    assert result["ok"], result
+    assert held.doc["apps"]["accent"] == "slate"
