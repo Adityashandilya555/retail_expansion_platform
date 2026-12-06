@@ -7,6 +7,7 @@ import copy
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import cases, cases_routes, tasks
 from zm_api.context import Resolver
+from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, time_of
 from zm_api.registry import Client
@@ -368,6 +370,41 @@ def test_history_is_read_in_chunks_and_a_full_page_is_an_error() -> None:
     full = SimpleNamespace(operaton=FakeEngine(2))  # more rows than 1 name allows: not trusted
     with pytest.raises(RuntimeError, match="passed"):
         asyncio.run(cases.history_variables(full, ids[:10], ["x"]))  # type: ignore[arg-type]
+
+
+class FakeStarting:
+    def __init__(self, tree: dict[str, Any], incidents: list[dict[str, Any]], gone: bool = False):
+        self.tree, self.found, self.gone = tree, incidents, gone
+
+    async def activity_instances(self, instance: str) -> dict[str, Any]:
+        if self.gone:
+            raise NotFound("Not found")  # what OperatonClient raises on a 404
+        return self.tree
+
+    async def incidents(self, instance: str) -> list[dict[str, Any]]:
+        self.asked = True
+        return self.found
+
+
+def test_a_case_between_stages_is_moving_to_the_next_and_stuck_once_retries_ran_out() -> None:
+    """#261: a stage's start is a job; until it runs, the case shows "Moving to <stage>"."""
+    stages = matrix_retail()["flows"][0]["stages"]
+    tree = {
+        "childActivityInstances": [{"activityId": "call_finance"}],
+        "childTransitionInstances": [{"activityId": "call_legal"}, {"activityId": "join_x"}],
+    }
+
+    def run(engine: FakeStarting) -> list[cases.Starting]:
+        ctx = SimpleNamespace(operaton=engine)
+        return asyncio.run(cases.starting(ctx, "pi", stages))  # type: ignore[arg-type]
+
+    legal = next(s["name"] for s in stages if s["key"] == "legal")
+    assert run(FakeStarting(tree, [])) == [cases.Starting("legal", legal)]
+    stuck = [{"activityId": "call_legal", "incidentMessage": "Unknown property"}]
+    assert run(FakeStarting(tree, stuck)) == [cases.Starting("legal", legal, stuck=True)]
+    assert run(FakeStarting({}, [], gone=True)) == []  # it ended meanwhile
+    idle = FakeStarting({"childActivityInstances": [{"activityId": "call_legal"}]}, stuck)
+    assert run(idle) == [] and not hasattr(idle, "asked")  # nothing starting: no incident call
 
 
 def test_department_list_makes_one_history_call_per_501_cases(

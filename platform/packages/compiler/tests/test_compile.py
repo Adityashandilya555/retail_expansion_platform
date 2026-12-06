@@ -231,6 +231,24 @@ def test_a_lane_task_with_a_skip_rule_enters_and_leaves_through_gateways() -> No
     ]
 
 
+def test_only_a_stage_start_is_asynchronous() -> None:
+    """#261: finishing a stage commits the user's step before the next stage starts. The job runs
+    the stage up to its first task, so the first step's `skip_if` and assignee fail as an incident;
+    every later step's branches still run in the user's request, so a bad condition fails there."""
+    import re
+
+    r = compile(template("matrix-retail"), "matrix-retail")
+    for name, blob in r.bpmn.items():
+        xml = blob.decode()
+        asyncs = re.findall(r'<bpmn:(\w+) id="([^"]+)"[^>]*operaton:asyncBefore="true"', xml)
+        calls = re.findall(r'<bpmn:callActivity id="([^"]+)"', xml)
+        assert sorted(i for _, i in asyncs) == sorted(calls), name
+        assert {k for k, _ in asyncs} <= {"callActivity"}
+        assert xml.count("<operaton:failedJobRetryTimeCycle>R3/PT1M<") == len(calls)
+    main = r.bpmn["zm_matrix_retail__store_launch.bpmn"].decode()
+    assert 'id="call_legal"' in main and main.count('operaton:asyncBefore="true"') >= 2
+
+
 def _with_cfo(two_stage: dict[str, Any]) -> dict[str, Any]:
     two_stage["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
     return two_stage

@@ -831,6 +831,17 @@ def events(
     return [created, *sorted(found, key=lambda e: e.at)]
 
 
+@dataclass(frozen=True)
+class Starting:
+    """A stage the case is moving to (#261): its start is a job the engine runs seconds after the
+    step before it committed. `stuck`: the job failed every retry (an incident); the owner sees
+    the engine's message, this says only that it is waiting on them."""
+
+    stage: str
+    name: str
+    stuck: bool = False
+
+
 @dataclass
 class CaseDetail:
     row: CaseRow
@@ -838,8 +849,33 @@ class CaseDetail:
     open_tasks: list[OpenTask] = field(default_factory=list)
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
+    starting: list[Starting] = field(default_factory=list)
     can_repair: bool = False
     """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
+
+
+async def starting(
+    ctx: ClientContext, instance_id: str, stages: list[Mapping[str, Any]]
+) -> list[Starting]:
+    """The stages a running case is moving to: the main process's asynchronous continuations
+    before `call_<stage>` (transition instances, not yet started), and whether one is stuck."""
+    try:
+        tree = await ctx.operaton.activity_instances(instance_id)
+    except NotFound:  # ended (or was deleted) between reading its status and now
+        return []
+    names = {s["key"]: s["name"] for s in stages}
+    waiting = [
+        a
+        for t in tree.get("childTransitionInstances") or []
+        if (a := str(t.get("activityId", ""))).startswith("call_") and a[5:] in names
+    ]
+    if not waiting:  # the usual case: no stage start pending, so no incident to look for
+        return []
+    try:
+        failed = {i.get("activityId") for i in await ctx.operaton.incidents(instance_id)}
+    except NotFound:
+        return []
+    return [Starting(a[5:], names[a[5:]], a in failed) for a in waiting]
 
 
 async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
@@ -1135,5 +1171,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 for r in repairs
             ],
             repaired,
+        ),
+        starting=(
+            await starting(ctx, case.process_instance_id, flow_def["stages"])
+            if row.status == "open"
+            else []
         ),
     )

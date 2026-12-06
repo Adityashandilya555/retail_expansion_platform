@@ -1779,6 +1779,13 @@ export interface components {
             /** Stages */
             stages: components["schemas"]["StageOut"][];
             /**
+             * Starting
+             * @description Stages the case is moving to (issue 261): the step before them is done, and the engine starts
+             *     them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner".
+             * @default []
+             */
+            starting: components["schemas"]["StartingOut"][];
+            /**
              * Status
              * @enum {string}
              */
@@ -3345,6 +3352,19 @@ export interface components {
              * @description That sub-flow's name: shown as a group label over its stages.
              */
             via_name?: string | null;
+        };
+        /** StartingOut */
+        StartingOut: {
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Stuck
+             * @description The stage's start failed every retry: it waits for the owner (issue 261).
+             * @default false
+             */
+            stuck: boolean;
         };
         /** StepOut */
         StepOut: {

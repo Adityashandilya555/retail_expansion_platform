@@ -182,7 +182,13 @@ class _Compiler:
                 p.flow(f"join_{k}", f"call_{k}")
             if isinstance(s, SubflowUse):
                 sub = self.wf.subflows[s.use]
-                p.node(f"call_{k}", "call", sub.name, called=subflow_process_key(self.slug, s.use))
+                p.node(
+                    f"call_{k}",
+                    "call",
+                    sub.name,
+                    called=subflow_process_key(self.slug, s.use),
+                    async_before=True,  # #261: as a stage start below
+                )
                 for inner in sub.stages:
                     p.node(
                         f"closed_{inner.key}",
@@ -198,6 +204,10 @@ class _Compiler:
                     "call",
                     s.name,
                     called=f"{key}__{k}",
+                    # #261: the step that finished the last stage commits before this one starts,
+                    # so a failure here is a retried job (then an incident), never the user's
+                    # rollback
+                    async_before=True,
                     listeners=[
                         ("start", set_var("stage", s.name)),
                         ("start", set_var(f"m_{k}", "in progress")),
