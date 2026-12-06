@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 import httpx
 import pytest
@@ -43,7 +44,10 @@ def test_candidate_users_and_priority_on_the_engine() -> None:
             ).json()[0]
             xml = rest.get(f"/process-definition/{stage['id']}/xml").json()["bpmn20Xml"]
             assert 'operaton:candidateUsers="${reviewers}"' in xml
-            assert 'operaton:priority="${(area &gt; 500) ? 100 : 50}"' in xml
+            # the rule renders through the compiler's typed-condition path; the engine must
+            # keep the same attribute the compiler produced
+            expr = quoteattr("${((area != null && area > 500)) ? 100 : 50}")
+            assert f"operaton:priority={expr}" in xml
             assert 'operaton:priority="75"' in xml
         finally:
             rest.delete(f"/deployment/{deployment}", params={"cascade": "true"})
