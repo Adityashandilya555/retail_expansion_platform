@@ -201,6 +201,9 @@ class Engine:
     async def history_variables(self, ids: list[str], names: list[str], **_: Any) -> list[dict]:
         return [{"processInstanceId": ids[0], "name": "case_status", "value": "open"}]
 
+    async def activity_instances(self, pid: str) -> dict:
+        return {"childActivityInstances": []}
+
     async def history_activities(self, pid: str) -> list[dict]:
         return [
             {
