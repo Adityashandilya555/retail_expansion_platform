@@ -332,6 +332,8 @@ class Outcome(_Model):
     to: str | None = None
     """A task id in the same stage, `@close` (close the case) or `@end`; default: next step."""
     comment_required: bool = False
+    sets_status: Id | None = None
+    """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's, #231)."""
 
 
 class Option(_Model):
@@ -418,6 +420,15 @@ class Sla(_SlaModel):
     on_breach: Breach | None = None
 
 
+class ApprovalStatuses(_Model):
+    """Each a key of the flow's `statuses` (#231)."""
+
+    approved: Id | None = None
+    """Set by the last approval of the chain."""
+    rejected: Id | None = None
+    sent_back: Id | None = None
+
+
 class Approval(_Model):
     chain: list[DeptLevel] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
@@ -429,6 +440,7 @@ class Approval(_Model):
     """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
     sla: Sla | None = None
     """Applies to every approval step of the chain (#219)."""
+    sets_status: ApprovalStatuses | None = None
 
 
 class Route(_Model):
@@ -454,6 +466,8 @@ class Task(_Model):
     """None: Operaton's default, 50 (#250)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
+    sets_status: Id | None = None
+    """A key of the flow's `statuses`: the case shows it once the task completes (#231)."""
 
 
 class ParallelGroup(_Model):
@@ -472,6 +486,13 @@ StageItem = Annotated[
 ]
 
 
+class StageStatuses(_Model):
+    """Each a key of the flow's `statuses` (#231)."""
+
+    start: Id | None = None
+    end: Id | None = None
+
+
 class Stage(_Model):
     key: Id
     name: Text
@@ -481,6 +502,7 @@ class Stage(_Model):
     tasks: list[StageItem] = Field(min_length=1)
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
+    sets_status: StageStatuses | None = None
 
 
 class Subflow(_Model):
@@ -522,6 +544,59 @@ class Start(_Model):
     form: str
 
 
+class StatusDef(_Model):
+    key: Id
+    label: Text
+    """What the case header and the case table show."""
+
+
+NotifyOn = str
+"""One of `task_assigned`, `approved`, `rejected`, `sent_back`, `stage_completed`, `case_completed`,
+`case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
+
+
+def _recipient_tag(v: Any) -> str | None:
+    if v in ("performer", "initiator"):
+        return v
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "role" in keys:
+        return "RolePerformer"
+    if "from_field" in keys:
+        return "FieldPerformer"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+Recipient = Annotated[
+    Annotated[Literal["performer"], Tag("performer")]
+    | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    Discriminator(
+        _recipient_tag,
+        custom_error_type="recipient",
+        custom_error_message=(
+            'notify "performer", "initiator", {department, level}, {role: <key>} '
+            "or {from_field: <user field>}"
+        ),
+    ),
+]
+
+
+class NotifyRule(_Model):
+    on: NotifyOn
+    to: Recipient
+    channel: Literal["email", "in_app"]
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -538,6 +613,12 @@ class Flow(_Model):
     """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
     correct_by: list[PolicyPerformer] | None = None
     """Who may correct a submitted value (#260). Unset: client admins only."""
+    statuses: list[StatusDef] = []
+    """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    notify: list[NotifyRule] | None = None
+    """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
+    app, approved and rejected to the initiator by email, escalated to its targets in the app);
+    `[]`: nobody."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

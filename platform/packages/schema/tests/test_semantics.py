@@ -376,3 +376,45 @@ def test_people_from_field_on_a_single_user_field_is_refused(minimal: dict[str, 
     assert [e.path for e in validate(minimal)] == [path.replace("people_from_field", "from_field")]
     minimal["fields"]["visit"]["multiple"] = True  # only a user field may be multiple
     assert "fields.visit.multiple" in [e.path for e in validate(minimal)]
+
+
+def test_sets_status_must_name_a_flow_status(minimal: dict[str, Any]) -> None:
+    flow = minimal["flows"][0]
+    t = _task(minimal)
+    t["sets_status"] = "won"
+    t["outcomes"] = [{"id": "yes", "label": "Yes", "sets_status": "lost"}]
+    flow["stages"][0]["sets_status"] = {"start": "won", "end": "nope"}
+    paths = {e.path for e in validate(minimal)}
+    assert paths == {
+        "flows[0].stages[0].tasks[0].sets_status",
+        "flows[0].stages[0].tasks[0].outcomes[0].sets_status",
+        "flows[0].stages[0].sets_status.start",
+        "flows[0].stages[0].sets_status.end",
+    }
+    flow["statuses"] = [{"key": "won", "label": "Won"}, {"key": "lost", "label": "Lost"}]
+    flow["stages"][0]["sets_status"]["end"] = "won"
+    assert validate(minimal) == []
+    flow["statuses"].append({"key": "won", "label": "Again"})  # keys are unique
+    assert [e.path for e in validate(minimal)] == ["flows[0].statuses[2].key"]
+    flow["statuses"].pop()
+    flow["notify"] = [{"on": "status_changed:gone", "to": "initiator", "channel": "email"}]
+    assert [e.path for e in validate(minimal)] == ["flows[0].notify[0].on"]
+    flow["notify"] = [
+        {"on": "status_changed:won", "to": {"from_field": "visit"}, "channel": "in_app"},
+        {"on": "approved", "to": {"role": "nobody"}, "channel": "in_app"},
+    ]
+    assert [e.path for e in validate(minimal)] == [
+        "flows[0].notify[0].to.from_field",  # visit isn't a user field
+        "flows[0].notify[1].to",
+    ]
+
+
+def test_due_soon_email_to_performer_is_refused(minimal: dict[str, Any]) -> None:
+    flow = minimal["flows"][0]
+    flow["notify"] = [{"on": "due_soon", "to": "performer", "channel": "email"}]
+    errors = validate(minimal)
+    assert [e.message for e in errors] == ["Reminders already email the performer"]
+    flow["notify"] = [{"on": "due_soon", "to": "performer", "channel": "in_app"}]
+    assert validate(minimal) == []
+    flow["notify"] = []
+    assert validate(minimal) == []
