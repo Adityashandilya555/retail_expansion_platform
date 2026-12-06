@@ -48,7 +48,7 @@ class CaseRow(_Model):
     """The release the case started on, which its start values were captured on."""
     status_key: str | None = None
     status_label: str | None = None
-    """The business status the flow's `sets_status` last set (#231); null before any."""
+    """The business status the flow's `sets_status` last set (S3-33); null before any."""
 
 
 class FieldOut(_Model):
@@ -163,7 +163,7 @@ async def list_cases(
     status_key: str | None = None,
 ) -> list[CaseRow]:
     """Every case of the client (newest first, up to 500) with its stage states. `status` is the
-    lifecycle; `status_key` a business status of the flow (#231). Under a preview token (#42):
+    lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
     made-up cases of the draft's flows, one per stage."""
     if isinstance(uid, Preview):
         release = await preview.draft_release(ctx)

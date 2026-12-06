@@ -183,7 +183,7 @@ export interface paths {
         /**
          * List Cases
          * @description Every case of the client (newest first, up to 500) with its stage states. `status` is the
-         *     lifecycle; `status_key` a business status of the flow (#231). Under a preview token (#42):
+         *     lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
          *     made-up cases of the draft's flows, one per stage.
          */
         get: operations["list_cases_app_cases_get"];
@@ -1940,7 +1940,7 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (#231); null before any.
+             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
              */
             status_label?: string | null;
             /** Tasks */
@@ -2029,7 +2029,7 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (#231); null before any.
+             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
              */
             status_label?: string | null;
             /**
@@ -3175,7 +3175,7 @@ export interface components {
         };
         /**
          * Preferences
-         * @description A user's appearance (#93, D19) and notification mail (#231); null = no choice yet (scheme:
+         * @description A user's appearance (#93, D19) and notification mail (S3-33); null = no choice yet (scheme:
          *     auto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so
          *     the accent list lives only there.
          */

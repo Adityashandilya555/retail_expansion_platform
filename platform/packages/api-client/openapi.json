@@ -589,7 +589,7 @@
                 "type": "null"
               }
             ],
-            "description": "The business status the flow's `sets_status` last set (#231); null before any.",
+            "description": "The business status the flow's `sets_status` last set (S3-33); null before any.",
             "title": "Status Label"
           },
           "tasks": {
@@ -756,7 +756,7 @@
                 "type": "null"
               }
             ],
-            "description": "The business status the flow's `sets_status` last set (#231); null before any.",
+            "description": "The business status the flow's `sets_status` last set (S3-33); null before any.",
             "title": "Status Label"
           },
           "title": {
@@ -3668,7 +3668,7 @@
         "type": "object"
       },
       "Preferences": {
-        "description": "A user's appearance (#93, D19) and notification mail (#231); null = no choice yet (scheme:\nauto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so\nthe accent list lives only there.",
+        "description": "A user's appearance (#93, D19) and notification mail (S3-33); null = no choice yet (scheme:\nauto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so\nthe accent list lives only there.",
         "properties": {
           "accent": {
             "anyOf": [
@@ -6532,7 +6532,7 @@
     },
     "/app/cases": {
       "get": {
-        "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (#231). Under a preview token (#42):\nmade-up cases of the draft's flows, one per stage.",
+        "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):\nmade-up cases of the draft's flows, one per stage.",
         "operationId": "list_cases_app_cases_get",
         "parameters": [
           {

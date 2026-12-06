@@ -333,7 +333,7 @@ class Outcome(_Model):
     """A task id in the same stage, `@close` (close the case) or `@end`; default: next step."""
     comment_required: bool = False
     sets_status: Id | None = None
-    """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's, #231)."""
+    """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."""
 
 
 class Option(_Model):

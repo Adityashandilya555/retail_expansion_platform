@@ -207,7 +207,7 @@ export interface Outcome {
   to?: string | null;
   comment_required?: boolean;
   /**
-   * A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's, #231).
+   * A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's).
    */
   sets_status?: string | null;
 }

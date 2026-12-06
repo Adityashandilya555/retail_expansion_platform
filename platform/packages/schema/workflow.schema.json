@@ -1196,7 +1196,7 @@
             }
           ],
           "default": null,
-          "description": "A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's, #231)."
+          "description": "A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."
         }
       },
       "required": [
