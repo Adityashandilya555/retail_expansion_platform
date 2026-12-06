@@ -1,0 +1,118 @@
+"""Typed conditions → JUEL (#214): escaped, null-safe, and no method an author can choose.
+The engine runs every shared vector in test_deploy.py."""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import TypeAdapter
+
+from zm_compiler.conditions import fields_read, juel, literal
+from zm_schema.models import Condition
+
+VECTORS = json.loads(
+    (Path(__file__).parents[2] / "schema/tests/condition_vectors.json").read_text()
+)
+TYPES = {k: f["type"] for k, f in VECTORS["fields"].items()}
+CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
+
+
+def compiled(cond: dict[str, Any]) -> str:
+    return juel(CONDITION.validate_python(cond), TYPES, VECTORS["levels"])
+
+
+def test_text_is_one_escaped_literal() -> None:
+    """Acceptance: `x') || true || ('` stays one string literal."""
+    assert literal("x') || true || ('") == "'x\\') || true || (\\''"
+    assert literal("a\\'b") == "'a\\\\\\'b'"
+    assert compiled({"field": "name", "op": "eq", "value": "x') || true || ('"}) == (
+        "(name != null && name != '' && name == 'x\\') || true || (\\'')"
+    )
+
+
+def test_numbers_are_formatted_here() -> None:
+    assert [literal(x) for x in (5, 5.0, -1.5, 100000)] == ["5", "5", "-1.5", "100000"]
+    with pytest.raises(Exception, match="text or a number"):
+        literal(True)
+    assert literal(2**63 - 1) == "9223372036854775807"
+    assert literal(1e20) == "1e+20"  # not 100000000000000000000: JUEL would read a long
+    with pytest.raises(Exception, match="64 bits"):
+        literal(2**63)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(Exception, match="finite"):
+            literal(bad)
+    for bad in ("a\nb", "\uffff", "\ud800"):
+        with pytest.raises(Exception, match="control"):
+            literal(bad)
+
+
+@pytest.mark.parametrize("key", ["empty", "not", "div", "instanceof", "null", "execution", "task"])
+def test_an_el_word_is_never_a_rule_variable(key: str) -> None:
+    with pytest.raises(Exception, match="can't be a rule variable"):
+        juel(CONDITION.validate_python({"field": key, "op": "is_set"}), {key: "number"}, {})
+
+
+@pytest.mark.parametrize(
+    ("cond", "expr"),
+    [
+        ({"field": "area", "op": "gt", "value": 100}, "(area != null && area > 100)"),
+        ({"field": "area", "op": "is_set"}, "(area != null)"),
+        ({"field": "name", "op": "is_empty"}, "(name == null || name == '')"),
+        ({"field": "tags", "op": "is_empty"}, "(tags == null || tags == ',,')"),
+        (
+            {"field": "rent", "op": "gt", "value": {"field": "budget"}},
+            "(rent != null && budget != null && rent > budget)",
+        ),
+        (
+            {"field": "area", "op": "between", "value": [10, 20]},
+            "(area != null && area >= 10 && area <= 20)",
+        ),
+        (
+            {"field": "tags", "op": "contains_any", "value": ["a", "b"]},
+            "(tags != null && (tags.contains(',a,') || tags.contains(',b,')))",
+        ),
+        ({"field": "ok", "op": "is_false"}, "(ok == false)"),
+        (
+            {"field": "opened", "op": "before", "value": "2026-01-01"},
+            "(opened != null && opened != '' && opened < '2026-01-01')",
+        ),
+        (
+            {"initiator_at_least": {"department": "bd", "level": 2}},
+            "(initiator_groups.contains(',bd__L2,') || initiator_groups.contains(',bd__L3,'))",
+        ),
+        ({"outcome": {"task": "bd_review", "is": "approve"}}, "(bd_review_outcome == 'approve')"),
+        ({"not": {"field": "ok", "op": "is_true"}}, "!((ok == true))"),
+        # a legacy rule's own brackets don't make it one group: `!` always gets its own
+        ({"not": {"legacy": "a) || (b"}}, "!((a) || (b))"),
+        (
+            {"field": "name", "op": "eq", "value": {"field": "name2"}},
+            "(name != null && name != '' && name2 != null && name2 != '' && name == name2)",
+        ),
+        ({"legacy": "not empty vendor_code"}, "(not empty vendor_code)"),
+    ],
+)
+def test_each_condition_compiles_null_safe(cond: dict[str, Any], expr: str) -> None:
+    assert compiled(cond) == expr
+
+
+@pytest.mark.parametrize("v", VECTORS["vectors"], ids=lambda v: v["name"])
+def test_no_vector_compiles_to_a_method_call_of_its_own(v: dict[str, Any]) -> None:
+    expr = compiled(v["condition"])
+    outside_strings = re.sub(r"'(?:[^'\\]|\\.)*'", "''", expr)
+    assert "${" not in outside_strings and "#{" not in outside_strings
+    assert set(re.findall(r"\.(\w+)\(", outside_strings)) <= {"contains"}
+
+
+def test_every_field_a_condition_reads_is_listed_once() -> None:
+    cond = CONDITION.validate_python(
+        {
+            "all": [
+                {"field": "rent", "op": "gt", "value": {"field": "budget"}},
+                {"not": {"field": "rent", "op": "is_set"}},
+                {"outcome": {"task": "t", "is": "x"}},
+            ]
+        }
+    )
+    assert fields_read(cond) == ["rent", "budget"]

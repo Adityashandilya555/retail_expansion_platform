@@ -144,3 +144,34 @@ def test_a_flow_key_starting_sub_dunder_is_refused(doc: dict[str, Any]) -> None:
     errors = validate(doc)
     assert [e.path for e in errors] == ["flows[0].key"]
     assert "reserved" in errors[0].message
+
+
+def test_a_rule_after_a_use_reads_its_outcomes_and_a_stage_key_is_unreadable(
+    doc: dict[str, Any],
+) -> None:
+    """#214 with #252: a sub-flow's tasks are decided once its use is done, and its stages'
+    `m_<key>` are the engine's names, not fields."""
+    doc["subflows"]["kyc"]["stages"][1]["tasks"][0]["outcomes"] = [
+        {"id": "ok", "label": "Clear"},
+        {"id": "stop", "label": "Stop"},
+    ]
+    later = _stage("wrap_up", "t_wrap", ["kyc_step"])
+    later["tasks"][0]["skip_if"] = {"outcome": {"task": "t_aml", "is": "stop"}}
+    doc["flows"][0]["stages"].append(later)
+    assert validate(doc) == []
+    early = doc["flows"][0]["stages"][0]["tasks"][0]
+    early["skip_if"] = {"outcome": {"task": "t_aml", "is": "stop"}}
+    assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[0].skip_if.outcome.task"]
+    del early["skip_if"]
+    doc["fields"]["m_aml"] = {"type": "text", "label": "Oops"}
+    later["tasks"][0]["skip_if"] = {"field": "m_aml", "op": "is_set"}
+    assert any("engine" in e.message for e in validate(doc))
+
+
+def test_a_v1_rule_inside_a_subflow_is_migrated(doc: dict[str, Any]) -> None:
+    from zm_schema.versioning import upgrade
+
+    v1 = copy.deepcopy(doc) | {"schema_version": 1}
+    v1["subflows"]["kyc"]["stages"][1]["tasks"][0]["skip_if"] = "not empty vendor_code"
+    task = upgrade(v1)["subflows"]["kyc"]["stages"][1]["tasks"][0]
+    assert task["skip_if"] == {"legacy": "not empty vendor_code"}
