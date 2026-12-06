@@ -24,6 +24,7 @@ from zm_api.agent import tools
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import migrate
+from zm_schema.blocks import blocks_in, tasks_in
 from zm_schema.models import FieldType
 
 from ..test_catalogue import manifests
@@ -49,9 +50,9 @@ def stage(doc: Doc, key: str) -> Doc:
 
 
 def ids(doc: Doc, key: str) -> list[Any]:
-    """A stage's task ids in order, a parallel group as a list."""
+    """A stage's task ids in order, a block's (#215) as a list."""
     return [
-        [t["id"] for t in i["parallel"]] if "parallel" in i else i["id"]
+        [t["id"] for t in tasks_in([i])] if "lanes" in i or "branches" in i else i["id"]
         for i in stage(doc, key)["tasks"]
     ]
 
@@ -87,7 +88,59 @@ SLOT = {
 }
 
 
+def new(task_id: str) -> Doc:
+    """A new task for a block tool (#215)."""
+    return {
+        "id": task_id,
+        "name": task_id.title(),
+        "performer": {"initiator": True},
+        "form": None,
+        "show": [],
+    }
+
+
+def blk(doc: Doc, key: str) -> Doc:
+    """A stage block by key (#215)."""
+    stages = [s for f in doc["flows"] for s in f["stages"] if "tasks" in s]
+    return next(b for s in stages for b in blocks_in(s["tasks"]) if b["key"] == key)
+
+
+def lane_ids(block: Doc) -> list[list[str]]:
+    return [[t["id"] for t in tasks_in(lane)] for lane in block["lanes"]]
+
+
+SIGNOFF = "nso_signoff_lanes"
+BIG = {"field": "site_name", "op": "is_set"}
+DECISION = {
+    "key": "big",
+    "name": "Big site?",
+    "mode": "first",
+    "branches": [
+        {
+            "label": "Big",
+            "when": BIG,
+            "steps": [{"id": "nso_cfo", "name": "Cfo", "performer": {"initiator": True}}],
+        }
+    ],
+}
+PAIR = {
+    "key": "pair",
+    "lanes": [
+        [{"id": "nso_a", "name": "A", "performer": {"initiator": True}}],
+        [{"id": "nso_b", "name": "B", "performer": {"initiator": True}}],
+    ],
+}
+
+
+def _nso(d: Doc) -> list[Doc]:
+    return stage(d, "nso")["tasks"]
+
+
 PREP: dict[str, Callable[[Doc], None]] = {
+    # #215: blocks the template doesn't have
+    "remove_lane": lambda d: blk(d, SIGNOFF)["lanes"].append([dict(PAIR["lanes"][0][0])]),
+    "update_decision": lambda d: _nso(d).insert(3, copy.deepcopy(DECISION)),
+    "remove_step_block": lambda d: _nso(d).insert(3, copy.deepcopy(PAIR)),
     # an edit that removes what the template always uses finds its target here, so such a row
     # runs on its own (`test_each_edit...`) but not in the one-after-another run, which has none
     "remove_department": lambda d: d["org"]["departments"].append(
@@ -317,9 +370,86 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "move_task",
-        {"task_id": "prj_push_nso", "flow": "store_launch", "stage": "nso", "before": "nso_comms"},
+        {
+            "task_id": "prj_push_nso",
+            "flow": "store_launch",
+            "stage": "nso",
+            "before": "nso_comms",
+            "into": None,
+        },
         lambda d: ("prj_push_nso" in ids(d, "project"), ids(d, "nso")[:2]),
         (False, ["prj_push_nso", "nso_comms"]),
+    ),
+    (
+        "add_lane",
+        {"flow": "store_launch", "stage": "nso", "block": SIGNOFF, "steps": [new("nso_extra")]},
+        lambda d: lane_ids(blk(d, SIGNOFF)),
+        [["nso_signoff"], ["nso_project_signoff"], ["nso_extra"]],
+    ),
+    (
+        "remove_lane",  # the third lane (PREP); a lane with tasks needs the owner's yes
+        {"flow": "store_launch", "stage": "nso", "block": SIGNOFF, "lane": 2, "confirmed": True},
+        lambda d: lane_ids(blk(d, SIGNOFF)),
+        [["nso_signoff"], ["nso_project_signoff"]],
+    ),
+    (
+        "add_decision",
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "before": "nso_launch_ready",
+            "key": "big",
+            "name": "Big site?",
+            "mode": "first",
+            "branches": [{"label": "Big", "when": BIG, "steps": [new("nso_cfo")]}],
+            "otherwise": [],
+        },
+        lambda d: (_nso(d)[-2]["key"], [t["id"] for t in tasks_in([_nso(d)[-2]])]),
+        ("big", ["nso_cfo"]),
+    ),
+    (
+        "update_decision",
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "key": "big",
+            "name": "Spend",
+            "mode": "all",
+            "branches": [
+                {"label": "Large", "when": BIG, "steps": None},
+                {"label": "Other", "when": {"not": BIG}, "steps": [new("nso_other")]},
+            ],
+            "confirmed": False,
+        },
+        lambda d: (
+            blk(d, "big")["mode"],
+            [(b["label"], [t["id"] for t in b["steps"]]) for b in blk(d, "big")["branches"]],
+        ),
+        ("all", [("Large", ["nso_cfo"]), ("Other", ["nso_other"])]),
+    ),
+    (
+        "add_parallel",
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "before": "nso_launch_ready",
+            "key": "pair",
+            "lanes": [[new("nso_a")], [new("nso_b")]],
+        },
+        lambda d: lane_ids(blk(d, "pair")),
+        [["nso_a"], ["nso_b"]],
+    ),
+    (
+        "remove_step_block",  # the block goes, its tasks stay in its place
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "block": "pair",
+            "keep_steps": True,
+            "confirmed": True,
+        },
+        lambda d: [i.get("id", i.get("key")) for i in _nso(d)][3:5],
+        ["nso_a", "nso_b"],
     ),
     (
         "remove_task",  # out of a parallel group of two: the group becomes its other task
@@ -2122,3 +2252,24 @@ def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNa
         call(held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "nope"}))["ok"]
         is False
     )
+
+
+def test_a_task_moves_into_a_lane_and_out_of_it(held: SimpleNamespace) -> None:
+    """#215: `into` puts it in a block's lane; taking a lane's last task drops the lane, and a
+    block left with one lane becomes that lane's tasks."""
+    into = {"block": SIGNOFF, "lane": 1, "branch": None, "otherwise": False}
+    move = {"task_id": "nso_comms", "flow": "store_launch", "stage": "nso", "before": None}
+    assert call(held, "move_task", sent("move_task", {**move, "into": into}))["ok"]
+    assert lane_ids(blk(held.doc, SIGNOFF)) == [
+        ["nso_signoff"],
+        ["nso_project_signoff", "nso_comms"],
+    ]
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "nso_signoff"}))["ok"]
+    assert ids(held.doc, "nso")[-3:] == ["nso_project_signoff", "nso_comms", "nso_launch_ready"]
+
+
+def test_removing_a_lane_with_tasks_needs_the_owners_yes(held: SimpleNamespace) -> None:
+    args = {"flow": "store_launch", "stage": "nso", "block": SIGNOFF, "lane": 0}
+    result = call(held, "remove_lane", sent("remove_lane", {**args, "confirmed": False}))
+    assert result["ok"] is False and "nso_signoff" in result["summary"]
+    assert held.doc == matrix_retail()

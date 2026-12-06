@@ -25,7 +25,7 @@ from uuid import UUID
 
 import jsonpatch
 from jsonpointer import JsonPointer
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import text
 
 from zm_api import drafts, templates
@@ -34,8 +34,9 @@ from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_compiler import process_key
 from zm_schema import approvals as policy
 from zm_schema import audience, catalogue, flat_stages
+from zm_schema.blocks import tasks_in
 from zm_schema.errors import loc_to_path
-from zm_schema.models import FieldType
+from zm_schema.models import Condition, FieldType
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -318,13 +319,112 @@ class TaskChanges(_Edit):
     """Empty = none."""
 
 
+class Into(_Args):
+    """A sequence inside a block (#215): one lane of a parallel block, one branch of a decision,
+    or its otherwise."""
+
+    block: str
+    """The block's key, from get_overview."""
+    lane: int | None
+    """A parallel block's lane, from 0; else null."""
+    branch: int | None
+    """A decision's branch, from 0; null with `otherwise` false for a parallel block."""
+    otherwise: bool
+    """True: the decision's otherwise."""
+
+
 class TaskMove(_Edit):
     task_id: str
     flow: str
     """Flow key, from get_overview."""
     stage: str
     before: str | None
-    """Put it before this task of the stage; null = at its end."""
+    """Put it before this task or block (in the same sequence); null = at the end."""
+    into: Into | None
+    """Inside a block (#215); null = the stage's own sequence (or `before`'s)."""
+
+
+class BranchIn(_Args):
+    label: str
+    when: dict[str, Any]
+    """The rule, as a task's skip_if: e.g. `{"field": "spend", "op": "gt", "value": 1000000}`,
+    `{"outcome": {"task": "review", "is": "approve"}}`, `{"all": [...]}`. It reads only fields
+    filled earlier."""
+    steps: list[NewTask]
+    """The branch's new tasks, in order: at least one."""
+
+
+class DecisionIn(_Edit):
+    flow: str
+    stage: str
+    before: str | None
+    """Insert before this task or block; null = the stage's end."""
+    key: str
+    """Unique among the stage's tasks and blocks: a letter, then letters, digits or `_`."""
+    name: str
+    mode: Literal["first", "all"]
+    """first: the first branch that holds, else otherwise. all: every branch that holds, at
+    once, else otherwise."""
+    branches: list[BranchIn]
+    otherwise: list[NewTask]
+    """New tasks when no branch holds; empty = go on with the next step."""
+
+
+class BranchChanges(_Args):
+    label: str
+    when: dict[str, Any]
+    steps: list[NewTask] | None
+    """Null keeps the branch at this position as it is (its steps stay); a list makes a new
+    branch with these new tasks (only past the existing ones)."""
+
+
+class DecisionChanges(_Edit):
+    flow: str
+    stage: str
+    key: str
+    name: str
+    mode: Literal["first", "all"]
+    branches: list[BranchChanges]
+    """Every branch, in order. A branch left out is removed with its tasks: only if confirmed."""
+    confirmed: bool
+    """True once the owner agreed to remove the tasks of the branches left out."""
+
+
+class ParallelIn(_Edit):
+    flow: str
+    stage: str
+    before: str | None
+    """Insert before this task or block; null = the stage's end."""
+    key: str
+    lanes: list[list[NewTask]]
+    """At least two lanes, each its new tasks in order."""
+
+
+class LaneIn(_Edit):
+    flow: str
+    stage: str
+    block: str
+    steps: list[NewTask]
+
+
+class LaneRef(_Edit):
+    flow: str
+    stage: str
+    block: str
+    lane: int
+    confirmed: bool
+    """True once the owner agreed to remove the lane's tasks; an empty lane needs none."""
+
+
+class StepBlockRef(_Edit):
+    flow: str
+    stage: str
+    block: str
+    keep_steps: bool
+    """True: the block goes and its tasks stay in its place, in order (lanes one after the
+    other, branches then otherwise); false: its tasks go too."""
+    confirmed: bool
+    """True once the owner agreed."""
 
 
 class OutcomeIn(_Args):
@@ -635,12 +735,24 @@ def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
         for si, stage in enumerate(holder["stages"]):
             if "use" in stage:  # a use holds the sub-flow's tasks, listed once under it
                 continue
-            for i, item in enumerate(stage["tasks"]):
-                at = f"{base}/stages/{si}/tasks/{i}"
-                if "parallel" in item:
-                    yield from ((f"{at}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
-                else:
-                    yield at, item
+            yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"])
+
+
+def _seq_tasks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
+    """(pointer, task) for every task of a sequence, those in its blocks included (#215)."""
+    for i, item in enumerate(items):
+        here = f"{at}/{i}"
+        if "lanes" in item:
+            for li, lane in enumerate(item["lanes"]):
+                yield from _seq_tasks(f"{here}/lanes/{li}", lane)
+        elif "branches" in item:
+            for bi, branch in enumerate(item["branches"]):
+                yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"])
+            yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []))
+        elif "parallel" in item:  # a draft from before #215
+            yield from ((f"{here}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
+        else:
+            yield here, item
 
 
 def _task(doc: Doc, task_id: str) -> tuple[str, Doc]:
@@ -707,14 +819,42 @@ def _insert_at(doc: Doc, flow: str, stage: str, before: str | None) -> str:
     return path
 
 
+def _splice(at: str, items: list[Doc]) -> Patch:
+    """Puts `items` where the item at `at` is, in its place."""
+    seq, _, i = at.rpartition("/")
+    return [{"op": "replace", "path": at, "value": items[0]}] + [
+        {"op": "add", "path": f"{seq}/{int(i) + k}", "value": item}
+        for k, item in enumerate(items[1:], 1)
+    ]
+
+
 def _take(doc: Doc, task_id: str) -> Patch:
-    """Takes a task out of its stage; a parallel group left with one task becomes that task."""
+    """Takes a task out of its stage. A lane it leaves empty goes; a block left with one lane
+    becomes that lane's steps (#215)."""
     path, _ = _task(doc, task_id)
     group, _, j = path.rpartition("/parallel/")
-    siblings = JsonPointer(group).resolve(doc)["parallel"] if group else []
-    if len(siblings) == 2:
-        return [{"op": "replace", "path": group, "value": siblings[1 - int(j)]}]
-    return [{"op": "remove", "path": path}]
+    if group:  # a draft from before #215
+        siblings = JsonPointer(group).resolve(doc)["parallel"]
+        if len(siblings) == 2:
+            return [{"op": "replace", "path": group, "value": siblings[1 - int(j)]}]
+        return [{"op": "remove", "path": path}]
+    seq = path.rpartition("/")[0]
+    if len(JsonPointer(seq).resolve(doc)) > 1:
+        return [{"op": "remove", "path": path}]
+    block_at, _, lane = seq.rpartition("/lanes/")
+    if block_at:
+        lanes = JsonPointer(block_at).resolve(doc)["lanes"]
+        if len(lanes) > 2:
+            return [{"op": "remove", "path": seq}]
+        return _splice(block_at, lanes[1 - int(lane)])
+    if seq.endswith("/steps"):
+        block_at = seq.rpartition("/branches/")[0]
+        raise UnprocessableContent(
+            f"'{task_id}' is the only step of its branch of decision "
+            f"'{JsonPointer(block_at).resolve(doc)['key']}': change the branch with"
+            " update_decision, or remove the block with remove_step_block"
+        )
+    return [{"op": "remove", "path": path}]  # the last step of an otherwise, or of the stage
 
 
 def _new_field(doc: Doc, key: str, field: Doc) -> Patch:
@@ -1101,6 +1241,8 @@ def update_task(doc: Doc, a: TaskChanges) -> Patch:
 
 
 def move_task(doc: Doc, a: TaskMove) -> Patch:
+    if a.into is not None:
+        return move_task_into(doc, a)
     _, task = _task(doc, a.task_id)
     out = _take(doc, a.task_id)
     at = _insert_at(jsonpatch.apply_patch(doc, out), a.flow, a.stage, a.before)
@@ -1109,6 +1251,183 @@ def move_task(doc: Doc, a: TaskMove) -> Patch:
 
 def remove_task(doc: Doc, a: TaskRef) -> Patch:
     return _take(doc, a.task_id)
+
+
+def _step_blocks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
+    """(pointer, block) for every block of a sequence, nested ones included (#215)."""
+    for i, item in enumerate(items):
+        here = f"{at}/{i}"
+        if "lanes" in item:
+            yield here, item
+            for li, lane in enumerate(item["lanes"]):
+                yield from _step_blocks(f"{here}/lanes/{li}", lane)
+        elif "branches" in item:
+            yield here, item
+            for bi, branch in enumerate(item["branches"]):
+                yield from _step_blocks(f"{here}/branches/{bi}/steps", branch["steps"])
+            yield from _step_blocks(f"{here}/otherwise", item.get("otherwise", []))
+
+
+def _step_block(doc: Doc, flow: str, stage: str, key: str) -> tuple[str, Doc]:
+    at = _stage(doc, flow, stage)
+    tasks = JsonPointer(at).resolve(doc)["tasks"]
+    found = next(((p, b) for p, b in _step_blocks(f"{at}/tasks", tasks) if b["key"] == key), None)
+    if found is None:
+        raise NotFound(f"No block '{key}' in stage '{stage}'")
+    return found
+
+
+def _place(doc: Doc, flow: str, stage: str, before: str | None, into: Into | None = None) -> str:
+    """Where a new item goes: before `before` (a task or block, in `into`'s sequence when
+    given), else at the end of that sequence or of the stage."""
+    seq = f"{_stage(doc, flow, stage)}/tasks"
+    if into is not None:
+        at, block = _step_block(doc, flow, stage, into.block)
+        if "lanes" in block:
+            if into.lane is None or not 0 <= into.lane < len(block["lanes"]):
+                raise NotFound(f"No lane {into.lane} in block '{into.block}'")
+            seq = f"{at}/lanes/{into.lane}"
+        elif into.otherwise:
+            seq = f"{at}/otherwise"
+            if "otherwise" not in block:  # an empty one: made by the first step put there
+                return seq
+        else:
+            if into.branch is None or not 0 <= into.branch < len(block["branches"]):
+                raise NotFound(f"No branch {into.branch} in decision '{into.block}'")
+            seq = f"{at}/branches/{into.branch}/steps"
+    if before is None:
+        return f"{seq}/-"
+    items = JsonPointer(seq).resolve(doc)
+    for i, item in enumerate(items):
+        if item.get("id") == before or item.get("key") == before:
+            return f"{seq}/{i}"
+    raise NotFound(f"No task or block '{before}' in that sequence of stage '{stage}'")
+
+
+def _rule(when: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return (
+            TypeAdapter(Condition)
+            .validate_python(when)
+            .model_dump(mode="json", by_alias=True, exclude_none=True)
+        )
+    except ValidationError as e:
+        raise UnprocessableContent(f"Not a rule: {e.errors()[0]['msg']}") from None
+
+
+def _new(steps: list[NewTask]) -> list[Doc]:
+    return [t.model_dump(exclude_none=True) for t in steps]
+
+
+def _insert(at: str, value: Any) -> Patch:
+    """An add at `at`; an `/otherwise` that isn't there yet is made holding the value."""
+    if at.endswith("/otherwise"):
+        return [{"op": "add", "path": at, "value": [value]}]
+    return [{"op": "add", "path": at, "value": value}]
+
+
+def move_task_into(doc: Doc, a: TaskMove) -> Patch:
+    _, task = _task(doc, a.task_id)
+    out = _take(doc, a.task_id)
+    at = _place(jsonpatch.apply_patch(doc, out), a.flow, a.stage, a.before, a.into)
+    return [*out, *_insert(at, task)]
+
+
+def add_decision(doc: Doc, a: DecisionIn) -> Patch:
+    if not a.branches or any(not b.steps for b in a.branches):
+        raise UnprocessableContent("A decision needs a branch, and each branch a step")
+    value: Doc = {
+        "key": a.key,
+        "name": a.name,
+        "mode": a.mode,
+        "branches": [
+            {"label": b.label, "when": _rule(b.when), "steps": _new(b.steps)} for b in a.branches
+        ],
+    }
+    if a.otherwise:
+        value["otherwise"] = _new(a.otherwise)
+    return _insert(_place(doc, a.flow, a.stage, a.before), value)
+
+
+def update_decision(doc: Doc, a: DecisionChanges) -> Patch:
+    at, block = _step_block(doc, a.flow, a.stage, a.key)
+    if "branches" not in block:
+        raise UnprocessableContent(f"'{a.key}' is a parallel block, not a decision")
+    old = block["branches"]
+    if not a.branches:
+        raise UnprocessableContent("A decision needs a branch: remove it with remove_step_block")
+    dropped = old[len(a.branches) :]
+    if dropped and not a.confirmed:
+        gone = [t["id"] for b in dropped for t in tasks_in(b["steps"])]
+        raise UnprocessableContent(
+            f"Leaving out branches removes their tasks ({', '.join(gone)}): ask the owner, then"
+            " send confirmed: true"
+        )
+    branches = []
+    for i, b in enumerate(a.branches):
+        if b.steps is None:
+            if i >= len(old):
+                raise UnprocessableContent(f"Branch {i} is new: give its steps")
+            steps = old[i]["steps"]
+        elif i < len(old):
+            raise UnprocessableContent(
+                f"Branch {i} exists: send steps null to keep them, and move tasks with move_task"
+            )
+        elif not b.steps:
+            raise UnprocessableContent(f"Branch {i} needs a step")
+        else:
+            steps = _new(b.steps)
+        branches.append({"label": b.label, "when": _rule(b.when), "steps": steps})
+    return [
+        {"op": "add", "path": f"{at}/name", "value": a.name},
+        {"op": "add", "path": f"{at}/mode", "value": a.mode},
+        {"op": "add", "path": f"{at}/branches", "value": branches},
+    ]
+
+
+def add_parallel(doc: Doc, a: ParallelIn) -> Patch:
+    if len(a.lanes) < 2 or any(not lane for lane in a.lanes):
+        raise UnprocessableContent("A parallel block needs two lanes, each with a step")
+    value = {"key": a.key, "lanes": [_new(lane) for lane in a.lanes]}
+    return _insert(_place(doc, a.flow, a.stage, a.before), value)
+
+
+def add_lane(doc: Doc, a: LaneIn) -> Patch:
+    at, block = _step_block(doc, a.flow, a.stage, a.block)
+    if "lanes" not in block:
+        raise UnprocessableContent(f"'{a.block}' is a decision: add a branch with update_decision")
+    if not a.steps:
+        raise UnprocessableContent("A lane needs a step")
+    return [{"op": "add", "path": f"{at}/lanes/-", "value": _new(a.steps)}]
+
+
+def remove_lane(doc: Doc, a: LaneRef) -> Patch:
+    at, block = _step_block(doc, a.flow, a.stage, a.block)
+    lanes = block.get("lanes")
+    if lanes is None or not 0 <= a.lane < len(lanes):
+        raise NotFound(f"No lane {a.lane} in block '{a.block}'")
+    if lanes[a.lane] and not a.confirmed:
+        gone = ", ".join(t["id"] for t in tasks_in(lanes[a.lane]))
+        raise UnprocessableContent(
+            f"The lane holds {gone}: ask the owner, then send confirmed: true"
+        )
+    if len(lanes) == 2:  # one lane left: the block becomes its steps
+        return _splice(at, lanes[1 - a.lane])
+    return [{"op": "remove", "path": f"{at}/lanes/{a.lane}"}]
+
+
+def remove_step_block(doc: Doc, a: StepBlockRef) -> Patch:
+    at, block = _step_block(doc, a.flow, a.stage, a.block)
+    if not a.confirmed:
+        raise UnprocessableContent("Ask the owner first, then send confirmed: true")
+    if not a.keep_steps:
+        return [{"op": "remove", "path": at}]
+    if "lanes" in block:
+        steps = [x for lane in block["lanes"] for x in lane]
+    else:
+        steps = [x for b in block["branches"] for x in b["steps"]]
+        steps += block.get("otherwise", [])
+    return _splice(at, steps) if steps else [{"op": "remove", "path": at}]
 
 
 def update_stage(doc: Doc, a: StageChanges) -> Patch:
@@ -1127,8 +1446,7 @@ def explain_stage(doc: Doc, a: StageChanges) -> str:
         return ""
     others = [
         f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
-        for item in stage["tasks"]
-        for t in (item["parallel"] if "parallel" in item else [item])
+        for t in tasks_in(stage["tasks"])
         if t["performer"].get("department", a.department) != a.department
     ]
     if not others:
@@ -1143,9 +1461,7 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
     blockers = [
         f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
     ]
-    mine = [
-        t for item in stage["tasks"] for t in (item["parallel"] if "parallel" in item else [item])
-    ]
+    mine = list(tasks_in(stage["tasks"]))
     here = {t["id"] for t in mine}
     held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
     held -= _form_fields(doc, flow["start"]["form"])
@@ -1611,11 +1927,34 @@ def _stage_brief(s: Doc) -> Doc:
         "name": s["name"],
         "department": s["department"],
         "after": s.get("after", []),
-        "tasks": [
-            {"parallel": [brief(t) for t in i["parallel"]]} if "parallel" in i else brief(i)
-            for i in s["tasks"]
-        ],
+        "tasks": _items_brief(s["tasks"]),
     }
+
+
+def _items_brief(items: list[Doc]) -> list[Doc]:
+    """A sequence as the overview shows it: tasks by id and name, blocks with their steps."""
+    out: list[Doc] = []
+    for i in items:
+        if "lanes" in i:
+            out.append({"parallel": i["key"], "lanes": [_items_brief(x) for x in i["lanes"]]})
+        elif "branches" in i:
+            out.append(
+                {
+                    "decision": i["key"],
+                    "name": i["name"],
+                    "mode": i.get("mode", "first"),
+                    "branches": [
+                        {"label": b["label"], "when": b["when"], "steps": _items_brief(b["steps"])}
+                        for b in i["branches"]
+                    ],
+                    "otherwise": _items_brief(i.get("otherwise", [])),
+                }
+            )
+        elif "parallel" in i:
+            out.append({"parallel": [brief(t) for t in i["parallel"]]})
+        else:
+            out.append(brief(i))
+    return out
 
 
 def _ok(summary: str, data: Any, **more: Any) -> Result:
@@ -2065,16 +2404,70 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "move_task": Tool(
-        "Move a task within its stage or to another one.",
+        "Move a task within its stage or to another one, or into a lane or branch of a block"
+        " (into).",
         TaskMove,
         edit=move_task,
         summary=lambda a: f"Moved {a.task_id} to {a.stage}",
+        strict=False,  # `into` (#215) is past the strict tools' cap on nullable parameters
     ),
     "remove_task": Tool(
         "Remove a task from its stage.",
         TaskToRemove,
         edit=remove_task,
         summary=lambda a: f"Removed task: {a.task_id}",
+    ),
+    "add_decision": Tool(
+        "Add a decision block to a stage: branches, each a rule and its new tasks, and what"
+        " runs when none holds. mode first: the first branch that holds (an approval only above"
+        " a threshold, say); mode all: every branch that holds, at once (IT if a laptop is"
+        " needed, Facilities if a desk is). Rules read only fields filled earlier. A task in a"
+        " branch may send back only to an earlier task of its branch or of a sequence around it.",
+        DecisionIn,
+        edit=add_decision,
+        summary=lambda a: f"Added decision: {a.name}",
+        strict=False,
+    ),
+    "update_decision": Tool(
+        "Set a decision's name, mode and branches (labels and rules), all of them, from"
+        " get_overview. Existing branches keep their tasks (steps null); new ones come last with"
+        " their tasks. Move tasks in or out with move_task.",
+        DecisionChanges,
+        edit=update_decision,
+        summary=lambda a: f"Updated decision: {a.key}",
+        strict=False,
+    ),
+    "add_parallel": Tool(
+        "Add a parallel block to a stage: two or more lanes of new tasks that run at once; the"
+        " stage goes on once every lane is done. A lane's tasks may branch, approve and send back"
+        " within the lane, never into another lane.",
+        ParallelIn,
+        edit=add_parallel,
+        summary=lambda a: f"Added {len(a.lanes)} parallel lanes: {a.key}",
+        strict=False,
+    ),
+    "add_lane": Tool(
+        "Add a lane of new tasks to a parallel block.",
+        LaneIn,
+        edit=add_lane,
+        summary=lambda a: f"Added a lane to {a.block}",
+        strict=False,
+    ),
+    "remove_lane": Tool(
+        "Remove a lane from a parallel block, its tasks too (ask the owner first unless it is"
+        " empty). A block left with one lane becomes that lane's tasks.",
+        LaneRef,
+        edit=remove_lane,
+        summary=lambda a: f"Removed lane {a.lane} of {a.block}",
+        strict=False,
+    ),
+    "remove_step_block": Tool(
+        "Remove a decision or parallel block from a stage (ask the owner first): keep_steps"
+        " leaves its tasks in its place, one after the other; else they go too.",
+        StepBlockRef,
+        edit=remove_step_block,
+        summary=lambda a: f"Removed block {a.block}" + (", kept its tasks" if a.keep_steps else ""),
+        strict=False,
     ),
     "set_outcomes": Tool(
         "Set a task's decision buttons and where each one leads.",

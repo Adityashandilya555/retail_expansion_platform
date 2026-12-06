@@ -69,8 +69,17 @@ class Proc:
         return id_
 
     def flow(
-        self, src: str, tgt: str | End, cond: str | None = None, name: str = "", hint: str = ""
+        self,
+        src: str,
+        tgt: str | End,
+        cond: str | None = None,
+        name: str = "",
+        hint: str = "",
+        *,
+        default: bool = False,
     ) -> None:
+        """A sequence flow; `default`: the exclusive gateway `src` takes it when no conditional
+        flow holds (#215), instead of a negated condition."""
         if isinstance(tgt, End):
             listeners = [("start", set_var(k, v)) for k, v in tgt.sets]
             tgt = self.node(
@@ -81,9 +90,11 @@ class Proc:
                 terminate=tgt.terminate,
                 listeners=listeners,
             )
-        self.flows.append(
-            dict(id=f"f{len(self.flows) + 1}", src=src, tgt=tgt, cond=cond, name=name)
-        )
+        fid = f"f{len(self.flows) + 1}"
+        if default:
+            assert cond is None and self.nodes[src]["kind"] == "xor", (src, cond)
+            self.nodes[src]["default"] = fid
+        self.flows.append(dict(id=fid, src=src, tgt=tgt, cond=cond, name=name))
 
     def xml(self) -> str:
         for f in self.flows:
@@ -175,7 +186,8 @@ class Proc:
                 f"{ext}</bpmn:userTask>"
             )
         if k == "xor":
-            return f'<bpmn:exclusiveGateway id="{id_}"{name} />'
+            default = f' default="{n["default"]}"' if n.get("default") else ""
+            return f'<bpmn:exclusiveGateway id="{id_}"{name}{default} />'
         if k == "par":
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":

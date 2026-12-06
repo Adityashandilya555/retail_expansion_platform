@@ -5,7 +5,8 @@
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -28,6 +29,7 @@ from zm_schema.models import (
     AllOf,
     AnyOf,
     Condition,
+    Decision,
     DeptLevel,
     FieldApprover,
     FieldCondition,
@@ -40,7 +42,7 @@ from zm_schema.models import (
     LevelPerformer,
     NotOf,
     OutcomeRule,
-    ParallelGroup,
+    Parallel,
     RelativeApprover,
     RolePerformer,
     Section,
@@ -77,14 +79,48 @@ def role_group(key: str) -> str:
     return f"role__{key}"
 
 
-def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
-    """(task, path, in_parallel_group) for every task of a stage, in order."""
-    for i, item in enumerate(stage.tasks):
-        if isinstance(item, ParallelGroup):
-            for j, t in enumerate(item.parallel):
-                yield t, join(base, "tasks", i, "parallel", j), True
-        else:
-            yield item, join(base, "tasks", i), False
+@dataclass(frozen=True)
+class Place:
+    """Where a task sits in its stage's blocks (#215): the sequences from the stage's own down
+    to the task's (by path), and the index among them of the innermost one that runs beside
+    others (a lane, or a branch of a `mode: all` decision); 0 when none."""
+
+    seqs: tuple[str, ...]
+    lane: int = 0
+
+    def reaches(self, other: "Place") -> bool:
+        """True when a jump from here may go to a task at `other`: in this task's sequence or
+        one around it, without leaving its lane (a token would leave a join waiting)."""
+        return other.seqs[-1] in self.seqs[self.lane :]
+
+
+def stage_items(
+    items: Iterable[object], base: str, place: Place
+) -> Iterator[tuple[object, str, Place]]:
+    """(item, path, place) for every item of a sequence and of the blocks in it, in order."""
+    for i, item in enumerate(items):
+        ip = join(base, i)
+        yield item, ip, place
+        if isinstance(item, Parallel):
+            for li, lane in enumerate(item.lanes):
+                lp = join(ip, "lanes", li)
+                inner = Place((*place.seqs, lp), len(place.seqs))
+                yield from stage_items(lane, lp, inner)
+        elif isinstance(item, Decision):
+            seqs = [
+                (b.steps, join(ip, "branches", bi, "steps")) for bi, b in enumerate(item.branches)
+            ]
+            for steps, sp in [*seqs, (item.otherwise, join(ip, "otherwise"))]:
+                lane = len(place.seqs) if item.mode == "all" else place.lane
+                yield from stage_items(steps, sp, Place((*place.seqs, sp), lane))
+
+
+def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
+    """(task, path, place) for every task of a stage, in order, those in blocks included."""
+    root = join(base, "tasks")
+    for item, path, place in stage_items(stage.tasks, root, Place((root,))):
+        if isinstance(item, Task):
+            yield item, path, place
 
 
 def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
@@ -533,9 +569,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
 
             tasks = list(stage_tasks(stage, sp))
-            in_stage = {t.id for t, _, _ in tasks}
-            in_parallel = {t.id for t, _, par in tasks if par}
-            for t, tp, par in tasks:
+            in_stage = {t.id: place for t, _, place in tasks}
+            block_keys: dict[str, str] = {}
+            for item, ip, _ in stage_items(stage.tasks, join(sp, "tasks"), Place(())):
+                if isinstance(item, Parallel | Decision):
+                    # a block's key names its gateways in the stage's process, beside the tasks
+                    if item.key in block_keys or item.key in in_stage:
+                        err(join(ip, "key"), f"'{item.key}' is already a step or block here")
+                    block_keys.setdefault(item.key, ip)
+            for t, tp, place in tasks:
                 if t.id in task_seen:
                     err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
                 else:
@@ -585,15 +627,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                 join(tp, "approval.reject_reasons", ri, "id"),
                                 f"duplicate reason id '{r.id}'",
                             )
-                if par and (t.outcomes or t.route or t.approval):
-                    err(tp, "tasks inside a parallel group cannot branch or approve")
                 for to, path in targets:
                     if to is None or (to in TERMINALS and "outcomes" in path):
                         continue
                     if to not in in_stage:
                         err(path, f"'{to}' is not a task in stage '{stage.key}'")
-                    elif to in in_parallel:
-                        err(path, f"'{to}' is inside a parallel group and can't be a branch target")
+                    elif not place.reaches(in_stage[to]):
+                        # #215: into a block, or out of a lane, a token would be lost or left
+                        # waiting
+                        err(path, f"'{to}' is in another lane or branch: it can't be reached here")
                 if t.approval:
                     for ci, step in enumerate(t.approval.chain):
                         at = join(tp, "approval.chain", ci, "approver")
@@ -615,6 +657,67 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
+        def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
+            """Checks one task's `show` and rules; returns the fields its form fills."""
+            for shi, key in enumerate(t.show):
+                if key not in doc.fields:
+                    err(join(tp, "show", shi), f"unknown field '{key}'")
+                elif key not in before:
+                    err(join(tp, "show", shi), f"field '{key}' is not filled by an earlier step")
+            mine = form_fields.get(t.form, set()) if t.form else set()
+            if t.skip_if is not None:
+                check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
+            for ri, r in enumerate(t.route):
+                check_rule(r.when, join(tp, "route", ri, "when"), before | mine, decided)
+            for ci, step in enumerate(t.approval.chain if t.approval else []):
+                # an approval step runs after its task: it reads what the task filled
+                at = join(tp, "approval.chain", ci)
+                if step.when is not None:
+                    check_rule(step.when, join(at, "when"), before | mine, decided | {t.id})
+                a = step.approver
+                if (
+                    rules
+                    and isinstance(a, FieldApprover)
+                    and a.from_field in doc.fields
+                    and a.from_field not in before | mine
+                ):
+                    err(
+                        join(at, "approver.from_field"),
+                        f"field '{a.from_field}' is not filled by this or an earlier step",
+                    )
+            return mine
+
+        def walk(
+            items: Iterable[object], base: str, before: set[str], decided: set[str]
+        ) -> tuple[set[str], set[str]]:
+            """Checks a sequence in order (#215); returns what is filled and decided after it.
+            A lane sees only what came before its block; after the block, every lane's work is
+            done. After a decision, only what every way through it did."""
+            before, decided = set(before), set(decided)
+            for i, item in enumerate(items):
+                ip = join(base, i)
+                if isinstance(item, Parallel):
+                    ends = [
+                        walk(lane, join(ip, "lanes", li), before, decided)
+                        for li, lane in enumerate(item.lanes)
+                    ]
+                    before = before.union(*(f for f, _ in ends))
+                    decided = decided.union(*(d for _, d in ends))
+                elif isinstance(item, Decision):
+                    ends = []
+                    for bi, b in enumerate(item.branches):
+                        bp = join(ip, "branches", bi)
+                        check_rule(b.when, join(bp, "when"), before, decided)
+                        ends.append(walk(b.steps, join(bp, "steps"), before, decided))
+                    ends.append(walk(item.otherwise, join(ip, "otherwise"), before, decided))
+                    # mode all: a branch may not run, so only what all of them did is sure
+                    before = set.intersection(*(f for f, _ in ends))
+                    decided = set.intersection(*(d for _, d in ends))
+                elif isinstance(item, Task):
+                    before |= check_task(item, ip, before, decided)
+                    decided.add(item.id)
+            return before, decided
+
         for si, stage in own:
             sp = join(fp, "stages", si)
             before = set(start_fields)
@@ -622,47 +725,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for a in ancestors(graph, stage.key):
                 before |= filled_by_stage.get(a, set())
                 decided |= tasks_by_stage.get(a, set())
-            for i, item in enumerate(stage.tasks):
-                group = item.parallel if isinstance(item, ParallelGroup) else [item]
-                group_filled: set[str] = set()
-                for j, t in enumerate(group):
-                    tp = (
-                        join(sp, "tasks", i, "parallel", j)
-                        if isinstance(item, ParallelGroup)
-                        else join(sp, "tasks", i)
-                    )
-                    for shi, key in enumerate(t.show):
-                        if key not in doc.fields:
-                            err(join(tp, "show", shi), f"unknown field '{key}'")
-                        elif key not in before:
-                            err(
-                                join(tp, "show", shi),
-                                f"field '{key}' is not filled by an earlier step",
-                            )
-                    mine = form_fields.get(t.form, set()) if t.form else set()
-                    if t.skip_if is not None:
-                        check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
-                    for ri, r in enumerate(t.route):
-                        check_rule(r.when, join(tp, "route", ri, "when"), before | mine, decided)
-                    for ci, step in enumerate(t.approval.chain if t.approval else []):
-                        # an approval step runs after its task: it reads what the task filled
-                        at = join(tp, "approval.chain", ci)
-                        if step.when is not None:
-                            check_rule(step.when, join(at, "when"), before | mine, decided | {t.id})
-                        a = step.approver
-                        if (
-                            rules
-                            and isinstance(a, FieldApprover)
-                            and a.from_field in doc.fields
-                            and a.from_field not in before | mine
-                        ):
-                            err(
-                                join(at, "approver.from_field"),
-                                f"field '{a.from_field}' is not filled by this or an earlier step",
-                            )
-                    group_filled |= mine
-                before |= group_filled
-                decided |= {t.id for t in group}
+            walk(stage.tasks, join(sp, "tasks"), before, decided)
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())

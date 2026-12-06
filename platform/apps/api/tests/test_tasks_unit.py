@@ -123,10 +123,10 @@ def test_stage_of_finds_tasks_parallel_tasks_and_approval_steps() -> None:
     assert tasks.stage_of(doc, "legal_dd_checklist")["key"] == "legal"
     assert tasks.stage_of(doc, "nso_readiness")["key"] == "nso"
     parallel = next(
-        t["parallel"][0]["id"]
+        t["lanes"][0][0]["id"]
         for s in doc["flows"][0]["stages"]
         for t in s["tasks"]
-        if "parallel" in t
+        if "lanes" in t
     )
     assert tasks.stage_of(doc, parallel)["key"] == "nso"
     assert tasks.stage_of(doc, "fin_supervisor__appr_management_L1")["key"] == "finance"

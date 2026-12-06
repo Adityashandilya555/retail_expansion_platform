@@ -22,6 +22,7 @@ from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, time_of
 from zm_api.registry import Client
 from zm_api.templates import load_templates
+from zm_schema.blocks import tasks_in
 
 from .conftest import bearer, token
 
@@ -207,9 +208,7 @@ def test_title_is_the_first_text_start_field() -> None:
 def tasks_of(doc: dict[str, Any], flow: dict[str, Any]) -> list[dict[str, Any]]:
     from zm_schema import flat_stages
 
-    return [
-        t for st in flat_stages(doc, flow) for it in st["tasks"] for t in it.get("parallel", [it])
-    ]
+    return [t for st in flat_stages(doc, flow) for t in tasks_in(st["tasks"])]
 
 
 def test_task_names_follow_the_compiler() -> None:
@@ -574,11 +573,7 @@ def _steps_from(workflow: dict[str, Any], department: str) -> set[str]:
             if s["key"] not in mine and cases._after(fl["stages"], s["key"]) & mine
         }
         out |= {
-            t["id"]
-            for st in fl["stages"]
-            if st["key"] not in before
-            for it in st["tasks"]
-            for t in it.get("parallel", [it])
+            t["id"] for st in fl["stages"] if st["key"] not in before for t in tasks_in(st["tasks"])
         }
     return out
 
@@ -648,8 +643,7 @@ def test_a_case_that_skipped_the_departments_stage_is_still_listed(
         for fl in workflow["flows"]
         for st in fl["stages"]
         if st["department"] == "design"
-        for it in st["tasks"]
-        for t in it.get("parallel", [it])
+        for t in tasks_in(st["tasks"])
     }
     assert later and later <= legal  # design is downstream of legal
     queries, sql = _prefilter(monkeypatch, imports_table=False)
@@ -683,8 +677,7 @@ def test_a_case_closed_from_a_sibling_stage_is_still_a_candidate(
         for fl in workflow["flows"]
         for st in fl["stages"]
         if st["key"] == key
-        for it in st["tasks"]
-        for t in it.get("parallel", [it])
+        for t in tasks_in(st["tasks"])
     }
     queries, sql = _prefilter(monkeypatch, imports_table=False)
     keys = set(sql[0][1]["keys"])

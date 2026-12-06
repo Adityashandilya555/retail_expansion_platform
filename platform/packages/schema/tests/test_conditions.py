@@ -378,7 +378,7 @@ def test_matrix_retail_v1_migrates_its_rules_and_validates() -> None:
     before = copy.deepcopy(v1)
     doc = upgrade(dict(v1))
     assert v1 == before  # the stored document is never changed
-    assert doc["schema_version"] == 3
+    assert doc["schema_version"] == 4
     tasks = {t["id"]: t for f in doc["flows"] for s in f["stages"] for t in s["tasks"] if "id" in t}
     assert tasks["bd_review_draft"]["skip_if"] == {
         "initiator_at_least": {"department": "bd", "level": 2}

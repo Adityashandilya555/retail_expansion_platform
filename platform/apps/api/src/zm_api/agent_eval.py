@@ -65,6 +65,7 @@ from zm_api.agent import tools
 from zm_api.drafts import validate
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
+from zm_schema.blocks import tasks_in
 
 Doc = dict[str, Any]
 CASES = Path(__file__).parents[2] / "tests" / "agent_eval" / "cases"
@@ -228,21 +229,20 @@ def view(doc: Doc, start: Doc) -> Doc:
     found = []
     for flow in doc.get("flows", []):
         for stage in flat_stages(doc, flow):
-            for item in stage.get("tasks", []):
-                for task in item.get("parallel", [item]):
-                    chain = (task.get("approval") or {}).get("chain", [])
-                    found.append(
-                        {
-                            **task,
-                            "_flow": flow.get("key"),
-                            "_stage": stage.get("key"),
-                            "_chain": [
-                                f"{a.get('department')}:{a.get('level')}"
-                                for a in map(policy.approver, chain)
-                            ],
-                            "_form_fields": placed.get(task.get("form") or "", []),
-                        }
-                    )
+            for task in tasks_in(stage.get("tasks")):
+                chain = (task.get("approval") or {}).get("chain", [])
+                found.append(
+                    {
+                        **task,
+                        "_flow": flow.get("key"),
+                        "_stage": stage.get("key"),
+                        "_chain": [
+                            f"{a.get('department')}:{a.get('level')}"
+                            for a in map(policy.approver, chain)
+                        ],
+                        "_form_fields": placed.get(task.get("form") or "", []),
+                    }
+                )
     blocks = [
         {"page": p.get("key"), "region": r, "block": b.get("block"), "props": b.get("props", {})}
         for p in doc.get("apps", {}).get("pages", [])

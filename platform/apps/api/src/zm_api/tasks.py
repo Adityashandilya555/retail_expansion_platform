@@ -47,6 +47,7 @@ from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
+from zm_schema.blocks import tasks_in
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
@@ -188,8 +189,7 @@ def startable_flow(release: ReleaseRow, flow_key: str, groups: set[str]) -> dict
 
 def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     for stage in flow["stages"]:
-        for item in stage["tasks"]:
-            yield from item.get("parallel", [item])
+        yield from tasks_in(stage["tasks"])
 
 
 def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str, Any]) -> set[str]:
@@ -248,9 +248,8 @@ def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
     # ponytail: one department per field, from its first stage; add a per-field constraint if a
     # client needs another list
     for stage in flow["stages"]:
-        for item in stage["tasks"]:
-            if any(t["performer"].get("from_field") == field for t in item.get("parallel", [item])):
-                return stage["department"]
+        if any(t["performer"].get("from_field") == field for t in tasks_in(stage["tasks"])):
+            return stage["department"]
     return None
 
 
@@ -312,9 +311,8 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
     task_id = task_def_key.split("__appr_", 1)[0]
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
-            for item in stage["tasks"]:
-                if any(t["id"] == task_id for t in item.get("parallel", [item])):
-                    return stage
+            if any(t["id"] == task_id for t in tasks_in(stage["tasks"])):
+                return stage
     return None
 
 

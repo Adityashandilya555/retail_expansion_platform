@@ -443,3 +443,91 @@ def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
             params={"processInstanceId": main_id, "variableName": "case_status"},
         ).json()
         assert [v["value"] for v in found] == [status]
+
+
+def test_decisions_and_lanes_run_on_the_engine(rest, deploy) -> None:
+    """#215: a `first` decision takes its branch or goes on; an `all` one opens every branch
+    that holds, else otherwise; lanes with an approval and a rework loop join before the next
+    step."""
+    legal = {"department": "legal", "level": 1}
+    big = {"field": "site_name", "op": "eq", "value": "Big"}
+
+    def step(task_id: str, **more: Any) -> dict[str, Any]:
+        return {"id": task_id, "name": task_id.title(), "performer": legal, **more}
+
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 4
+    data["flows"][0]["stages"][1]["tasks"] = [
+        step("intake"),
+        {
+            "key": "spend",
+            "name": "Spend",
+            "branches": [{"label": "Big", "when": big, "steps": [step("cfo")]}],
+        },
+        {
+            "key": "kit",
+            "name": "Kit",
+            "mode": "all",
+            "branches": [
+                {"label": "Laptop", "when": big, "steps": [step("it")]},
+                {"label": "Desk", "when": big, "steps": [step("facilities")]},
+            ],
+            "otherwise": [step("nothing")],
+        },
+        {
+            "key": "both",
+            "lanes": [
+                [step("draft", approval={"chain": [{"approver": legal}], "allow_self": True})],
+                [
+                    step("setup"),
+                    step(
+                        "check",
+                        outcomes=[
+                            {"id": "ok", "label": "OK"},
+                            {"id": "redo", "label": "Redo", "to": "setup"},
+                        ],
+                    ),
+                ],
+            ],
+        },
+        step("after"),
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "blocks-test")
+
+    def open_now(business_key: str) -> list[str]:
+        found = eventually(
+            lambda: rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
+        )
+        return sorted(t["taskDefinitionKey"] for t in found)
+
+    for site, path in (("Big", ["cfo", "facilities", "it"]), ("Small", ["nothing"])):
+        business_key = f"B-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={
+                "businessKey": business_key,
+                "variables": {
+                    "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                    "site_name": {"value": site, "type": "String"},
+                },
+            },
+        )
+        assert started.status_code == 200, started.text
+        complete(rest, business_key, "bd_task")
+        complete(rest, business_key, "intake")
+        if site == "Big":
+            complete(rest, business_key, "cfo")
+        assert open_now(business_key) == [t for t in path if t != "cfo"], site
+        for task in path[1:] if site == "Big" else path:
+            complete(rest, business_key, task)
+        assert open_now(business_key) == ["draft", "setup"]
+        complete(rest, business_key, "draft")
+        appr = "draft__appr_legal_L1"
+        complete(rest, business_key, appr, **{f"{appr}_outcome": "approve"})
+        complete(rest, business_key, "setup")
+        complete(rest, business_key, "check", check_outcome="redo")  # back in its lane
+        complete(rest, business_key, "setup")
+        assert open_now(business_key) == ["check"]  # the other lane is done, the join waits
+        complete(rest, business_key, "check", check_outcome="ok")
+        assert open_now(business_key) == ["after"]

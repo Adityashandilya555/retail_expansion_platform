@@ -2,7 +2,7 @@
   "expected_path": "fields.store_model.options",
   "expected_message": "duplicate option id 'cafe'",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {
