@@ -71,3 +71,46 @@ test("S3-52: post a comment with a mention", async () => {
   expect(screen.getByText("Mentions Raj Nair")).toBeDefined();
   await expectNoAxeViolations(container);
 });
+
+test("S3-52: an attachment downloads through the file route", async () => {
+  const asked: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      const route = `${request.method} ${url.pathname}`;
+      if (route === "GET /app/cases/MX-0001/comments")
+        return json([
+          {
+            id: 1,
+            task_id: null,
+            task_def_key: null,
+            author: "u-ana",
+            author_name: "Ana Rao",
+            body: "See the attached",
+            mentions: [],
+            files: [{ id: "f1", name: "note.pdf" }],
+            at: "2026-12-06T09:00:00Z",
+            edited_at: null,
+          },
+        ]);
+      if (route === "GET /app/cases/MX-0001/comments/people") return json([]);
+      if (route === "GET /app/files/f1/download") {
+        asked.push(url.search);
+        return json({ url: "http://storage.test/signed?token=t", expires_at: "2026-12-06T09:01:00Z" });
+      }
+      return json({ type: "about:blank", title: "x", status: 404, detail: "x", request_id: "r", errors: null }, 404);
+    }),
+  );
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <BlocksApi value={createApiClient("http://api.test")}>
+        <CommentThread code="MX-0001" />
+      </BlocksApi>
+    </QueryClientProvider>,
+  );
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Download note.pdf" }));
+  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("http://storage.test/signed?token=t", "_blank", "noopener"));
+  expect(asked).toEqual(["?attachment=true"]);
+});

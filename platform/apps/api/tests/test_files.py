@@ -680,6 +680,17 @@ def test_an_upload_nothing_has_committed_is_only_its_uploaders(downloading: Any)
         downloading(unclaimed, uuid.uuid4())
 
 
+def test_a_comments_file_downloads_for_anyone_who_sees_the_case(downloading: Any) -> None:
+    """#250: a comment's attachment has no version, yet whoever can see the case (the scope
+    check) may open it; a case outside their scope is still 404."""
+    note = stored("note.pdf", version=None, task_def_key="comment")
+    assert "token" in downloading(note, uuid.uuid4())
+    with pytest.raises(NotFound):
+        downloading(
+            stored("note.pdf", version=None, task_def_key="comment", code="MX-0002"), uuid.uuid4()
+        )
+
+
 # --- routes ----------------------------------------------------------------------------------
 
 

@@ -1,4 +1,4 @@
-import { Button, FileButton, Group, MultiSelect, Paper, Stack, Text, Textarea } from "@mantine/core";
+import { Anchor, Button, FileButton, Group, MultiSelect, Paper, Stack, Text, Textarea } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { putFile } from "@zm/forms";
@@ -71,6 +71,15 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
     onError: (e) => notifyError(e.message),
   });
 
+  // the signed URL is made per click (`GET /app/files/{id}/download`), as the form's file slots do
+  const download = async (id: string) => {
+    const { data, error } = await api.GET("/app/files/{file_id}/download", { params: { path: { file_id: id }, query: { attachment: true } } });
+    if (!data) {
+      notifyError(error?.detail ?? "Couldn't open the file.");
+      return;
+    }
+    window.open(data.url, "_blank", "noopener");
+  };
   const label = (c: Comment) => `${c.author_name}, ${new Date(c.at).toLocaleString()}${c.edited_at ? " (edited)" : ""}`;
   return (
     <Stack gap="sm" component="section" aria-label={title}>
@@ -91,9 +100,13 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
               </Text>
             )}
             {c.files.length > 0 && (
-              <Text size="xs">
-                Files {c.files.map((f) => f.name).join(", ")}
-              </Text>
+              <Group gap="xs">
+                {c.files.map((f) => (
+                  <Anchor key={f.id} component="button" type="button" size="xs" onClick={() => void download(f.id)}>
+                    Download {f.name}
+                  </Anchor>
+                ))}
+              </Group>
             )}
           </Paper>
           ))}
