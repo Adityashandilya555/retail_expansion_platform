@@ -204,8 +204,8 @@ def workflow() -> dict[str, Any]:
                             "form": "permit_work",
                             "approval": {
                                 "chain": [
-                                    {"department": "legal", "level": 2},
-                                    {"department": "management", "level": 1},
+                                    {"approver": {"department": "legal", "level": 2}},
+                                    {"approver": {"department": "management", "level": 1}},
                                 ],
                                 "send_back_to": ["permit_file", "permit_draft"],
                                 "reject_reasons": [
