@@ -7,6 +7,7 @@ is the approver itself, `{department, level}`. Each step is the user task
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from zm_schema.blocks import tasks_in
 from zm_schema.subflows import flat_stages
 
 ALLOW_SELF_FROM = 3
@@ -71,12 +72,11 @@ def relative_ups(
     `sure`: only those of steps without a condition."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
-        for item in stage.get("tasks", []):
-            for t in item.get("parallel", [item]):
-                for link in (t.get("approval") or {}).get("chain", []):
-                    a = approver(link)
-                    if "relative" in a and not (sure and link.get("when")):
-                        ups.add(int(a["up"]))
+        for t in tasks_in(stage.get("tasks")):
+            for link in (t.get("approval") or {}).get("chain", []):
+                a = approver(link)
+                if "relative" in a and not (sure and link.get("when")):
+                    ups.add(int(a["up"]))
     return sorted(ups)
 
 

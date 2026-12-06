@@ -4,7 +4,7 @@
  * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
  */
 export interface WorkflowV1 {
-  schema_version: 3;
+  schema_version: 4;
   org: Org;
   /**
    * @minItems 1
@@ -144,7 +144,7 @@ export interface Stage {
   /**
    * @minItems 1
    */
-  tasks: [Task | ParallelGroup, ...(Task | ParallelGroup)[]];
+  tasks: [Task | Parallel | Decision, ...(Task | Parallel | Decision)[]];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
@@ -317,11 +317,44 @@ export interface Route {
   to: string;
   label: string;
 }
-export interface ParallelGroup {
+/**
+ * Lanes that run at once; the stage goes on once every lane is done (#215).
+ */
+export interface Parallel {
+  key: string;
   /**
+   * Each lane is a sequence of steps, blocks included.
+   *
    * @minItems 2
    */
-  parallel: [Task, Task, ...Task[]];
+  lanes: [
+    [Task | Parallel | Decision, ...(Task | Parallel | Decision)[]],
+    [Task | Parallel | Decision, ...(Task | Parallel | Decision)[]],
+    ...[Task | Parallel | Decision, ...(Task | Parallel | Decision)[]][]
+  ];
+}
+/**
+ * A choice among branches (#215). `first`: the first branch whose rule holds, else
+ * `otherwise`; `all`: every branch whose rule holds, at once, else `otherwise`. An empty
+ * `otherwise` goes on with the next step.
+ */
+export interface Decision {
+  key: string;
+  name: string;
+  mode?: "first" | "all";
+  /**
+   * @minItems 1
+   */
+  branches: [Branch, ...Branch[]];
+  otherwise?: (Task | Parallel | Decision)[];
+}
+export interface Branch {
+  label: string;
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  /**
+   * @minItems 1
+   */
+  steps: [Task | Parallel | Decision, ...(Task | Parallel | Decision)[]];
 }
 export interface SubflowUse {
   /**

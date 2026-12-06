@@ -22,6 +22,7 @@ from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, time_of
 from zm_api.registry import Client
 from zm_api.templates import load_templates
+from zm_schema.blocks import tasks_in
 
 from .conftest import bearer, token
 
@@ -574,11 +575,7 @@ def _steps_from(workflow: dict[str, Any], department: str) -> set[str]:
             if s["key"] not in mine and cases._after(fl["stages"], s["key"]) & mine
         }
         out |= {
-            t["id"]
-            for st in fl["stages"]
-            if st["key"] not in before
-            for it in st["tasks"]
-            for t in it.get("parallel", [it])
+            t["id"] for st in fl["stages"] if st["key"] not in before for t in tasks_in(st["tasks"])
         }
     return out
 

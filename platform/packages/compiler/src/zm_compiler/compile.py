@@ -16,6 +16,7 @@ from zm_schema.approvals import step_ids, up_var
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     Condition,
+    Decision,
     DeptLevel,
     FieldApprover,
     FieldPerformer,
@@ -24,13 +25,14 @@ from zm_schema.models import (
     LegacyRule,
     LevelPerformer,
     Outcome,
-    ParallelGroup,
+    Parallel,
     RelativeApprover,
     RolePerformer,
     Stage,
     SubflowUse,
     Task,
 )
+from zm_schema.semantics import Place, stage_items, stage_tasks
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
@@ -109,6 +111,10 @@ class _Compiler:
                             add(name)
                     if isinstance(step.approver, FieldApprover):
                         add(step.approver.from_field)
+            for item, _, _ in stage_items(stage.tasks, "", Place(())):
+                for b in item.branches if isinstance(item, Decision) else []:  # #215
+                    for name in fields_read(b.when):
+                        add(name)
         return found
 
     def form_fields(self, form_id: str | None) -> list[str]:
@@ -271,42 +277,96 @@ class _Compiler:
             users = [f for f in self.wf.flows if any(_uses(e, flow) for e in f.stages)]
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
-        steps = stage.tasks
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
-
-        def entry(i: int) -> str:
-            if i >= len(steps):
-                return "done"
-            s = steps[i]
-            if isinstance(s, ParallelGroup):
-                return f"enter{i}"
-            return f"{s.id}_skip" if s.skip_if is not None else s.id
-
         p.node("start", "start", "Start")
-        p.flow("start", entry(0))
+        p.flow("start", self.entry(stage.tasks[0]))
         p.node("done", "end", "Done")
-        for i, s in enumerate(steps):
-            nxt = entry(i + 1)
-            if isinstance(s, ParallelGroup):
-                # an XOR merge first: a parallel gateway with two incoming flows (a skip rule, or
-                # two buttons to the next step) is a join, and would wait forever for both
-                p.node(f"enter{i}", "xor")
-                p.node(f"split{i}", "par")
-                p.node(f"join{i}", "par")
-                p.flow(f"enter{i}", f"split{i}")
-                for t in s.parallel:
-                    if t.skip_if is None:
-                        p.flow(f"split{i}", t.id)
-                        self.task(p, t, f"join{i}", rule_fields, skips)
-                    else:  # enter through the skip rule; both ends merge before the join
-                        p.flow(f"split{i}", f"{t.id}_skip")
-                        p.node(f"{t.id}_out", "xor")
-                        p.flow(f"{t.id}_out", f"join{i}")
-                        self.task(p, t, f"{t.id}_out", rule_fields, skips)
-                p.flow(f"join{i}", nxt)
-            else:
-                self.task(p, s, nxt, rule_fields, skips)
+        self.seq(p, stage.tasks, "done", rule_fields, skips)
         return p
+
+    @staticmethod
+    def entry(item: Task | Parallel | Decision) -> str:
+        """Where the flow enters a step or block (#215)."""
+        if isinstance(item, Parallel | Decision):
+            return item.key
+        return f"{item.id}_skip" if item.skip_if is not None else item.id
+
+    def seq(
+        self,
+        p: Proc,
+        items: Sequence[Task | Parallel | Decision],
+        nxt: str,
+        rule_fields: list[str],
+        skips: set[str],
+    ) -> str:
+        """A sequence of steps and blocks that goes on to `nxt` (flows into it come first, for a
+        stable output); returns where it is entered."""
+        for i, item in enumerate(items):
+            after = self.entry(items[i + 1]) if i + 1 < len(items) else nxt
+            if isinstance(item, Parallel):
+                self.parallel(p, item, after, rule_fields, skips)
+            elif isinstance(item, Decision):
+                self.decision(p, item, after, rule_fields, skips)
+            else:
+                self.task(p, item, after, rule_fields, skips)
+        return self.entry(items[0]) if items else nxt
+
+    def parallel(
+        self, p: Proc, b: Parallel, nxt: str, rule_fields: list[str], skips: set[str]
+    ) -> None:
+        """Lanes at once (#215). An XOR merge first: a parallel gateway with two incoming flows (a
+        skip rule, or two buttons to the next step) is a join, and would wait forever for both;
+        each lane ends in an XOR merge too, so it brings the join one token, however it ran."""
+        k = b.key
+        p.node(k, "xor")
+        p.node(f"{k}__split", "par")
+        p.node(f"{k}__join", "par")
+        p.flow(k, f"{k}__split")
+        for li, lane in enumerate(b.lanes):
+            end = p.node(f"{k}__lane{li}", "xor")
+            p.flow(f"{k}__split", self.entry(lane[0]))
+            self.seq(p, lane, end, rule_fields, skips)
+            p.flow(end, f"{k}__join")
+        p.flow(f"{k}__join", nxt)
+
+    def decision(
+        self, p: Proc, b: Decision, nxt: str, rule_fields: list[str], skips: set[str]
+    ) -> None:
+        """`first`: an exclusive gateway, the first branch that holds in order, else its default
+        flow, `otherwise`. `all`: a parallel split into one lane per branch, each behind its own
+        rule (and `otherwise` behind none of them holding), joined; no inclusive gateway, whose
+        join can wait on tokens elsewhere in the process (#215)."""
+        k = b.key
+        conds = [self.cond(br.when) for br in b.branches]
+        if b.mode == "first":
+            p.node(k, "xor", b.name)
+            for bi, (br, c) in enumerate(zip(b.branches, conds, strict=True)):
+                p.flow(k, self.entry(br.steps[0]), f"${{{c}}}", br.label, hint=f"{k}_b{bi}")
+                self.seq(p, br.steps, nxt, rule_fields, skips)
+            p.flow(
+                k,
+                self.entry(b.otherwise[0]) if b.otherwise else nxt,
+                name="Otherwise",
+                default=True,
+            )
+            self.seq(p, b.otherwise, nxt, rule_fields, skips)
+            return
+        p.node(k, "xor", b.name)  # a merge, as before a parallel block
+        p.node(f"{k}__split", "par")
+        p.node(f"{k}__join", "par")
+        p.flow(k, f"{k}__split")
+        lanes = [(br.label, c, br.steps) for br, c in zip(b.branches, conds, strict=True)]
+        if b.otherwise:
+            lanes.append(("Otherwise", " && ".join(f"!({c})" for c in conds), b.otherwise))
+        for li, (label, c, steps) in enumerate(lanes):
+            gw = p.node(f"{k}__b{li}", "xor", f"{label}?")
+            end = p.node(f"{k}__b{li}_end", "xor")
+            p.flow(f"{k}__split", gw)
+            p.flow(gw, self.entry(steps[0]), f"${{{c}}}", label)
+            self.seq(p, steps, end, rule_fields, skips)
+            p.flow(gw, end, name="Not needed", default=True)
+            p.flow(end, f"{k}__join")
+        p.flow(f"{k}__join", nxt)
 
     def task(
         self,
@@ -385,8 +445,7 @@ class _Compiler:
             conds = [self.cond(r.when) for r in routes]
             for i, (r, c) in enumerate(zip(routes, conds, strict=True)):
                 p.flow(tid + "_gw", target(r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
-            otherwise = " && ".join(f"!({c})" for c in conds)
-            p.flow(tid + "_gw", after, "${" + otherwise + "}", "Otherwise")
+            p.flow(tid + "_gw", after, name="Otherwise", default=True)
 
     @staticmethod
     def approval_ids(t: Task) -> list[str]:
@@ -428,11 +487,7 @@ class _Compiler:
         every = [st for sub in self.wf.subflows.values() for st in sub.stages]
         every += [st for flow in self.wf.flows for st in flow.stages if isinstance(st, Stage)]
         for stage in every:
-            found = [
-                x
-                for item in stage.tasks
-                for x in (item.parallel if hasattr(item, "parallel") else [item])
-            ]
+            found = _tasks(stage)
             if any(x.id == t.id for x in found):
                 return found
         return []
@@ -515,11 +570,7 @@ def _uses(entry: Stage | SubflowUse, subflow: str) -> bool:
 
 
 def _tasks(stage: Stage) -> list[Task]:
-    return [
-        t
-        for item in stage.tasks
-        for t in (item.parallel if isinstance(item, ParallelGroup) else [item])
-    ]
+    return [t for t, _, _ in stage_tasks(stage, "")]
 
 
 def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:  # noqa: A001

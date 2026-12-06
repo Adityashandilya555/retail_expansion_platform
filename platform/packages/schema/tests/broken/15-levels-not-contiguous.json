@@ -2,7 +2,7 @@
   "expected_path": "org.departments[0].levels",
   "expected_message": "without gaps",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {

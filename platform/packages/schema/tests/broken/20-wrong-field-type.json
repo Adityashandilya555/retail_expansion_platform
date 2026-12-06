@@ -2,7 +2,7 @@
   "expected_path": "fields.site_name.type",
   "expected_message": "Input should be",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {

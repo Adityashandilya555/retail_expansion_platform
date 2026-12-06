@@ -254,6 +254,68 @@
       "title": "BlockRef",
       "type": "object"
     },
+    "Branch": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "when": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Parallel"
+              },
+              {
+                "$ref": "#/$defs/Decision"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "when",
+        "steps"
+      ],
+      "title": "Branch",
+      "type": "object"
+    },
     "CaseCode": {
       "additionalProperties": false,
       "properties": {
@@ -286,6 +348,60 @@
         "field"
       ],
       "title": "Cell",
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "description": "A choice among branches (#215). `first`: the first branch whose rule holds, else\n`otherwise`; `all`: every branch whose rule holds, at once, else `otherwise`. An empty\n`otherwise` goes on with the next step.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "mode": {
+          "default": "first",
+          "enum": [
+            "first",
+            "all"
+          ],
+          "type": "string"
+        },
+        "branches": {
+          "items": {
+            "$ref": "#/$defs/Branch"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "otherwise": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Parallel"
+              },
+              {
+                "$ref": "#/$defs/Decision"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "branches"
+      ],
+      "title": "Decision",
       "type": "object"
     },
     "Department": {
@@ -1146,21 +1262,42 @@
       "title": "Page",
       "type": "object"
     },
-    "ParallelGroup": {
+    "Parallel": {
       "additionalProperties": false,
+      "description": "Lanes that run at once; the stage goes on once every lane is done (#215).",
       "properties": {
-        "parallel": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "lanes": {
+          "description": "Each lane is a sequence of steps, blocks included.",
           "items": {
-            "$ref": "#/$defs/Task"
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/Task"
+                },
+                {
+                  "$ref": "#/$defs/Parallel"
+                },
+                {
+                  "$ref": "#/$defs/Decision"
+                }
+              ]
+            },
+            "minItems": 1,
+            "type": "array"
           },
           "minItems": 2,
           "type": "array"
         }
       },
       "required": [
-        "parallel"
+        "key",
+        "lanes"
       ],
-      "title": "ParallelGroup",
+      "title": "Parallel",
       "type": "object"
     },
     "ReassignPolicy": {
@@ -1403,7 +1540,10 @@
                 "$ref": "#/$defs/Task"
               },
               {
-                "$ref": "#/$defs/ParallelGroup"
+                "$ref": "#/$defs/Parallel"
+              },
+              {
+                "$ref": "#/$defs/Decision"
               }
             ]
           },
@@ -1647,7 +1787,7 @@
   "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).",
   "properties": {
     "schema_version": {
-      "const": 3,
+      "const": 4,
       "type": "integer"
     },
     "org": {

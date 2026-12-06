@@ -2,7 +2,7 @@
   "expected_path": "apps.pages[1].flow",
   "expected_message": "layout 'case'",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {

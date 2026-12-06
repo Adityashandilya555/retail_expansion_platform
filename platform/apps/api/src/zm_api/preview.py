@@ -34,6 +34,7 @@ from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import group_id
+from zm_schema.blocks import tasks_in
 
 # --- the draft as a release ------------------------------------------------------------------
 
@@ -157,7 +158,7 @@ def _sees(
 
 
 def _stage_tasks(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
-    return [t for item in stage["tasks"] for t in item.get("parallel", [item])]
+    return list(tasks_in(stage["tasks"]))
 
 
 def _fixtures(

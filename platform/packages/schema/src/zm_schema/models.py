@@ -400,20 +400,46 @@ class Task(_Model):
     """False: nobody may ask a colleague to help with this step (#232)."""
 
 
-class ParallelGroup(_Model):
-    parallel: list[Task] = Field(min_length=2)
+class Parallel(_Model):
+    """Lanes that run at once; the stage goes on once every lane is done (#215)."""
+
+    key: Id
+    lanes: list[Annotated[list["StageItem"], Field(min_length=1)]] = Field(min_length=2)
+    """Each lane is a sequence of steps, blocks included."""
+
+
+class Branch(_Model):
+    label: Text
+    when: Condition
+    steps: list["StageItem"] = Field(min_length=1)
+
+
+class Decision(_Model):
+    """A choice among branches (#215). `first`: the first branch whose rule holds, else
+    `otherwise`; `all`: every branch whose rule holds, at once, else `otherwise`. An empty
+    `otherwise` goes on with the next step."""
+
+    key: Id
+    name: Text
+    mode: Literal["first", "all"] = "first"
+    branches: list[Branch] = Field(min_length=1)
+    otherwise: list["StageItem"] = []
 
 
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
-        return "ParallelGroup" if "parallel" in v else "Task"
+        return "Parallel" if "lanes" in v else "Decision" if "branches" in v else "Task"
     return type(v).__name__
 
 
 StageItem = Annotated[
-    Annotated[Task, Tag("Task")] | Annotated[ParallelGroup, Tag("ParallelGroup")],
+    Annotated[Task, Tag("Task")]
+    | Annotated[Parallel, Tag("Parallel")]
+    | Annotated[Decision, Tag("Decision")],
     Discriminator(_stage_item_tag),
 ]
+for _m in (Parallel, Branch, Decision):
+    _m.model_rebuild()
 
 
 class Stage(_Model):
@@ -589,7 +615,7 @@ class WorkflowV1(_Model):
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[3]
+    schema_version: Literal[4]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}
