@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,3 +28,27 @@ def test_sync_needs_a_database_url(
     monkeypatch.delenv("PLATFORM_DATABASE_URL", raising=False)
     assert cli.main(["templates", "sync"]) == 1
     assert "PLATFORM_DATABASE_URL is not set" in capsys.readouterr().err
+
+
+def test_sync_refuses_a_disk_key_a_client_template_has() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    class Conn:
+        def __init__(self, taken: list[str]) -> None:
+            self.taken, self.ran = taken, 0
+
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            if params and "keys" in params:
+                return [(k,) for k in params["keys"] if k in self.taken]
+            self.ran += 1
+            return SimpleNamespace()
+
+    found = templates.load_templates()
+    clash = Conn(["qsr"])
+    with pytest.raises(templates.TemplateError, match="qsr"):
+        asyncio.run(templates.sync(clash, found))  # type: ignore[arg-type]
+    assert clash.ran == 0  # nothing was written
+    free = Conn([])
+    asyncio.run(templates.sync(free, found))  # type: ignore[arg-type]
+    assert free.ran == len(found)

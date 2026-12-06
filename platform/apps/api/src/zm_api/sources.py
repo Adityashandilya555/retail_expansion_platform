@@ -6,8 +6,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from zm_api.context import PlatformRegistry, Resolver
-from zm_api.errors import NotFound
+from zm_api.context import PlatformRegistry, Resolver, open_context
+from zm_api.errors import NotFound, ServiceUnavailable
 from zm_api.registry import get_client
 from zm_api.templates import TemplateRow
 
@@ -22,13 +22,21 @@ class PlatformSources:
             row = await get_client(conn, "slug", client)
         if row is None:
             raise missing
-        ctx = await self._resolver.context(row)
-        async with ctx.db.connect() as conn:
-            found = (
-                await conn.execute(
-                    text("select workflow from app.releases where version = :v"), {"v": version}
-                )
-            ).scalar_one_or_none()
+        if row.status != "ready":
+            raise ServiceUnavailable("This workspace isn't available yet")
+        # a short-lived context, not the resolver's: its cache holds 32 clients, and a read of
+        # another client must never evict one that is in use
+        ctx = open_context(row, pool_size=1, max_overflow=0)
+        try:
+            async with ctx.db.connect() as conn:
+                found = (
+                    await conn.execute(
+                        text("select workflow from app.releases where version = :v"),
+                        {"v": version},
+                    )
+                ).scalar_one_or_none()
+        finally:
+            await ctx.aclose()
         if found is None:
             raise missing
         return found

@@ -28,7 +28,7 @@ from jsonpointer import JsonPointer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import text
 
-from zm_api import drafts, templates
+from zm_api import drafts, releases, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -1807,14 +1807,15 @@ async def _release_of(ctx: ClientContext, client: str, version: int) -> Doc:
     return await ctx.sources.release(client, version)
 
 
-async def _template_of(ctx: ClientContext, key: str) -> Doc:
+async def _template_of(ctx: ClientContext, key: str) -> tuple[Doc, bool]:
+    """A template's workflow, and whether it is another client's (a saved one)."""
     found = {t.key: t.workflow for t in templates.load_templates()}
     if key in found:
-        return found[key]
+        return found[key], False
     if ctx.sources is not None:
         for row in await ctx.sources.templates():
             if row.key == key:
-                return row.workflow
+                return row.workflow, True
     raise NotFound(f"No template '{key}'")
 
 
@@ -1825,20 +1826,25 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
             " (undo_change restores it)"
         )
     s = a.source
+    other = True
     if s.template is not None:
-        src, summary = (
-            await _template_of(ctx, s.template),
-            f"Reset the draft to template {s.template}",
-        )
+        src, other = await _template_of(ctx, s.template)
+        summary = f"Reset the draft to template {s.template}"
     else:
         assert s.client is not None and s.version is not None
         src = await _release_of(ctx, s.client, s.version)
         summary = f"Reset the draft: copied from {s.client} v{s.version}"
+    async with ctx.db.connect() as conn:
+        published = await releases.published_fields(conn)
+    current = (await _draft(ctx))[0]
+    doc, notes = fragments.reset_doc(src, current, published, keep_look=other)
+    if notes:
+        summary += "; " + "; ".join(notes)
     change = await drafts.apply_change(
         ctx,
         author,
         "reset_draft",
-        [{"op": "replace", "path": "", "value": src}],
+        [{"op": "replace", "path": "", "value": doc}],
         summary,
         draft_sha256=a.draft_sha256,
     )
@@ -1860,7 +1866,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     if s.draft:
         src, name = draft, "this draft"
     elif s.template is not None:
-        src, name = await _template_of(ctx, s.template), f"template {s.template}"
+        src, name = (await _template_of(ctx, s.template))[0], f"template {s.template}"
     else:
         assert s.client is not None and s.version is not None
         src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
@@ -1869,6 +1875,8 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     detail = "added " + (", ".join(first.added) if first.added else "nothing else")
     if first.remaps:
         detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
+    if first.dropped:
+        detail += "; dropped show: " + ", ".join(first.dropped)
     summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
     change = await drafts.apply_change(
         ctx,

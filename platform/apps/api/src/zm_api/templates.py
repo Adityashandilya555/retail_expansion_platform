@@ -31,6 +31,11 @@ _UPSERT = text(
 )
 
 
+_CLIENT_KEYS = text(
+    "select key from platform.templates where origin = 'client' and key = any(:keys)"
+)
+
+
 @dataclass(frozen=True)
 class Template:
     key: str
@@ -71,7 +76,14 @@ def load_templates() -> list[Template]:
 
 
 async def sync(conn: AsyncConnection, templates: list[Template]) -> None:
-    """Upsert one row per (key, version); running it again changes nothing."""
+    """Upsert one row per (key, version); running it again changes nothing. A disk key an owner
+    saved a client template under already is refused, naming the key: the two would disagree."""
+    taken = [r[0] for r in await conn.execute(_CLIENT_KEYS, {"keys": [t.key for t in templates]})]
+    if taken:
+        raise TemplateError(
+            f"template key {', '.join(sorted(taken))} is a client template already: rename the"
+            " client template or the folder"
+        )
     for t in templates:
         await conn.execute(
             _UPSERT,

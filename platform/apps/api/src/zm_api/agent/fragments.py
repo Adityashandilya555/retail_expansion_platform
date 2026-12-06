@@ -12,6 +12,7 @@ definition is reused.
 """
 
 import copy
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,6 +32,8 @@ class Imported:
     """What came along with the pick, e.g. `field city`, `department legal`."""
     remaps: dict[str, str]
     """Old id → new id of every renamed id."""
+    dropped: list[str] | None = None
+    """`show` keys left out because the target doesn't fill them before the stage."""
 
 
 @dataclass
@@ -46,14 +49,21 @@ def _tasks(stage: Doc) -> list[Doc]:
     return [t for i in stage["tasks"] for t in i.get("parallel", [i])]
 
 
+_TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\b[a-z][a-z0-9_]*\b""")
+"""A quoted JUEL string literal, or an identifier outside one."""
+
+
 def _idents(rule: Any) -> list[str]:
-    return IDENT.findall(rule) if isinstance(rule, str) else []
+    """The identifiers of a rule, never those inside a string literal."""
+    if not isinstance(rule, str):
+        return []
+    return [m for m in _TOKEN.findall(rule) if IDENT.fullmatch(m)]
 
 
 def _sub(rule: Any, fields: dict[str, str]) -> Any:
     if not isinstance(rule, str) or not fields:
         return rule
-    return IDENT.sub(lambda m: fields.get(m.group(), m.group()), rule)
+    return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
 
 
 def _performers(value: Any) -> list[Doc]:
@@ -69,6 +79,8 @@ class _Needs:
         self.forms: list[str] = []
         self.departments: list[str] = []
         self.roles: list[str] = []
+        self.levels: list[tuple[str, int]] = []
+        """(department, level) pairs the pick names."""
         self._depts = {d["key"] for d in src["org"]["departments"]}
         self._roles = {r["key"]: r for r in src["org"].get("roles", [])}
 
@@ -85,8 +97,14 @@ class _Needs:
             self.roles.append(key)
             self.department(self._roles[key].get("department"))
 
+    def level(self, p: Any) -> None:
+        d, n = p.get("department"), p.get("level")
+        self.department(d)
+        if d in self._depts and isinstance(n, int) and (d, n) not in self.levels:
+            self.levels.append((d, n))
+
     def performer(self, p: Doc) -> None:
-        self.department(p.get("department"))
+        self.level(p)
         self.role(p.get("role"))
         self.field(p.get("from_field"))
 
@@ -98,7 +116,7 @@ class _Needs:
         for name in _idents(rule):
             self.field(name)
         if isinstance(rule, dict):
-            self.department(rule.get("initiator_at_least", {}).get("department"))
+            self.level(rule.get("initiator_at_least", {}))
 
     def form(self, key: Any) -> None:
         form = self.src.get("forms", {}).get(key)
@@ -107,7 +125,7 @@ class _Needs:
         self.forms.append(key)
         for s in form["sections"]:
             if s.get("hidden_below_level"):
-                self.department(s["hidden_below_level"].get("department"))
+                self.level(s["hidden_below_level"])
             self.audience(s.get("visible_to"))
             for row in s["rows"]:
                 for cell in row:
@@ -123,7 +141,7 @@ class _Needs:
             for r in [t.get("skip_if"), *(r["when"] for r in t.get("route", []))]:
                 self.rule(r)
             for step in (t.get("approval") or {}).get("chain", []):
-                self.department(step.get("department"))
+                self.level(step)
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -205,11 +223,65 @@ def _find(items: list[Doc], key: str) -> int | None:
     return next((i for i, x in enumerate(items) if x["key"] == key), None)
 
 
+def _cells(doc: Doc, form: Any) -> set[str]:
+    sections = (doc.get("forms", {}).get(form) or {"sections": []})["sections"]
+    return {c["field"] for s in sections for row in s["rows"] for c in row}
+
+
+def _filled_by(doc: Doc, entry: Doc) -> set[str]:
+    """The fields the forms of a stage (or of a sub-flow use) fill."""
+    stages = (
+        doc.get("subflows", {}).get(entry["use"], {}).get("stages", [])
+        if "use" in entry
+        else [entry]
+    )
+    return {f for s in stages for t in _tasks(s) for f in _cells(doc, t.get("form"))}
+
+
+def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) -> list[str]:
+    """Remove from the copy of one stage the `show` keys nothing fills before it: the target
+    flow's start form, the stages before it (`after`, transitively) or the stage's own earlier
+    tasks. A target field the copy would rename is no use either. The dropped keys, in order."""
+    by_key = {e["key"]: e for e in target["stages"]}
+    seen: set[str] = set()
+    todo = list(after)
+    while todo:
+        k = todo.pop()
+        if k not in seen and k in by_key:
+            seen.add(k)
+            todo.extend(by_key[k].get("after", []))
+    have = doc.get("fields", {})
+    before = {
+        f
+        for f in _cells(doc, (target.get("start") or {}).get("form")).union(
+            *(_filled_by(doc, by_key[k]) for k in seen)
+        )
+        if f not in src.get("fields", {})
+        or f not in have
+        or _definition(have[f]) == _definition(src["fields"][f])
+    }
+    dropped: list[str] = []
+    for item in entry["tasks"]:
+        group = item.get("parallel", [item])
+        filled: set[str] = set()
+        for t in group:
+            keep = [k for k in t.get("show", []) if k in before]
+            dropped += [k for k in t.get("show", []) if k not in before and k not in dropped]
+            if keep:
+                t["show"] = keep
+            else:
+                t.pop("show", None)
+            filled |= _cells(src, t.get("form"))
+        before |= filled
+    return dropped
+
+
 def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Imported:
     """The import as a patch of `doc`. `pick` has `.flow` or `.stage` (`.flow`, `.key`); `into`
     has `.flow` and `.after`. 404 for a missing pick or target, 422 for a stage inside a sub-flow
     or an impossible `into`, 409 for ids the draft has, with no `prefix`."""
     src_subflows = src.get("subflows") or {}
+    dropped: list[str] = []
     start: Doc | None = None
     target = -1
     if pick.flow is not None:
@@ -245,6 +317,8 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
             raise NotFound(f"No flow '{into.flow}' to copy into")
         target = target_at
         entries = [copy.deepcopy(entry)]
+        if "tasks" in entries[0]:
+            dropped = _drop_show(doc, src, doc["flows"][target], entries[0], list(into.after))
 
     # the sub-flows a pick uses come with it
     used: dict[str, Doc] = {}
@@ -267,6 +341,11 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         for s in sub["stages"]:
             needs.stage(s)
     needs.close_fields()
+
+    have_levels = {d["key"]: {lv["n"] for lv in d["levels"]} for d in doc["org"]["departments"]}
+    for dept_key, n in needs.levels:
+        if dept_key in have_levels and n not in have_levels[dept_key]:
+            raise UnprocessableContent(f"Department {dept_key} here has no level {n}; add it first")
 
     # --- collisions: an id the draft has with another definition -----------------------------
     collided: list[str] = []
@@ -379,7 +458,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         + [f"subflow {k}" for k in subflows]
     )
     remaps = {**maps.fields, **maps.forms, **maps.subflows, **maps.stages, **maps.tasks}
-    return Imported(patch, added, {k: v for k, v in remaps.items() if k != v})
+    return Imported(patch, added, {k: v for k, v in remaps.items() if k != v}, dropped)
 
 
 def _keys(doc: Doc, flow: Doc) -> list[str]:
@@ -404,3 +483,40 @@ def _rename_start(start: Doc, m: _Maps) -> Doc:
     for p in out["performers"]:
         _rename_performer(p, m)
     return out
+
+
+_LOOK = ("theme", "accent")
+
+
+def reset_doc(
+    src: Doc, current: Doc, published: list[Doc], *, keep_look: bool
+) -> tuple[Doc, list[str]]:
+    """`src` as the new draft of a client with releases: every published field `src` lacks stays,
+    hidden (the union over `published`, newest definition wins), and a published field whose type
+    `src` changes keeps its published definition. With `keep_look` (a copy from another client)
+    the look stays `current`'s: its theme, accent and any brand or logo key under `apps`.
+    Returns the document and what to tell the owner."""
+    doc, notes = copy.deepcopy(src), []
+    union: Doc = {}
+    for fields in published:
+        union.update(fields)
+    fields = doc.setdefault("fields", {})
+    for key, published_def in union.items():
+        if key not in fields:
+            fields[key] = {**copy.deepcopy(published_def), "hidden": True}
+        elif fields[key].get("type") != published_def.get("type"):
+            fields[key] = copy.deepcopy(published_def)
+            notes.append(f"kept published field {key} (type {published_def['type']})")
+    if keep_look:
+        mine = current.get("apps", {})
+        apps = doc.setdefault("apps", {})
+        for key in _LOOK:
+            if key in mine:
+                apps[key] = copy.deepcopy(mine[key])
+            else:
+                apps.pop(key, None)
+        for key, value in mine.items():
+            if "brand" in key or "logo" in key:
+                apps[key] = copy.deepcopy(value)
+        notes.append("kept this draft's look")
+    return doc, notes

@@ -132,7 +132,7 @@ def test_ids_inside_the_stage_are_renamed_with_their_references() -> None:
     new = out.patch[-1]["value"]
     assert new["key"] == "p_s"
     a, b = new["tasks"]
-    assert (a["id"], a["form"], a["show"]) == ("p_a", "p_frm", ["p_amt"])
+    assert (a["id"], a["form"], "show" in a) == ("p_a", "p_frm", False)  # nothing fills amt first
     assert a["route"] == [{"when": "p_amt > 5 and p_amt < who", "to": "p_b", "label": "x"}]
     assert a["skip_if"] == "p_amt == 0"
     assert b["outcomes"][0]["to"] == "p_a" and b["approval"]["send_back_to"] == ["p_a"]
@@ -236,3 +236,71 @@ def test_a_generated_name_that_exists_is_refused(held: SimpleNamespace) -> None:
     assert result["ok"] is False
     assert result["summary"] == "These names exist already: q_layout_file. Pass another prefix"
     assert held.doc == before
+
+
+def blank_doc() -> Doc:
+    from .test_tools import blank
+
+    return blank()
+
+
+def test_a_stage_showing_earlier_fields_drops_them_and_says_so(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc = blank_doc()
+    result = call(
+        held,
+        "import_fragment",
+        args(
+            {"template": "qsr"},
+            {"stage": {"flow": "store_launch", "key": "statutory"}},
+            {"flow": "main", "after": ["work"]},
+        ),
+    )
+    assert result["ok"], result
+    (t,) = stage(held.doc["flows"][0] and {"flows": held.doc["flows"]}, "statutory")["tasks"]
+    assert "show" not in t
+    assert result["summary"].endswith("dropped show: store_name")
+    assert "store_name" not in held.doc["fields"]
+
+
+def test_a_show_key_the_target_fills_is_kept(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc = blank_doc()
+    held.doc["fields"]["store_name"] = copy.deepcopy(qsr()["fields"]["store_name"])
+    held.doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "store_name"}])
+    result = call(
+        held,
+        "import_fragment",
+        args(
+            {"template": "qsr"},
+            {"stage": {"flow": "store_launch", "key": "statutory"}},
+            {"flow": "main", "after": ["work"]},
+        ),
+    )
+    assert result["ok"], result
+    (t,) = stage({"flows": held.doc["flows"]}, "statutory")["tasks"]
+    assert t["show"] == ["store_name"] and "dropped" not in result["summary"]
+
+
+def test_rule_rewrite_skips_string_literals() -> None:
+    assert fragments._sub("region == 'north' and north > 1", {"north": "p_north"}) == (
+        "region == 'north' and p_north > 1"
+    )
+    assert fragments._sub('x == "north"', {"north": "p_north"}) == 'x == "north"'
+    assert fragments._idents("region == 'north'") == ["region"]
+
+
+def test_a_reused_department_missing_a_needed_level_is_refused(held: SimpleNamespace) -> None:  # noqa: F811
+    held.doc["org"]["departments"] = [
+        d for d in held.doc["org"]["departments"] if d["key"] != "legal"
+    ] + [{"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Executive"}]}]
+    result = call(
+        held,
+        "import_fragment",
+        args(
+            {"template": "qsr"},
+            {"stage": {"flow": "store_launch", "key": "statutory"}},  # needs legal L2 and L3
+            {"flow": "store_launch"},
+            "q",
+        ),
+    )
+    assert result["ok"] is False
+    assert result["summary"] == "Department legal here has no level 2; add it first"

@@ -2371,8 +2371,8 @@ def test_reset_draft_from_another_client_logs_the_source(held: SimpleNamespace) 
     held.ctx.sources = FakeSources({("shop", 3): qsr()})
     result = call(held, "reset_draft", {**reset_args(client="shop", version=3), "confirmed": True})
     assert result["ok"], result
-    assert held.log[-1]["summary"] == "Reset the draft: copied from shop v3"
-    assert held.doc == qsr()
+    assert held.log[-1]["summary"].startswith("Reset the draft: copied from shop v3")
+    assert {**held.doc, "apps": None} == {**qsr(), "apps": None}
     missing = call(held, "reset_draft", {**reset_args(client="shop", version=9), "confirmed": True})
     assert missing["ok"] is False and missing["summary"] == "No release v9 of shop"
 
@@ -2433,3 +2433,70 @@ def test_reset_and_import_refuse_a_stale_draft(held: SimpleNamespace) -> None:
     assert held.doc == before
     fresh = {**reset, "draft_sha256": sha(held.doc)}
     assert call(held, "reset_draft", fresh)["ok"]
+
+
+# --- #276 review: published fields, the target's look -----------------------------------------
+
+
+def published(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *docs: Doc) -> None:
+    """The client has published `docs` (oldest first): `releases.published_fields` answers their
+    fields, as `drafts.patched` checks a change against them."""
+
+    async def found(_conn: Any) -> list[Doc]:
+        return [copy.deepcopy(d["fields"]) for d in docs]
+
+    monkeypatch.setattr(releases, "published_fields", found)
+
+
+def test_reset_draft_on_a_client_with_a_release_keeps_published_fields_hidden(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    undoable(held)
+    live = qsr()
+    live["fields"]["title"] = {"type": "number", "label": "Title as a number"}
+    published(held, monkeypatch, live)
+    held.doc = copy.deepcopy(live)  # the draft is what was published, plus work
+    held.doc["fields"]["extra"] = {"type": "text", "label": "Extra"}
+    before = copy.deepcopy(held.doc)
+    result = call(held, "reset_draft", {**reset_args(template="blank"), "confirmed": True})
+    assert result["ok"], result
+    fields = held.doc["fields"]
+    assert all(fields[k]["hidden"] is True for k in live["fields"] if k != "title")
+    assert fields["title"]["type"] == "number"  # the published definition wins
+    assert "kept published field title (type number)" in result["summary"]
+    # the same change passes the draft's own check against the published fields
+    drafts.patched(before, [{"op": "replace", "path": "", "value": held.doc}], [live["fields"]])
+    assert call(held, "undo_change", {})["ok"] and held.doc == before
+
+
+def test_a_reset_from_another_client_keeps_this_drafts_look(held: SimpleNamespace) -> None:
+    source = qsr()
+    source["apps"]["theme"], source["apps"]["accent"] = "other", "teal"
+    held.doc["apps"]["theme"], held.doc["apps"]["accent"] = "quartz", "slate"
+    held.ctx.sources = FakeSources({("shop", 1): source})
+    result = call(held, "reset_draft", {**reset_args(client="shop", version=1), "confirmed": True})
+    assert result["ok"], result
+    assert (held.doc["apps"]["theme"], held.doc["apps"]["accent"]) == ("quartz", "slate")
+    assert held.doc["apps"]["pages"] == source["apps"]["pages"]
+    assert result["summary"].endswith("kept this draft's look")
+    # a disk template brings its own look
+    again = call(held, "reset_draft", {**reset_args(template="qsr"), "confirmed": True})
+    assert again["ok"] and "look" not in again["summary"]
+
+
+def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNamespace) -> None:
+    source = qsr()
+    source["apps"]["accent"] = "teal"
+    row = SimpleNamespace(
+        key="shop_v1",
+        name="S",
+        origin="client",
+        workflow=source,
+        source_client="s",
+        source_version=1,
+    )
+    held.ctx.sources = FakeSources(rows=[row])
+    held.doc["apps"]["accent"] = "slate"
+    result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
+    assert result["ok"], result
+    assert held.doc["apps"]["accent"] == "slate"
