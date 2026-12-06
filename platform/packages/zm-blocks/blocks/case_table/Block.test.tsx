@@ -170,3 +170,34 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   await within(await screen.findByRole("table", { name: "Sites" })).findByText("Indiranagar");
   await expectNoAxeViolations();
 });
+
+test("S3-33: filter by business status", async () => {
+  const labelled = [
+    { ...sampleCases[0], status_key: "vendor_changes", status_label: "Vendor requested changes" },
+    { ...sampleCases[1], status_key: "signed", status_label: "Signed" },
+    { ...sampleCases[2], status_key: "vendor_changes", status_label: "Vendor requested changes" },
+  ];
+  drawPage(sitesPage({ ...SITES, columns: ["code", "status_label"] }), {
+    path: "/app/sites",
+    routes: { "GET /app/cases": () => labelled },
+  });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Signed");
+  expect(headers(table)).toEqual(["Code", "Business status"]);
+  expect(cells(table)).toEqual([
+    ["MX-0001", "Vendor requested changes"],
+    ["MX-0002", "Signed"],
+    ["MX-0003", "Vendor requested changes"],
+  ]);
+  await userEvent.setup().click(screen.getAllByLabelText("Filter by business status")[0] as HTMLElement);
+  await userEvent.setup().click(await screen.findByRole("option", { name: "Vendor requested changes" }));
+  expect(location()).toBe("/app/sites?status=vendor_changes");
+  expect(codes(table)).toEqual(["MX-0001", "MX-0003"]);
+});
+
+test("S3-33: no Business status filter while no case has one", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(screen.queryAllByLabelText("Filter by business status")).toEqual([]);
+});

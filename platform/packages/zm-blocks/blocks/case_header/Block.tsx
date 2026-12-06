@@ -1,4 +1,4 @@
-import { Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
+import { Badge, Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
@@ -109,6 +109,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Group gap="xs">
               <Code>{c.code}</Code>
               <StatusPill tone={tone}>{status}</StatusPill>
+              {c.status_label && (
+                <Badge variant="light" color="gray" aria-label={`Business status: ${c.status_label}`}>
+                  {c.status_label}
+                </Badge>
+              )}
               {c.can_repair && <Repair c={c} />}
             </Group>
             <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>

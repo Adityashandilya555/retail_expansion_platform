@@ -93,7 +93,7 @@ test("keyboard only: workspace code, then email and password, then the app", asy
   await user.keyboard("s3cret{Enter}");
 
   expect(await screen.findByRole("region", { name: "task_inbox" })).toBeDefined(); // Home, the first nav item
-  await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/tasks"]));
+  await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks"]));
 });
 
 test("a wrong password shows the same generic error", async () => {
@@ -205,7 +205,7 @@ test("Legal L1 opens /app/legal: the nav comes from the release, the layout and 
   expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Legal"]);
   expect(nav().getByRole("button", { name: "Legal" }).getAttribute("aria-current")).toBe("page");
   // the user's tasks, once, for the nav's count badges
-  await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/tasks"]));
+  await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks"]));
 
   await userEvent.setup().click(nav().getByRole("button", { name: "Home" }));
   expect(screen.getByRole("region", { name: "task_inbox" }).textContent).toContain('"scope":"mine"');
@@ -250,6 +250,48 @@ test("2 open Legal tasks: the Legal nav item shows 2, or a dot when the sidebar 
   expect(dot("Legal, 2 open")).not.toBeNull();
   expect(dot("Home")).toBeNull();
   expect(calls.filter((c) => c === "GET /app/tasks")).toHaveLength(1); // one request for every item
+});
+
+const bellRow = (id: number, title: string, read: boolean) => ({
+  id,
+  title,
+  link: "/app/cases/MX-0001",
+  case_code: "MX-0001",
+  at: "2026-12-05T10:00:00Z",
+  read,
+});
+
+test("S3-33: bell shows the unread count", async () => {
+  signedInApi(sampleUi, {
+    "GET /app/notifications/count": () => json({ unread: 3 }),
+    "GET /app/notifications": () => json([bellRow(2, "MX-0001 was approved", false), bellRow(1, "New task: Check (MX-0001)", true)]),
+  });
+  renderAt("/app/legal");
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Notifications, 3 unread" }));
+  // jsdom has no layout, so the popover hides itself once it has been looked at: read it by text
+  const link = await screen.findByText("MX-0001 was approved");
+  expect(link.closest("a")?.getAttribute("href")).toBe("/app/cases/MX-0001");
+  expect(screen.getByText("New task: Check (MX-0001)").closest("a")?.getAttribute("href")).toBe("/app/cases/MX-0001");
+});
+
+test("S3-33: Mark all read sends no ids and the count goes", async () => {
+  let unread = 3;
+  const read: unknown[] = [];
+  signedInApi(sampleUi, {
+    "GET /app/notifications/count": () => json({ unread }),
+    "GET /app/notifications": () => json([bellRow(2, "MX-0001 was approved", false)]),
+    "POST /app/notifications/read": async (r) => {
+      read.push(await r.json());
+      unread = 0;
+      return new Response(null, { status: 204 });
+    },
+  });
+  renderAt("/app/legal");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Notifications, 3 unread" }));
+  await user.click(await screen.findByRole("button", { name: "Mark all read" }));
+  expect(read).toEqual([{ ids: null }]);
+  expect(await screen.findByRole("button", { name: "Notifications" })).toBeDefined();
 });
 
 test("a BD-only user has no Legal nav item, and /app/legal is not found (the API never sent it)", async () => {
@@ -443,7 +485,7 @@ test("before the first publish the shell says so, and the user can still sign ou
   await user.click(screen.getByRole("button", { name: "Account: Legal Executive" }));
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
   expect(await screen.findByLabelText(/Workspace code/)).toBeDefined();
-  expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "POST /auth/logout"]); // no silent re-sign-in
+  expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "POST /auth/logout"]); // no silent re-sign-in
 });
 
 test("a failing GET /app/ui shows an error with Retry", async () => {
