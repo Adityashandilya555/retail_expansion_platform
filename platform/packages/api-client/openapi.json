@@ -200,7 +200,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set for a fixed department level approver only (#217).",
+            "description": "Set for a fixed department level approver only (issue 217).",
             "title": "Level"
           },
           "name": {
