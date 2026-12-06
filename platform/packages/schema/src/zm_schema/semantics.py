@@ -43,6 +43,7 @@ from zm_schema.models import (
     RolePerformer,
     Section,
     Stage,
+    StartCaseStep,
     Subflow,
     SubflowUse,
     Task,
@@ -78,6 +79,8 @@ def role_group(key: str) -> str:
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
     """(task, path, in_parallel_group) for every task of a stage, in order."""
     for i, item in enumerate(stage.tasks):
+        if isinstance(item, StartCaseStep):
+            continue  # no performer or form
         if isinstance(item, ParallelGroup):
             for j, t in enumerate(item.parallel):
                 yield t, join(base, "tasks", i, "parallel", j), True
@@ -415,6 +418,43 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
 
+    def check_start_case(
+        step: StartCaseStep, path: str, here: Flow | Subflow, before: set[str]
+    ) -> None:
+        """A step that opens a case of another flow (#223): the flow exists and isn't this one,
+        every map key is a field of its start form, every value is filled before the step, and
+        every required start field is mapped."""
+        sc = step.start_case
+        child = next((f for f in doc.flows if f.key == sc.flow), None)
+        if child is None:
+            err(join(path, "flow"), f"unknown flow '{sc.flow}'")
+            return
+        if child is here:
+            err(join(path, "flow"), "a step can't open a case of its own flow")
+            return
+        form = doc.forms.get(child.start.form)
+        accepted = (
+            {c.field for s in form.sections for row in s.rows for c in row} if form else set()
+        )
+        for key, value in sc.map.items():
+            if key not in accepted:
+                err(join(path, "map", key), f"'{key}' is not a field of '{sc.flow}' start form")
+            if value not in doc.fields:
+                err(join(path, "map", key), f"unknown field '{value}'")
+            elif isinstance(here, Flow) and value not in before:  # a sub-flow can't know its user's
+                err(join(path, "map", key), f"field '{value}' is not filled before this step")
+        missing = sorted(
+            k
+            for k in accepted
+            if (f := doc.fields.get(k)) is not None
+            and f.required
+            and not f.hidden
+            and f.type not in {"info", "computed"}
+            and k not in sc.map
+        )
+        if missing:
+            err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
+
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
@@ -494,14 +534,27 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if a not in keys:
                     err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
 
+            for i, item in enumerate(stage.tasks):
+                if isinstance(item, StartCaseStep):
+                    check_text(item.name, join(sp, "tasks", i, "name"))
+            # ids of tasks and steps share one namespace (a step's `<id>_result` is a variable too)
+            for i, item in enumerate(stage.tasks):
+                for pt, ident in (
+                    [
+                        (join(sp, "tasks", i, "parallel", j), t.id)
+                        for j, t in enumerate(item.parallel)
+                    ]
+                    if isinstance(item, ParallelGroup)
+                    else [(join(sp, "tasks", i), item.id)]
+                ):
+                    if ident in task_seen:
+                        err(join(pt, "id"), f"task id '{ident}' already used at {task_seen[ident]}")
+                    else:
+                        task_seen[ident] = join(pt, "id")
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id for t, _, _ in tasks}
             in_parallel = {t.id for t, _, par in tasks if par}
             for t, tp, par in tasks:
-                if t.id in task_seen:
-                    err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
-                else:
-                    task_seen[t.id] = join(tp, "id")
                 check_text(t.name, join(tp, "name"))
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
@@ -584,6 +637,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 before |= filled_by_stage.get(a, set())
                 decided |= tasks_by_stage.get(a, set())
             for i, item in enumerate(stage.tasks):
+                if isinstance(item, StartCaseStep):
+                    check_start_case(item, join(sp, "tasks", i, "start_case"), flow, before)
+                    continue
                 group = item.parallel if isinstance(item, ParallelGroup) else [item]
                 group_filled: set[str] = set()
                 for j, t in enumerate(group):

@@ -1304,6 +1304,9 @@
               },
               {
                 "$ref": "#/$defs/ParallelGroup"
+              },
+              {
+                "$ref": "#/$defs/StartCaseStep"
               }
             ]
           },
@@ -1365,6 +1368,58 @@
         "form"
       ],
       "title": "Start",
+      "type": "object"
+    },
+    "StartCase": {
+      "additionalProperties": false,
+      "properties": {
+        "flow": {
+          "description": "The key of the flow whose case this step opens.",
+          "type": "string"
+        },
+        "map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Child start-form field <- field of this case filled before the step.",
+          "type": "object"
+        },
+        "wait": {
+          "default": false,
+          "description": "True: the stage waits until the opened case ends, then routes on `<step>_result`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "flow"
+      ],
+      "title": "StartCase",
+      "type": "object"
+    },
+    "StartCaseStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the worker opens a case of another flow (#223).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "start_case": {
+          "$ref": "#/$defs/StartCase"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "start_case"
+      ],
+      "title": "StartCaseStep",
       "type": "object"
     },
     "Subflow": {

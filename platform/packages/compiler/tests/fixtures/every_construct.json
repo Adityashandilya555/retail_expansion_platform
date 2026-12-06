@@ -49,6 +49,15 @@
                 {"id": "bd_lane_a", "name": "Check A", "performer": {"department": "bd", "level": 1}, "skip_if": "area > 1000"},
                 {"id": "bd_lane_b", "name": "Check B", "performer": {"from_field": "site_owner"}}
               ]
+            },
+            {
+              "id": "bd_open_follow_up",
+              "name": "Open a follow-up",
+              "start_case": {
+                "flow": "follow_up",
+                "map": {"site_name": "site_name", "area": "area", "site_owner": "site_owner"},
+                "wait": true
+              }
             }
           ]
         },
@@ -82,6 +91,21 @@
           ]
         },
         {"use": "kyc", "key": "kyc_step", "after": ["legal"]}
+      ]
+    },
+    {
+      "key": "follow_up",
+      "name": "Follow-up",
+      "case_label": "Follow-up",
+      "case_code": {"pattern": "FU-{seq:3}"},
+      "start": {"performers": [{"department": "bd", "level": 1, "or_above": true}], "form": "start"},
+      "stages": [
+        {
+          "key": "review",
+          "name": "Review",
+          "department": "bd",
+          "tasks": [{"id": "fu_review", "name": "Review", "performer": {"department": "bd", "level": 1}}]
+        }
       ]
     }
   ],

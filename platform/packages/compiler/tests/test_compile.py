@@ -338,3 +338,41 @@ def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
     with pytest.raises(CompileError, match="two processes would have the key"):
         compile(wf, "ec")
+
+
+def _every_bd() -> ET.Element:
+    return ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+
+
+def test_start_case_is_an_external_task_on_zm_start_case() -> None:
+    root = _every_bd()
+    (svc,) = [
+        s for s in root.iter(f"{{{NS['bpmn']}}}serviceTask") if s.get("id") == "bd_open_follow_up"
+    ]
+    assert svc.get(OP + "type") == "external" and svc.get(OP + "topic") == "zm-start-case"
+    assert svc.get("name") == "Open a follow-up"
+    r = compile(every_construct(), "ec")
+    assert {"bd_open_follow_up_child", "bd_open_follow_up_result"} <= set(
+        r.routing_vars["bd_open_follow_up"]
+    )
+    assert "bd_open_follow_up" not in r.forms  # no performer, no form
+
+
+def test_wait_adds_a_message_catch_named_for_the_step() -> None:
+    root = _every_bd()
+    (catch,) = list(root.iter(f"{{{NS['bpmn']}}}intermediateCatchEvent"))
+    assert catch.get("id") == "bd_open_follow_up_wait"
+    ref = catch.find("bpmn:messageEventDefinition", NS).get("messageRef")
+    assert ref == "Msg_bd_open_follow_up"
+    (msg,) = list(root.iter(f"{{{NS['bpmn']}}}message"))
+    assert msg.get("id") == ref and msg.get("name") == "zm_child_done__bd_open_follow_up"
+    flows = {
+        (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    }
+    assert ("bd_open_follow_up", "bd_open_follow_up_wait") in flows
+    assert ("bd_open_follow_up_wait", "done") in flows
+    # without `wait` there is no catch and no message
+    wf = json.loads(EVERY.read_text())
+    wf["flows"][0]["stages"][0]["tasks"][-1]["start_case"]["wait"] = False
+    xml = compile(doc(wf), "ec").bpmn["zm_ec__every__bd.bpmn"]
+    assert b"intermediateCatchEvent" not in xml and b"<bpmn:message " not in xml

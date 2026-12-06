@@ -24,6 +24,7 @@ from zm_schema.models import (
     ParallelGroup,
     RolePerformer,
     Stage,
+    StartCaseStep,
     SubflowUse,
     Task,
 )
@@ -43,6 +44,14 @@ APPROVAL_OUTCOMES = {
     "send_back": "Send back",
     "reject": "Reject",
 }
+
+
+START_CASE_TOPIC = "zm-start-case"
+
+
+def child_done_message(step_id: str) -> str:
+    """The message a worker correlates when the case a waiting step opened has ended (#223)."""
+    return f"zm_child_done__{step_id}"
 
 
 def process_key(client_slug: str, flow_key: str) -> str:
@@ -88,6 +97,10 @@ class _Compiler:
                 found.append(key)
 
         for stage in flat_stage_models(self.wf, flow):
+            for item in stage.tasks:
+                if isinstance(item, StartCaseStep):  # the worker reads the map's values
+                    for name in item.start_case.map.values():
+                        add(name)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
                 for rule in rules:
@@ -270,6 +283,8 @@ class _Compiler:
             s = steps[i]
             if isinstance(s, ParallelGroup):
                 return f"enter{i}"
+            if isinstance(s, StartCaseStep):
+                return s.id
             return f"{s.id}_skip" if s.skip_if is not None else s.id
 
         p.node("start", "start", "Start")
@@ -294,9 +309,24 @@ class _Compiler:
                         p.flow(f"{t.id}_out", f"join{i}")
                         self.task(p, t, f"{t.id}_out", rule_fields, skips)
                 p.flow(f"join{i}", nxt)
+            elif isinstance(s, StartCaseStep):
+                self.start_case(p, s, nxt)
             else:
                 self.task(p, s, nxt, rule_fields, skips)
         return p
+
+    def start_case(self, p: Proc, step: StartCaseStep, nxt: str) -> None:
+        """A step the worker runs: it opens a case of another flow (#223), and with `wait` the
+        stage then waits for the message the worker correlates when that case ends."""
+        sid = step.id
+        p.node(sid, "external", step.name, topic=START_CASE_TOPIC)
+        self.routing[sid] = [f"{sid}_child", f"{sid}_result"]
+        if not step.start_case.wait:
+            p.flow(sid, nxt)
+            return
+        p.node(f"{sid}_wait", "message", step.name, message=child_done_message(sid))
+        p.flow(sid, f"{sid}_wait")
+        p.flow(f"{sid}_wait", nxt)
 
     def task(
         self,
@@ -396,11 +426,7 @@ class _Compiler:
         every = [st for sub in self.wf.subflows.values() for st in sub.stages]
         every += [st for flow in self.wf.flows for st in flow.stages if isinstance(st, Stage)]
         for stage in every:
-            found = [
-                x
-                for item in stage.tasks
-                for x in (item.parallel if hasattr(item, "parallel") else [item])
-            ]
+            found = _tasks(stage)
             if any(x.id == t.id for x in found):
                 return found
         return []
@@ -487,6 +513,7 @@ def _tasks(stage: Stage) -> list[Task]:
     return [
         t
         for item in stage.tasks
+        if not isinstance(item, StartCaseStep)
         for t in (item.parallel if isinstance(item, ParallelGroup) else [item])
     ]
 

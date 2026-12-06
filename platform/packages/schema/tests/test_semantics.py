@@ -270,3 +270,40 @@ def test_roles_used_lists_task_and_starter_uses(minimal: dict[str, Any]) -> None
     flow["stages"][0]["tasks"][0]["performer"] = {"role": "cfo"}
     wf = WorkflowV1.model_validate(minimal)
     assert roles_used(wf) == {"cfo": [f"start of {flow['key']}", "task bd_qualify"]}
+
+
+def _with_start_case(doc: dict[str, Any], at: int = 1, **start_case: Any) -> dict[str, Any]:
+    spec = {"flow": "store_closure", "map": {"site_name": "site_name"}, "wait": False}
+    step = {"id": "open_closure", "name": "Open a closure", "start_case": {**spec, **start_case}}
+    doc["flows"][0]["stages"][0]["tasks"].insert(at, step)
+    return doc
+
+
+def test_start_case_step_flow_and_map_must_exist(two_flows: dict[str, Any]) -> None:
+    assert validate(_with_start_case(copy.deepcopy(two_flows))) == []
+    at = "flows[0].stages[0].tasks[1].start_case"
+
+    def paths(**kw: Any) -> list[str]:
+        return [e.path for e in validate(_with_start_case(copy.deepcopy(two_flows), **kw))]
+
+    assert paths(flow="nope") == [f"{at}.flow"]
+    assert paths(flow="site_launch") == [f"{at}.flow"]  # its own flow
+    assert paths(map={"site_name": "site_name", "ghost": "site_name"}) == [f"{at}.map.ghost"]
+    # a value filled only after the step (monthly_rent is bd_qualify's form) is not available
+    doc = _with_start_case(copy.deepcopy(two_flows), at=0, map={"site_name": "monthly_rent"})
+    assert [e.path for e in validate(doc)] == [
+        "flows[0].stages[0].tasks[0].start_case.map.site_name"
+    ]
+    assert paths(map={"site_name": "unknown_field"}) == [f"{at}.map.site_name"]
+
+
+def test_start_case_must_map_every_required_start_field(two_flows: dict[str, Any]) -> None:
+    errors = validate(_with_start_case(copy.deepcopy(two_flows), map={}))
+    assert [e.path for e in errors] == ["flows[0].stages[0].tasks[1].start_case.map"]
+    assert "site_name" in errors[0].message
+
+
+def test_start_case_step_id_is_unique_with_the_task_ids(two_flows: dict[str, Any]) -> None:
+    doc = _with_start_case(copy.deepcopy(two_flows))
+    doc["flows"][0]["stages"][0]["tasks"][1]["id"] = "bd_qualify"
+    assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].id"]

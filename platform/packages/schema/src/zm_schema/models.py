@@ -354,14 +354,35 @@ class ParallelGroup(_Model):
     parallel: list[Task] = Field(min_length=2)
 
 
+class StartCase(_Model):
+    flow: str
+    """The key of the flow whose case this step opens."""
+    map: dict[str, str] = {}
+    """Child start-form field <- field of this case filled before the step."""
+    wait: bool = False
+    """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
+
+
+class StartCaseStep(_Model):
+    """A step with no performer: the worker opens a case of another flow (#223)."""
+
+    id: Id
+    name: Text
+    start_case: StartCase
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
-        return "ParallelGroup" if "parallel" in v else "Task"
+        if "parallel" in v:
+            return "ParallelGroup"
+        return "StartCaseStep" if "start_case" in v else "Task"
     return type(v).__name__
 
 
 StageItem = Annotated[
-    Annotated[Task, Tag("Task")] | Annotated[ParallelGroup, Tag("ParallelGroup")],
+    Annotated[Task, Tag("Task")]
+    | Annotated[ParallelGroup, Tag("ParallelGroup")]
+    | Annotated[StartCaseStep, Tag("StartCaseStep")],
     Discriminator(_stage_item_tag),
 ]
 

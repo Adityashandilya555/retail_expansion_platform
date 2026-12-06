@@ -14,6 +14,7 @@ from xml.sax.saxutils import escape, quoteattr
 from zm_schema.semantics import EXPRESSION
 
 NAMESPACE = "https://z-matrix/workflow"
+MESSAGE_PREFIX = "zm_child_done__"
 RETRY_CYCLE = "R3/PT1M"
 """An async point's job (#261): three tries a minute apart, then an incident for the owner."""
 
@@ -48,6 +49,8 @@ class Proc:
         "start": (36, 36),
         "end": (36, 36),
         "boundary": (36, 36),
+        "external": (110, 80),
+        "message": (36, 36),
     }
 
     def __init__(
@@ -99,6 +102,11 @@ class Proc:
                 )
         errors = sorted({n["error"] for n in self.nodes.values() if n.get("error")})
         body = [f'<bpmn:error id="Error_{c}" name="{c}" errorCode="{c}" />' for c in errors]
+        messages = {n["message"] for n in self.nodes.values() if n.get("message")}
+        body += [
+            f'<bpmn:message id="Msg_{m.removeprefix(MESSAGE_PREFIX)}" name={quoteattr(m)} />'
+            for m in sorted(messages)
+        ]
         attrs = f'id="{self.pid}" name={quoteattr(self.name)} isExecutable="true"'
         if self.starters:
             attrs += f' operaton:candidateStarterGroups="{",".join(self.starters)}"'
@@ -183,6 +191,18 @@ class Proc:
             return (
                 f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
+            )
+        if k == "external":
+            return (
+                f'<bpmn:serviceTask id="{id_}"{name} operaton:type="external" '
+                f'operaton:topic="{n["topic"]}">{ext}</bpmn:serviceTask>'
+            )
+        if k == "message":
+            ref = f"Msg_{n['message'].removeprefix(MESSAGE_PREFIX)}"
+            return (
+                f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
+                f'<bpmn:messageEventDefinition messageRef="{ref}" />'
+                "</bpmn:intermediateCatchEvent>"
             )
         if k == "boundary":
             return (
