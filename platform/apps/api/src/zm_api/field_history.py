@@ -1,0 +1,251 @@
+"""Value change history (#251, S3-53): who changed a field, from what, when.
+
+The primary source is `app.case_values` (append-only): each row of a field is one change, and the
+old value is the previous row's. A row's author and step come from its submission, or from the
+`task_reassignments` row written with it (a reassign), else it is a correction (#260 will join
+its `value_corrections` row). Operaton's `history/detail` adds the routing variables the engine
+set itself, unless a `case_values` row records the same value within `DEDUPE`.
+"""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from zm_api import cases, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import Forbidden, NotFound
+from zm_api.operaton import Json, time_of
+
+MAX_ENTRIES = 500
+DEDUPE = timedelta(seconds=5)
+REASSIGN_WINDOW = timedelta(seconds=1)
+Source = Literal["start", "submission", "reassign", "correction", "engine"]
+
+
+@dataclass(frozen=True)
+class ValueRow:
+    field: str
+    value: Any
+    at: datetime
+    submission_id: UUID | None
+
+
+@dataclass(frozen=True)
+class Submission:
+    by: UUID | None
+    task_def_key: str
+
+
+@dataclass(frozen=True)
+class Reassignment:
+    task_def_key: str
+    field: str
+    at: datetime
+    by_user: UUID
+
+
+@dataclass(frozen=True)
+class Start:
+    """When the case was created and by whom: its start-form values are recorded then."""
+
+    at: datetime
+    by: UUID | None
+
+
+@dataclass
+class FieldChange:
+    field: str
+    label: str
+    at: datetime
+    old: Any
+    new: Any
+    by: UUID | None
+    by_name: str | None
+    step: str | None
+    step_name: str | None
+    source: Source
+
+
+def merge(
+    values_rows: Sequence[ValueRow],
+    submissions: Mapping[UUID, Submission],
+    reassignments: Sequence[Reassignment],
+    engine_details: Sequence[Json],
+    field_labels: Mapping[str, str],
+    step_names: Mapping[str, str],
+    started: Start | None = None,
+) -> list[FieldChange]:
+    """Every change of the fields in `values_rows` and `engine_details`, newest first (at most
+    `MAX_ENTRIES`); `old` is the previous change's value of the same field, null for the first."""
+
+    def entry(
+        field: str, at: datetime, new: Any, by: UUID | None, step: str | None, source: Source
+    ) -> FieldChange:
+        name = "Start" if source == "start" else step_names.get(step, step) if step else None
+        return FieldChange(
+            field, field_labels.get(field, field), at, None, new, by, None, step, name, source
+        )
+
+    found: list[FieldChange] = []
+    for r in values_rows:
+        sub = submissions.get(r.submission_id) if r.submission_id else None
+        if sub is not None:
+            found.append(entry(r.field, r.at, r.value, sub.by, sub.task_def_key, "submission"))
+            continue
+        move = next(
+            (
+                m
+                for m in reassignments
+                if m.field == r.field and abs(m.at - r.at) <= REASSIGN_WINDOW
+            ),
+            None,
+        )
+        if move is not None:
+            found.append(entry(r.field, r.at, r.value, move.by_user, move.task_def_key, "reassign"))
+        elif started is not None and abs(started.at - r.at) <= REASSIGN_WINDOW:
+            found.append(entry(r.field, r.at, r.value, started.by, "start", "start"))
+        else:
+            # #260: join this row's `value_corrections` row (who corrected it, and why)
+            found.append(entry(r.field, r.at, r.value, None, None, "correction"))
+    for d in engine_details:
+        field, at, value = d["variableName"], time_of(d["time"]), d.get("value")
+        if any(
+            r.field == field
+            and r.value == value
+            and (abs(r.at - at) <= DEDUPE or (r.at >= at and r.submission_id in submissions))
+            for r in values_rows
+        ):  # the same value, recorded with a submission (committed later than the engine wrote it)
+            continue
+        step = d.get("activityInstanceId")  # `<activityId>:<id>`
+        found.append(entry(field, at, value, None, step.split(":")[0] if step else None, "engine"))
+
+    found.sort(key=lambda e: e.at)
+    last: dict[str, Any] = {}
+    kept: list[FieldChange] = []
+    for e in found:
+        if last.get(e.field) == e.new:
+            continue  # same as before (unset is None), or a call activity's copy: no change
+        e.old = last.get(e.field)
+        last[e.field] = e.new
+        kept.append(e)
+    return kept[::-1][:MAX_ENTRIES]
+
+
+async def _instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
+    """The process instances whose variable history belongs to the case: its main one now; #243
+    adds the old ones here."""
+    return [case.process_instance_id]
+
+
+async def hidden_for(
+    conn: AsyncConnection,
+    workflow: Mapping[str, Any],
+    start_form: Mapping[str, Any] | None,
+    levels: Mapping[str, int],
+) -> set[str]:
+    """The fields hidden from a viewer, as `cases.get_case` hides values: those the start form
+    (the one `get_case` uses) hides, and those every form of the case's release or the active
+    one hides from them (`tasks.hidden_now`)."""
+    return cases.hidden_start_fields(start_form, levels) | await tasks.hidden_now(
+        conn, workflow, levels
+    )
+
+
+async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -> list[FieldChange]:
+    """`field`'s changes, or every field's the viewer can see. Out of scope: 404, as `get_case`;
+    a `field` hidden from the viewer: 403 (dropped silently without `field`)."""
+    mine = await tasks.list_tasks(ctx, uid, "mine", case=code)
+    async with ctx.db.connect() as conn:
+        me = await tasks.person(conn, uid)
+        case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            raise NotFound("No such case")
+    if not (await cases.viewer(ctx, uid, me.levels, mine, case)).admits(case.code):
+        raise NotFound("No such case")
+    async with ctx.db.connect() as conn:
+        release = (
+            await conn.execute(
+                text("select workflow, forms from app.releases where version = :v"),
+                {"v": case.release_version},
+            )
+        ).one()
+        newer = (
+            await conn.execute(
+                text("select workflow, forms from app.releases where active and version > :v"),
+                {"v": case.release_version},
+            )
+        ).one_or_none()
+        workflow = release.workflow
+        defs = workflow.get("fields", {})
+        if field is not None and field not in defs:
+            raise NotFound("No such field")
+        key = f"start:{case.flow}"
+        now = newer if newer is not None and key in newer.forms else release
+        hidden = await hidden_for(conn, workflow, now.forms.get(key), me.levels)
+        if field is not None and field in hidden:
+            raise Forbidden("You can't see this field")
+        where = " and field = :f" if field is not None else ""
+        params: dict[str, Any] = {"c": case.id, **({"f": field} if field is not None else {})}
+        values = [
+            ValueRow(r.field, r.value, r.at, r.submission_id)
+            for r in await conn.execute(
+                text(
+                    "select field, value, at, submission_id from app.case_values"
+                    f" where case_id = :c{where} order by at, id"
+                ),
+                params,
+            )
+            if r.field not in hidden
+        ]
+        subs = {
+            r.id: Submission(r.submitted_by, r.task_def_key)
+            for r in await conn.execute(
+                text(
+                    "select id, submitted_by, task_def_key from app.submissions where case_id = :c"
+                ),
+                {"c": case.id},
+            )
+        }
+        moves = [
+            Reassignment(r.task_def_key, r.field, r.at, r.by_user)
+            for r in await conn.execute(
+                text(
+                    "select task_def_key, field, at, by_user from app.task_reassignments"
+                    " where case_id = :c"
+                ),
+                {"c": case.id},
+            )
+        ]
+        instances = await _instances(conn, case)
+        created = (
+            await conn.execute(
+                text("select created_at, created_by from app.cases where id = :c"), {"c": case.id}
+            )
+        ).one()
+    ids = list(instances)
+    for instance in instances:  # each stage runs as its own instance, a call activity's
+        for a in await ctx.operaton.history_activities(instance):
+            if a.get("calledProcessInstanceId"):
+                ids.append(a["calledProcessInstanceId"])
+    details: list[Json] = []
+    for instance in ids:
+        for d in await ctx.operaton.history_detail(instance, field):
+            name = d.get("variableName")
+            if name not in hidden and (name == field if field is not None else name in defs):
+                details.append(d)
+    flow_def = tasks._flow(workflow, case.flow)
+    steps = {t["id"]: t["name"] for t in tasks._flow_tasks(flow_def)} if flow_def else {}
+    labels = tasks.field_labels(workflow, defs.keys())
+    found = merge(
+        values, subs, moves, details, labels, steps, Start(created.created_at, created.created_by)
+    )
+    async with ctx.db.connect() as conn:
+        names = await tasks.names_of(conn, {e.by for e in found if e.by})
+    for e in found:
+        e.by_name = names.get(str(e.by)) if e.by else None
+    return found

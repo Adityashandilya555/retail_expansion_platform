@@ -3,6 +3,7 @@
 Uses the service account and port overrides of docker-compose.yml, like infra/operaton/tests.
 """
 
+import copy
 import json
 import os
 import time
@@ -156,6 +157,55 @@ def test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback(rest,
     complete(rest, business_key, "legal_review", legal_review_outcome="approve")
 
 
+def test_delegate_resolve_complete_on_the_engine(rest, deploy) -> None:
+    """#232: the holder asks a colleague (`delegate`: the colleague is the assignee, the holder the
+    owner, state PENDING); `resolve` sends it back with no variables; the owner completes it."""
+    release = compile(doc(TWO_STAGE), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "delegation-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    found = rest.get(
+        "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_task"}
+    ).json()
+    assert len(found) == 1
+    task_id = found[0]["id"]
+
+    def task() -> dict[str, Any]:
+        return rest.get(f"/task/{task_id}").json()
+
+    # the initiator's step starts assigned, so `claim` would be refused (500): set the assignee
+    assert rest.post(f"/task/{task_id}/assignee", json={"userId": "asha"}).status_code == 204
+    assert rest.post(f"/task/{task_id}/delegate", json={"userId": "bob"}).status_code == 204
+    asked = task()
+    assert (asked["assignee"], asked["owner"], asked["delegationState"]) == (
+        "bob",
+        "asha",
+        "PENDING",
+    )
+    assert rest.post(f"/task/{task_id}/resolve", json={"variables": {}}).status_code == 204
+    back = task()
+    assert (back["assignee"], back["delegationState"]) == ("asha", "RESOLVED")
+    done = rest.post(f"/task/{task_id}/complete", json={"variables": {}})
+    assert done.status_code == 204, done.text
+    after = eventually(  # Legal starts as a job (#261)
+        lambda: rest.get(
+            "/task",
+            params={
+                "processInstanceBusinessKey": business_key,
+                "taskDefinitionKey": "legal_review",
+            },
+        ).json()
+    )
+    assert len(after) == 1  # the case moved on to Legal
+
+
 def complete(rest: httpx.Client, business_key: str, task_key: str, **values: str) -> None:
     tasks = eventually(
         lambda: rest.get(
@@ -250,3 +300,73 @@ def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait:
     while not done(got := read()) and time.monotonic() < deadline:
         time.sleep(0.2)
     return got
+
+
+def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
+    """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
+    instances run under the sub-flow's process), then moves on; a close inside it closes the case
+    as `closed:<inner stage>`."""
+    wf = copy.deepcopy(TWO_STAGE)
+    legal = wf["flows"][0]["stages"].pop()
+    wf["subflows"] = {
+        "kyc": {
+            "name": "KYC",
+            "stages": [
+                {**legal, "key": "id_check", "name": "ID check", "after": []}
+                | {
+                    "tasks": [
+                        {"id": "kyc_id", "name": "Check the ID", "performer": {"initiator": True}}
+                    ]
+                },
+                {**legal, "key": "aml", "name": "AML", "after": ["id_check"]}
+                | {
+                    "tasks": [
+                        {
+                            "id": "kyc_aml",
+                            "name": "Screen",
+                            "performer": {"initiator": True},
+                            "outcomes": [
+                                {"id": "ok", "label": "Clear"},
+                                {"id": "stop", "label": "Stop", "to": "@close"},
+                            ],
+                        }
+                    ]
+                },
+            ],
+        }
+    }
+    second = copy.deepcopy(wf["flows"][0])
+    second["key"] = "vendor"
+    second["stages"][0]["tasks"][0]["id"] = "vendor_task"
+    wf["flows"][0]["stages"].append({"use": "kyc", "key": "kyc_step", "after": ["bd"]})
+    second["stages"].append({"use": "kyc", "key": "kyc_step", "after": ["bd"]})
+    wf["flows"].append(second)
+    release = compile(doc(wf), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "subflow-test")
+
+    def start(flow: str) -> tuple[str, str]:
+        business_key = f"S-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys[flow]}/start",
+            json={
+                "businessKey": business_key,
+                "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+            },
+        )
+        assert started.status_code == 200, started.text
+        return business_key, started.json()["id"]
+
+    for flow, first, outcome, status in (
+        ("store_launch", "bd_task", "ok", "completed"),
+        ("vendor", "vendor_task", "ok", "completed"),
+        ("vendor", "vendor_task", "stop", "closed:aml"),
+    ):
+        key, main_id = start(flow)
+        complete(rest, key, first)
+        complete(rest, key, "kyc_id")
+        complete(rest, key, "kyc_aml", kyc_aml_outcome=outcome)
+        found = rest.get(
+            "/history/variable-instance",
+            params={"processInstanceId": main_id, "variableName": "case_status"},
+        ).json()
+        assert [v["value"] for v in found] == [status]

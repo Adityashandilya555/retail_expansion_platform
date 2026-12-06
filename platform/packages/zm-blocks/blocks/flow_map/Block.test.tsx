@@ -55,3 +55,15 @@ test.each(["light", "dark"] as const)("axe passes (%s)", async (scheme) => {
   await screen.findAllByText("1 open", { exact: false });
   await expectNoAxeViolations();
 });
+
+test("S3-54: a sub-flow's stages carry its name", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("no flow");
+  const ui = {
+    ...sampleUi,
+    flows: [{ ...flow, stages: [{ key: "a", name: "A", department: "bd", after: [] }, { key: "b", name: "B", department: "bd", after: ["a"], via: "kyc_step", via_name: "KYC" }] }],
+  };
+  drawPage(home, { path: "/app/home", ui, routes: { "GET /app/cases": () => sampleCases } });
+  await screen.findAllByText("0 open", { exact: false });
+  expect(await stages()).toEqual(["A: 0 open", "KYC: B, after A: 0 open"]);
+});

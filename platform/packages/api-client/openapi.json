@@ -280,6 +280,63 @@
         "title": "Asked",
         "type": "object"
       },
+      "AwayIn": {
+        "properties": {
+          "cover": {
+            "format": "uuid",
+            "title": "Cover",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on",
+          "cover"
+        ],
+        "title": "AwayIn",
+        "type": "object"
+      },
+      "AwayOut": {
+        "properties": {
+          "cover": {
+            "format": "uuid",
+            "title": "Cover",
+            "type": "string"
+          },
+          "cover_name": {
+            "title": "Cover Name",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on",
+          "cover",
+          "cover_name"
+        ],
+        "title": "AwayOut",
+        "type": "object"
+      },
       "BatchOut": {
         "properties": {
           "completed": {
@@ -339,6 +396,29 @@
         "title": "BlockRef",
         "type": "object"
       },
+      "CancelOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "name",
+          "stage"
+        ],
+        "title": "CancelOut",
+        "type": "object"
+      },
       "CandidatesOut": {
         "properties": {
           "department": {
@@ -352,6 +432,12 @@
             ],
             "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
             "title": "Department"
+          },
+          "has_group": {
+            "default": false,
+            "description": "True: the step can go back to its group.",
+            "title": "Has Group",
+            "type": "boolean"
           },
           "holder_name": {
             "anyOf": [
@@ -377,6 +463,12 @@
             },
             "title": "People",
             "type": "array"
+          },
+          "reason_required": {
+            "default": true,
+            "description": "The flow's policy asks for a reason.",
+            "title": "Reason Required",
+            "type": "boolean"
           }
         },
         "required": [
@@ -390,6 +482,12 @@
       },
       "CaseDetail": {
         "properties": {
+          "can_repair": {
+            "default": false,
+            "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
+            "title": "Can Repair",
+            "type": "boolean"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -1457,6 +1555,71 @@
         "title": "DecisionOut",
         "type": "object"
       },
+      "DelegateIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "to": {
+            "format": "uuid",
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "title": "DelegateIn",
+        "type": "object"
+      },
+      "DelegationOut": {
+        "properties": {
+          "by_name": {
+            "description": "The colleague asked.",
+            "title": "By Name",
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "values": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Values"
+          }
+        },
+        "required": [
+          "by_name",
+          "values",
+          "resolved_at"
+        ],
+        "title": "DelegationOut",
+        "type": "object"
+      },
       "Department": {
         "additionalProperties": false,
         "properties": {
@@ -1660,6 +1823,23 @@
       },
       "EventOut": {
         "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "move",
+                  "skip",
+                  "reopen"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`repaired`: what was done; `stage` is its target.",
+            "title": "Action"
+          },
           "at": {
             "format": "date-time",
             "title": "At",
@@ -1709,10 +1889,23 @@
               "stage_done",
               "stage_closed",
               "submitted",
-              "reassigned"
+              "reassigned",
+              "repaired"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`repaired`: why.",
+            "title": "Reason"
           },
           "stage": {
             "anyOf": [
@@ -1766,6 +1959,115 @@
           "at"
         ],
         "title": "EventOut",
+        "type": "object"
+      },
+      "FieldChangeOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "old": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The value before (raw JSON); null for the first."
+          },
+          "source": {
+            "enum": [
+              "start",
+              "submission",
+              "reassign",
+              "correction",
+              "engine"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task def key of the step that made the change.",
+            "title": "Step"
+          },
+          "step_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Name"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "at",
+          "old",
+          "new",
+          "by",
+          "by_name",
+          "step",
+          "step_name",
+          "source"
+        ],
+        "title": "FieldChangeOut",
         "type": "object"
       },
       "FieldDecisionIn": {
@@ -1902,6 +2204,23 @@
           "message"
         ],
         "title": "FieldError",
+        "type": "object"
+      },
+      "FieldHistoryOut": {
+        "properties": {
+          "entries": {
+            "description": "Newest first, at most 500.",
+            "items": {
+              "$ref": "#/components/schemas/FieldChangeOut"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "FieldHistoryOut",
         "type": "object"
       },
       "FieldOut": {
@@ -2101,6 +2420,44 @@
         "title": "Health",
         "type": "object"
       },
+      "HeldOut": {
+        "properties": {
+          "assignee": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "assignee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee Name"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "assignee",
+          "assignee_name"
+        ],
+        "title": "HeldOut",
+        "type": "object"
+      },
       "ImpactOut": {
         "properties": {
           "notes": {
@@ -2211,6 +2568,13 @@
             "title": "Name",
             "type": "string"
           },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "invited",
@@ -2228,6 +2592,7 @@
           "status",
           "is_client_admin",
           "memberships",
+          "roles",
           "created_at",
           "invite_path",
           "invite_expires_at"
@@ -2235,6 +2600,7 @@
         "title": "InviteOut",
         "type": "object"
       },
+      "JsonValue": {},
       "KeyChanges": {
         "properties": {
           "added": {
@@ -3222,6 +3588,15 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "warnings": {
+            "default": [],
+            "description": "Roles a flow uses that nobody holds yet; shown after Publish, never blocking.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -3253,29 +3628,72 @@
       },
       "ReassignIn": {
         "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required unless the flow's policy says otherwise.",
+            "title": "Reason"
+          },
+          "to_group": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send the step back to its group (not for a step assigned from a person field).",
+            "title": "To Group"
+          },
           "user_id": {
-            "description": "Who takes the step: someone its person field could pick.",
-            "format": "uuid",
-            "title": "User Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who takes the step: someone who could do it. Leave out with `to_group`.",
+            "title": "User Id"
           }
         },
-        "required": [
-          "user_id"
-        ],
         "title": "ReassignIn",
         "type": "object"
       },
       "ReassignOut": {
         "properties": {
           "assignee": {
-            "format": "uuid",
-            "title": "Assignee",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: it went back to its group.",
+            "title": "Assignee"
           },
           "assignee_name": {
-            "title": "Assignee Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee Name"
           },
           "task_id": {
             "title": "Task Id",
@@ -3397,6 +3815,116 @@
           "label"
         ],
         "title": "RenameFieldLabel",
+        "type": "object"
+      },
+      "RepairIn": {
+        "properties": {
+          "action": {
+            "enum": [
+              "move",
+              "skip",
+              "reopen"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "branches": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branches"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "stage",
+          "reason"
+        ],
+        "title": "RepairIn",
+        "type": "object"
+      },
+      "RepairOut": {
+        "properties": {
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "process_instance_id": {
+            "title": "Process Instance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "case_code",
+          "process_instance_id"
+        ],
+        "title": "RepairOut",
+        "type": "object"
+      },
+      "RepairPreviewOut": {
+        "properties": {
+          "cancels": {
+            "description": "The open tasks the repair would cancel.",
+            "items": {
+              "$ref": "#/components/schemas/CancelOut"
+            },
+            "title": "Cancels",
+            "type": "array"
+          },
+          "starts": {
+            "description": "The stages that would start.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Starts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cancels",
+          "starts"
+        ],
+        "title": "RepairPreviewOut",
+        "type": "object"
+      },
+      "RepairStageOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "RepairStageOut",
         "type": "object"
       },
       "ReviewDetail": {
@@ -3644,6 +4172,41 @@
         "title": "ReviewOut",
         "type": "object"
       },
+      "Role": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display only: the department it sits in, if any.",
+            "title": "Department"
+          },
+          "key": {
+            "description": "Operaton group `role__<key>`.",
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "Role",
+        "type": "object"
+      },
       "RunningOut": {
         "properties": {
           "code": {
@@ -3852,15 +4415,40 @@
             "title": "Started At"
           },
           "state": {
-            "description": "`closed`: the case was closed in this stage, or the close cancelled it while it ran.",
+            "description": "`closed`: the case was closed in this stage, or the close cancelled it while it ran.\n`skipped`: a repair skipped it.",
             "enum": [
               "queued",
               "open",
               "done",
-              "closed"
+              "closed",
+              "skipped"
             ],
             "title": "State",
             "type": "string"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sub-flow use holding the stage, or None (S3-54).",
+            "title": "Via"
+          },
+          "via_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That sub-flow's name: shown as a group label over its stages.",
+            "title": "Via Name"
           }
         },
         "required": [
@@ -4001,13 +4589,27 @@
       "SubmitOut": {
         "properties": {
           "case_id": {
-            "format": "uuid",
-            "title": "Case Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
           },
           "release_version": {
-            "title": "Release Version",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Version"
           },
           "status": {
             "description": "`committed` normally; `pending`/`completed` while a repeated request's first is running.",
@@ -4015,15 +4617,24 @@
               "pending",
               "completed",
               "committed",
-              "failed"
+              "failed",
+              "resolved"
             ],
             "title": "Status",
             "type": "string"
           },
           "submission_id": {
-            "format": "uuid",
-            "title": "Submission Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when a colleague's answer went back to the step's owner (`resolved`).",
+            "title": "Submission Id"
           }
         },
         "required": [
@@ -4076,6 +4687,17 @@
           },
           "case": {
             "$ref": "#/components/schemas/CaseOut"
+          },
+          "delegation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DelegationOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The colleague asked about this step and their answers, for whoever asked or was asked\n(S3-34); the form is prefilled from the answers."
           },
           "editable": {
             "description": "False when the user may only read the task (level 2+ in its department).",
@@ -4134,6 +4756,18 @@
             ],
             "title": "Assignee"
           },
+          "assignee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who holds it, by name (S3-34).",
+            "title": "Assignee Name"
+          },
           "case_code": {
             "title": "Case Code",
             "type": "string"
@@ -4191,6 +4825,96 @@
           "form_key"
         ],
         "title": "TaskItem",
+        "type": "object"
+      },
+      "TeamTaskOut": {
+        "properties": {
+          "age_hours": {
+            "description": "How long the step has been open.",
+            "title": "Age Hours",
+            "type": "integer"
+          },
+          "assignee": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignee"
+          },
+          "assignee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who holds it, by name (S3-34).",
+            "title": "Assignee Name"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "created": {
+            "format": "date-time",
+            "title": "Created",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "form_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Operaton's form key, `zm:<task id>`.",
+            "title": "Form Key"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Key of the stage the task belongs to.",
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "flow",
+          "case_code",
+          "stage",
+          "created",
+          "assignee",
+          "form_key",
+          "age_hours"
+        ],
+        "title": "TeamTaskOut",
         "type": "object"
       },
       "TemplateOut": {
@@ -4469,6 +5193,28 @@
               }
             ],
             "title": "Sla Days"
+          },
+          "via": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via"
+          },
+          "via_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Name"
           }
         },
         "required": [
@@ -4678,6 +5424,13 @@
             "title": "Name",
             "type": "string"
           },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "invited",
@@ -4695,6 +5448,7 @@
           "status",
           "is_client_admin",
           "memberships",
+          "roles",
           "created_at"
         ],
         "title": "UserOut",
@@ -4715,6 +5469,36 @@
               }
             ],
             "title": "Memberships"
+          },
+          "open_steps": {
+            "anyOf": [
+              {
+                "const": "group",
+                "type": "string"
+              },
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Steps"
+          },
+          "roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roles"
           },
           "status": {
             "anyOf": [
@@ -5090,6 +5874,42 @@
           }
         },
         "summary": "List Departments",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/roles": {
+      "get": {
+        "description": "What `roles` may name: the active release's roles.",
+        "operationId": "list_roles_app_admin_roles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Role"
+                  },
+                  "title": "Response List Roles App Admin Roles Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Roles",
         "tags": [
           "app"
         ]
@@ -5508,6 +6328,203 @@
         ]
       }
     },
+    "/app/cases/{code}/history": {
+      "get": {
+        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them.",
+        "operationId": "get_history_app_cases__code__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "field",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Field"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldHistoryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get History",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/repair": {
+      "post": {
+        "description": "Move the case to a stage, skip a running stage or reopen a closed case, with a reason that\nthe case's activity shows. 422 with the engine's message when it refuses, and nothing is\nrecorded.",
+        "operationId": "post_repair_app_cases__code__repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/repair/preview": {
+      "get": {
+        "description": "What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user\nmay repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state\nthe action needs.",
+        "operationId": "preview_repair_app_cases__code__repair_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "move",
+                "skip",
+                "reopen"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "required": true,
+            "schema": {
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branches",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Branches"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/fields/{field}/people": {
       "get": {
         "description": "Who may be picked for a `user` field, by name: on an open task the user may submit\n(`task_id`, by the task's own release) or on the start form of a flow they may start\n(`flow`); send exactly one. The active members of the department of the earliest stage, in\nthe flow's order, that holds a step the field assigns, or anyone active when it assigns none.\nAny other task, flow or field: 404.",
@@ -5797,6 +6814,144 @@
         ]
       }
     },
+    "/app/people/{person_id}/away": {
+      "delete": {
+        "operationId": "delete_away_app_people__person_id__away_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "person_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Person Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Delete Away",
+        "tags": [
+          "app"
+        ]
+      },
+      "get": {
+        "description": "The person's out-of-office window, or null. The person or a client admin.",
+        "operationId": "get_away_app_people__person_id__away_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "person_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Person Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AwayOut"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Away App People  Person Id  Away Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Away",
+        "tags": [
+          "app"
+        ]
+      },
+      "put": {
+        "description": "Set the window (replacing any). The worker hands their tasks to the cover while it is\non and takes them back after.",
+        "operationId": "put_away_app_people__person_id__away_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "person_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Person Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AwayIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AwayOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Put Away",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/tasks": {
       "get": {
         "description": "`mine`: the user's tasks and their groups' unclaimed ones. `team` (level 2+): every task\nof their departments. `flow` and `case` (a case code) narrow the list. Under a preview token\n(#42): the draft's tasks for the role, on made-up cases.",
@@ -5926,7 +7081,7 @@
     },
     "/app/tasks/{task_id}/assignee": {
       "post": {
-        "description": "Hand an open step assigned from a person field to someone else (S3-12): it leaves the\ncurrent person's inbox and enters theirs, the field now names them (so the later steps it\nassigns follow), and the case's activity records who did it. Someone the field couldn't\npick is 422; access as for the candidates.",
+        "description": "Hand an open step to someone else, or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. A step assigned\nfrom a person field also changes the field (so the later steps it assigns follow). Someone\nwho couldn't do it is 422; access as for the candidates.",
         "operationId": "reassign_task_app_tasks__task_id__assignee_post",
         "parameters": [
           {
@@ -5979,7 +7134,7 @@
     },
     "/app/tasks/{task_id}/assignee/candidates": {
       "get": {
-        "description": "Who an open step assigned from a person field may be handed to (S3-12): the people that\nfield could pick. Only a level-2 member of the step's stage department (403); a step not\nassigned from a field is 409; one the user can't see is 404.",
+        "description": "Who an open step may be handed to: the people its person field could pick, or those who\ncould do it. Whoever the flow's policy lets reassign it (403); one the user can't see is\n404.",
         "operationId": "reassign_candidates_app_tasks__task_id__assignee_candidates_get",
         "parameters": [
           {
@@ -6015,6 +7170,149 @@
           }
         },
         "summary": "Reassign Candidates",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/claim": {
+      "post": {
+        "description": "Take the step for me; 409 \"With <name>\" if someone else holds it.",
+        "operationId": "claim_task_app_tasks__task_id__claim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Claim Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/colleagues": {
+      "get": {
+        "description": "Whom I may ask about the step I hold, by name (for an approval step, only those who could\ndo it); 403 unless I hold it.",
+        "operationId": "colleagues_app_tasks__task_id__colleagues_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonOut"
+                  },
+                  "title": "Response Colleagues App Tasks  Task Id  Colleagues Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Colleagues",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/delegate": {
+      "post": {
+        "description": "Ask a colleague to help with the step I hold: they get the task, I stay its owner and\nsubmit it after their answer.",
+        "operationId": "delegate_task_app_tasks__task_id__delegate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DelegateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Delegate Task",
         "tags": [
           "app"
         ]
@@ -6084,6 +7382,85 @@
           }
         },
         "summary": "Submit Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/unclaim": {
+      "post": {
+        "description": "Give the step back to its group: the holder, or someone who may reassign it.",
+        "operationId": "unclaim_task_app_tasks__task_id__unclaim_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Unclaim Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/team/tasks": {
+      "get": {
+        "description": "The open steps of the departments where I am above level 1 and may reassign, with their\nholder, age and stage.",
+        "operationId": "team_tasks_app_team_tasks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TeamTaskOut"
+                  },
+                  "title": "Response Team Tasks App Team Tasks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Team Tasks",
         "tags": [
           "app"
         ]
@@ -7072,6 +8449,221 @@
           }
         },
         "summary": "Send Message",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair": {
+      "post": {
+        "description": "Repair one of the client's cases as a platform owner (always allowed).",
+        "operationId": "post_repair_owner_clients__client_id__cases__code__repair_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Repair",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair/preview": {
+      "get": {
+        "description": "What a repair would cancel and start; changes nothing.",
+        "operationId": "get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "enum": [
+                "move",
+                "skip",
+                "reopen"
+              ],
+              "title": "Action",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage",
+            "required": true,
+            "schema": {
+              "title": "Stage",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branches",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Branches"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepairPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair/stages": {
+      "get": {
+        "description": "The stages of the case's own release: what an owner can repair it at.",
+        "operationId": "get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RepairStageOut"
+                  },
+                  "title": "Response Get Repair Stages Owner Clients  Client Id  Cases  Code  Repair Stages Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Stages",
         "tags": [
           "owner"
         ]

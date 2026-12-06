@@ -11,6 +11,7 @@ Another client's code is the isolation suite's check (#31, `pytest -m isolation`
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import os
 import uuid
@@ -26,7 +27,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import cases, tasks
+from zm_api import cases, repair, tasks
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
@@ -44,7 +45,13 @@ pytestmark = pytest.mark.integration
 
 KEY = Fernet.generate_key().decode()
 DOMAIN = "cases.test"
-USERS = {"bd1": ("bd", 1), "bd2": ("bd", 2), "legal1": ("legal", 1), "legal2": ("legal", 2)}
+USERS = {
+    "bd1": ("bd", 1),
+    "bd2": ("bd", 2),
+    "legal1": ("legal", 1),
+    "legal2": ("legal", 2),
+    "mgr": ("management", 1),
+}
 START = {
     "site_name": "Indiranagar",
     "city": "Bengaluru",
@@ -358,6 +365,28 @@ def test_hidden_sections_are_masked_in_both_endpoints(world: World) -> None:
     assert deal["fields"][0]["value"] == "Rent can drop 5%"
 
 
+def test_field_history_hidden_from_legal_l1_is_403_and_absent_from_all(world: World) -> None:
+    """#251: `deal_notes` is in a section hidden below BD L2. Legal L1 gets 403 for its timeline
+    and no entry of it in the all-fields form; BD L2 sees who set it."""
+    code = world.codes["A"]
+    path = f"/app/cases/{code}/history"
+    refused = world.http.get(path, params={"field": "deal_notes"}, headers=world.auth("legal1"))
+    assert refused.status_code == 403, refused.text
+    everything = world.get("legal1", path)["entries"]
+    assert "deal_notes" not in {e["field"] for e in everything}
+    assert "site_name" in {e["field"] for e in everything}
+    mine = world.get("bd2", path, field="deal_notes")["entries"]
+    assert [(e["new"], e["old"], e["source"], e["by"], e["step"]) for e in mine] == [
+        ("Rent can drop 5%", None, "start", str(world.users["bd2"]), "start")
+    ]
+    assert (
+        world.http.get(
+            f"/app/cases/{world.codes['B']}/history", headers=world.auth("legal1")
+        ).status_code
+        == 404
+    )
+
+
 def test_a_section_visible_to_legal_l2_is_masked_for_legal_l1(world: World) -> None:
     """#56: `visible_to: ["bd", "legal:2"]` on a start section: Legal L1 gets neither the
     section nor its value, in the list or the case; Legal L2 and BD get both."""
@@ -415,6 +444,29 @@ def test_scope_own_department_and_all(world: World) -> None:
 
     assert asyncio.run(opened("legal2")) == 404
     assert asyncio.run(opened("bd1")) == 200
+
+
+def test_a_department_list_counts_reached_cases_against_the_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#194 review: Legal L2's list pages its candidates until the cap's worth REACHED Legal.
+    A (an open task of Legal's stage) and C (a step committed there, then closed) are the two
+    candidate kinds this stack can drive; B, which never reached Legal, is no candidate and
+    never counts against the cap, with or without a `flow` filter (applied before the cap)."""
+
+    def listed(**params: Any) -> tuple[list[str], str | None]:
+        r = world.http.get("/app/cases", params=params, headers=world.auth("legal2"))
+        assert r.status_code == 200, r.text
+        return [c["code"] for c in r.json()], r.headers.get("x-truncated")
+
+    a, b, c = (world.codes[k] for k in "ABC")
+    monkeypatch.setattr(cases, "MAX_CASES", 2)
+    assert listed() == ([c, a], None)  # two reached, none cut: B isn't counted
+    assert listed(flow="store_launch") == ([c, a], None)
+    monkeypatch.setattr(cases, "MAX_CASES", 1)
+    assert listed() == ([c], "true")
+    assert listed(flow="store_launch") == ([c], "true")
+    assert b not in listed()[0]
 
 
 def test_my_tasks_count_in_the_list(world: World) -> None:
@@ -496,6 +548,7 @@ def test_the_activity_is_created_then_stage_runs_and_submissions_in_order(world:
     assert times == sorted(times)
     # no values: what legal1 can't see on the case page can't leak through the timeline
     keys = {"kind", "at", "stage", "task", "task_name", "by", "by_name", "from_name", "to_name"}
+    keys |= {"action", "reason"}  # repair events (#243): always present, null on the others
     assert all(set(e) == keys for e in a["events"])
 
 
@@ -504,3 +557,250 @@ def test_the_closed_case_activity_ends_with_its_stages_closed(world: World) -> N
     assert ("submitted", "legal_change_request") in seen
     assert {("stage_closed", "legal"), ("stage_closed", "finance")} <= set(seen)
     assert ("stage_done", "legal") not in seen
+
+
+def test_a_newer_release_hides_a_field_in_list_case_files_and_task(world: World) -> None:
+    """#194, like test_hidden_sections_are_masked_in_both_endpoints but for a rule only a NEWER
+    release has: v2 shows `deal_notes` to Legal only, in every section that places it. BD L2 saw
+    it on cases started on v1; now the list, the case page, its files and a task read on v1's form
+    all leave it out. Runs last: it publishes v2, which stays active for the module."""
+    a, b = world.codes["A"], world.codes["B"]
+    bd2 = "bd2"
+    assert rows(world, bd2)[a]["fields"]["deal_notes"] == "Rent can drop 5%"
+
+    def reading() -> dict[str, Any]:
+        """bd2 reads bd1's open bd_site_details task on B. It is assigned to bd1 (the initiator)
+        with no candidate group, so the team list doesn't carry it: bd1 names it, and bd2, level 2
+        of its stage's department, opens it read-only."""
+        task = next(
+            t
+            for t in world.get("bd1", "/app/tasks", scope="mine", case=b)
+            if t["form_key"] == "zm:bd_site_details"
+        )
+        return world.get(bd2, f"/app/tasks/{task['id']}")
+
+    assert "deal_notes" in reading()["form"]["schema"]["properties"]
+
+    v2 = workflow()
+    for form, key in (("start", "deal"), ("bd_site_details", "deal_again")):
+        section = next(s for s in v2["forms"][form]["sections"] if s["key"] == key)
+        section.pop("hidden_below_level", None)
+        section["visible_to"] = ["legal"]
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb where id = 1", json.dumps(v2))
+
+    async def release() -> None:
+        async with Stack() as stack:
+            await publish(await stack.ctx(world.slug), stack.registry.engine(), None)
+
+    asyncio.run(release())
+    cache_clear()
+
+    assert "deal_notes" not in rows(world, bd2)[a]["fields"]  # the list
+    detail = world.get(bd2, f"/app/cases/{a}")  # the case page
+    assert "deal_notes" not in detail["fields"]
+    assert "deal" not in [s["key"] for s in detail["sections"]]
+    files = world.http.get(
+        f"/app/cases/{a}/files", params={"field": "deal_notes"}, headers=world.auth(bd2)
+    )
+    assert files.status_code in (404, 503), files.text  # its files: 404 (503 without Storage)
+    assert "deal_notes" not in reading()["form"]["schema"]["properties"]  # the task
+
+
+# --- #243: repair a case ------------------------------------------------------------------------
+
+
+def _repair(w: World, user: str, code: str, **body: Any) -> httpx.Response:
+    return w.http.post(
+        f"/app/cases/{code}/repair", json={"reason": "Wrong stage", **body}, headers=w.auth(user)
+    )
+
+
+def _case_at_legal(w: World, name: str) -> str:
+    code = _start(w, "bd1", {**START, "site_name": name})
+    for user, task, body in TO_LEGAL_FROM_L1:
+        w.do(user, task, code, **body)
+    return code
+
+
+def _events(w: World, code: str, kind: str) -> list[dict[str, Any]]:
+    found = w.get("legal1", f"/app/cases/{code}")["events"]
+    return [e for e in found if e["kind"] == kind]
+
+
+def _open_keys(code: str) -> set[str]:
+    """The task definition keys of the case's open tasks, from the engine (every stage), once no
+    stage start is still waiting as a job (#261: a moved or reopened stage starts as one)."""
+    with engine_client() as op:
+        ids = [p["id"] for p in op.get("process-instance", params={"businessKey": code}).json()]
+
+        def pending() -> bool:
+            params = {"executable": "true"}
+            return any(op.get("job", params={**params, "processInstanceId": i}).json() for i in ids)
+
+        eventually(pending, lambda p: not p)
+        found = op.get("task", params={"processInstanceBusinessKey": code}).json()
+    return {t["taskDefinitionKey"] for t in found}
+
+
+def _stage_states(w: World, code: str) -> dict[str, str]:
+    return {s["key"]: s["state"] for s in w.get("bd1", f"/app/cases/{code}")["stages"]}
+
+
+FINANCE = [
+    ("bd1", "fin_ca_entry", {}),
+    ("bd2", "fin_supervisor", {"outcome": "approve"}),
+    ("mgr", "fin_admin", {"outcome": "approve"}),
+]
+# the licensing step loops on itself until all five licences are ticked, and `fill` only fills
+# required fields: tick them here
+LICENCES = {
+    "values": dict.fromkeys(
+        ["lic_fssai", "lic_health_trade", "lic_shops_estab", "lic_fire_noc", "lic_storage"], True
+    )
+}
+LEGAL = [
+    ("legal1", "legal_dd_checklist", {}),
+    ("legal2", "legal_dd_verdict", {"outcome": "positive"}),
+    ("legal2", "legal_agreement", {}),
+    ("legal2", "legal_licensing", LICENCES),
+]
+
+
+def _run(w: World, code: str, steps: list[tuple[str, str, dict[str, Any]]]) -> None:
+    for user, task, body in steps:
+        w.do(user, task, code, **body)
+
+
+def _case_at_design(w: World, name: str) -> str:
+    code = _case_at_legal(w, name)
+    _run(w, code, FINANCE + LEGAL)
+    assert _open_keys(code) == {"design_allocate"}
+    return code
+
+
+def test_reopen_a_case_closed_in_legal(world: World) -> None:
+    """AC1: the same code is open in Legal again, the earlier stages stay done, and the activity
+    says who reopened it, why and when."""
+    code = _case_at_legal(world, "Reopen Nagar")
+    world.do("legal1", "legal_dd_checklist", code)
+    world.do("legal2", "legal_dd_verdict", code, outcome="negative")
+    world.do("bd2", "legal_change_request", code, outcome="accept")
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
+    assert _open_keys(code) == set()
+    assert _repair(world, "bd2", code, action="reopen", stage="legal").status_code == 403
+    done = _repair(world, "mgr", code, action="reopen", stage="legal")
+    assert done.status_code == 200, done.text
+    case = world.get("bd1", f"/app/cases/{code}")
+    found = {s["key"]: s["state"] for s in case["stages"]}
+    assert case["status"] == "open" and found["legal"] == "open"
+    assert found["bd_qualification"] == found["bd_loi"] == "done"
+    assert {"legal_dd_checklist", "fin_ca_entry"} <= _open_keys(
+        code
+    )  # Legal, and Finance it cut short
+    (event,) = _events(world, code, "repaired")
+    assert (event["action"], event["stage"], event["reason"]) == ("reopen", "legal", "Wrong stage")
+    assert event["by_name"] == "Mgr" and event["at"]
+    # a reopen can't run twice: the case is open now
+    assert _repair(world, "mgr", code, action="reopen", stage="legal").status_code == 409
+
+
+def test_reopen_after_finance_finished_still_reaches_design(world: World) -> None:
+    """C1: Finance was done when the case closed in Legal; reopened at Legal, Design must still
+    start once Legal is done (the join needs Finance's token)."""
+    code = _case_at_legal(world, "Reopen Design Nagar")
+    _run(world, code, FINANCE)
+    world.do("legal1", "legal_dd_checklist", code)
+    world.do("legal2", "legal_dd_verdict", code, outcome="negative")
+    world.do("bd2", "legal_change_request", code, outcome="accept")
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
+    assert _repair(world, "mgr", code, action="reopen", stage="legal").status_code == 200
+    assert _open_keys(code) == {"legal_dd_checklist"}  # Finance stays done
+    # #243: the reopened case has the start's empty seeds, so a route on an unfilled field resolves
+    with engine_client() as op:
+        runs = op.get(
+            "history/process-instance",
+            params={"processInstanceBusinessKey": code, "active": "true"},
+        ).json()
+        (main,) = [r for r in runs if r["superProcessInstanceId"] is None]
+        assert "lic_fssai" in op.get(f"process-instance/{main['id']}/variables").json()
+    _run(world, code, LEGAL)
+    assert _open_keys(code) == {"design_allocate"}
+
+
+def test_move_back_from_design_to_legal(world: World) -> None:
+    """AC2: a case moved back to Legal from Design has Design's tasks cancelled and Legal's first
+    task open, and Design starts again once Legal is done."""
+    code = _case_at_design(world, "Move Nagar")
+    preview = world.http.get(
+        f"/app/cases/{code}/repair/preview",
+        params={"action": "move", "stage": "legal"},
+        headers=world.auth("mgr"),
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["starts"] == ["legal"]
+    cancels = preview.json()["cancels"]
+    assert cancels and {c["stage"] for c in cancels} == {"design"}
+    done = _repair(world, "mgr", code, action="move", stage="legal")
+    assert done.status_code == 200, done.text
+    assert _open_keys(code) == {"legal_dd_checklist"}  # Design's cancelled, Legal's first is open
+    found = _stage_states(world, code)
+    assert found["legal"] == "open" and found["design"] == "queued"
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
+    _run(world, code, LEGAL)  # Finance stays done: the join still fires
+    assert _open_keys(code) == {"design_allocate"}
+
+
+def test_skip_a_stuck_stage(world: World) -> None:
+    """AC3: skipping a running stage continues after it (the next stage starts), and the tracker
+    reads it `skipped`."""
+    code = _case_at_legal(world, "Skip Nagar")
+    assert _repair(world, "mgr", code, action="skip", stage="design").status_code == 409
+    _run(world, code, LEGAL)  # Legal done; Design waits for Finance
+    assert "design_allocate" not in _open_keys(code)
+    done = _repair(world, "mgr", code, action="skip", stage="finance")
+    assert done.status_code == 200, done.text
+    assert _stage_states(world, code)["finance"] == "skipped"
+    assert _open_keys(code) == {"design_allocate"}
+    kinds = [(e["kind"], e["stage"]) for e in _events(world, code, "stage_closed")]
+    assert ("stage_closed", "finance") not in kinds  # its own `repaired` event says it
+
+
+def test_a_refused_modification_changes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine refusing a modification is a 422, and the case, its tasks and its activity are
+    as they were."""
+    code = _case_at_legal(world, "Refused Nagar")
+    before = (_open_keys(code), _stage_states(world, code))
+    real = repair.plan
+
+    async def bad(*args: Any, **kwargs: Any) -> repair.Plan:
+        found = await real(*args, **kwargs)
+        broken = {"type": "startBeforeActivity", "activityId": "call_nowhere"}
+        return dataclasses.replace(found, instructions=[*found.instructions, broken])
+
+    monkeypatch.setattr(repair, "plan", bad)
+    refused = _repair(world, "mgr", code, action="move", stage="design")
+    assert refused.status_code == 422, refused.text
+    assert (_open_keys(code), _stage_states(world, code)) == before
+    assert _events(world, code, "repaired") == []
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
+
+
+def test_field_history_of_monthly_rent_has_its_step_and_no_engine_copies(world: World) -> None:
+    """#251 acceptance: `monthly_rent` is set at `bd_site_details`, by BD L2 (drives A); a
+    stage's variable copies (`in`/`out variables="all"`) are no changes: no entry repeats its
+    field's value."""
+    path = f"/app/cases/{world.codes['A']}/history"
+    rent = world.get("bd2", path, field="monthly_rent")["entries"]
+    assert [(e["old"], e["source"], e["step"], e["by"]) for e in rent] == [
+        (None, "submission", "bd_site_details", str(world.users["bd2"]))
+    ]
+    every = world.get("bd2", path)["entries"]
+    for name in {e["field"] for e in every}:
+        mine = [e for e in every if e["field"] == name]
+        assert all(e["old"] != e["new"] for e in mine), (name, mine)
+    assert (
+        world.http.get(path, params={"field": "initiator"}, headers=world.auth("bd2")).status_code
+        == 404
+    )

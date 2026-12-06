@@ -466,6 +466,7 @@ const PRIYA = {
   status: "active",
   is_client_admin: false,
   memberships: [{ department: "legal", level: 1, scope: "own" }],
+  roles: [],
   created_at: "2026-11-01T09:00:00Z",
 };
 const DEPARTMENTS = [
@@ -589,6 +590,49 @@ test("moving Priya to L2, and deactivating her after a confirmation, PATCH her",
     { memberships: [{ department: "legal", level: 2, scope: "own" }] },
     { status: "deactivated" },
   ]);
+});
+
+test("People assigns roles from GET /roles in the same PATCH, and hides them when the release has none (#230)", async () => {
+  const seen = adminApi({
+    "GET /app/admin/roles": () => json([{ key: "cfo", name: "CFO", department: null }]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await user.click(await drawer.findByLabelText("Roles", {}, { timeout: 4000 }));
+  await user.click(await screen.findByRole("option", { name: "CFO", hidden: true }));
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["cfo"] }]);
+});
+
+test("a held role the release no longer has shows as removed and can be cleared, even with no roles left (#230)", async () => {
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, roles: ["old"] }]),
+    "GET /app/admin/roles": () => json([]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  expect(await drawer.findByText("old (removed)")).toBeDefined();
+  await user.click(await drawer.findByLabelText("Roles"));
+  await user.keyboard("{Backspace}");
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: [] }]);
+});
+
+test("without roles in the release, the person editor has no Roles field", async () => {
+  adminApi({ "GET /app/admin/roles": () => json([]) });
+  renderAt("/app/admin/people");
+  await userEvent.setup().click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await drawer.findByLabelText("Level in Legal");
+  expect(drawer.queryByRole("textbox", { name: "Roles" })).toBeNull();
 });
 
 test("resending an invite POSTs only the email and name, so an unsaved level stays unsaved, and shows the new link", async () => {
@@ -1006,4 +1050,98 @@ test("/preview without a token goes to the landing page", async () => {
   api({});
   renderAt("/preview");
   expect(await screen.findByLabelText(/Workspace code/)).toBeDefined();
+});
+
+// --- S3-34: the lead's Team page ------------------------------------------------------------------
+
+const LEAD = { ...ME, memberships: [{ department: "legal", level: 2, scope: "department" }] };
+const teamRow = (changes: Record<string, unknown>) => ({
+  id: "t1",
+  name: "Check invoice",
+  flow: "store_launch",
+  case_code: "MX-0001",
+  stage: "legal",
+  created: "2026-10-20T09:00:00Z",
+  assignee: "u-asha",
+  assignee_name: "Asha Rao",
+  form_key: "zm:check",
+  age_hours: 80,
+  ...changes,
+});
+
+test("S3-34: Team lists open steps with reassign", async () => {
+  let rows = [teamRow({}), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
+  const sent: unknown[] = [];
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => json(rows),
+    "GET /app/tasks/t1/assignee/candidates": () =>
+      json({
+        department: "Legal",
+        people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Asha Rao",
+        moves_field: false,
+        reason_required: true,
+        has_group: true,
+      }),
+    "POST /app/tasks/t1/assignee": async (r) => {
+      sent.push(await r.json());
+      rows = [teamRow({ assignee: "u-ravi", assignee_name: "Ravi Kumar" }), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
+      return json({ task_id: "t1", assignee: "u-ravi", assignee_name: "Ravi Kumar" });
+    },
+    "POST /app/tasks/t1/unclaim": () => json({ task_id: "t1", assignee: null, assignee_name: null }),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  const user = userEvent.setup();
+  await user.click(nav().getByRole("button", { name: "Team" }));
+  const table = await screen.findByRole("table", { name: "Team steps" });
+  expect(within(table).getByText("Asha Rao")).toBeDefined();
+  expect(within(table).getByText("Unassigned")).toBeDefined();
+  expect(within(table).getByText("3d")).toBeDefined(); // 80 hours
+  expect(within(table).getByText("5h")).toBeDefined();
+  expect(within(table).getAllByRole("button", { name: /^Release/ })).toHaveLength(1); // only a held step
+  expect(nav().getByRole("button", { name: "Team" }).getAttribute("aria-current")).toBe("page");
+
+  await user.click(within(table).getByRole("button", { name: "Reassign Check invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
+  expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/, hidden: true })); // the shell's own regions hide it from the tree
+  await user.type(within(dialog).getByRole("textbox", { name: "Why" }), "Asha is out");
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toEqual([{ user_id: "u-ravi", reason: "Asha is out" }]));
+  expect(await within(await screen.findByRole("table", { name: "Team steps" })).findByText("Ravi Kumar")).toBeDefined();
+
+  await user.click(screen.getByRole("button", { name: "Release Check invoice" }));
+  expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
+});
+
+test("Team: nothing open, and the page is for leads only", async () => {
+  signedInApi(sampleUi, { "GET /app/me": () => json(LEAD), "GET /app/team/tasks": () => json([]) });
+  renderAt("/app/team");
+  expect(await screen.findByText("No open steps in your departments.")).toBeDefined();
+
+  cleanup();
+  forget();
+  signedInApi(sampleUi);
+  renderAt("/app/team");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+  expect(nav().queryByRole("button", { name: "Team" })).toBeNull();
+});
+
+test("Team: a failed load retries, and a refused release says why", async () => {
+  let fail = true;
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => (fail ? problem(500, "down") : json([teamRow({})])),
+    "POST /app/tasks/t1/unclaim": () => problem(403, "Only whoever holds this step, or a supervisor, can release it"),
+  });
+  renderAt("/app/team");
+  expect(await screen.findByText("Couldn't load the team's steps.")).toBeDefined();
+  fail = false;
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await user.click(await screen.findByRole("button", { name: "Release Check invoice" }));
+  expect(await screen.findByText("Only whoever holds this step, or a supervisor, can release it")).toBeDefined();
 });

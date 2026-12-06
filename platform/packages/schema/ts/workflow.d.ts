@@ -10,6 +10,9 @@ export interface WorkflowV1 {
    * @minItems 1
    */
   flows: [Flow, ...Flow[]];
+  subflows?: {
+    [k: string]: Subflow;
+  };
   fields?: {
     [k: string]: FieldDef;
   };
@@ -24,6 +27,7 @@ export interface Org {
    * @minItems 1
    */
   departments: [Department, ...Department[]];
+  roles?: Role[];
 }
 export interface Department {
   /**
@@ -48,6 +52,17 @@ export interface Level {
    */
   scope?: "own" | "department" | "all";
 }
+export interface Role {
+  /**
+   * Operaton group `role__<key>`.
+   */
+  key: string;
+  name: string;
+  /**
+   * Display only: the department it sits in, if any.
+   */
+  department?: string | null;
+}
 export interface Flow {
   key: string;
   name: string;
@@ -60,7 +75,21 @@ export interface Flow {
   /**
    * @minItems 1
    */
-  stages: [Stage, ...Stage[]];
+  stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
+  /**
+   * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
+   * user in the department of an entry at its level or above. Unset: the top level of the
+   * `management` department; without that department, only platform owners.
+   */
+  repair_by?: LevelPerformer[] | null;
+  /**
+   * Who may reassign or delegate this flow's steps (#232). Unset: `level_above`.
+   */
+  reassign?: ReassignPolicy | null;
+  /**
+   * Who may correct a submitted value (#260). Unset: client admins only.
+   */
+  correct_by?: (LevelPerformer | RolePerformer)[] | null;
 }
 export interface CaseCode {
   /**
@@ -73,8 +102,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -98,6 +127,12 @@ export interface FieldPerformer {
    */
   from_field: string;
 }
+export interface RolePerformer {
+  /**
+   * A role of org.roles: whoever holds it when the task is created.
+   */
+  role: string;
+}
 export interface Stage {
   key: string;
   name: string;
@@ -118,7 +153,7 @@ export interface Stage {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -128,6 +163,10 @@ export interface Task {
   approval?: Approval | null;
   skip_if?: string | InitiatorAtLeastRule | null;
   route?: Route[];
+  /**
+   * False: nobody may ask a colleague to help with this step (#232).
+   */
+  delegable?: boolean;
 }
 export interface Outcome {
   id: string;
@@ -177,6 +216,39 @@ export interface ParallelGroup {
    * @minItems 2
    */
   parallel: [Task, Task, ...Task[]];
+}
+export interface SubflowUse {
+  /**
+   * The key of a `subflows` entry.
+   */
+  use: string;
+  /**
+   * What the flow's other stages put in `after`; also its call activity's name.
+   */
+  key: string;
+  /**
+   * Stage keys of the flow that must finish before the sub-flow starts.
+   */
+  after?: string[];
+}
+export interface ReassignPolicy {
+  by?: ("level_above" | "same_or_above") | (LevelPerformer | RolePerformer)[];
+  reason_required?: boolean;
+}
+/**
+ * A set of stages several flows use (S3-54); one process, called by each user.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z][A-Za-z0-9_]{0,63}$".
+ */
+export interface Subflow {
+  name: string;
+  /**
+   * Their `after` names stages of this sub-flow only.
+   *
+   * @minItems 1
+   */
+  stages: [Stage, ...Stage[]];
 }
 export interface FieldDef {
   type:

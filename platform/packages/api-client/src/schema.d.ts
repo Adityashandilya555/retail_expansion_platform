@@ -110,6 +110,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Roles
+         * @description What `roles` may name: the active release's roles.
+         */
+        get: operations["list_roles_app_admin_roles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/users": {
         parameters: {
             query?: never;
@@ -213,6 +233,71 @@ export interface paths {
          *     keep versions lists only its latest. Fields hidden from the user's level are left out.
          */
         get: operations["list_case_files_app_cases__code__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get History
+         * @description Who changed `field`, from what and when; without `field`, every field the user can see,
+         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them.
+         */
+        get: operations["get_history_app_cases__code__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Repair
+         * @description Move the case to a stage, skip a running stage or reopen a closed case, with a reason that
+         *     the case's activity shows. 422 with the engine's message when it refuses, and nothing is
+         *     recorded.
+         */
+        post: operations["post_repair_app_cases__code__repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/repair/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Repair
+         * @description What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user
+         *     may repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state
+         *     the action needs.
+         */
+        get: operations["preview_repair_app_cases__code__repair_preview_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -350,6 +435,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/people/{person_id}/away": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Away
+         * @description The person's out-of-office window, or null. The person or a client admin.
+         */
+        get: operations["get_away_app_people__person_id__away_get"];
+        /**
+         * Put Away
+         * @description Set the window (replacing any). The worker hands their tasks to the cover while it is
+         *     on and takes them back after.
+         */
+        put: operations["put_away_app_people__person_id__away_put"];
+        post?: never;
+        /** Delete Away */
+        delete: operations["delete_away_app_people__person_id__away_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/tasks": {
         parameters: {
             query?: never;
@@ -403,10 +514,10 @@ export interface paths {
         put?: never;
         /**
          * Reassign Task
-         * @description Hand an open step assigned from a person field to someone else (S3-12): it leaves the
-         *     current person's inbox and enters theirs, the field now names them (so the later steps it
-         *     assigns follow), and the case's activity records who did it. Someone the field couldn't
-         *     pick is 422; access as for the candidates.
+         * @description Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+         *     current person's inbox and the case's activity records who did it and why. A step assigned
+         *     from a person field also changes the field (so the later steps it assigns follow). Someone
+         *     who couldn't do it is 422; access as for the candidates.
          */
         post: operations["reassign_task_app_tasks__task_id__assignee_post"];
         delete?: never;
@@ -424,13 +535,75 @@ export interface paths {
         };
         /**
          * Reassign Candidates
-         * @description Who an open step assigned from a person field may be handed to (S3-12): the people that
-         *     field could pick. Only a level-2 member of the step's stage department (403); a step not
-         *     assigned from a field is 409; one the user can't see is 404.
+         * @description Who an open step may be handed to: the people its person field could pick, or those who
+         *     could do it. Whoever the flow's policy lets reassign it (403); one the user can't see is
+         *     404.
          */
         get: operations["reassign_candidates_app_tasks__task_id__assignee_candidates_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim Task
+         * @description Take the step for me; 409 "With <name>" if someone else holds it.
+         */
+        post: operations["claim_task_app_tasks__task_id__claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/colleagues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Colleagues
+         * @description Whom I may ask about the step I hold, by name (for an approval step, only those who could
+         *     do it); 403 unless I hold it.
+         */
+        get: operations["colleagues_app_tasks__task_id__colleagues_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/delegate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delegate Task
+         * @description Ask a colleague to help with the step I hold: they get the task, I stay its owner and
+         *     submit it after their answer.
+         */
+        post: operations["delegate_task_app_tasks__task_id__delegate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -452,6 +625,47 @@ export interface paths {
          *     first result instead of submitting again.
          */
         post: operations["submit_task_app_tasks__task_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/unclaim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unclaim Task
+         * @description Give the step back to its group: the holder, or someone who may reassign it.
+         */
+        post: operations["unclaim_task_app_tasks__task_id__unclaim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/team/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Team Tasks
+         * @description The open steps of the departments where I am above level 1 and may reassign, with their
+         *     holder, age and stage.
+         */
+        get: operations["team_tasks_app_team_tasks_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -851,6 +1065,66 @@ export interface paths {
          *     `error {message}` events, then `done {usage}`.
          */
         post: operations["send_message_owner_clients__client_id__agent_conversations__conversation_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Repair
+         * @description Repair one of the client's cases as a platform owner (always allowed).
+         */
+        post: operations["post_repair_owner_clients__client_id__cases__code__repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/repair/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Preview
+         * @description What a repair would cancel and start; changes nothing.
+         */
+        get: operations["get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/repair/stages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Stages
+         * @description The stages of the case's own release: what an owner can repair it at.
+         */
+        get: operations["get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1339,6 +1613,44 @@ export interface components {
              */
             unanswered: boolean;
         };
+        /** AwayIn */
+        AwayIn: {
+            /**
+             * Cover
+             * Format: uuid
+             */
+            cover: string;
+            /**
+             * Ends On
+             * Format: date
+             */
+            ends_on: string;
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+        };
+        /** AwayOut */
+        AwayOut: {
+            /**
+             * Cover
+             * Format: uuid
+             */
+            cover: string;
+            /** Cover Name */
+            cover_name: string;
+            /**
+             * Ends On
+             * Format: date
+             */
+            ends_on: string;
+            /**
+             * Starts On
+             * Format: date
+             */
+            starts_on: string;
+        };
         /** BatchOut */
         BatchOut: {
             /** Completed */
@@ -1366,6 +1678,15 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** CancelOut */
+        CancelOut: {
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string;
+            /** Task Id */
+            task_id: string;
+        };
         /** CandidatesOut */
         CandidatesOut: {
             /**
@@ -1374,6 +1695,12 @@ export interface components {
              *     may. With `people` empty, nobody there can be picked yet.
              */
             department: string | null;
+            /**
+             * Has Group
+             * @description True: the step can go back to its group.
+             * @default false
+             */
+            has_group: boolean;
             /**
              * Holder Name
              * @description Who holds the step now, whatever their status; null if nobody does.
@@ -1390,9 +1717,22 @@ export interface components {
              * @description By name.
              */
             people: components["schemas"]["PersonOut"][];
+            /**
+             * Reason Required
+             * @description The flow's policy asks for a reason.
+             * @default true
+             */
+            reason_required: boolean;
         };
         /** CaseDetail */
         CaseDetail: {
+            /**
+             * Can Repair
+             * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
+             *     /app/cases/{code}/repair`.
+             * @default false
+             */
+            can_repair: boolean;
             /** Code */
             code: string;
             /**
@@ -1856,6 +2196,30 @@ export interface components {
             /** Task Name */
             task_name: string;
         };
+        /** DelegateIn */
+        DelegateIn: {
+            /** Reason */
+            reason?: string | null;
+            /**
+             * To
+             * Format: uuid
+             */
+            to: string;
+        };
+        /** DelegationOut */
+        DelegationOut: {
+            /**
+             * By Name
+             * @description The colleague asked.
+             */
+            by_name: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** Department */
         Department: {
             /**
@@ -1943,6 +2307,11 @@ export interface components {
         /** EventOut */
         EventOut: {
             /**
+             * Action
+             * @description `repaired`: what was done; `stage` is its target.
+             */
+            action?: ("move" | "skip" | "reopen") | null;
+            /**
              * At
              * Format: date-time
              */
@@ -1964,7 +2333,12 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired";
+            /**
+             * Reason
+             * @description `repaired`: why.
+             */
+            reason?: string | null;
             /** Stage */
             stage?: string | null;
             /**
@@ -1979,6 +2353,37 @@ export interface components {
              * @description `reassigned`: who holds it now.
              */
             to_name?: string | null;
+        };
+        /** FieldChangeOut */
+        FieldChangeOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By */
+            by: string | null;
+            /** By Name */
+            by_name: string | null;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            new: components["schemas"]["JsonValue"] | null;
+            /** @description The value before (raw JSON); null for the first. */
+            old: components["schemas"]["JsonValue"] | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "start" | "submission" | "reassign" | "correction" | "engine";
+            /**
+             * Step
+             * @description The task def key of the step that made the change.
+             */
+            step: string | null;
+            /** Step Name */
+            step_name: string | null;
         };
         /** FieldDecisionIn */
         FieldDecisionIn: {
@@ -2029,6 +2434,14 @@ export interface components {
              *     `flows[0].stages[1].after[0]`.
              */
             path: string;
+        };
+        /** FieldHistoryOut */
+        FieldHistoryOut: {
+            /**
+             * Entries
+             * @description Newest first, at most 500.
+             */
+            entries: components["schemas"]["FieldChangeOut"][];
         };
         /** FieldOut */
         FieldOut: {
@@ -2113,6 +2526,15 @@ export interface components {
             db: components["schemas"]["Probe"];
             operaton: components["schemas"]["Probe"];
         };
+        /** HeldOut */
+        HeldOut: {
+            /** Assignee */
+            assignee: string | null;
+            /** Assignee Name */
+            assignee_name: string | null;
+            /** Task Id */
+            task_id: string;
+        };
         /** ImpactOut */
         ImpactOut: {
             /** Notes */
@@ -2167,12 +2589,15 @@ export interface components {
             memberships: components["schemas"]["Membership"][];
             /** Name */
             name: string;
+            /** Roles */
+            roles: string[];
             /**
              * Status
              * @enum {string}
              */
             status: "invited" | "active" | "deactivated";
         };
+        JsonValue: unknown;
         /** KeyChanges */
         KeyChanges: {
             /** Added */
@@ -2566,6 +2991,12 @@ export interface components {
             sha256: string;
             /** Version */
             version: number;
+            /**
+             * Warnings
+             * @description Roles a flow uses that nobody holds yet; shown after Publish, never blocking.
+             * @default []
+             */
+            warnings: string[];
         };
         /** ReasonOut */
         ReasonOut: {
@@ -2577,21 +3008,30 @@ export interface components {
         /** ReassignIn */
         ReassignIn: {
             /**
-             * User Id
-             * Format: uuid
-             * @description Who takes the step: someone its person field could pick.
+             * Reason
+             * @description Required unless the flow's policy says otherwise.
              */
-            user_id: string;
+            reason?: string | null;
+            /**
+             * To Group
+             * @description Send the step back to its group (not for a step assigned from a person field).
+             */
+            to_group?: boolean | null;
+            /**
+             * User Id
+             * @description Who takes the step: someone who could do it. Leave out with `to_group`.
+             */
+            user_id?: string | null;
         };
         /** ReassignOut */
         ReassignOut: {
             /**
              * Assignee
-             * Format: uuid
+             * @description Null: it went back to its group.
              */
-            assignee: string;
+            assignee: string | null;
             /** Assignee Name */
-            assignee_name: string;
+            assignee_name: string | null;
             /** Task Id */
             task_id: string;
         };
@@ -2638,6 +3078,49 @@ export interface components {
              * @description The new label; the stored key stays.
              */
             label: string;
+        };
+        /** RepairIn */
+        RepairIn: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "move" | "skip" | "reopen";
+            /** Branches */
+            branches?: string[] | null;
+            /** Reason */
+            reason: string;
+            /** Stage */
+            stage: string;
+        };
+        /** RepairOut */
+        RepairOut: {
+            /** Case Code */
+            case_code: string;
+            /** Id */
+            id: number;
+            /** Process Instance Id */
+            process_instance_id: string;
+        };
+        /** RepairPreviewOut */
+        RepairPreviewOut: {
+            /**
+             * Cancels
+             * @description The open tasks the repair would cancel.
+             */
+            cancels: components["schemas"]["CancelOut"][];
+            /**
+             * Starts
+             * @description The stages that would start.
+             */
+            starts: string[];
+        };
+        /** RepairStageOut */
+        RepairStageOut: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
         };
         /** ReviewDetail */
         ReviewDetail: {
@@ -2747,6 +3230,21 @@ export interface components {
              */
             updated_at: string;
         };
+        /** Role */
+        Role: {
+            /**
+             * Department
+             * @description Display only: the department it sits in, if any.
+             */
+            department?: string | null;
+            /**
+             * Key
+             * @description Operaton group `role__<key>`.
+             */
+            key: string;
+            /** Name */
+            name: string;
+        };
         /** RunningOut */
         RunningOut: {
             /** Code */
@@ -2840,9 +3338,20 @@ export interface components {
             /**
              * State
              * @description `closed`: the case was closed in this stage, or the close cancelled it while it ran.
+             *     `skipped`: a repair skipped it.
              * @enum {string}
              */
-            state: "queued" | "open" | "done" | "closed";
+            state: "queued" | "open" | "done" | "closed" | "skipped";
+            /**
+             * Via
+             * @description The sub-flow use holding the stage, or None (S3-54).
+             */
+            via?: string | null;
+            /**
+             * Via Name
+             * @description That sub-flow's name: shown as a group label over its stages.
+             */
+            via_name?: string | null;
         };
         /** StartingOut */
         StartingOut: {
@@ -2903,24 +3412,21 @@ export interface components {
         };
         /** SubmitOut */
         SubmitOut: {
-            /**
-             * Case Id
-             * Format: uuid
-             */
-            case_id: string;
+            /** Case Id */
+            case_id: string | null;
             /** Release Version */
-            release_version: number;
+            release_version: number | null;
             /**
              * Status
              * @description `committed` normally; `pending`/`completed` while a repeated request's first is running.
              * @enum {string}
              */
-            status: "pending" | "completed" | "committed" | "failed";
+            status: "pending" | "completed" | "committed" | "failed" | "resolved";
             /**
              * Submission Id
-             * Format: uuid
+             * @description Null when a colleague's answer went back to the step's owner (`resolved`).
              */
-            submission_id: string;
+            submission_id: string | null;
         };
         /** TargetForm */
         TargetForm: {
@@ -2936,6 +3442,11 @@ export interface components {
             /** @description Only on an approval step (#52). */
             approval?: components["schemas"]["ApprovalOut"] | null;
             case: components["schemas"]["CaseOut"];
+            /**
+             * @description The colleague asked about this step and their answers, for whoever asked or was asked
+             *     (S3-34); the form is prefilled from the answers.
+             */
+            delegation?: components["schemas"]["DelegationOut"] | null;
             /**
              * Editable
              * @description False when the user may only read the task (level 2+ in its department).
@@ -2971,6 +3482,49 @@ export interface components {
         TaskItem: {
             /** Assignee */
             assignee: string | null;
+            /**
+             * Assignee Name
+             * @description Who holds it, by name (S3-34).
+             */
+            assignee_name?: string | null;
+            /** Case Code */
+            case_code: string;
+            /**
+             * Created
+             * Format: date-time
+             */
+            created: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Form Key
+             * @description Operaton's form key, `zm:<task id>`.
+             */
+            form_key: string | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Stage
+             * @description Key of the stage the task belongs to.
+             */
+            stage: string | null;
+        };
+        /** TeamTaskOut */
+        TeamTaskOut: {
+            /**
+             * Age Hours
+             * @description How long the step has been open.
+             */
+            age_hours: number;
+            /** Assignee */
+            assignee: string | null;
+            /**
+             * Assignee Name
+             * @description Who holds it, by name (S3-34).
+             */
+            assignee_name?: string | null;
             /** Case Code */
             case_code: string;
             /**
@@ -3102,6 +3656,10 @@ export interface components {
             name: string;
             /** Sla Days */
             sla_days?: number | null;
+            /** Via */
+            via?: string | null;
+            /** Via Name */
+            via_name?: string | null;
         };
         /** UploadIn */
         UploadIn: {
@@ -3193,6 +3751,8 @@ export interface components {
             memberships: components["schemas"]["Membership"][];
             /** Name */
             name: string;
+            /** Roles */
+            roles: string[];
             /**
              * Status
              * @enum {string}
@@ -3203,6 +3763,10 @@ export interface components {
         UserPatch: {
             /** Memberships */
             memberships?: components["schemas"]["Membership"][] | null;
+            /** Open Steps */
+            open_steps?: "group" | string | null;
+            /** Roles */
+            roles?: string[] | null;
             /** Status */
             status?: ("active" | "deactivated") | null;
         };
@@ -3412,6 +3976,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Department"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_roles_app_admin_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Role"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -3668,6 +4261,109 @@ export interface operations {
             };
         };
     };
+    get_history_app_cases__code__history_get: {
+        parameters: {
+            query?: {
+                field?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldHistoryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_repair_app_cases__code__repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepairIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_repair_app_cases__code__repair_preview_get: {
+        parameters: {
+            query: {
+                action: "move" | "skip" | "reopen";
+                stage: string;
+                branches?: string[] | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     people_to_pick_app_fields__field__people_get: {
         parameters: {
             query?: {
@@ -3861,6 +4557,101 @@ export interface operations {
             };
         };
     };
+    get_away_app_people__person_id__away_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AwayOut"] | null;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_away_app_people__person_id__away_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AwayIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AwayOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_away_app_people__person_id__away_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_tasks_app_tasks_get: {
         parameters: {
             query?: {
@@ -3991,6 +4782,103 @@ export interface operations {
             };
         };
     };
+    claim_task_app_tasks__task_id__claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    colleagues_app_tasks__task_id__colleagues_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delegate_task_app_tasks__task_id__delegate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DelegateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     submit_task_app_tasks__task_id__submit_post: {
         parameters: {
             query?: never;
@@ -4015,6 +4903,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubmitOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unclaim_task_app_tasks__task_id__unclaim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    team_tasks_app_team_tasks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamTaskOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -4719,6 +5667,110 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_repair_owner_clients__client_id__cases__code__repair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepairIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get: {
+        parameters: {
+            query: {
+                action: "move" | "skip" | "reopen";
+                stage: string;
+                branches?: string[] | null;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairStageOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

@@ -392,6 +392,38 @@ test("publishing an unchanged draft says so, not as an error", async () => {
   expect(screen.queryByText("Couldn't continue")).toBeNull();
 });
 
+test("a publish that leaves a used role unheld shows the warnings, and still succeeds (#230)", async () => {
+  const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  const warning = 'Nobody holds the role "CFO" (cfo), used by task a; its steps reach no one until a client admin assigns it on People';
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [v1] })),
+    [`POST /owner/clients/${ID}/publish`]: () => json({ version: 3, deployment_id: "dep-3", created: true, sha256: "y", warnings: [warning] }),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
+  const dialog = await screen.findByRole("dialog", { name: "Published v3" });
+  expect(within(dialog).getByText(warning)).toBeDefined();
+  await user.click(within(dialog).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Published v3" })).toBeNull());
+});
+
+test("an unchanged publish with role warnings says nothing was published (#230)", async () => {
+  const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [v1] })),
+    [`POST /owner/clients/${ID}/publish`]: () => json({ version: 1, deployment_id: "dep-1", created: false, sha256: "x", warnings: ["Nobody holds the role"] }),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
+  const dialog = await screen.findByRole("dialog", { name: "No new release" });
+  expect(within(dialog).getByText("Nobody holds the role")).toBeDefined();
+  expect(screen.queryByText(/Published v/)).toBeNull();
+});
+
 test("when the engine refuses the release, the dialog lists each of its messages (#213)", async () => {
   const message = "Exclusive Gateway 'ma_note_gw' has only one outgoing sequence flow ('f3').";
   signedInApi({
@@ -837,4 +869,86 @@ test("running sites on an older release show their impact, and the owner moves t
   // polled until it finished, then the running sites are checked again
   expect(await screen.findByText("Moved v1 → v2, 1 site: 1 on v2 now", {}, { timeout: 8000 })).toBeDefined();
   expect(await screen.findByText("Every running site is on the active release.")).toBeDefined();
+}, 20000);
+
+test("the owner repairs a running site: pick a stage, see what is cancelled, give a reason", async () => {
+  let sent: unknown = null;
+  const stages = [{ key: "legal", name: "Legal" }, { key: "design", name: "Design" }];
+  const calls = signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
+    [`GET /owner/clients/${ID}/migration`]: () => json(IMPACT),
+    [`GET /owner/clients/${ID}/cases/MX-0001/repair/stages`]: () => json(stages),
+    [`GET /owner/clients/${ID}/cases/MX-0001/repair/preview`]: () =>
+      json({ cancels: [{ task_id: "t-dd", name: "Fill DD checklist", stage: "legal" }], starts: ["design"] }),
+    [`POST /owner/clients/${ID}/cases/MX-0001/repair`]: async (r) => {
+      sent = await r.json();
+      return json({ id: 1, case_code: "MX-0001", process_instance_id: "pi-2" });
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Move to stage", hidden: true }, { timeout: 5000 }));
+  const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Design", hidden: true }));
+  expect(await within(dialog).findByText("Fill DD checklist (Legal)")).toBeDefined();
+  const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+  expect(confirm).toHaveProperty("disabled", true); // a reason is required
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Wrong stage");
+  await user.click(confirm);
+  await waitFor(() => expect(sent).toEqual({ action: "move", stage: "design", reason: "Wrong stage" }));
+  expect(calls).toContain(`POST /owner/clients/${ID}/cases/MX-0001/repair`);
+}, 20000);
+
+test("a refused owner repair shows the reason and keeps the dialog open", async () => {
+  const stages = [{ key: "legal", name: "Legal" }];
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
+    [`GET /owner/clients/${ID}/migration`]: () => json(IMPACT),
+    [`GET /owner/clients/${ID}/cases/MX-0001/repair/stages`]: () => json(stages),
+    [`GET /owner/clients/${ID}/cases/MX-0001/repair/preview`]: () => json({ cancels: [], starts: ["legal"] }),
+    [`POST /owner/clients/${ID}/cases/MX-0001/repair`]: () =>
+      json({ type: "about:blank", title: "x", status: 422, detail: "The process engine refused the repair: no", request_id: "r" }, 422),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reopen", hidden: true }, { timeout: 5000 }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Legal", hidden: true }));
+  await within(dialog).findByText("Stages that will start");
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Reopen it");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  expect((await within(dialog).findAllByText("The process engine refused the repair: no")).length).toBeGreaterThan(0);
+  expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
+}, 20000);
+
+test("the owner repairs any case by its code, with the stages of the case's own release", async () => {
+  let sent: unknown = null;
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
+    [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: 2, releases: [] }),
+    [`GET /owner/clients/${ID}/cases/MX-0007/repair/stages`]: () => json([{ key: "legal", name: "Legal" }]),
+    [`GET /owner/clients/${ID}/cases/MX-0007/repair/preview`]: () => json({ cancels: [], starts: ["legal"] }),
+    [`POST /owner/clients/${ID}/cases/MX-0007/repair`]: async (r) => {
+      sent = await r.json();
+      return json({ id: 1, case_code: "MX-0007", process_instance_id: "pi-2" });
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  const open = await screen.findByRole("button", { name: "Repair a case by code" });
+  expect(open).toHaveProperty("disabled", true); // no code yet
+  await user.type(screen.getByRole("textbox", { name: "Case code" }), " MX-0007 ");
+  await user.click(screen.getByRole("button", { name: "Repair a case by code" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reopen", hidden: true }, { timeout: 5000 }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0007" });
+  await user.click(within(dialog).getByRole("combobox", { name: /Stage/ }));
+  await user.click(await screen.findByRole("option", { name: "Legal", hidden: true }));
+  await within(dialog).findByText("Stages that will start");
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Closed by mistake");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  await waitFor(() => expect(sent).toEqual({ action: "reopen", stage: "legal", reason: "Closed by mistake" }));
 }, 20000);

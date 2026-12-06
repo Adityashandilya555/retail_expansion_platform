@@ -42,7 +42,7 @@ export const sampleColumns: Column<SampleSite>[] = [
   { key: "code", header: "Code", sortValue: (s) => s.code, render: (s) => <Text ff="monospace" size="sm">{s.code}</Text> },
   { key: "name", header: "Site", sortValue: (s) => s.name },
   { key: "city", header: "City" },
-  { key: "state", header: "Status", render: (s) => <StatusPill tone={s.state} /> },
+  { key: "state", header: "Status", render: (s) => <StatusPill tone={s.state === "skipped" ? "queued" : s.state} /> },
   { key: "days", header: "Days in stage", align: "right", sortValue: (s) => s.days, render: (s) => <Num value={s.days} /> },
   { key: "capex", header: "Capex", align: "right", sortValue: (s) => s.capex, render: (s) => <Num value={s.capex} currency /> },
 ];

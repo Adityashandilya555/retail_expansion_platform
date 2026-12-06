@@ -513,6 +513,63 @@ def test_two_admins_deactivating_each_other_at_once_leave_one_admin(world: World
         DEPUTY,
     )
     assert len(active) == 1
+    # which of the two lost is a race: the survivor reactivates the other, as later tests sign in
+    # as ADMIN (`world.admin()`)
+    left, gone = (ADMIN, DEPUTY) if active[0][0] == ADMIN else (DEPUTY, ADMIN)
+    back = world.http.patch(
+        f"/app/admin/users/{world.ids[gone]}", json={"status": "active"}, headers=world.access[left]
+    )
+    assert back.status_code == 200, back.text
+
+
+def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
+    """AC1: a role is held through `PATCH /users/{id}`; the holder's groups (and so their task
+    lookup) gain `role__cfo` on the next request, and re-assigning it moves it, without a
+    publish. A role the release doesn't have is 422."""
+
+    async def publish_roles() -> None:
+        doc = workflow()
+        doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+        doc["flows"][0]["stages"][0]["tasks"][0]["parallel"].append(  # open from the start
+            {"id": "ppl_cfo", "name": "CFO sign-off", "performer": {"role": "cfo"}}
+        )
+        vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+        async with Stack() as stack:
+            await publish(await stack.ctx(world.slug), stack.registry.engine(), None)
+
+    asyncio.run(publish_roles())
+    cache_clear()
+    admin = world.admin()
+    assert world.http.get("/app/admin/roles", headers=admin).json() == [
+        {"key": "cfo", "name": "CFO", "department": None}
+    ]
+    priya, boss = f"/app/admin/users/{world.ids[PRIYA]}", f"/app/admin/users/{world.ids[ADMIN]}"
+    nope = world.http.patch(priya, json={"roles": ["ceo"]}, headers=admin)
+    assert nope.status_code == 422
+    held = world.http.patch(priya, json={"roles": ["cfo"]}, headers=admin)
+    assert held.status_code == 200 and held.json()["roles"] == ["cfo"]
+    assert "role__cfo" in world.groups(PRIYA)
+
+    # a case started now: the role's step is in the holder's list and absent for a non-holder
+    start = {"flow": "store_launch", "values": {"store_name": "Indiranagar", "city": "Bengaluru"}}
+    assert world.http.post("/app/cases", json=start, headers=world.access[PRIYA]).status_code == 201
+    assert "zm:ppl_cfo" in eventually(lambda: world.tasks(PRIYA))  # the stage starts as a job
+    assert "zm:ppl_cfo" not in world.tasks(ADMIN)
+
+    # moved: the next lookups follow, for the open case and for one started after the move
+    moved = world.http.patch(boss, json={"roles": ["cfo"]}, headers=admin)
+    assert moved.status_code == 200
+    assert world.http.patch(priya, json={"roles": []}, headers=admin).json()["roles"] == []
+    assert "role__cfo" not in world.groups(PRIYA) and "role__cfo" in world.groups(ADMIN)
+    assert "zm:ppl_cfo" in world.tasks(ADMIN)
+    assert "zm:ppl_cfo" not in world.tasks(PRIYA)
+    again = {**start, "values": {**start["values"], "store_name": "Jayanagar"}}
+    assert world.http.post("/app/cases", json=again, headers=world.access[PRIYA]).status_code == 201
+    cfo_tasks = eventually(
+        lambda: world.http.get("/app/tasks", headers=world.access[ADMIN]).json(),
+        lambda ts: [t["form_key"] for t in ts].count("zm:ppl_cfo") == 2,
+    )
+    assert [t["form_key"] for t in cfo_tasks].count("zm:ppl_cfo") == 2
 
 
 def test_the_owner_hands_ana_the_link_the_invite_answered_and_it_works_once(world: World) -> None:
@@ -536,3 +593,52 @@ def test_the_owner_hands_ana_the_link_the_invite_answered_and_it_works_once(worl
     me = world.http.get("/app/me", headers=bearer(accepted.json()["access_token"])).json()
     assert (me["email"], me["is_client_admin"]) == (ANA, True)
     assert world.accept_link(link["invite_path"]).status_code == 404  # once
+
+
+def test_seed_still_returns_every_password_when_mirroring_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#187: the users are committed before Operaton is asked; an engine that is down only marks
+    them unsynced, and the generated passwords still come back (a second run would say
+    "unchanged"). Fake database and engine: no stack needed."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    statements: list[str] = []
+    commits: list[int] = []
+
+    class Result:
+        def __init__(self, found: object) -> None:
+            self.found = found
+
+        def scalar_one_or_none(self) -> object:
+            return None if self.found == "new" else self.found
+
+        def scalar_one(self) -> object:
+            return uuid.uuid4()
+
+    class Conn:
+        async def execute(self, sql: object, params: object = None) -> Result:
+            statements.append(str(sql))
+            return Result("new")
+
+    @asynccontextmanager
+    async def begin() -> Any:
+        yield Conn()
+        commits.append(len(statements))  # the transaction ended: committed
+
+    async def engine_down(*_: object, **__: object) -> None:
+        raise OperatonError("user", None, None)
+
+    monkeypatch.setattr(users, "sync_user", engine_down)
+    ctx = SimpleNamespace(db=SimpleNamespace(begin=begin), client=SimpleNamespace(slug="pilot"))
+    people_ = [
+        {"email": "a@x.test", "name": "A", "department": "legal", "level": 1},
+        {"email": "b@x.test", "name": "B", "department": "legal", "level": 2},
+    ]
+    seeded = asyncio.run(users.seed_users(ctx, people_))  # type: ignore[arg-type]
+    assert [s.email for s in seeded] == ["a@x.test", "b@x.test"]
+    assert all(s.password for s in seeded)  # every new user's password comes back
+    assert commits[0] == 6  # both users and their memberships were written before any mirror call
+    marked = [s for s in statements if "unsynced_since" in s]
+    assert len(marked) == 2  # and each is left to the reconciler

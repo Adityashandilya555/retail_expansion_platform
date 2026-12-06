@@ -398,3 +398,70 @@ def test_a_delete_racing_the_job_executor_is_retried(op: OperatonClient) -> None
     respx.delete(f"{BASE}/process-instance/pi-2").mock(return_value=other)
     with pytest.raises(OperatonError):
         run(op.delete_process_instance("pi-2"))
+
+
+@respx.mock
+def test_modify_and_restart_send_the_instructions(op: OperatonClient) -> None:
+    modify = respx.post(f"{BASE}/process-instance/pi-1/modification").respond(204)
+    restart = respx.post(f"{BASE}/process-definition/def-1/restart").respond(204)
+    cancel = {"type": "cancel", "activityInstanceId": "call_legal:1"}
+    start = {"type": "startBeforeActivity", "activityId": "call_design"}
+
+    async def go() -> None:
+        await op.modify("pi-1", [cancel, start], "why")
+        await op.restart("def-1", ["pi-1"], [start])
+
+    run(go())
+    assert body(modify) == {
+        "skipCustomListeners": False,
+        "skipIoMappings": False,
+        "instructions": [cancel, start],
+        "annotation": "why",
+    }
+    assert body(restart) == {
+        "processInstanceIds": ["pi-1"],
+        "instructions": [start],
+        "initialVariables": False,
+        "skipCustomListeners": False,
+        "skipIoMappings": False,
+        "withoutBusinessKey": False,
+    }
+
+
+@respx.mock
+def test_history_detail_asks_for_variable_updates_of_one_instance(op: OperatonClient) -> None:
+    route = respx.get(f"{BASE}/history/detail").respond(200, json=[{"variableName": "rent"}])
+    assert run(op.history_detail("pi-1", "rent")) == [{"variableName": "rent"}]
+    assert dict(sent(route).url.params) == {
+        "variableUpdates": "true",
+        "processInstanceId": "pi-1",
+        "variableName": "rent",
+        "deserializeValues": "false",
+        "sortBy": "time",
+        "sortOrder": "asc",
+    }
+    run(op.history_detail("pi-1"))
+    assert "variableName" not in sent(route).url.params
+
+
+@respx.mock
+def test_claim_unclaim_delegate_resolve_paths(op: OperatonClient) -> None:
+    """#232: the four task calls, at the engine-rest paths of Operaton v2.2.2 (TaskResource); a
+    resolve sends no variables (only routing variables reach Operaton)."""
+    calls = {
+        name: respx.post(f"{BASE}/task/t%201/{name}").mock(return_value=httpx.Response(204))
+        for name in ("claim", "unclaim", "delegate", "resolve")
+    }
+
+    async def go() -> None:
+        await op.claim("t 1", "u1")
+        await op.unclaim("t 1")
+        await op.delegate("t 1", "u2")
+        await op.resolve("t 1")
+
+    run(go())
+    sent = {name: call.calls[0].request.content for name, call in calls.items()}
+    assert json.loads(sent["claim"]) == {"userId": "u1"}
+    assert sent["unclaim"] == b""
+    assert json.loads(sent["delegate"]) == {"userId": "u2"}
+    assert json.loads(sent["resolve"]) == {"variables": {}}

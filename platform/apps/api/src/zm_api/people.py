@@ -18,7 +18,7 @@ sets their department levels and deactivates them. They can't change the flow, f
 """
 
 import secrets as token_bytes
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -27,13 +27,20 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, secrets
+from zm_api import delegation, releases, secrets
 from zm_api.auth import Membership, _sha
-from zm_api.context import ClientContext, ClientCtx, UserId, client_context, owner_router
+from zm_api.context import (
+    ClientContext,
+    ClientCtx,
+    UserId,
+    client_context,
+    client_router,
+    owner_router,
+)
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_api.users import sync_user
-from zm_schema.models import Department
+from zm_schema.models import Department, Role
 
 Status = Literal["invited", "active", "deactivated"]
 Email = Annotated[
@@ -55,7 +62,12 @@ class UserIn(InviteIn):
 class UserPatch(BaseModel):
     memberships: list[Membership] | None = None
     """Replaces every membership; leave out to keep them."""
+    roles: list[str] | None = None
+    """Replaces the roles held (keys of the active release's `org.roles`); leave out to keep."""
     status: Literal["active", "deactivated"] | None = None
+    open_steps: Literal["group"] | UUID | None = None
+    """Deactivating: where the person's open steps go, back to their group (`group`, the default)
+    or to this person."""
     """`active` reactivates (an invitee who never accepted goes back to `invited`)."""
 
 
@@ -66,6 +78,7 @@ class UserOut(BaseModel):
     status: Status
     is_client_admin: bool
     memberships: list[Membership]
+    roles: list[str]
     created_at: datetime
 
 
@@ -88,7 +101,9 @@ _USERS = (
     "select u.id, u.email, u.name, u.status, u.is_client_admin, u.created_at,"
     " coalesce(jsonb_agg(jsonb_build_object('department', m.department, 'level', m.level,"
     " 'scope', m.scope) order by m.department) filter (where m.user_id is not null), '[]')"
-    " as memberships from app.users u left join app.memberships m on m.user_id = u.id"
+    " as memberships, coalesce((select array_agg(h.role order by h.role) from app.role_holders h"
+    " where h.user_id = u.id), '{}') as roles"
+    " from app.users u left join app.memberships m on m.user_id = u.id"
 )
 
 
@@ -142,6 +157,46 @@ async def _set_memberships(conn: AsyncConnection, user_id: UUID, ms: list[Member
                 " values (:id, :d, :l, :s)"
             ),
             {"id": user_id, "d": m.department, "l": m.level, "s": m.scope},
+        )
+
+
+async def roles_of_release(conn: AsyncConnection) -> list[Role]:
+    """The active release's roles; none before the first publish."""
+    release = await releases.active_release(conn)
+    org = release.workflow["org"].get("roles", []) if release else []
+    return [Role.model_validate(r) for r in org]
+
+
+def role_errors(
+    org: list[Role], roles: list[str], held: set[str] = frozenset()
+) -> list[FieldError]:
+    known = {r.key for r in org} | held
+    return [
+        FieldError(path=f"/roles/{i}", message=f"{r} isn't a role in the published release")
+        for i, r in enumerate(roles)
+        if r not in known
+    ]
+
+
+async def _set_roles(conn: AsyncConnection, user_id: UUID, roles: list[str]) -> None:
+    # a role already held but gone from the release can be kept or dropped, never newly given
+    held = (
+        (
+            await conn.execute(
+                text("select role from app.role_holders where user_id = :id"), {"id": user_id}
+            )
+        )
+        .scalars()
+        .all()
+    )
+    errors = role_errors(await roles_of_release(conn), roles, set(held))
+    if errors:
+        raise UnprocessableContent("Some roles are not valid", errors=errors)
+    await conn.execute(text("delete from app.role_holders where user_id = :id"), {"id": user_id})
+    for role in sorted(set(roles)):
+        await conn.execute(
+            text("insert into app.role_holders (user_id, role) values (:id, :r)"),
+            {"id": user_id, "r": role},
         )
 
 
@@ -283,6 +338,8 @@ async def update_user(
             raise NotFound("No such person")
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
+        if body.roles is not None:
+            await _set_roles(conn, user_id, body.roles)
         if body.status == "deactivated":
             await conn.execute(
                 text("update app.users set status = 'deactivated' where id = :id"), {"id": user_id}
@@ -302,6 +359,11 @@ async def update_user(
                 ),
                 {"id": user_id},
             )
+    if body.status == "deactivated":
+        # after the change (the last-admin rule may refuse it): sent again, this finishes the hand
+        # over an engine failure interrupted
+        to = None if body.open_steps in (None, "group") else body.open_steps
+        await delegation.hand_over(ctx, user_id, to, me)
     await sync_user(ctx, user_id)
     return await _user(ctx, user_id)
 
@@ -311,3 +373,56 @@ async def list_departments(ctx: ClientCtx) -> list[Department]:
     """What memberships may name: the active release's departments and levels."""
     async with ctx.db.connect() as conn:
         return await departments(conn)
+
+
+@routes.get("/roles")
+async def list_roles(ctx: ClientCtx) -> list[Role]:
+    """What `roles` may name: the active release's roles."""
+    async with ctx.db.connect() as conn:
+        return await roles_of_release(conn)
+
+
+# --- out of office: /app/people/{id}/away ------------------------------------------------------
+
+people_routes = client_router()
+
+
+class AwayIn(BaseModel):
+    starts_on: date
+    ends_on: date
+    cover: UUID
+    """Who covers: they get the person's tasks and roles while the window lasts."""
+
+
+class AwayOut(AwayIn):
+    cover_name: str
+
+
+def _away(found: delegation.Away) -> AwayOut:
+    return AwayOut(
+        starts_on=found.starts_on,
+        ends_on=found.ends_on,
+        cover=found.cover,
+        cover_name=found.cover_name,
+    )
+
+
+@people_routes.get("/people/{person_id}/away")
+async def get_away(person_id: UUID, ctx: ClientCtx, uid: UserId) -> AwayOut | None:
+    """The person's out-of-office window, or null. The person or a client admin."""
+    found = await delegation.get_away(ctx, uid, person_id)
+    return _away(found) if found else None
+
+
+@people_routes.put("/people/{person_id}/away")
+async def put_away(person_id: UUID, body: AwayIn, ctx: ClientCtx, uid: UserId) -> AwayOut:
+    """Set the window (replacing any). The worker hands their tasks to the cover while it is
+    on and takes them back after."""
+    return _away(
+        await delegation.put_away(ctx, uid, person_id, body.starts_on, body.ends_on, body.cover)
+    )
+
+
+@people_routes.delete("/people/{person_id}/away", status_code=204)
+async def delete_away(person_id: UUID, ctx: ClientCtx, uid: UserId) -> None:
+    await delegation.delete_away(ctx, uid, person_id)

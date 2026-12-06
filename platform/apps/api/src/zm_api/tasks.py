@@ -44,7 +44,7 @@ from zm_api.errors import (
 from zm_api.operaton import Json, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
-from zm_schema import audience, formula, group_id, submission_errors
+from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -62,14 +62,18 @@ class Person:
     id: UUID
     levels: dict[str, int]
     """Department → the user's level in it."""
+    roles: frozenset[str] = frozenset()
+    """The `org.roles` keys the user holds."""
 
     @property
     def groups(self) -> set[str]:
-        return {group_id(d, n) for d, n in self.levels.items()}
+        return {group_id(d, n) for d, n in self.levels.items()} | {
+            role_group(r) for r in self.roles
+        }
 
 
 async def person(conn: AsyncConnection, user_id: UUID) -> Person:
-    """The signed-in user's levels; 401 once they're deactivated or gone."""
+    """The signed-in user's levels and roles; 401 once they're deactivated or gone."""
     rows = (
         await conn.execute(
             text(
@@ -81,7 +85,23 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     ).all()
     if not rows or rows[0].status != "active":
         raise Unauthorized()
-    return Person(user_id, {r.department: r.level for r in rows if r.department is not None})
+    # the roles of everyone they cover today are theirs too (an out-of-office window, #232): read
+    # here, so a role step reaches the cover with no role_holders row
+    held = (
+        await conn.execute(
+            text(
+                "select role from app.role_holders where user_id = :id or user_id in"
+                " (select user_id from app.away where cover = :id"
+                " and current_date between starts_on and ends_on)"
+            ),
+            {"id": user_id},
+        )
+    ).scalars()
+    return Person(
+        user_id,
+        {r.department: r.level for r in rows if r.department is not None},
+        frozenset(held.all()),
+    )
 
 
 def initiator_groups(groups: Iterable[str]) -> str:
@@ -103,11 +123,25 @@ def starter_groups(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> set[
     for p in flow["start"]["performers"]:
         if "department" in p:
             out |= set(level_groups(levels, p["department"], p["level"], p.get("or_above", False)))
+        elif "role" in p:
+            out.add(role_group(p["role"]))
     return out
 
 
+def flat_flow(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> dict[str, Any]:
+    """The flow with its stages flattened: each sub-flow use replaced by the sub-flow's stages,
+    every stage carrying `via` and `via_name` (S3-54). The one view every reader walks."""
+    return {**flow, "stages": flat_stages(workflow, flow)}
+
+
+def flat_flows(workflow: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [flat_flow(workflow, f) for f in workflow.get("flows", [])]
+
+
 def _flow(workflow: Mapping[str, Any], flow_key: str) -> dict[str, Any] | None:
-    return next((f for f in workflow["flows"] if f["key"] == flow_key), None)
+    """The flow (stages flattened, see `flat_flow`), or None."""
+    flow = next((f for f in workflow["flows"] if f["key"] == flow_key), None)
+    return None if flow is None else flat_flow(workflow, flow)
 
 
 def startable_flow(release: ReleaseRow, flow_key: str, groups: set[str]) -> dict[str, Any]:
@@ -218,7 +252,7 @@ async def people_for(
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
-    for flow in workflow["flows"]:
+    for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             for item in stage["tasks"]:
                 if any(t["id"] == task_id for t in item.get("parallel", [item])):
@@ -734,6 +768,8 @@ class TaskItem:
     created: datetime
     assignee: str | None
     form_key: str | None
+    assignee_name: str | None = None
+    """Who holds it, by name: "With <name>" for anyone else (#232)."""
 
 
 def _form_key(task: Mapping[str, Any]) -> str:
@@ -754,6 +790,9 @@ async def _items(
     async with ctx.db.connect() as conn:
         cases = await _cases_by_code(conn, [k for k in business.values() if k])
         workflows = await _workflows(conn, [c.release_version for c in cases.values()])
+        holders = await names_of(
+            conn, {u for t in tasks if (u := _person_uuid(t.get("assignee"))) is not None}
+        )
     out = []
     for t in tasks:
         case = cases.get(business.get(t.get("processInstanceId")) or "")
@@ -770,6 +809,7 @@ async def _items(
             created=time_of(t["created"]),
             assignee=t.get("assignee"),
             form_key=t.get("formKey"),
+            assignee_name=holders.get(t["assignee"]) if t.get("assignee") else None,
         )
         out.append((item, case, stage))
     return out
@@ -832,6 +872,11 @@ class TaskView:
     form_key: str
     form: dict[str, Any]
     """The form as this user sees it: `{schema, layout}`."""
+    hidden: frozenset[str] = frozenset()
+    """Fields hidden from this user by the task's release or the active one (`hidden_now`), read
+    once with the task so a route needn't fetch the active release again."""
+    assignee_name: str | None = None
+    """Who holds the task, by name (#232)."""
 
 
 def may_open(
@@ -842,6 +887,8 @@ def may_open(
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
+    if task.get("owner") == str(me.id):  # asked a colleague: theirs again once it is resolved
+        return task.get("delegationState") != "PENDING"
     if candidates & me.groups:
         return assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
@@ -856,7 +903,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
-        newly = await hidden_now(conn, None, me.levels)  # the active release's own rules
+        active = await releases.active_release(conn)
+    newly = hidden_fields(active.workflow, me.levels) if active is not None else set()
     found = await _items(ctx, [task], None)
     if not found:
         raise NotFound("No such task")
@@ -866,7 +914,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
     editable = may_open(me, task, candidates, stage["department"] if stage else None)
-    if not editable:
+    if not editable and task.get("owner") != str(user_id):
         # one they may submit is theirs; one they may only read needs its case in their scope
         # (#56), here so that every route opening a task (read, files, reassign) checks it
         from zm_api import cases  # cases imports this module
@@ -881,7 +929,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
-    return TaskView(item, task, case, release, me, editable, key, form)
+    hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
+    return TaskView(item, task, case, release, me, editable, key, form, hidden, item.assignee_name)
 
 
 def binding(
@@ -969,6 +1018,14 @@ def _person_id(defs: Mapping[str, Any], field: str, value: Any) -> UUID | None:
 def person_ids(defs: Mapping[str, Any], values: Mapping[str, Any]) -> set[UUID]:
     """The ids the `user` fields of `values` hold (`defs`: the release's fields)."""
     return {i for f, v in values.items() if (i := _person_id(defs, f, v)) is not None}
+
+
+def _person_uuid(value: Any) -> UUID | None:
+    """A task's assignee as an id; None for nobody, or an assignee that isn't one of ours."""
+    try:
+        return UUID(str(value)) if value else None
+    except ValueError:
+        return None
 
 
 async def names_of(conn: AsyncConnection, ids: Iterable[UUID]) -> dict[str, str]:
@@ -1164,39 +1221,12 @@ async def submit(
         return _same_request(prior, user_id, task_id)
 
     view = await open_task(ctx, user_id, task_id)
+    refuse_if_with_another(view, user_id)
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
-    merged = without_computed(view.release.forms[key], values)
-    if outcome is not None:
-        merged[f"{key}_outcome"] = outcome
-    if comment is not None:
-        merged[f"{key}_comment"] = comment
-    flow = _flow(view.release.workflow, view.case.flow)
-    uploads = _document_keys(view.form, merged)
-    documents = await _documents(
-        ctx,
-        uploads,
-        # an upload no submission has committed yet (no version) is only its uploader's to submit
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
-        {"c": view.case.id, "t": view.task["taskDefinitionKey"], "u": user_id},
-    )
-    _validate(
-        view.form,
-        merged,
-        assignee_fields(flow) if flow else (),
-        documents=documents,
-        people=await people_for(ctx, flow, view.form) if flow else None,
-    )
-    outcome = merged.pop(f"{key}_outcome", None)
-    comment = merged.pop(f"{key}_comment", None)
-    # a rejection with reasons needs one of them (#52); nothing else takes one
-    approvals.check_reason(
-        approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
-    )
-    # validated first, as on start; only what this sender could fill is theirs to compute
-    merged = with_computed(
-        view.release.forms[key], merged, view.form["schema"].get("properties", {})
+    merged, outcome, comment, uploads = await check(
+        ctx, view, user_id, values, outcome, comment, reason
     )
 
     try:
@@ -1272,6 +1302,60 @@ async def submit(
         raise
     await _set_status(ctx, sub.id, "completed")
     return await commit(ctx, sub.id)
+
+
+def refuse_if_with_another(view: TaskView, user_id: UUID) -> None:
+    """409 "With <name>" when the task's assignee is another person (#232): taking it, or a
+    delegate's help, comes first, and the submit's own claim would be refused anyway."""
+    holder = view.task.get("assignee")
+    if holder is not None and holder != str(user_id):
+        raise Conflict(f"With {view.assignee_name or UNKNOWN_PERSON}")
+
+
+async def check(
+    ctx: ClientContext,
+    view: TaskView,
+    user_id: UUID,
+    values: Mapping[str, Any],
+    outcome: str | None,
+    comment: str | None,
+    reason: str | None,
+) -> tuple[dict[str, Any], str | None, str | None, list[str]]:
+    """Validate a submission of the open task, without recording it: `(values with the computed
+    ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit."""
+    key = view.form_key
+    merged = without_computed(view.release.forms[key], values)
+    if outcome is not None:
+        merged[f"{key}_outcome"] = outcome
+    if comment is not None:
+        merged[f"{key}_comment"] = comment
+    flow = _flow(view.release.workflow, view.case.flow)
+    uploads = _document_keys(view.form, merged)
+    documents = await _documents(
+        ctx,
+        uploads,
+        # an upload no submission has committed yet (no version) is only its uploader's to submit
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
+        {"c": view.case.id, "t": view.task["taskDefinitionKey"], "u": user_id},
+    )
+    _validate(
+        view.form,
+        merged,
+        assignee_fields(flow) if flow else (),
+        documents=documents,
+        people=await people_for(ctx, flow, view.form) if flow else None,
+    )
+    outcome = merged.pop(f"{key}_outcome", None)
+    comment = merged.pop(f"{key}_comment", None)
+    # a rejection with reasons needs one of them (#52); nothing else takes one
+    approvals.check_reason(
+        approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
+    )
+    # validated first, as on start; only what this sender could fill is theirs to compute
+    merged = with_computed(
+        view.release.forms[key], merged, view.form["schema"].get("properties", {})
+    )
+    return merged, outcome, comment, uploads
 
 
 def _claimed(e: ApiError) -> bool:

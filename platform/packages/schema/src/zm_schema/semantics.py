@@ -15,14 +15,19 @@ from zm_schema.errors import Error, join
 from zm_schema.models import (
     DeptLevel,
     FieldPerformer,
+    Flow,
     InitiatorAtLeastRule,
     LevelPerformer,
     ParallelGroup,
+    RolePerformer,
     Section,
     Stage,
+    Subflow,
+    SubflowUse,
     Task,
     WorkflowV1,
 )
+from zm_schema.subflows import flat_stage_models
 
 FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 NUMBER_TYPES = {"number", "currency", "percent", "computed"}
@@ -88,6 +93,15 @@ def group_id(department: str, level: int) -> str:
 LEVEL_GROUP = re.compile(r"^[a-zA-Z0-9_-]{1,40}__L[1-9][0-9]*$")
 
 
+# `role__<key>`: the key is lowercase, so a role group never matches LEVEL_GROUP (`__L<n>`).
+ROLE_GROUP = re.compile(r"^role__[a-z][a-z0-9_]{0,39}$")
+
+
+def role_group(key: str) -> str:
+    """Operaton candidate group for a role, e.g. `role__cfo`."""
+    return f"role__{key}"
+
+
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
     """(task, path, in_parallel_group) for every task of a stage, in order."""
     for i, item in enumerate(stage.tasks):
@@ -115,12 +129,17 @@ def _case_block_stages(
 ) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each stage a kpi_strip tile or a case_table names that
     isn't a stage of the block's flow: the shell would show an empty tile or table without
-    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first."""
+    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first; a
+    `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
+    show another flow's cases)."""
     if block not in ("kpi_strip", "case_table") or not flow_stages:
         return
     flow = props.get("flow")
-    if flow not in flow_stages:
+    if flow is None:
         flow = next(iter(flow_stages))
+    elif flow not in flow_stages:
+        yield "flow", f"'{flow}' is not a flow"
+        return
     if block == "kpi_strip":
         named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(props["tiles"])]
     else:
@@ -128,6 +147,22 @@ def _case_block_stages(
     for at, stage in named:
         if stage is not None and stage not in flow_stages[flow]:
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
+
+
+def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
+    """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
+    out: dict[str, list[str]] = {}
+    stages: list[Stage] = [st for sub in wf.subflows.values() for st in sub.stages]
+    for flow in wf.flows:
+        for p in flow.start.performers:
+            if isinstance(p, RolePerformer):
+                out.setdefault(p.role, []).append(f"start of {flow.key}")
+        stages += [st for st in flow.stages if isinstance(st, Stage)]
+    for stage in stages:
+        for t, _, _ in stage_tasks(stage, ""):
+            if isinstance(t.performer, RolePerformer):
+                out.setdefault(t.performer.role, []).append(f"task {t.id}")
+    return out
 
 
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
@@ -155,6 +190,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if bad:
             err(join(p, "key"), f"group id '{bad[0]}' is not allowed by Operaton ([a-zA-Z0-9_-]+)")
         levels[d.key] = set(ns)
+
+    role_keys: set[str] = set()
+    for i, r in enumerate(doc.org.roles):
+        p = join("org.roles", i)
+        check_text(r.name, join(p, "name"))
+        if r.key in role_keys:
+            err(join(p, "key"), f"duplicate role key '{r.key}'")
+        role_keys.add(r.key)
+        if r.department is not None and r.department not in levels:
+            err(join(p, "department"), f"unknown department '{r.department}'")
 
     def check_dept_level(dl: DeptLevel | LevelPerformer, path: str) -> None:
         if dl.department not in levels:
@@ -300,6 +345,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
+        elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
+            err(path, f"role '{perf.role}' is not in org.roles")
 
     def check_rule(rule: object, path: str) -> None:
         if isinstance(rule, InitiatorAtLeastRule):
@@ -311,27 +358,78 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
     stage_keys_all: set[str] = set()
-    for fi, flow in enumerate(doc.flows):
-        fp = join("flows", fi)
-        if flow.key in flow_keys:
-            err(join(fp, "key"), f"duplicate flow key '{flow.key}'")
-        flow_keys.add(flow.key)
-        for pi, perf in enumerate(flow.start.performers):
-            check_performer(perf, join(fp, "start.performers", pi))
-        start_fields = check_form(flow.start.form, join(fp, "start.form"))
+    sub_filled: dict[str, set[str]] = {}
+    units: list[tuple[str, str | int, Flow | Subflow]] = [
+        ("subflows", k, sub) for k, sub in doc.subflows.items()
+    ] + [("flows", fi, flow) for fi, flow in enumerate(doc.flows)]
+    for unit, ref, flow in units:
+        fp = join(unit, ref)
+        if isinstance(flow, Flow):
+            label = f"flow '{flow.key}'"
+            if flow.key in flow_keys:
+                err(join(fp, "key"), f"duplicate flow key '{flow.key}'")
+            flow_keys.add(flow.key)
+            if flow.key == "sub" or flow.key.startswith("sub__"):
+                err(
+                    join(fp, "key"),
+                    "'sub' and keys starting 'sub__' are reserved for sub-flow processes",
+                )
+            for pi, perf in enumerate(flow.start.performers):
+                check_performer(perf, join(fp, "start.performers", pi))
+            start_fields = check_form(flow.start.form, join(fp, "start.form"))
+        else:
+            label = f"sub-flow '{ref}'"
+            start_fields = set()
 
-        keys = [s.key for s in flow.stages]
+        own = [(si, st) for si, st in enumerate(flow.stages) if isinstance(st, Stage)]
+        uses = [(si, u) for si, u in enumerate(flow.stages) if isinstance(u, SubflowUse)]
+        # keys the flow's stages may name in `after`: its stages and its sub-flow uses
+        keys = [st.key for _, st in own] + [u.key for _, u in uses]
         stage_keys_all.update(keys)
-        filled_by_stage: dict[str, set[str]] = {}
-        for si, stage in enumerate(flow.stages):
+        # after expansion every key is one process name part (`call_<k>`, `m_<k>`): unique
+        seen_keys: set[str] = set()
+        for si, st in own:
+            if st.key in seen_keys:
+                err(
+                    join(fp, "stages", si, "key"),
+                    f"duplicate stage key '{st.key}' in {label}",
+                )
+            seen_keys.add(st.key)
+        used_subflows: set[str] = set()
+        for si, u in uses:
             sp = join(fp, "stages", si)
-            if keys.index(stage.key) != si:
-                err(join(sp, "key"), f"duplicate stage key '{stage.key}' in flow '{flow.key}'")
+            if u.key in seen_keys:
+                err(join(sp, "key"), f"duplicate stage key '{u.key}' in {label}")
+            seen_keys.add(u.key)
+            sub = doc.subflows.get(u.use)
+            if sub is None:
+                err(join(sp, "use"), f"unknown sub-flow '{u.use}'")
+            elif u.use in used_subflows:
+                err(join(sp, "use"), f"sub-flow '{u.use}' is used twice in {label}")
+            else:
+                used_subflows.add(u.use)
+                for inner in sub.stages:
+                    stage_keys_all.add(inner.key)
+                    if inner.key in seen_keys:
+                        err(
+                            join(sp, "use"),
+                            f"stage '{inner.key}' of sub-flow '{u.use}' clashes with a stage "
+                            f"key in {label}",
+                        )
+                    seen_keys.add(inner.key)
+            for ai, a in enumerate(u.after):
+                if a not in keys:
+                    err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
+        filled_by_stage: dict[str, set[str]] = {
+            u.key: sub_filled.get(u.use, set()) for _, u in uses
+        }
+        for si, stage in own:
+            sp = join(fp, "stages", si)
             if stage.department not in levels:
                 err(join(sp, "department"), f"unknown department '{stage.department}'")
             for ai, a in enumerate(stage.after):
                 if a not in keys:
-                    err(join(sp, "after", ai), f"unknown stage '{a}' in flow '{flow.key}'")
+                    err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
 
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id for t, _, _ in tasks}
@@ -403,7 +501,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     check_rule(t.skip_if, join(tp, "skip_if"))
 
         # stage order: no cycles
-        graph = {s.key: set(s.after) & set(keys) for s in flow.stages}
+        graph = {s.key: set(s.after) & set(keys) for s in flow.stages if isinstance(s, Stage)}
+        graph |= {u.key: set(u.after) & set(keys) for _, u in uses}
         pending = {k: set(v) for k, v in graph.items()}
         while pending:
             ready = [k for k, deps in pending.items() if not deps]
@@ -416,7 +515,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 deps.difference_update(ready)
 
         # `show`: only fields filled earlier (start form, ancestor stages, earlier tasks here)
-        for si, stage in enumerate(flow.stages):
+        for si, stage in own:
             sp = join(fp, "stages", si)
             before = set(start_fields)
             for a in ancestors(graph, stage.key):
@@ -440,6 +539,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             )
                     group_filled |= form_fields.get(t.form, set()) if t.form else set()
                 before |= group_filled
+        if not isinstance(flow, Flow):
+            sub_filled[str(ref)] = set().union(*filled_by_stage.values())
 
     # ── whoever fills a form sees its required fields (#56) ──
     # A section hidden from the person doing the step drops out of their form, required fields
@@ -464,15 +565,47 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if isinstance(perf, FieldPerformer):
             d = picker.get(perf.from_field)
             return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        if isinstance(perf, RolePerformer):
+            return []
         return starters  # the initiator
 
     reported: set[str] = set()
 
-    def check_fillers(form_id: str | None, who: list[dict[str, int]]) -> None:
+    def check_comment(task: Task, tp: str, who: list[dict[str, int]]) -> None:
+        """An outcome that needs a comment compiles to a required `<task id>_comment` (the
+        form's `then.required`): a field of that name placed only in sections hidden from a
+        performer leaves them unable to submit the outcome."""
+        form = doc.forms.get(task.form or "")
+        comment = f"{task.id}_comment"
+        if form is None or comment not in doc.fields:
+            return
+        for oi, o in enumerate(task.outcomes):
+            path = join(tp, "outcomes", oi, "comment_required")
+            if not o.comment_required or path in reported:
+                continue
+            for lv in who:
+                placing = [
+                    s for s in form.sections for row in s.rows for c in row if c.field == comment
+                ]
+                if placing and all(hides(s, lv) for s in placing):
+                    reported.add(path)
+                    [(d, n)] = lv.items()
+                    err(
+                        path,
+                        f"outcome '{o.id}' requires '{comment}', but {d} L{n} fills this form "
+                        "and can't see the section holding it",
+                    )
+                    break
+
+    def check_fillers(
+        form_id: str | None, who: list[dict[str, int]], *, role: bool = False
+    ) -> None:
+        """`role`: a role holder's levels are unknown, so they count as the most restricted
+        viewer (no levels at all)."""
         form = doc.forms.get(form_id or "")
         if form is None:
             return
-        for lv in who:
+        for lv in [{}] if role else who:
             shown = {
                 c.field
                 for s in form.sections
@@ -496,27 +629,53 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 path = join("forms", form_id, "sections", si, key)
                 if needed and path not in reported:
                     reported.add(path)
+                    if role:
+                        err(
+                            path,
+                            f"a role holder may not see required field '{needed[0]}'"
+                            f" (section '{s.key}')",
+                        )
+                        continue
                     [(d, n)] = lv.items()
                     err(
                         path,
                         f"'{needed[0]}' is required, but {d} L{n} fills this form and can't see it",
                     )
 
-    for flow in doc.flows:
-        steps = [(st, t) for st in flow.stages for t, _, _ in stage_tasks(st, "")]
+    for unit, ref, flow in units:
+        steps = [
+            (st, t, tp)
+            for si, st in enumerate(flow.stages)
+            if isinstance(st, Stage)
+            for t, tp, _ in stage_tasks(st, join(unit, ref, "stages", si))
+        ]
+        if not isinstance(flow, Flow):  # who starts a case is the using flow's business
+            for _, t, tp in steps:
+                who = fillers(t.performer, {}, [])
+                check_fillers(t.form, who)
+                check_comment(t, tp, who)
+                if isinstance(t.performer, RolePerformer):
+                    check_fillers(t.form, [], role=True)
+            continue
         picker: dict[str, str] = {}
-        for st, t in steps:
+        for st, t, _ in steps:
             if isinstance(t.performer, FieldPerformer):
                 picker.setdefault(t.performer.from_field, st.department)
         starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
         check_fillers(flow.start.form, starters)
-        for _, t in steps:
-            check_fillers(t.form, fillers(t.performer, picker, starters))
+        if any(isinstance(p, RolePerformer) for p in flow.start.performers):
+            check_fillers(flow.start.form, [], role=True)
+        for _, t, tp in steps:
+            who = fillers(t.performer, picker, starters)
+            check_fillers(t.form, who)
+            check_comment(t, tp, who)
+            if isinstance(t.performer, RolePerformer):
+                check_fillers(t.form, [], role=True)
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}
     for f in doc.flows:
-        flow_stages.setdefault(f.key, [s.key for s in f.stages])
+        flow_stages.setdefault(f.key, [s.key for s in flat_stage_models(doc, f)])
     ui = catalogue.load()
     if doc.apps.theme not in ui["presets"]:
         err("apps.theme", f"unknown theme preset '{doc.apps.theme}'")

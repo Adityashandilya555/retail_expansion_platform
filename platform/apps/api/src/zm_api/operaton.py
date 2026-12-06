@@ -65,6 +65,9 @@ class OperatonError(ApiError):
         # a refused deployment's parse report: {resource: {errors: [{message, elementIds, …}]}}
         # (engine-rest ParseExceptionDto); None for every other failure
         self.details = details
+        self.upstream_message: str | None = None
+        """What the engine said (`message`), set where the answer was read; for callers that show
+        it to a person (a refused repair, #243)."""
 
 
 def variables(values: Mapping[str, Any]) -> dict[str, Json]:
@@ -139,9 +142,11 @@ class OperatonClient:
                 if status == 404 or (status == 500 and _NOT_FOUND.search(message)):
                     raise NotFound("Not found")
                 details = upstream.get("details")
-                raise OperatonError(
+                refused = OperatonError(
                     op, status, kind, details if isinstance(details, dict) else None
                 )
+                refused.upstream_message = message or None
+                raise refused
             if not response.content:
                 return None
             try:
@@ -312,6 +317,14 @@ class OperatonClient:
             return None
         return found.get("value")
 
+    async def variable_names(self, instance_id: str) -> set[str]:
+        """`GET /process-instance/{id}/variables`: the names of the variables it holds."""
+        path = f"process-instance/{_id(instance_id)}/variables"
+        found = await self._call(
+            "variable_names", "GET", path, params={"deserializeValues": "false"}
+        )
+        return set(found)
+
     async def set_variables(self, instance_id: str, values: Mapping[str, Any]) -> None:
         """`POST /process-instance/{id}/variables` with `modifications`: set (or replace) variables
         on a running instance."""
@@ -319,8 +332,52 @@ class OperatonClient:
         body = {"modifications": variables(values)}
         await self._call("set_variables", "POST", path, json=body)
 
+    async def modify(self, instance_id: str, instructions: list[Json], annotation: str) -> None:
+        """`POST /process-instance/{id}/modification` (#243): cancel and start activities of a
+        running instance (`cancel` with an `activityInstanceId`, `startBeforeActivity`,
+        `startAfterActivity` with an `activityId`). One call is one transaction: refused, it
+        changes nothing. Listeners and IO mappings run (neither is skipped)."""
+        body = {
+            "skipCustomListeners": False,
+            "skipIoMappings": False,
+            "instructions": instructions,
+            "annotation": annotation,
+        }
+        await self._call(
+            "modify", "POST", f"process-instance/{_id(instance_id)}/modification", json=body
+        )
+
+    async def restart(
+        self, definition_id: str, instance_ids: list[str], instructions: list[Json]
+    ) -> None:
+        """`POST /process-definition/{id}/restart` (#243): a new instance of each ended instance,
+        with its business key and last variables, started by `instructions`. Synchronous, and
+        answers nothing: find the new instance by business key."""
+        body = {
+            "processInstanceIds": instance_ids,
+            "instructions": instructions,
+            "initialVariables": False,
+            "skipCustomListeners": False,
+            "skipIoMappings": False,
+            "withoutBusinessKey": False,
+        }
+        await self._call(
+            "restart", "POST", f"process-definition/{_id(definition_id)}/restart", json=body
+        )
+
     async def unclaim(self, task_id: str) -> None:
         await self._call("unclaim", "POST", f"task/{_id(task_id)}/unclaim")
+
+    async def delegate(self, task_id: str, user_id: str) -> None:
+        """`POST /task/{id}/delegate` (#232): ask `user_id` to help. The holder becomes the owner
+        and the task's assignee is `user_id`, with delegation state PENDING until `resolve`."""
+        path = f"task/{_id(task_id)}/delegate"
+        await self._call("delegate", "POST", path, json={"userId": user_id})
+
+    async def resolve(self, task_id: str) -> None:
+        """`POST /task/{id}/resolve` (#232): the delegate is done and the task goes back to its
+        owner. Sends no variables: only routing variables reach Operaton (D5)."""
+        await self._call("resolve", "POST", f"task/{_id(task_id)}/resolve", json={"variables": {}})
 
     async def complete(self, task_id: str, values: Mapping[str, Any]) -> None:
         body = {"variables": variables(values)}
@@ -400,6 +457,22 @@ class OperatonClient:
         return await self._call(
             "history_variables", "POST", "history/variable-instance", params=params, json=body
         )
+
+    async def history_detail(
+        self, process_instance_id: str, variable_name: str | None = None
+    ) -> list[Json]:
+        """`GET /history/detail` of one process instance: each update of its variables (#251),
+        oldest first, with `time` and `activityInstanceId`; `variableName` keeps one."""
+        params = {
+            "variableUpdates": "true",
+            "processInstanceId": process_instance_id,
+            "deserializeValues": "false",
+            "sortBy": "time",
+            "sortOrder": "asc",
+        }
+        if variable_name:
+            params["variableName"] = variable_name
+        return await self._call("history_detail", "GET", "history/detail", params=params)
 
     async def history_activities(
         self, instance_id: str, activity_type: str = "callActivity"

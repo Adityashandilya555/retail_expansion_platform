@@ -188,6 +188,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   if (!first) throw new Error("no sample case");
   return {
     ...first,
+    can_repair: false,
     sections: [
       {
         key: "site",

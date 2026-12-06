@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from zm_api.errors import FieldError, FormInvalid
+from zm_schema import flat_stages
 
 SEND_BACK = "send_back"
 SEND_BACK_TO = "send_back__"
@@ -23,7 +24,7 @@ LABELS = {"approve": "Approve", "send_back": "Send back", "reject": "Reject"}
 def _tasks(workflow: Mapping[str, Any]) -> Iterable[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """Each task with the tasks of its stage."""
     for flow in workflow.get("flows", []):
-        for stage in flow["stages"]:
+        for stage in flat_stages(workflow, flow):
             found = [t for item in stage["tasks"] for t in item.get("parallel", [item])]
             for t in found:
                 yield t, found

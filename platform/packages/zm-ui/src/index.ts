@@ -9,6 +9,7 @@ export { Notice } from "./Notice";
 export { Num, formatNum } from "./Num";
 export { PageHeader } from "./PageHeader";
 export { PresetPicker } from "./PresetPicker";
+export { RepairDialog, type RepairPreview } from "./RepairDialog";
 export { StageTracker, type Stage, type StageState } from "./StageTracker";
 export { StatusPill, type StatusTone } from "./StatusPill";
 export {
@@ -35,3 +36,4 @@ export {
   type AppearanceChange,
   type ZmClientLook,
 } from "./ZmProvider";
+export { History as HistoryIcon } from "lucide-react";

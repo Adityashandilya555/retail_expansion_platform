@@ -255,3 +255,94 @@ def test_only_a_stage_start_is_asynchronous() -> None:
         assert xml.count("<operaton:failedJobRetryTimeCycle>R3/PT1M<") == len(calls)
     main = r.bpmn["zm_matrix_retail__store_launch.bpmn"].decode()
     assert 'id="call_legal"' in main and main.count('operaton:asyncBefore="true"') >= 2
+
+
+def _with_cfo(two_stage: dict[str, Any]) -> dict[str, Any]:
+    two_stage["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    return two_stage
+
+
+def test_a_role_performer_gets_its_role_group(two_stage: dict[str, Any]) -> None:
+    _with_cfo(two_stage)
+    task = two_stage["flows"][0]["stages"][0]["tasks"][0]
+    task["performer"] = {"role": "cfo"}
+    r = compile(doc(two_stage), "qsr")
+    t = tasks(r.bpmn["zm_qsr__store_launch__bd.bpmn"])[task["id"]]
+    assert t.get(f"{OP}candidateGroups") == "role__cfo"
+
+
+def test_role_starters_are_candidate_starter_groups(two_stage: dict[str, Any]) -> None:
+    _with_cfo(two_stage)
+    two_stage["flows"][0]["start"]["performers"].append({"role": "cfo"})
+    xml = compile(doc(two_stage), "qsr").bpmn["zm_qsr__store_launch.bpmn"].decode()
+    assert re.search(r'candidateStarterGroups="[^"]*role__cfo"', xml)
+
+
+def test_every_role_is_a_release_group(two_stage: dict[str, Any]) -> None:
+    _with_cfo(two_stage)
+    r = compile(doc(two_stage), "qsr")
+    assert [(g.id, g.name) for g in r.groups][-1] == ("role__cfo", "CFO")
+
+
+def _node(root: ET.Element, tag: str, id_: str) -> ET.Element:
+    return next(n for n in root.iter(f"{{{NS['bpmn']}}}{tag}") if n.get("id") == id_)
+
+
+def test_a_subflow_is_one_process_called_by_each_user() -> None:
+    r = compile(every_construct(), "ec")
+    assert r.subflow_keys == {"kyc": "zm_ec__sub__kyc"}
+    assert "zm_ec__sub__kyc.bpmn" in r.bpmn
+    assert "zm_ec__sub__kyc__id_check.bpmn" in r.bpmn
+    assert "zm_ec__sub__kyc__aml.bpmn" in r.bpmn
+    main = ET.fromstring(r.bpmn["zm_ec__every.bpmn"])
+    call = _node(main, "callActivity", "call_kyc_step")
+    assert call.get("calledElement") == "zm_ec__sub__kyc"
+    assert call.get(f"{OP}calledElementBinding") == "deployment"
+    ext = [(e.tag.split("}")[1], e.get("variables")) for e in call.iter() if e.get("variables")]
+    assert ext == [("in", "all"), ("out", "all")]
+    sub = ET.fromstring(r.bpmn["zm_ec__sub__kyc.bpmn"])
+    inner = _node(sub, "callActivity", "call_aml")
+    assert inner.get("calledElement") == "zm_ec__sub__kyc__aml"
+    start = _node(sub, "startEvent", "start")
+    assert start.get(f"{OP}formKey") is None
+    assert "case_status" not in r.bpmn["zm_ec__sub__kyc.bpmn"].decode()
+    assert not any(k.startswith("start:kyc") for k in r.forms)
+
+
+def test_a_subflow_no_flow_uses_is_not_deployed() -> None:
+    wf = every_construct()
+    wf.flows[0].stages.pop()
+    r = compile(wf, "ec")
+    assert r.subflow_keys == {}
+    assert not any("__sub__" in k for k in r.bpmn)
+
+
+def test_a_close_inside_a_subflow_reaches_the_case() -> None:
+    r = compile(every_construct(), "ec")
+    text = r.bpmn["zm_ec__every.bpmn"].decode()
+    sub = ET.fromstring(r.bpmn["zm_ec__sub__kyc.bpmn"])
+    # the subflow re-throws each inner close under its own code
+    boundary = _node(sub, "boundaryEvent", "closed_aml")
+    assert boundary.get("attachedToRef") == "call_aml"
+    assert 'errorRef="Error_CLOSED_aml"' in r.bpmn["zm_ec__sub__kyc.bpmn"].decode()
+    assert "terminateEventDefinition" not in r.bpmn["zm_ec__sub__kyc.bpmn"].decode()
+    # the using flow catches both codes on the call and closes the case as main does
+    main = ET.fromstring(r.bpmn["zm_ec__every.bpmn"])
+    for k in ("id_check", "aml"):
+        b = _node(main, "boundaryEvent", f"closed_{k}")
+        assert b.get("attachedToRef") == "call_kyc_step"
+        assert f'errorRef="Error_CLOSED_{k}"' in text
+        assert f"closed:{k}" in text
+
+
+def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Belt and braces behind validation: a flow `sub__kyc` and sub-flow `kyc` share a key."""
+    import sys
+
+    compiled = sys.modules["zm_compiler.compile"]
+
+    wf = every_construct()
+    wf.flows[0].key = "sub__kyc"
+    monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
+    with pytest.raises(CompileError, match="two processes would have the key"):
+        compile(wf, "ec")

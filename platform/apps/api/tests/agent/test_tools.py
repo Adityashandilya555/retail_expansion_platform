@@ -22,6 +22,8 @@ import pytest
 from zm_api import decisions, drafts, releases
 from zm_api.agent import tools
 from zm_api.templates import load_templates
+from zm_compiler import compile as compile_release
+from zm_schema import migrate
 from zm_schema.models import FieldType
 
 from ..test_catalogue import manifests
@@ -76,7 +78,36 @@ def sent(tool: str, args: Doc) -> Doc:
 
 
 MANAGER = {"department": "management", "level": 1, "or_above": False}
-SLOT = {"accept": ["pdf"], "max_mb": 25, "required": False, "keep_versions": True}
+SLOT = {
+    "accept": ["pdf"],
+    "max_mb": 25,
+    "required": False,
+    "keep_versions": True,
+    "section": None,
+}
+
+
+PREP: dict[str, Callable[[Doc], None]] = {
+    # an edit that removes what the template always uses finds its target here, so such a row
+    # runs on its own (`test_each_edit...`) but not in the one-after-another run, which has none
+    "remove_department": lambda d: d["org"]["departments"].append(
+        {"key": "ops", "name": "Operations", "levels": [{"n": 1, "name": "Ops Executive"}]}
+    ),
+    "remove_stage": lambda d: d["flows"][0]["stages"].append(
+        {
+            "key": "scratch",
+            "name": "Scratch",
+            "department": "bd",
+            "tasks": [{"id": "scratch_task", "name": "Scratch", "performer": {"initiator": True}}],
+        }
+    ),
+    "remove_form": lambda d: d["forms"].update(
+        {"scratch": {"sections": [{"key": "s", "title": "S", "rows": [[{"field": "site_name"}]]}]}}
+    ),
+    "remove_page": lambda d: d["apps"]["pages"].append(
+        {"key": "scratch", "layout": "standard", "regions": {}}
+    ),
+}
 
 # (tool, arguments as Claude sends them, where to look in the draft after it, what is there)
 EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
@@ -85,6 +116,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"key": "ops", "name": "Operations", "levels": ["Ops Executive", "Ops Head"]},
         lambda d: dept(d, "ops")["levels"],
         [{"n": 1, "name": "Ops Executive"}, {"n": 2, "name": "Ops Head"}],
+    ),
+    (
+        "add_role",
+        {"key": "cfo", "name": "CFO", "department": "bd"},
+        lambda d: d["org"]["roles"],
+        [{"key": "cfo", "name": "CFO", "department": "bd"}],
     ),
     (
         "update_department",
@@ -110,6 +147,24 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ],
     ),
     (
+        "renumber_levels",  # L1 and L2 swap places (a third level, if there is one, stays)
+        {
+            "department": "legal",
+            "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}],
+        },
+        lambda d: (
+            [lv["name"] for lv in dept(d, "legal")["levels"][:2]],
+            task(d, "legal_dd_checklist")["performer"]["level"],
+        ),
+        (["Legal Supervisor", "Legal Executive"], 2),
+    ),
+    (
+        "remove_department",  # one nothing uses (PREP)
+        {"key": "ops"},
+        lambda d: "ops" in [x["key"] for x in d["org"]["departments"]],
+        False,
+    ),
+    (
         "add_stage",
         {
             "flow": "store_launch",
@@ -131,10 +186,75 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         (["closure"], MANAGER),
     ),
     (
+        "remove_stage",  # one nothing runs after (PREP)
+        {"flow": "store_launch", "stage": "scratch"},
+        lambda d: "scratch" in [s["key"] for s in d["flows"][0]["stages"]],
+        False,
+    ),
+    (
+        "add_flow",
+        {
+            "key": "vendor_onboarding",
+            "name": "Vendor onboarding",
+            "case_label": "Vendor",
+            "case_code": "VN-{seq:4}",
+            "start_performers": [MANAGER],
+            "start_form": "vendor_start",
+            "first_stage": {
+                "key": "vetting",
+                "name": "Vetting",
+                "department": "management",
+                "tasks": [
+                    {
+                        "id": "vet_vendor",
+                        "name": "Vet the vendor",
+                        "performer": MANAGER,
+                        "form": None,
+                        "show": [],
+                    }
+                ],
+            },
+        },
+        lambda d: (d["flows"][1]["key"], d["flows"][1]["start"], d["flows"][1]["case_code"]),
+        (
+            "vendor_onboarding",
+            {"performers": [MANAGER], "form": "vendor_start"},
+            {"pattern": "VN-{seq:4}"},
+        ),
+    ),
+    (
+        "update_flow",
+        {"flow": "store_launch", "name": "Sites", "case_label": "Plot", "case_code": "PL-{seq:3}"},
+        lambda d: [d["flows"][0][k] for k in ("name", "case_label", "case_code")],
+        ["Sites", "Plot", {"pattern": "PL-{seq:3}"}],
+    ),
+    (
+        "set_flow_start",
+        {"flow": "store_launch", "performers": [MANAGER], "form": "start"},  # its fields stay
+        lambda d: d["flows"][0]["start"],
+        {"performers": [MANAGER], "form": "start"},
+    ),
+    (
         "set_after",
         {"flow": "store_launch", "stage": "launch", "after": ["nso", "project"]},
         lambda d: stage(d, "launch")["after"],
         ["nso", "project"],
+    ),
+    (
+        "update_stage",  # null keeps a value
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "name": "NSO - Ready to open",
+            "department": None,
+            "sla_days": 5,
+        },
+        lambda d: (
+            stage(d, "nso")["name"],
+            stage(d, "nso")["department"],
+            stage(d, "nso")["sla_days"],
+        ),
+        ("NSO - Ready to open", "nso", 5),
     ),
     (
         "add_task",
@@ -164,6 +284,36 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: (task(d, "bd_review_draft")["name"], "outcomes" in task(d, "bd_review_draft")),
         ("Review the draft site", True),
+    ),
+    (
+        "set_show",
+        {"task_id": "bd_upload_loi", "show": ["monthly_rent", "site_name"]},
+        lambda d: task(d, "bd_upload_loi")["show"],
+        ["monthly_rent", "site_name"],
+    ),
+    (
+        "set_flow_policy",
+        {
+            "flow": "store_launch",
+            "reassign": {"by": "same_or_above", "reason_required": False},
+        },
+        lambda d: d["flows"][0]["reassign"],
+        {"by": "same_or_above", "reason_required": False},
+    ),
+    (
+        "set_delegable",
+        {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
+        lambda d: task(d, "bd_upload_loi")["delegable"],
+        False,
+    ),
+    (
+        "set_performer",
+        {
+            "task_id": "bd_upload_loi",
+            "performer": {"department": "bd", "level": 2, "or_above": False},
+        },
+        lambda d: task(d, "bd_upload_loi")["performer"],
+        {"department": "bd", "level": 2, "or_above": False},
     ),
     (
         "move_task",
@@ -220,6 +370,30 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             },
             [{"field": "fire_noc"}],
         ),
+    ),
+    (
+        "update_document_slot",  # null keeps a value
+        {
+            "key": "loi_file",
+            "label": "Signed LOI (scan)",
+            "accept": None,
+            "max_mb": 10,
+            "keep_versions": None,
+            "required": None,
+        },
+        lambda d: d["fields"]["loi_file"],
+        {
+            "type": "document",
+            "label": "Signed LOI (scan)",
+            "required": False,
+            "document": {"accept": ["pdf", "jpg", "png"], "max_mb": 10, "keep_versions": False},
+        },
+    ),
+    (
+        "remove_form",  # one nothing uses (PREP)
+        {"form": "scratch"},
+        lambda d: "scratch" in d["forms"],
+        False,
     ),
     (
         "add_field",
@@ -295,6 +469,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
     ),
     (
+        "remove_page",  # one no menu item opens (PREP)
+        {"page": "scratch"},
+        lambda d: "scratch" in [p["key"] for p in d["apps"]["pages"]],
+        False,
+    ),
+    (
         "place_block",
         {
             "page": "home",
@@ -336,6 +516,18 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: [(n["page"], n["label"]) for n in d["apps"]["nav"]],
         [("home", "Home"), ("nso", "Openings")],
+    ),
+    (
+        "add_nav_item",
+        {"page": "bd", "label": "Pipeline", "visible_to": None, "index": 1},
+        lambda d: d["apps"]["nav"][1],
+        {"page": "bd", "label": "Pipeline", "visible_to": ["*"]},
+    ),
+    (
+        "remove_nav_item",
+        {"page": "nso"},
+        lambda d: "nso" in [n["page"] for n in d["apps"]["nav"]],
+        False,
     ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
 ]
@@ -412,6 +604,33 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 ]
 
 ARGS = {tool: sent(tool, args) for tool, args, *_ in EDITS + READS}
+ARGS |= {  # edits that need a role the template doesn't have: test_add_update_remove_role runs them
+    "update_role": sent(
+        "update_role", {"role": "cfo", "name": "Chief Financial Officer", "department": None}
+    ),
+    "remove_role": sent("remove_role", {"role": "cfo"}),
+}
+# every key but `flow` is optional there (a key not given is unchanged): the argument checks below
+# drop and mistype each key, so its row is the bare call, which the other keys' rows extend
+ARGS["set_flow_policy"] = sent("set_flow_policy", {"flow": "store_launch"})
+SUB_STAGE = {
+    "key": "id_check",
+    "name": "ID check",
+    "department": "legal",
+    "after": [],
+    "tasks": [{"id": "kyc_id", "name": "Check", "performer": MANAGER, "form": None, "show": []}],
+}
+ARGS |= {  # sub-flows: test_add_use_and_remove_subflow and its neighbours run them
+    "add_subflow": sent("add_subflow", {"key": "kyc", "name": "KYC", "stages": [SUB_STAGE]}),
+    "update_subflow": sent("update_subflow", {"key": "kyc", "name": None, "stages": None}),
+    "remove_subflow": sent("remove_subflow", {"key": "kyc"}),
+    "remove_subflow_use": sent("remove_subflow_use", {"flow": "store_launch", "key": "kyc_step"}),
+    "use_subflow": sent(
+        "use_subflow", {"flow": "store_launch", "subflow": "kyc", "key": "kyc_step", "after": []}
+    ),
+}
+# not in EDITS: removing the only flow is refused, so it has no row that applies on its own
+ARGS["remove_flow"] = sent("remove_flow", {"flow": "store_launch"})
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
 BAD: Doc = {
@@ -462,7 +681,22 @@ BAD: Doc = {
         "place_block": {**ARGS["place_block"], "region": "sidebar"},  # standard has none
         "update_block": {**ARGS["update_block"], "props": {"scope": "all"}},
         "remove_block": {**ARGS["remove_block"], "index": 2},
+        "add_flow": {**ARGS["add_flow"], "key": "store_launch"},  # taken
+        "update_flow": {**ARGS["update_flow"], "flow": "nope"},
+        "set_flow_start": {**ARGS["set_flow_start"], "flow": "nope"},
+        "remove_flow": {"flow": "nope"},
         "set_nav": {"items": [{"page": "nope", "label": "Nope", "visible_to": ["*"]}]},
+        "update_stage": {**ARGS["update_stage"], "stage": "nope"},
+        "remove_stage": {"flow": "store_launch", "stage": "bd_qualification"},  # bd_loi follows
+        "remove_department": {"key": "bd"},
+        "set_show": {**ARGS["set_show"], "task_id": "nope"},
+        "set_performer": {**ARGS["set_performer"], "task_id": "nope"},
+        "add_nav_item": {**ARGS["add_nav_item"], "index": 99},
+        "remove_nav_item": {"page": "nope"},
+        "update_document_slot": {**ARGS["update_document_slot"], "key": "site_name"},  # text
+        "remove_form": {"form": "start"},
+        "remove_page": {"page": "bd"},
+        "renumber_levels": {**ARGS["renumber_levels"], "mapping": [{"from_n": 9, "to_n": 1}]},
     }.items()
 }
 
@@ -473,7 +707,8 @@ def bad_calls() -> Iterator[tuple[str, Any]]:
     for tool, args in ARGS.items():
         for key in args:
             yield tool, {k: v for k, v in args.items() if k != key}
-            yield tool, {**args, key: 12345}
+            # an int (a day count, a position) takes any whole number: swap it for a string
+            yield tool, {**args, key: "zz" if isinstance(args[key], int) else 12345}
         yield tool, {**args, "client_id": str(uuid.uuid4())}
         yield tool, None
         if tool in BAD:
@@ -538,17 +773,39 @@ class FakeDb:
     """The vault engine: transactions that hold nothing (the draft's reads and writes are
     patched in `held`)."""
 
+    def __init__(self) -> None:
+        self.levels: list[int] = []  # the level of each membership of the department asked for
+
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[None]:
         yield None
 
-    connect = begin
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[SimpleNamespace]:
+        async def execute(*_: Any) -> list[tuple[int]]:
+            return [(n,) for n in self.levels]
+
+        yield SimpleNamespace(execute=execute)
 
 
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`drafts.apply_change` runs as it is, on a draft and log kept here."""
-    state = SimpleNamespace(doc=matrix_retail(), log=[], ctx=SimpleNamespace(db=FakeDb()))
+    state = SimpleNamespace(
+        doc=matrix_retail(), log=[], open={}, tasks={}
+    )  # open: process key -> cases; tasks: candidate group -> open tasks
+
+    async def count_instances(key: str) -> int:
+        return state.open.get(key, 0)
+
+    async def all_tasks(query: Doc) -> list[Doc]:
+        return [{}] * state.tasks.get(query["candidateGroups"][0], 0)
+
+    state.ctx = SimpleNamespace(
+        db=FakeDb(),
+        client=SimpleNamespace(slug="held"),
+        operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
+    )
 
     async def draft(_conn: Any, *, lock: bool = False) -> Doc:
         return state.doc
@@ -589,6 +846,7 @@ def call(state: SimpleNamespace, tool: str, args: Any) -> Doc:
 def test_each_edit_applies_its_patch_and_logs_its_tool(
     held: SimpleNamespace, tool: str, args: Doc, look: Callable[[Doc], Any], want: Any
 ) -> None:
+    PREP.get(tool, lambda _: None)(held.doc)
     result = call(held, tool, sent(tool, args))
     assert result["ok"], result
     assert look(held.doc) == want
@@ -608,8 +866,10 @@ def test_each_read_answers_from_the_draft_and_changes_nothing(
 
 
 def edits() -> list[tuple[str, Doc]]:
-    """Every edit but load_template (an untouched draft only), in the table's order."""
-    return [(tool, sent(tool, args)) for tool, args, *_ in EDITS if tool != "load_template"]
+    """Every edit but load_template (an untouched draft only) and those with a PREP, in the
+    table's order."""
+    skip = {"load_template", *PREP}
+    return [(tool, sent(tool, args)) for tool, args, *_ in EDITS if tool not in skip]
 
 
 def fold() -> Doc:
@@ -658,6 +918,44 @@ def test_a_bad_argument_comes_back_with_its_path(held: SimpleNamespace) -> None:
             "path": "flows[0].stages[8].after[1]",
             "message": "unknown stage 'nope' in flow 'store_launch'",
         }
+    ]
+
+
+def test_add_update_remove_role(held: SimpleNamespace) -> None:
+    roles = lambda: held.doc["org"].get("roles")  # noqa: E731
+    assert call(held, "add_role", ARGS["add_role"])["summary"] == "Added role: CFO"
+    again = call(held, "add_role", ARGS["add_role"])
+    assert again["ok"] is False and "already exists" in again["summary"]
+    changed = call(held, "update_role", {**ARGS["update_role"], "department": "legal"})
+    assert changed["summary"] == "Updated role: cfo"
+    assert roles() == [{"key": "cfo", "name": "Chief Financial Officer", "department": "legal"}]
+    call(held, "update_role", ARGS["update_role"])  # a null department removes it
+    assert roles() == [{"key": "cfo", "name": "Chief Financial Officer"}]
+    assert call(held, "remove_role", ARGS["remove_role"])["summary"] == "Removed role: cfo"
+    assert roles() == []
+    assert call(held, "remove_role", ARGS["remove_role"])["ok"] is False  # gone
+
+
+def _cfo_signs(held: SimpleNamespace) -> None:
+    call(held, "add_role", ARGS["add_role"])
+    task = {**ARGS["update_task"], "task_id": "bd_review_draft", "performer": {"role": "cfo"}}
+    assert call(held, "update_task", task)["ok"]
+
+
+def test_remove_role_refused_while_used_names_the_uses(held: SimpleNamespace) -> None:
+    _cfo_signs(held)
+    result = call(held, "remove_role", ARGS["remove_role"])
+    assert result["ok"] is False
+    assert result["summary"] == "Role 'cfo' is used by: task bd_review_draft"
+    assert [r["key"] for r in held.doc["org"]["roles"]] == ["cfo"]
+
+
+def test_overview_lists_roles_and_their_uses(held: SimpleNamespace) -> None:
+    assert call(held, "get_overview", {})["data"]["roles"] == []
+    _cfo_signs(held)
+    roles = call(held, "get_overview", {})["data"]["roles"]
+    assert roles == [
+        {"key": "cfo", "name": "CFO", "department": "bd", "used_by": ["task bd_review_draft"]}
     ]
 
 
@@ -829,15 +1127,17 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
         objects = list(schemas(d["input_schema"]))
         # a block's props: free-form here, checked against its manifest when the draft validates
         free = [o for o in objects if o["additionalProperties"] is not False]
-        # the edits are strict but those with props, which a strict schema can't hold; reads and
-        # checks aren't, to stay inside the limits above
-        edit = tools.TOOLS[d["name"]].edit is not None
-        assert d["strict"] is (edit and not free) and d["description"]
+        # the edits are strict but those with props, which a strict schema can't hold, and those
+        # added since the cap (`strict=False`); reads and checks aren't, to stay inside the limits
+        t = tools.TOOLS[d["name"]]
+        assert d["strict"] is (t.edit is not None and t.strict) and d["description"]
+        assert not t.strict or not free
         assert objects[0] is d["input_schema"]
         for schema in objects:
             properties = schema.get("properties", {})
             assert schema["additionalProperties"] is False or not properties, d["name"]
-            assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
+            if d["name"] != "set_flow_policy":  # its keys are optional, as it says
+                assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
             assert not [p for p in properties if "client" in p or "tenant" in p], d["name"]
     # keywords strict tool schemas don't take: the draft's validation checks these instead
     assert not re.search(
@@ -953,32 +1253,6 @@ def test_renaming_levels_keeps_their_scope_unless_one_is_sent() -> None:
     ]
 
 
-def test_inserting_a_level_keeps_each_existing_levels_scope_by_name() -> None:
-    """A new L1 before Legal's ladder shifts the numbers: scopes follow the names, but never wider
-    than the number had, since memberships hold numbers: today's Legal L1 people (`own`) are the
-    Trainees now, and must not see every case."""
-    doc = matrix_retail()
-    patch = tools.set_levels(
-        doc,
-        tools.Levels.model_validate(
-            {
-                "draft_sha256": "x",
-                "department": "legal",
-                "levels": [
-                    {"name": "Legal Trainee", "scope": None},
-                    {"name": "Legal Executive", "scope": None},
-                    {"name": "Legal Supervisor", "scope": None},
-                ],
-            }
-        ),
-    )
-    assert patch[0]["value"] == [
-        {"n": 1, "name": "Legal Trainee", "scope": "own"},  # new, but L1 was `own`
-        {"n": 2, "name": "Legal Executive", "scope": "own"},
-        {"n": 3, "name": "Legal Supervisor", "scope": "department"},
-    ]
-
-
 def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None:
     """#52: one target stays a string (plain Send back); several are the approver's choice."""
     doc = matrix_retail()
@@ -1014,3 +1288,824 @@ def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
     }
     with pytest.raises(UnprocessableContent, match="id of 1-80"):
         tools.set_approval_chain(matrix_retail(), tools.ApprovalChain.model_validate(args))
+
+
+# --- #225: structural edits and the dogfood footguns ----------------------------------------------
+
+NEW_TOOLS = [
+    "update_stage",
+    "remove_stage",
+    "remove_department",
+    "set_show",
+    "set_performer",
+    "add_nav_item",
+    "remove_nav_item",
+    "update_document_slot",
+    "remove_form",
+    "remove_page",
+    "renumber_levels",
+]
+
+
+def refused(state: SimpleNamespace, tool: str, args: Doc) -> str:
+    """The summary of a call that comes back ok=false, the draft as it was."""
+    before, logged = copy.deepcopy(state.doc), len(state.log)
+    result = call(state, tool, sent(tool, args))
+    assert result["ok"] is False, result
+    assert state.doc == before and len(state.log) == logged
+    return result["summary"]
+
+
+def test_new_tools_are_not_strict() -> None:
+    by_name = {d["name"]: d for d in tools.definitions()}
+    assert all(by_name[n]["strict"] is False and not tools.TOOLS[n].strict for n in NEW_TOOLS)
+    assert all(tools.TOOLS[n].edit is not None for n in NEW_TOOLS)
+    assert sum(d["strict"] for d in by_name.values()) <= STRICT_TOOLS
+
+
+def test_remove_stage_is_refused_naming_the_stage_after_it(held: SimpleNamespace) -> None:
+    said = refused(held, "remove_stage", {"flow": "store_launch", "stage": "legal"})
+    assert "stage 'design' runs after it" in said
+
+
+def test_remove_stage_is_refused_while_a_task_shows_a_field_only_it_collects(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["fc_actuals"]["sections"][0]["rows"][0][0]["field"]
+    task(held.doc, "bd_upload_loi")["show"] = [form]
+    said = refused(held, "remove_stage", {"flow": "store_launch", "stage": "closure"})
+    assert f"task 'bd_upload_loi' shows field '{form}', which only stage 'closure' collects" in said
+
+
+def test_a_document_slot_with_no_section_lands_in_documents_with_no_audience(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["bd_upload_loi"]
+    held.doc["fields"]["fin_note"] = {"type": "text", "label": "Finance note"}
+    form["sections"].append(
+        {
+            "key": "fin",
+            "title": "Finance",
+            "rows": [[{"field": "fin_note"}]],
+            "visible_to": ["finance"],
+        }
+    )
+    held.doc["org"]["departments"].append(
+        {"key": "finance", "name": "Finance", "levels": [{"n": 1, "name": "Accountant"}]}
+    )
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    result = call(held, "add_document_slot", sent("add_document_slot", args))
+    assert result["ok"], result
+    sections = held.doc["forms"]["bd_upload_loi"]["sections"]
+    assert sections[1]["visible_to"] == ["finance"] and sections[1]["rows"] == [
+        [{"field": "fin_note"}]
+    ]
+    assert sections[-1] == {
+        "key": "documents",
+        "title": "Documents",
+        "rows": [[{"field": "lease_copy"}]],
+    }
+    assert result["summary"].endswith("(in section Documents, visible to everyone)")
+    # the next slot goes in the same section; a section that isn't there is a 422
+    again = {**args, "key": "deed_copy", "label": "Deed copy"}
+    assert call(held, "add_document_slot", sent("add_document_slot", again))["ok"]
+    assert len(held.doc["forms"]["bd_upload_loi"]["sections"]) == len(sections)
+    said = refused(held, "add_document_slot", {**args, "key": "x_copy", "section": "nope"})
+    assert "no section 'nope'" in said
+
+
+def test_a_document_slot_can_name_its_section(held: SimpleNamespace) -> None:
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    result = call(
+        held, "add_document_slot", sent("add_document_slot", {**args, "section": "details"})
+    )
+    assert result["ok"] and result["summary"].endswith(
+        "(in section Upload LOI, visible to everyone)"
+    )
+    assert held.doc["forms"]["bd_upload_loi"]["sections"][0]["rows"][-1] == [
+        {"field": "lease_copy"}
+    ]
+
+
+def test_renaming_a_level_lists_every_task_and_chain_step_using_it(
+    held: SimpleNamespace,
+) -> None:
+    chain = {
+        "task_id": "nso_comms",
+        "chain": [{"department": "legal", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [],
+    }
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal:1"]
+    levels = [
+        {"name": "Counsel", "scope": None},
+        {"name": "Legal Supervisor", "scope": None},
+    ]
+    result = call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": levels}))
+    assert result["ok"], result
+    users = tools._department_uses({**held.doc, "org": matrix_retail()["org"]}, "legal", 1)
+    assert "task legal_dd_checklist (performer)" in users and "approval chain of nso_comms" in users
+    for use in users:
+        assert use in result["summary"], (use, result["summary"])
+    assert "legal:1 (Legal Executive) renamed Counsel" in result["summary"]
+    assert held.log[-1]["summary"] == result["summary"]
+
+
+def test_empty_outcomes_remove_the_key(held: SimpleNamespace) -> None:
+    assert "outcomes" in task(held.doc, "bd_review_draft")
+    patch = tools.set_outcomes(
+        held.doc,
+        tools.Outcomes.model_validate(
+            {"draft_sha256": "x", "task_id": "bd_review_draft", "outcomes": []}
+        ),
+    )
+    assert [op["op"] for op in patch] == ["remove"] and patch[0]["path"].endswith("/outcomes")
+    result = call(
+        held, "set_outcomes", sent("set_outcomes", {"task_id": "bd_review_draft", "outcomes": []})
+    )
+    assert result["ok"], result
+    assert "outcomes" not in task(held.doc, "bd_review_draft")
+    # none to remove: no patch at all
+    none = tools.Outcomes.model_validate(
+        {"draft_sha256": "x", "task_id": "nso_launch_ready", "outcomes": []}
+    )
+    assert tools.set_outcomes(matrix_retail(), none) == []
+
+
+def test_inserting_a_level_below_is_refused_and_points_to_renumber_levels(
+    held: SimpleNamespace,
+) -> None:
+    levels = [
+        {"name": "Legal Trainee", "scope": None},
+        {"name": "Legal Executive", "scope": None},
+        {"name": "Legal Supervisor", "scope": None},
+    ]
+    said = refused(held, "set_levels", {"department": "legal", "levels": levels})
+    assert "renumbers it: use renumber_levels" in said and "name to another" in said
+    # appended at the top, renamed in place, and removed from the top (when unused) are fine
+    top = [*levels[1:], {"name": "Legal Head", "scope": None}]
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
+        "ok"
+    ]
+    gone = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": gone}))[
+        "ok"
+    ]
+    said = refused(held, "set_levels", {"department": "legal", "levels": gone[:1]})
+    assert "Level legal:2" in said  # a chain step or audience still names it
+
+
+def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNamespace) -> None:
+    chain = {
+        "task_id": "nso_comms",
+        "chain": [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [],
+    }
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal", "management"]
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
+    top = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
+    top.append({"name": "Legal Trainee", "scope": None})
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
+        "ok"
+    ]
+    move = [{"from_n": 3, "to_n": 1}, {"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 3}]
+    result = call(
+        held, "renumber_levels", sent("renumber_levels", {"department": "legal", "mapping": move})
+    )
+    assert result["ok"], result
+    doc = held.doc
+    assert [lv["name"] for lv in dept(doc, "legal")["levels"]][0] == "Legal Trainee"
+    assert task(doc, "legal_dd_checklist")["performer"]["level"] == 2
+    assert task(doc, "nso_comms")["approval"]["chain"] == [
+        {"department": "legal", "level": 2},
+        {"department": "bd", "level": 1},  # another department's ladder is not touched
+    ]
+    # a plain department is every level: it stays as it is
+    assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal", "management"]
+    assert doc["apps"]["nav"][3]["visible_to"] == ["legal"]
+    for found in ("approval chain of nso_comms", "task legal_dd_checklist (performer)"):
+        assert found in result["summary"]
+    assert "until the next publish" not in result["summary"]
+    assert "Not moved" not in result["summary"]  # nobody holds a moved level here
+    # a number that is not there, two levels on one number
+    said = refused(
+        held, "renumber_levels", {"department": "legal", "mapping": [{"from_n": 9, "to_n": 1}]}
+    )
+    assert "no level 9" in said
+    outside = [{"from_n": 3, "to_n": 9}]
+    assert "outside 1..3" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": outside}
+    )
+    two = [{"from_n": 1, "to_n": 2}, {"from_n": 1, "to_n": 3}]
+    assert "moved twice" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": two}
+    )
+    same = [{"from_n": 1, "to_n": 2}]
+    assert "same number" in refused(
+        held, "renumber_levels", {"department": "legal", "mapping": same}
+    )
+
+
+def test_remove_department_lists_every_use(held: SimpleNamespace) -> None:
+    uses = tools._department_uses(held.doc, "legal")
+    said = refused(held, "remove_department", {"key": "legal"})
+    assert len(uses) > 5 and all(u in said for u in uses)
+    for kind in (
+        "stage 'legal'",
+        "task legal_dd_checklist (performer)",
+        "page 'legal' (department)",
+        "menu item 'legal'",
+    ):
+        assert kind in said
+
+
+def test_remove_form_refused_while_a_task_uses_it(held: SimpleNamespace) -> None:
+    assert "task bd_upload_loi" in refused(held, "remove_form", {"form": "bd_upload_loi"})
+    assert "start of flow store_launch" in refused(held, "remove_form", {"form": "start"})
+
+
+def test_remove_page_refused_while_nav_uses_it(held: SimpleNamespace) -> None:
+    assert "menu item 'Legal'" in refused(held, "remove_page", {"page": "legal"})
+
+
+def test_update_document_slot_changes_only_the_given_rule_members(held: SimpleNamespace) -> None:
+    before = copy.deepcopy(held.doc["fields"]["loi_file"])
+    args = {
+        "key": "loi_file",
+        "label": None,
+        "accept": ["pdf"],
+        "max_mb": 10,
+        "keep_versions": None,
+        "required": True,
+    }
+    assert call(held, "update_document_slot", sent("update_document_slot", args))["ok"]
+    after = held.doc["fields"]["loi_file"]
+    assert after == {
+        **before,
+        "required": True,
+        "document": {**before["document"], "accept": ["pdf"], "max_mb": 10},
+    }
+    said = refused(held, "update_document_slot", {**args, "key": "site_name"})
+    assert "not a document slot" in said
+
+
+def test_add_and_remove_nav_item_keep_the_rest_of_the_menu(held: SimpleNamespace) -> None:
+    menu = copy.deepcopy(held.doc["apps"]["nav"])
+    args = {"page": "bd", "label": "Pipeline", "visible_to": ["bd"], "index": None}
+    assert call(held, "add_nav_item", sent("add_nav_item", args))["ok"]
+    assert held.doc["apps"]["nav"] == [
+        *menu,
+        {"page": "bd", "label": "Pipeline", "visible_to": ["bd"]},
+    ]
+    assert call(held, "remove_nav_item", sent("remove_nav_item", {"page": "bd"}))["ok"]
+    assert held.doc["apps"]["nav"] == [n for n in menu if n["page"] != "bd"]
+
+
+def test_add_nav_item_refuses_an_empty_audience_and_defaults_only_null_to_everyone(
+    held: SimpleNamespace,
+) -> None:
+    args = {"page": "bd", "label": "Pipeline", "visible_to": [], "index": None}
+    assert "can't be empty" in refused(held, "add_nav_item", args)
+    assert call(held, "add_nav_item", sent("add_nav_item", {**args, "visible_to": None}))["ok"]
+    assert held.doc["apps"]["nav"][-1]["visible_to"] == ["*"]
+
+
+def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(
+    held: SimpleNamespace,
+) -> None:
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal:2"]
+    held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"] = {
+        "department": "legal",
+        "level": 2,
+    }
+    said = refused(held, "renumber_levels", swap)
+    assert "menu item 'legal'" in said and "section" in said and "legal_licensing" in said
+    # without the thresholds the same move goes through
+    held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
+    del held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"]
+    assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
+
+
+def test_renumber_levels_names_the_people_and_open_tasks_it_does_not_move(
+    held: SimpleNamespace,
+) -> None:
+    held.ctx.db.levels = [1, 1, 2, 3]
+    held.tasks = {"legal__L2": 2}
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    result = call(held, "renumber_levels", sent("renumber_levels", swap))
+    assert result["ok"], result
+    assert (
+        "Not moved: 3 people at L1, L2 (re-assign them on People after publishing)"
+        in (result["summary"])
+    )
+    assert "2 open tasks at L2" in result["summary"]
+
+
+def test_set_show_and_set_performer_change_one_key(held: SimpleNamespace) -> None:
+    before = copy.deepcopy(task(held.doc, "legal_dd_checklist"))
+    assert call(held, "set_show", sent("set_show", {"task_id": "legal_dd_checklist", "show": []}))[
+        "ok"
+    ]
+    assert task(held.doc, "legal_dd_checklist") == {k: v for k, v in before.items() if k != "show"}
+    initiator = {"initiator": True}
+    assert call(
+        held,
+        "set_performer",
+        sent("set_performer", {"task_id": "legal_dd_checklist", "performer": initiator}),
+    )["ok"]
+    assert task(held.doc, "legal_dd_checklist") == {
+        **{k: v for k, v in before.items() if k != "show"},
+        "performer": initiator,
+    }
+
+
+def test_update_stage_keeps_task_performers(held: SimpleNamespace) -> None:
+    before = [t["performer"] for _, t in tools._tasks(held.doc) if t["id"].startswith("nso_")]
+    args = {
+        "flow": "store_launch",
+        "stage": "nso",
+        "name": None,
+        "department": "management",
+        "sla_days": None,
+    }
+    result = call(held, "update_stage", sent("update_stage", args))
+    assert result["ok"], result
+    assert stage(held.doc, "nso")["department"] == "management"
+    assert stage(held.doc, "nso")["name"] == "NSO - Opening readiness"
+    assert [
+        t["performer"] for _, t in tools._tasks(held.doc) if t["id"].startswith("nso_")
+    ] == before
+    assert "nso_comms" in result["summary"] and "keep their performers" in result["summary"]
+
+
+def test_a_checklist_field_needs_options_and_remove_field_says_values_stay() -> None:
+    assert "checklist" in tools.NewField.model_json_schema()["properties"]["options"]["description"]
+    assert "every stored value stay" in tools.TOOLS["remove_field"].description
+
+
+# --- flows as first-class (#222) -----------------------------------------------------------------
+
+
+def flow_args(**more: Any) -> Doc:
+    return {**ARGS["add_flow"], **more}
+
+
+def test_add_flow_adds_the_flow_its_first_stage_and_a_start_form(held: SimpleNamespace) -> None:
+    result = call(held, "add_flow", flow_args())
+    assert result["ok"], result
+    assert result["summary"] == (
+        'Added flow: Vendor onboarding. Add its case page: set_page with layout "case"'
+        ' and flow "vendor_onboarding"'
+    )
+    flow = held.doc["flows"][1]
+    assert [s["key"] for s in flow["stages"]] == ["vetting"]
+    assert flow["stages"][0]["tasks"][0]["id"] == "vet_vendor"
+    assert held.doc["fields"]["title"] == {"type": "text", "label": "Title", "required": True}
+    assert held.doc["forms"]["vendor_start"] == {
+        "sections": [{"key": "main", "title": "Vendor", "rows": [[{"field": "title"}]]}]
+    }
+
+
+def test_add_flow_reuses_an_existing_form_and_title_field(held: SimpleNamespace) -> None:
+    before = held.doc["forms"]["start"]
+    assert call(held, "add_flow", flow_args(start_form="start"))["ok"]
+    assert held.doc["forms"]["start"] == before
+    assert "title" not in held.doc["fields"]
+    assert call(held, "add_field", ARGS["add_field"] | {"key": "title", "label": "Mine"})["ok"]
+    stage = {
+        **ARGS["add_flow"]["first_stage"],
+        "tasks": [{**ARGS["add_flow"]["first_stage"]["tasks"][0], "id": "t2"}],
+    }
+    assert call(
+        held, "add_flow", flow_args(key="other", start_form="other_start", first_stage=stage)
+    )["ok"]
+    assert held.doc["fields"]["title"]["label"] == "Mine"
+    assert held.doc["forms"]["other_start"]["sections"][0]["rows"] == [[{"field": "title"}]]
+
+
+def test_add_flow_refuses_a_taken_key(held: SimpleNamespace) -> None:
+    result = call(held, "add_flow", flow_args(key="store_launch"))
+    assert result["ok"] is False and result["summary"] == "Flow 'store_launch' already exists"
+    assert held.doc == matrix_retail() and held.log == []
+
+
+def test_update_flow_sets_name_label_and_code(held: SimpleNamespace) -> None:
+    result = call(held, "update_flow", ARGS["update_flow"])
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Updated flow: store_launch (a new case code applies to cases started after the next"
+        " publish)"
+    )
+    flow = held.doc["flows"][0]
+    assert (flow["name"], flow["case_label"], flow["case_code"]) == (
+        "Sites",
+        "Plot",
+        {"pattern": "PL-{seq:3}"},
+    )
+
+
+def test_set_flow_start_replaces_performers_and_form(held: SimpleNamespace) -> None:
+    assert call(held, "add_flow", flow_args())["ok"]
+    buyer = {"department": "bd", "level": 2, "or_above": True}
+    args = {"flow": "vendor_onboarding", "performers": [buyer, MANAGER], "form": "intake"}
+    result = call(held, "set_flow_start", sent("set_flow_start", args))
+    assert result["ok"], result
+    assert result["summary"] == (
+        "vendor_onboarding is started by: bd L2+, management L1 with form intake"
+    )
+    assert held.doc["flows"][1]["start"] == {"performers": [buyer, MANAGER], "form": "intake"}
+    assert held.doc["forms"]["intake"]["sections"][0]["title"] == "Vendor"
+
+
+def with_vendor_flow(held: SimpleNamespace) -> None:
+    """The vendor flow, with a case page, a list page and a menu item for the list."""
+    pages = [
+        {"key": "vendor", "layout": "case", "department": None, "flow": "vendor_onboarding"},
+        {"key": "vendors", "layout": "standard", "department": None, "flow": "vendor_onboarding"},
+    ]
+    nav = [*held.doc["apps"]["nav"], {"page": "vendors", "label": "Vendors", "visible_to": ["*"]}]
+    calls = [("add_flow", flow_args())]
+    calls += [("set_page", {**ARGS["set_page"], **p}) for p in pages]
+    calls.append(("set_nav", sent("set_nav", {"items": nav})))
+    for tool, args in calls:
+        assert (r := call(held, tool, args))["ok"], r
+
+
+def test_remove_flow_with_open_cases_is_refused_with_the_count_and_the_draft_is_unchanged(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    held.open["zm_held__vendor_onboarding"] = 3
+    before, logged = copy.deepcopy(held.doc), len(held.log)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"] is False
+    assert (
+        result["summary"] == "Flow 'vendor_onboarding' has 3 open cases; remove it once they close"
+    )
+    assert sha(held.doc) == sha(before) and len(held.log) == logged
+
+
+def test_remove_flow_removes_its_pages_and_nav_and_reports_unused_forms_and_fields(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Removed flow: vendor_onboarding. Left unused (not removed): forms vendor_start;"
+        " fields title (not placed on any remaining form or shown by a task)"
+    )
+    assert [f["key"] for f in held.doc["flows"]] == ["store_launch"]
+    assert not [p for p in held.doc["apps"]["pages"] if p.get("flow") == "vendor_onboarding"]
+    assert [n["page"] for n in held.doc["apps"]["nav"]] == [
+        n["page"] for n in matrix_retail()["apps"]["nav"]
+    ]
+    assert held.log[-1]["tool"] == "remove_flow"
+    assert "vendor_start" in held.doc["forms"] and "title" in held.doc["fields"]
+
+
+def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamespace) -> None:
+    flow = tools.overview(held.doc)["flows"][0]
+    assert (flow["case_label"], flow["case_code"], flow["starters"]) == (
+        "Site",
+        "MX-{seq:4}",
+        ["bd L1+"],
+    )
+    assert tools.overview(
+        {
+            **held.doc,
+            "flows": [
+                {
+                    **held.doc["flows"][0],
+                    "start": {
+                        "performers": [
+                            {"department": "bd", "level": 2, "or_above": False},
+                            {"initiator": True},
+                        ],
+                        "form": "start",
+                    },
+                }
+            ],
+        }
+    )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
+
+
+def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
+    held: SimpleNamespace,
+) -> None:
+    buyers = {"key": "procurement", "name": "Procurement", "levels": ["Buyer", "Head"]}
+    assert call(held, "add_department", sent("add_department", buyers))["ok"]
+    buyer = {"department": "procurement", "level": 1, "or_above": False}
+    assert call(held, "add_flow", flow_args(start_performers=[buyer]))["ok"]
+    release = compile_release(migrate(held.doc), "held")
+    key = release.process_keys["vendor_onboarding"]
+    assert key == "zm_held__vendor_onboarding"
+    xml = release.bpmn[f"{key}.bpmn"].decode()
+    (process,) = re.findall(r"<bpmn:process\b[^>]*>", xml)
+    assert re.findall(r'candidateStarterGroups="([^"]*)"', process) == ["procurement__L1"]
+    assert "bd__" not in process
+
+
+def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNamespace) -> None:
+    assert call(held, "add_flow", flow_args())["ok"]
+    shared = {  # a stage key store_launch has too
+        **ARGS["add_stage"],
+        "flow": "vendor_onboarding",
+        "key": "closure",
+        "after": ["vetting"],
+        "tasks": [{**ARGS["add_stage"]["tasks"][0], "id": "close_vendor"}],
+    }
+    assert call(held, "add_stage", shared)["ok"]
+    kpis = [
+        {
+            "key": "k_vet",
+            "label": "Vetting",
+            "type": "duration",
+            "from": "vetting",
+            "to": "closure",
+        },
+        {"key": "k_keep", "label": "Closure", "type": "count", "from": "closure", "to": None},
+        {"key": "k_to", "label": "To vet", "type": "duration", "from": None, "to": "vetting"},
+    ]
+    held.doc["kpis"] = [*held.doc.get("kpis", []), *kpis]
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"], result
+    assert result["summary"].endswith(". Removed KPIs on its stages: k_vet, k_to")
+    assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
+
+
+def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    block = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+    block = {**block, "props": {"flow": "vendor_onboarding"}, "index": None}
+    assert (r := call(held, "place_block", block))["ok"], r
+    before, logged = copy.deepcopy(held.doc), len(held.log)
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"] is False
+    messages = [e["message"] for e in result["errors"]]
+    assert any("page 'home'" in m and "block 'case_table'" in m for m in messages), messages
+    assert held.doc == before and len(held.log) == logged
+
+
+def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNamespace) -> None:
+    PREP["remove_stage"](held.doc)
+    gone = {"flow": "store_launch", "stage": "scratch"}
+    held.doc["kpis"] = [
+        {"key": "k_scratch", "label": "S", "type": "count", "from": "scratch", "to": None}
+    ]
+    assert "KPI 'k_scratch' measures it" in refused(held, "remove_stage", gone)
+    held.doc["kpis"] = []
+    held.doc["apps"]["pages"][0]["regions"].setdefault("main", []).append(
+        {"block": "kpi_strip", "props": {"tiles": [{"label": "S", "stage": "scratch"}]}}
+    )
+    said = refused(held, "remove_stage", gone)
+    assert f"kpi_strip block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
+    held.doc["apps"]["pages"][0]["regions"]["main"].pop()
+    assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
+
+
+def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_threshold(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["forms"]["bd_upload_loi"]
+    form["sections"].append(
+        {
+            "key": "documents",
+            "title": "Documents",
+            "hidden_below_level": {"department": "bd", "level": 2},
+            "rows": [[{"field": "site_name"}]],
+        }
+    )
+    args = {"task_id": "bd_upload_loi", "key": "lease_copy", "label": "Lease copy", **SLOT}
+    assert call(held, "add_document_slot", sent("add_document_slot", args))["ok"]
+    sections = held.doc["forms"]["bd_upload_loi"]["sections"]
+    assert sections[-1]["key"] == "documents_2" and "hidden_below_level" not in sections[-1]
+
+
+def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
+    """Only the keys given change; a key given as null is removed, and clearing what isn't
+    there changes nothing."""
+    flow = lambda: held.doc["flows"][0]  # noqa: E731
+    cfo = {"role": "cfo"}
+    lead = {"department": "bd", "level": 2, "or_above": True}
+    first = call(
+        held,
+        "set_flow_policy",
+        sent(
+            "set_flow_policy",
+            {
+                "flow": "store_launch",
+                "reassign": {"by": [lead, cfo], "reason_required": True},
+                "repair_by": [lead],
+                "correct_by": [cfo],
+            },
+        ),
+    )
+    assert first["ok"], first
+    assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
+    assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
+    assert flow()["correct_by"] == [cfo]
+    # a key not given stays; a key given as null goes
+    second = call(
+        held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
+    )
+    assert second["ok"], second
+    assert "reassign" not in flow() and flow()["repair_by"] == [lead]
+    again = call(
+        held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
+    )
+    assert again["summary"] == "Nothing changed"
+    bad = call(
+        held, "set_flow_policy", sent("set_flow_policy", {"flow": "nope", "repair_by": None})
+    )
+    assert bad["ok"] is False
+
+
+def test_set_delegable(held: SimpleNamespace) -> None:
+    args = {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False}
+    done = call(held, "set_delegable", sent("set_delegable", args))
+    assert done["summary"] == "Task bd_upload_loi cannot be delegated"
+    assert task(held.doc, "bd_upload_loi")["delegable"] is False
+    back = call(held, "set_delegable", sent("set_delegable", {**args, "delegable": True}))
+    assert back["summary"] == "Task bd_upload_loi can be delegated"
+    assert "delegable" not in task(held.doc, "bd_upload_loi")  # the default: the member goes
+    again = call(held, "set_delegable", sent("set_delegable", {**args, "delegable": True}))
+    assert again["summary"] == "Nothing changed"
+    elsewhere = call(held, "set_delegable", sent("set_delegable", {**args, "flow": "nope"}))
+    assert elsewhere["ok"] is False
+    vendor = call(held, "add_flow", flow_args())
+    assert vendor["ok"]
+    wrong = call(
+        held, "set_delegable", sent("set_delegable", {**args, "flow": "vendor_onboarding"})
+    )
+    assert wrong["ok"] is False and "No task" in wrong["summary"]
+
+
+def two_flows_with_kyc(held: SimpleNamespace) -> None:
+    """The draft with a `kyc` sub-flow (one stage) used by two flows, `site` and `vendor`."""
+    doc = held.doc
+    first = copy.deepcopy(doc["flows"][0])
+    inner = {**copy.deepcopy(stage(doc, "bd_qualification")), "key": "id_check", "after": []}
+    for t in inner["tasks"]:
+        t["id"] = f"kyc_{t['id']}"
+    inner["tasks"] = inner["tasks"][:1]
+    doc["subflows"] = {"kyc": {"name": "KYC", "stages": [inner]}}
+    second = copy.deepcopy(first)
+    second["key"] = "vendor"
+    second["stages"] = [{"use": "kyc", "key": "kyc_step", "after": []}]
+    first["stages"].append({"use": "kyc", "key": "kyc_step", "after": ["bd_qualification"]})
+    doc["flows"] = [first, second]
+
+
+def test_remove_subflow_is_refused_while_used_and_names_the_flows(held: SimpleNamespace) -> None:
+    two_flows_with_kyc(held)
+    held.doc["flows"][0]["key"] = "site"
+    result = call(held, "remove_subflow", sent("remove_subflow", {"key": "kyc"}))
+    assert result["ok"] is False
+    assert result["summary"] == "Sub-flow 'kyc' is used by flows: site, vendor"
+    assert "kyc" in held.doc["subflows"]
+    missing = call(held, "remove_subflow", sent("remove_subflow", {"key": "nope"}))
+    assert missing["ok"] is False and "No sub-flow 'nope'" in missing["summary"]
+
+
+def test_update_subflow_adds_a_step_for_both_flows(held: SimpleNamespace) -> None:
+    two_flows_with_kyc(held)
+    stages = [copy.deepcopy(SUB_STAGE)]
+    stages.append(
+        {
+            "key": "aml",
+            "name": "AML screen",
+            "department": "legal",
+            "after": ["id_check"],
+            "tasks": [
+                {"id": "kyc_aml", "name": "Screen", "performer": MANAGER, "form": None, "show": []}
+            ],
+        }
+    )
+    args = {"key": "kyc", "name": "Know your customer", "stages": stages}
+    result = call(held, "update_subflow", sent("update_subflow", args))
+    assert result["ok"], result
+    for flow in held.doc["flows"]:
+        keys = [s["key"] for s in tools.flat_stages(held.doc, flow)]
+        assert "aml" in keys and "id_check" in keys
+    assert held.doc["subflows"]["kyc"]["name"] == "Know your customer"
+    # null keeps what it is
+    kept = call(
+        held, "update_subflow", sent("update_subflow", {"key": "kyc", "name": None, "stages": None})
+    )
+    assert kept["ok"] and len(held.doc["subflows"]["kyc"]["stages"]) == 2
+
+
+def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
+    new = {
+        "key": "kyc",
+        "name": "KYC",
+        "stages": [
+            {
+                "key": "id_check",
+                "name": "ID check",
+                "department": "legal",
+                "after": [],
+                "tasks": [
+                    {
+                        "id": "kyc_id",
+                        "name": "Check",
+                        "performer": MANAGER,
+                        "form": None,
+                        "show": [],
+                    }
+                ],
+            }
+        ],
+    }
+    assert call(held, "add_subflow", sent("add_subflow", new))["summary"] == "Added sub-flow: KYC"
+    again = call(held, "add_subflow", sent("add_subflow", new))
+    assert again["ok"] is False and "already exists" in again["summary"]
+    used = {"flow": "store_launch", "subflow": "kyc", "key": "kyc_step", "after": ["closure"]}
+    assert call(held, "use_subflow", sent("use_subflow", used))["ok"]
+    assert held.doc["flows"][0]["stages"][-1] == {
+        "use": "kyc",
+        "key": "kyc_step",
+        "after": ["closure"],
+    }
+    no = call(held, "use_subflow", sent("use_subflow", {**used, "subflow": "nope", "key": "x"}))
+    assert no["ok"] is False
+    overview = call(held, "get_overview", {})["data"]
+    assert overview["subflows"][0]["used_by"] == ["store_launch"]
+    assert overview["flows"][0]["stages"][-1] == {
+        "use": "kyc",
+        "key": "kyc_step",
+        "after": ["closure"],
+    }
+    # a use is not a stage a task can be added to
+    refused = call(
+        held,
+        "update_stage",
+        sent(
+            "update_stage",
+            {
+                "flow": "store_launch",
+                "stage": "kyc_step",
+                "name": "x",
+                "department": None,
+                "sla_days": None,
+            },
+        ),
+    )
+    assert refused["ok"] is False and "update_subflow" in refused["summary"]
+    # its tasks are found by id, and its department is a use of the department
+    assert task(held.doc, "kyc_id")["name"] == "Check"
+    assert any("sub-flow 'kyc'" in u for u in tools._department_uses(held.doc, "legal"))
+
+
+def test_removing_a_flow_and_an_unused_subflow(held: SimpleNamespace) -> None:
+    two_flows_with_kyc(held)
+    held.doc["flows"][1]["stages"] = held.doc["flows"][0]["stages"][:1]
+    held.doc["flows"][0]["stages"].pop()
+    held.doc["flows"][1]["key"] = "vendor"
+    assert call(held, "remove_subflow", sent("remove_subflow", {"key": "kyc"}))["ok"]
+    assert held.doc["subflows"] == {}
+
+
+def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNamespace) -> None:
+    two_flows_with_kyc(held)
+    held.doc["flows"][0]["stages"].append(
+        {
+            **copy.deepcopy(stage(held.doc, "bd_qualification")),
+            "key": "after_kyc",
+            "after": ["kyc_step"],
+        }
+    )
+    for t in held.doc["flows"][0]["stages"][-1]["tasks"]:
+        t["id"] = "after_kyc_task"
+    held.doc["flows"][0]["stages"][-1]["tasks"] = held.doc["flows"][0]["stages"][-1]["tasks"][:1]
+    args = {"flow": "store_launch", "key": "kyc_step"}
+    refused = call(held, "remove_subflow_use", sent("remove_subflow_use", args))
+    assert refused["ok"] is False and "stage 'after_kyc' runs after it" in refused["summary"]
+    held.doc["flows"][0]["stages"].pop()
+    assert call(held, "remove_subflow_use", sent("remove_subflow_use", args))["ok"]
+    assert "kyc_step" not in [s["key"] for s in held.doc["flows"][0]["stages"]]
+    assert "kyc" in held.doc["subflows"]  # the sub-flow stays
+    # the only stage of a flow, a plain stage, an unknown key
+    only = call(
+        held,
+        "remove_subflow_use",
+        sent("remove_subflow_use", {"flow": "vendor", "key": "kyc_step"}),
+    )
+    assert only["ok"] is False and "only stage" in only["summary"]
+    plain = call(
+        held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "bd_qualification"})
+    )
+    assert plain["ok"] is False and "remove_stage" in plain["summary"]
+    assert (
+        call(held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "nope"}))["ok"]
+        is False
+    )

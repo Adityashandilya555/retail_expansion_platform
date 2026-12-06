@@ -14,6 +14,7 @@ export type CaseRow = components["schemas"]["CaseRow"];
 export type CaseDetail = components["schemas"]["CaseDetail"];
 type StageOut = components["schemas"]["StageOut"];
 type Flow = AppUi["flows"][number];
+export type FlowOf = Flow | undefined;
 
 /** The page's flow (or the release's first), and what it calls a case, e.g. "Site". */
 export function flowOf(ui: AppUi, key: string | null | undefined): Flow | undefined {
@@ -27,6 +28,21 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
 };
 
 export const trackerStages = (stages: StageOut[]): Stage[] => stages.map((s) => ({ key: s.key, label: s.name, state: s.state }));
+
+type Grouped = { via?: string | null; via_name?: string | null };
+
+/** Consecutive stages held by the same sub-flow use (S3-54) as one run, with the sub-flow's name as its group
+ * label; stages of the flow itself make runs without a name. */
+export function runsOf<T extends Grouped>(stages: T[]): { via: string | null; name: string | null; stages: T[] }[] {
+  const runs: { via: string | null; name: string | null; stages: T[] }[] = [];
+  for (const s of stages) {
+    const via = s.via ?? null;
+    const last = runs.at(-1);
+    if (last && last.via === via) last.stages.push(s);
+    else runs.push({ via, name: s.via_name ?? null, stages: [s] });
+  }
+  return runs;
+}
 
 /** The stage a case is in: its open one, else the last one that ran. */
 export const currentStage = (stages: StageOut[]): StageOut | undefined =>

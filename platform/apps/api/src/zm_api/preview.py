@@ -137,6 +137,8 @@ def _sees(
     me = group_id(who.department, who.level)
     if performer.get("initiator"):  # the role is the one who started the fixture case
         return "mine" if me in tasks.starter_groups(workflow, flow) else None
+    if "role" in performer:  # the owner previews as if holding every role
+        return "mine"
     if "from_field" in performer:
         # NOTE: preview shows such a step only to the picker's department (`fc_actuals`, in the
         # Management stage, only to Project); at runtime level 2+ of the step's own stage
@@ -166,7 +168,7 @@ def _fixtures(
     workflow, at = release.workflow, release.published_at
     out = []
     seqs: Counter[str] = Counter()  # as live: flows sharing a code pattern share its sequence
-    for flow in workflow["flows"]:
+    for flow in tasks.flat_flows(workflow):
         stages = flow["stages"]
         start = release.forms.get(f"start:{flow['key']}")
         pattern = flow["case_code"]["pattern"]
@@ -193,6 +195,8 @@ def _fixtures(
                         state="done" if s["key"] in done else "open" if s is stage else "queued",
                         started_at=at if s["key"] in done or s is stage else None,
                         ended_at=at if s["key"] in done else None,
+                        via=s.get("via"),
+                        via_name=s.get("via_name"),
                     )
                     for s in stages
                 ],

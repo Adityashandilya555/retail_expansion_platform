@@ -174,6 +174,19 @@ def test_events_lead_with_created_then_stage_runs_and_submissions_by_time() -> N
     assert cases.events(created, [], []) == [created]
 
 
+def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    t = "2026-10-26T10:00:00.000+0000"
+    runs = [
+        {**call("legal", t, t, canceled=True), "id": "a1"},
+        {**call("finance", t, t, True), "id": "a2"},
+    ]
+    found = cases.events(created, runs, [], {"a1": "queued"})
+    assert [(e.kind, e.stage) for e in found if e.kind == "stage_closed"] == [
+        ("stage_closed", "finance")
+    ]
+
+
 def test_case_status() -> None:
     assert cases.case_status({}) == "open"
     assert cases.case_status({"case_status": "open"}) == "open"
@@ -392,3 +405,504 @@ def test_a_case_between_stages_is_moving_to_the_next_and_stuck_once_retries_ran_
     assert run(FakeStarting({}, [], gone=True)) == []  # it ended meanwhile
     idle = FakeStarting({"childActivityInstances": [{"activityId": "call_legal"}]}, stuck)
     assert run(idle) == [] and not hasattr(idle, "asked")  # nothing starting: no incident call
+
+
+def test_department_list_makes_one_history_call_per_501_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194: a department viewer's reach reads history only for the cases that could have reached
+    them (the SQL pre-filter and the open tasks of their groups), at most one request per 501 of
+    those, and for a list only the newest 501 of them."""
+    import math
+    from types import SimpleNamespace
+
+    workflow = matrix_retail()
+    stage = next(s["key"] for s in STAGES if s["department"] == "legal")
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [
+        {
+            "id": uuid.uuid4(),
+            "code": f"MX-{i:04d}",
+            "flow": "store_launch",
+            "release_version": 1,
+            "process_instance_id": f"p{i}",
+            "created_at": created,
+            "started_version": 1,
+        }
+        for i in range(5000)
+    ]
+
+    class Conn:
+        asked: list[Any] = []
+
+        async def execute(self, sql: Any, params: Any = None) -> Any:
+            text = str(sql)
+            if "to_regclass" in text:
+                return SimpleNamespace(scalar=lambda: False)
+            if "select version from app.releases" in text:
+                return SimpleNamespace(scalars=lambda: [1])
+            if "app.submissions s" in text and "join app.cases" in text:
+                return []  # nothing committed yet: every case needs its history read
+            self.asked.append(params)
+            return SimpleNamespace(mappings=lambda: rows)  # every candidate, newest first
+
+    class Engine:
+        def __init__(self, reached_every: int = 1) -> None:
+            self.history = 0
+            self.reached_every = reached_every
+            self.task_queries: list[Any] = []
+
+        async def all_tasks(self, query: Any) -> list[dict]:
+            self.task_queries.append(query)
+            return [{"id": f"t{i}", "processInstanceId": f"p{i}"} for i in range(len(rows))]
+
+        async def history_variables(
+            self, ids: list[str], names: list[str], *, max_results: int
+        ) -> list:
+            self.history += 1
+            return [
+                {"processInstanceId": i, "name": f"m_{stage}", "value": "done"}
+                for i in ids
+                if int(i[1:]) % self.reached_every == 0
+            ]
+
+    async def workflows(_: Any, versions: Any) -> dict:
+        return {1: workflow}
+
+    async def items(_: Any, found: list[dict], __: Any) -> list:
+        by = {r["process_instance_id"]: r["code"] for r in rows}
+        return [(SimpleNamespace(case_code=by[t["processInstanceId"]]), None, None) for t in found]
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(tasks, "_items", items)
+
+    def reach(limit: int | None, every: int = 1) -> tuple[set[str], Engine]:
+        engine = Engine(every)
+        ctx = SimpleNamespace(operaton=engine)
+        found = asyncio.run(
+            cases._reached(ctx, Conn(), frozenset({"legal"}), None, limit)  # type: ignore[arg-type]
+        )
+        return found, engine
+
+    # a list: the newest 501 only (the SQL's `limit`), one history request
+    found, engine = reach(cases.MAX_CASES + 1)
+    assert len(found) == cases.MAX_CASES + 1
+    assert engine.history == 1
+    # #194 regression: the pre-filter is a superset of the reach, not of the viewer's own level.
+    # A case waiting at Legal L1's step (MX-0001 for a Legal L2 viewer, or a step assigned from a
+    # field, which has no group) or with a step committed by anyone (a BD user) in a Legal stage
+    # must pass: tasks by every Legal level group and by the Legal stages' steps, and
+    # submissions by those steps, whoever sent them.
+    legal_steps = _steps_from(workflow, "legal")
+    by_key, by_group = engine.task_queries
+    assert by_key == {"taskDefinitionKeyIn": sorted(legal_steps)}  # paged by `all_tasks`
+    legal_levels = {
+        f"legal__L{lv['n']}"
+        for d in workflow["org"]["departments"]
+        if d["key"] == "legal"
+        for lv in d["levels"]
+    }
+    assert len(legal_levels) > 1
+    assert by_group == {"candidateGroups": sorted(legal_levels), "includeAssignedTasks": True}
+    assert all(a["keys"] == sorted(legal_steps) and "d" not in a for a in Conn.asked)
+    # the limit counts REACHED cases: when only every 5th candidate reached, the list pages on
+    # (newest first) until it has 501 of them (5 chunks), and stops when the candidates run out
+    found, engine = reach(cases.MAX_CASES + 1, every=5)
+    assert len(found) == cases.MAX_CASES + 1 and engine.history == 5
+    assert found == {f"MX-{i:04d}" for i in range(0, 2505, 5)}  # the newest ones
+    found, engine = reach(cases.MAX_CASES + 1, every=10)  # only 500 ever reached: not cut
+    assert len(found) == 500 and engine.history == math.ceil(5000 / cases.HISTORY_CHUNK)
+    # nothing cut (a `?status=` list): one request per 501 cases looked at
+    found, engine = reach(None)
+    assert len(found) == 5000
+    assert engine.history <= math.ceil(len(found) / cases.HISTORY_CHUNK)
+    assert cases.HISTORY_CHUNK == 501
+
+
+def test_assignee_is_hidden_when_its_field_is() -> None:
+    """#194: an open step assigned from a `user` field shows its holder only to someone who may
+    see that field (the test `can_reassign` uses); a hidden field leaves `assignee` empty."""
+    workflow = matrix_retail()
+    flow = tasks._flow(workflow, "store_launch")
+    assert flow is not None
+    from types import SimpleNamespace
+
+    item = SimpleNamespace(form_key="zm:design_recce", assignee="asha-id")
+    group_task = SimpleNamespace(form_key="zm:design_recce_review", assignee="someone")
+    hidden = tasks.hidden_fields(_hide(workflow, "design_allocate", ["legal"]), {"design": 2})
+    shown = tasks.hidden_fields(workflow, {"design": 2})
+    assert hidden == {"design_exec"} and shown == set()
+    # assigned from design_exec: its holder only for someone who sees the field
+    assert cases._assignee_shown(flow, item, shown) == "asha-id"  # type: ignore[arg-type]
+    assert cases._assignee_shown(flow, item, hidden) is None  # type: ignore[arg-type]
+    # a group's step has no field behind it
+    assert cases._assignee_shown(flow, group_task, hidden) == "someone"  # type: ignore[arg-type]
+
+
+def _hide(workflow: dict[str, Any], form: str, visible_to: list[str]) -> dict[str, Any]:
+    out = copy.deepcopy(workflow)
+    out["forms"][form]["sections"][0]["visible_to"] = visible_to
+    return out
+
+
+def _steps_from(workflow: dict[str, Any], department: str) -> set[str]:
+    """The step ids of the department's stages, of every stage downstream of them and of every
+    stage parallel to them: all but the stages strictly before one of theirs."""
+    out: set[str] = set()
+    for fl in workflow["flows"]:
+        mine = {s["key"] for s in fl["stages"] if s["department"] == department}
+        before = {
+            s["key"]
+            for s in fl["stages"]
+            if s["key"] not in mine and cases._after(fl["stages"], s["key"]) & mine
+        }
+        out |= {
+            t["id"]
+            for st in fl["stages"]
+            if st["key"] not in before
+            for it in st["tasks"]
+            for t in it.get("parallel", [it])
+        }
+    return out
+
+
+class _NoRows(list):
+    def mappings(self) -> list:
+        return []
+
+
+def _prefilter(monkeypatch: pytest.MonkeyPatch, imports_table: bool) -> tuple[list[Any], list[Any]]:
+    """Runs `_reached` for a Legal viewer on fakes; returns the task queries and the SQL
+    (text, params) of the cases query."""
+    from types import SimpleNamespace
+
+    workflow = matrix_retail()
+    sql: list[Any] = []
+    queries: list[Any] = []
+
+    class Conn:
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            text = str(statement)
+            if "to_regclass" in text:
+                return SimpleNamespace(scalar=lambda: imports_table)
+            if "select version from app.releases" in text:
+                return SimpleNamespace(scalars=lambda: [1])
+            if "from app.cases where (cast" in text:
+                sql.append((text, params))
+            return _NoRows()
+
+    class Engine:
+        async def all_tasks(self, query: Any) -> list[dict]:
+            queries.append(query)
+            return []
+
+        async def history_variables(self, *a: Any, **k: Any) -> list:
+            return []
+
+    async def workflows(_: Any, versions: Any) -> dict:
+        return {1: workflow}
+
+    async def items(*_: Any) -> list:
+        return []
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(tasks, "_items", items)
+    asyncio.run(
+        cases._reached(
+            SimpleNamespace(operaton=Engine()),  # type: ignore[arg-type]
+            Conn(),  # type: ignore[arg-type]
+            frozenset({"legal"}),
+            None,
+            None,
+        )
+    )
+    return queries, sql
+
+
+def test_a_case_that_skipped_the_departments_stage_is_still_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194 15a: a case past Legal with no task or submission there (its Legal stage was skipped,
+    or it sits between steps) is a candidate through a task or submission in a LATER stage."""
+    workflow = matrix_retail()
+    legal = {t for t in _steps_from(workflow, "legal")}
+    later = {  # a step of a stage downstream of Legal, in no Legal stage
+        t["id"]
+        for fl in workflow["flows"]
+        for st in fl["stages"]
+        if st["department"] == "design"
+        for it in st["tasks"]
+        for t in it.get("parallel", [it])
+    }
+    assert later and later <= legal  # design is downstream of legal
+    queries, sql = _prefilter(monkeypatch, imports_table=False)
+    assert later <= set(queries[0]["taskDefinitionKeyIn"])  # open task in the later stage
+    assert later <= set(sql[0][1]["keys"])  # committed submission in the later stage
+    assert "split_part(s.task_def_key" in sql[0][0]
+
+
+def test_the_stage_imports_clause_is_skipped_when_the_table_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194 15a: `app.case_stage_imports` (#258) joins the pre-filter only where it exists, with
+    the department's stages and the later ones."""
+    _, sql = _prefilter(monkeypatch, imports_table=False)
+    assert "case_stage_imports" not in sql[0][0] and "past" not in sql[0][1]
+    _, sql = _prefilter(monkeypatch, imports_table=True)
+    assert "app.case_stage_imports" in sql[0][0] and "i.stage = any(:past)" in sql[0][0]
+    past = set(sql[0][1]["past"])
+    assert "legal" in past and "design" in past and "bd_qualification" not in past
+
+
+def test_a_case_closed_from_a_sibling_stage_is_still_a_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#194 review: a case closed from Finance while Legal's stage was open has no open task and
+    nothing committed in Legal, but the closing step (a committed Finance one) is a candidate; a
+    stage strictly before Legal is not. The flow filter is part of the candidate query."""
+    workflow = matrix_retail()
+    steps = lambda key: {  # noqa: E731
+        t["id"]
+        for fl in workflow["flows"]
+        for st in fl["stages"]
+        if st["key"] == key
+        for it in st["tasks"]
+        for t in it.get("parallel", [it])
+    }
+    queries, sql = _prefilter(monkeypatch, imports_table=False)
+    keys = set(sql[0][1]["keys"])
+    assert steps("finance") and steps("bd_qualification")
+    assert steps("finance") <= keys and steps("finance") <= set(queries[0]["taskDefinitionKeyIn"])
+    assert not steps("bd_qualification") & keys
+    assert "flow_key = :f" in sql[0][0] and "f" in sql[0][1]
+
+
+def test_a_skipped_stage_reads_skipped_and_a_moved_one_queued() -> None:
+    """#243: a cancelled run a repair recorded reads the repair's state, not `closed`."""
+    t = "2026-10-26T10:00:00.000+0000"
+    activities = [
+        {**call("bd_qualification", t, t), "id": "a0"},
+        {**call("bd_loi", t, t), "id": "a1"},
+        {**call("legal", t, t, canceled=True), "id": "a2"},
+        {**call("finance", t, t, canceled=True), "id": "a3"},
+    ]
+    found = cases.stage_states(
+        STAGES,
+        {"case_status": "open"},
+        activities,
+        repaired={"a2": "skipped", "a3": "queued"},
+    )
+    assert states(found)["legal"] == "skipped"
+    assert states(found)["finance"] == "queued"
+    assert states(found)["bd_loi"] == "done"
+    # a cancelled run no repair recorded is still a close's
+    assert states(cases.stage_states(STAGES, {"case_status": "open"}, activities))["legal"] == (
+        "closed"
+    )
+
+
+def test_stage_states_merge_instances_so_earlier_stages_stay_done() -> None:
+    """#243: after a reopen the activities are the old instance's, then the new one's: stages
+    done before the restart stay done and the last run of a stage wins."""
+    t = "2026-10-26T10:00:00.000+0000"
+    old = [
+        {**call("bd_qualification", t, t), "id": "o0"},
+        {**call("bd_loi", t, t), "id": "o1"},
+        {**call("legal", t, t, canceled=True), "id": "o2"},
+        {**call("finance", t, t, canceled=True), "id": "o3"},
+    ]
+    new = [{**call("legal", t), "id": "n0"}, {**call("finance", t), "id": "n1"}]
+    found = states(
+        cases.stage_states(
+            STAGES,
+            {"case_status": "open"},
+            [*old, *new],
+            repaired={"o2": "queued", "o3": "queued"},
+        )
+    )
+    assert found["bd_qualification"] == found["bd_loi"] == "done"
+    assert found["legal"] == found["finance"] == "open"
+    assert found["design"] == "queued"
+
+
+def _sub_flow() -> list[dict[str, Any]]:
+    """BD, then the shared `kyc` (two inner stages), then Design after the use."""
+    flat = [
+        {"key": "bd", "name": "BD", "department": "bd", "after": [], "via": None, "via_name": None},
+        {
+            "key": "id_check",
+            "name": "ID check",
+            "department": "legal",
+            "after": [],
+            "via": "kyc_step",
+            "via_name": "KYC",
+        },
+        {
+            "key": "aml",
+            "name": "AML",
+            "department": "legal",
+            "after": ["id_check"],
+            "via": "kyc_step",
+            "via_name": "KYC",
+        },
+        {
+            "key": "design",
+            "name": "Design",
+            "department": "bd",
+            "after": ["kyc_step"],
+            "via": None,
+            "via_name": None,
+        },
+    ]
+    return flat
+
+
+def _call(activity: str, **kw: Any) -> dict[str, Any]:
+    return {"id": f"{activity}:1", "activityId": activity, **kw}
+
+
+def test_stage_states_show_inner_stages_of_a_running_subflow() -> None:
+    """The main instance's rows, then those of the called sub-flow instance: its `call_<stage>`
+    rows are the inner stages, and each carries the sub-flow's name."""
+    main = [
+        _call(
+            "call_bd",
+            endTime="2026-01-02T00:00:00.000+0000",
+            startTime="2026-01-01T00:00:00.000+0000",
+        ),
+        _call("call_kyc_step", startTime="2026-01-02T00:00:00.000+0000"),
+    ]
+    inner = [
+        _call(
+            "call_id_check",
+            startTime="2026-01-02T00:00:01.000+0000",
+            endTime="2026-01-03T00:00:00.000+0000",
+        ),
+        _call("call_aml", startTime="2026-01-03T00:00:00.000+0000"),
+    ]
+    found = cases.stage_states(_sub_flow(), {"case_status": "open"}, [*main, *inner])
+    assert states(found) == {"bd": "done", "id_check": "done", "aml": "open", "design": "queued"}
+    assert [(s.key, s.via, s.via_name) for s in found] == [
+        ("bd", None, None),
+        ("id_check", "kyc_step", "KYC"),
+        ("aml", "kyc_step", "KYC"),
+        ("design", None, None),
+    ]
+
+
+def test_a_close_inside_a_subflow_queues_what_follows_the_use() -> None:
+    found = cases.stage_states(_sub_flow(), {"case_status": "closed:id_check"}, [])
+    assert states(found) == {
+        "bd": "queued",
+        "id_check": "closed",
+        "aml": "queued",
+        "design": "queued",
+    }
+    flow = [*_sub_flow()]
+    assert cases.uses_of({"stages": flow}) == {"kyc_step"}
+    assert cases.uses_of({"stages": flow[:1]}) == set()
+
+
+class _History:
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.rows: list[dict[str, Any]] | None = None
+
+    async def history_activities(self, instance: str) -> list[dict[str, Any]]:
+        self.asked.append(instance)
+        if self.rows is not None and instance == "p1":
+            return self.rows
+        return [_call("call_aml")]
+
+
+def test_inner_activities_follow_the_main_rows_of_each_use() -> None:
+    engine = _History()
+    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    rows = [
+        _call("call_bd", calledProcessInstanceId="bd-instance"),
+        _call("call_kyc_step", calledProcessInstanceId="k1"),
+        _call("call_design"),
+    ]
+    out = asyncio.run(cases.with_inner_activities(ctx, rows, {"kyc_step"}))
+    assert [a["activityId"] for a in out] == ["call_bd", "call_kyc_step", "call_design", "call_aml"]
+    assert engine.asked == ["k1"]
+
+
+class _Counting:
+    """A history client counting reads and how many ran at once."""
+
+    def __init__(self) -> None:
+        self.reads: list[str] = []
+        self.now = self.most = 0
+
+    async def history_activities(self, instance: str) -> list[dict[str, Any]]:
+        self.reads.append(instance)
+        self.now += 1
+        self.most = max(self.most, self.now)
+        await asyncio.sleep(0)
+        self.now -= 1
+        return [_call("call_aml")]
+
+
+def test_a_list_reads_inner_history_only_for_uses_still_running_and_boundedly() -> None:
+    engine = _Counting()
+    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    flow = {"stages": _sub_flow()}
+    finished = [
+        _call("call_kyc_step", endTime="2026-01-03T00:00:00.000+0000", calledProcessInstanceId="x")
+    ]
+    running = [_call("call_kyc_step", calledProcessInstanceId="k")]
+    limit = asyncio.Semaphore(8)
+
+    async def go(rows: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+        return list(
+            await asyncio.gather(*(cases.list_activities(ctx, r, flow, limit) for r in rows))
+        )
+
+    done = asyncio.run(go([finished] * 500))
+    assert engine.reads == []  # no inner reads for 500 finished uses
+    assert {a["activityId"] for a in done[0]} == {"call_kyc_step", "call_id_check", "call_aml"}
+    found = cases.stage_states(_sub_flow(), {"case_status": "open"}, done[0])
+    assert states(found)["aml"] == "done" and states(found)["id_check"] == "done"
+    asyncio.run(go([running] * 50))
+    assert len(engine.reads) == 50  # one each
+    assert 1 < engine.most <= 8  # concurrent, bounded
+
+
+def test_department_reach_counts_a_stage_inside_a_running_subflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stage = lambda k, d: {"key": k, "name": k, "department": d}  # noqa: E731
+    doc = {
+        "subflows": {"kyc": {"name": "KYC", "stages": [stage("aml", "legal")]}},
+        "flows": [
+            {"key": "f", "stages": [stage("first", "bd"), {"use": "kyc", "key": "kyc_step"}]}
+        ],
+    }
+
+    async def workflows(*_: Any) -> dict[int, Any]:
+        return {1: doc}
+
+    async def variables(*_: Any, **__: Any) -> list[Any]:
+        return []  # the root has no marker for an inner stage yet
+
+    class Conn:
+        async def execute(self, *_: Any, **__: Any) -> list[Any]:
+            return []
+
+    engine = _History()
+    engine.rows = [_call("call_kyc_step", calledProcessInstanceId="k1")]
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(cases, "history_variables", variables)
+    ctx: Any = type("Ctx", (), {"operaton": engine})()
+    case = tasks.Case(
+        id=uuid.uuid4(),
+        code="MX-1",
+        flow="f",
+        release_version=1,
+        process_instance_id="p1",
+        created_at=None,  # type: ignore[arg-type]
+    )
+    reach = lambda d: asyncio.run(cases._reach_of(ctx, Conn(), frozenset(d), [case]))  # type: ignore[arg-type]  # noqa: E731
+    assert reach({"legal"}) == {"MX-1"}
+    assert reach({"bd"}) == set()  # bd has no stage inside it

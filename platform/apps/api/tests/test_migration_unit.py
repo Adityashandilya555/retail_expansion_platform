@@ -211,11 +211,12 @@ def assess(
     new: ReleaseRow | None = None,
     has: set[str] | None = None,
     runs: str = f"{MAIN}:1",
+    old_doc: dict[str, Any] | None = None,
 ) -> migration.Running:
     """MX-1 assessed for a move from v1, its main instance p1 running definition `runs`."""
 
     async def run() -> migration.Running:
-        old, target = release(1), new or release(2)
+        old, target = release(1, old_doc), new or release(2)
         plans = await migration.Plans.between(operaton, old, target)  # type: ignore[arg-type]
         return await migration._assess(
             operaton,  # type: ignore[arg-type]
@@ -318,3 +319,63 @@ def test_a_batch_is_finished_when_operaton_removed_it_or_it_is_stuck() -> None:
     assert (stuck.finished, stuck.failed) == (True, 1)
     stats = {"remainingJobs": 2, "completedJobs": 1, "failedJobs": 1}
     assert not asyncio.run(migration._poll(Batches(stats=stats), batch)).finished  # type: ignore[arg-type]
+
+
+SUB = "zm_pilot_local__sub__kyc"
+INNER = "zm_pilot_local__sub__kyc__aml"
+SUB_DOC = {
+    "flows": [
+        {
+            "key": "store_launch",
+            "name": "Store launch",
+            "stages": [{"use": "kyc", "key": "kyc_step"}],
+        }
+    ],
+    "subflows": {"kyc": {"name": "KYC", "stages": [{"key": "aml", "name": "AML screen"}]}},
+}
+
+
+class SubflowOperaton(FakeOperaton):
+    """MX-1's main instance p1 is in the use `kyc_step`, whose sub-flow instance k1 is in `aml`,
+    whose stage instance s1 has the AML screen open."""
+
+    async def definitions_in(self, deployment_id: str) -> list[dict[str, Any]]:
+        n = deployment_id[-1]
+        return [{"id": f"{k}:{n}", "key": k} for k in (MAIN, SUB, INNER)]
+
+    async def generate_migration(self, source: str, target: str) -> dict[str, Any]:
+        ids = {MAIN: "call_kyc_step", SUB: "call_aml", INNER: "kyc_aml"}[source.rsplit(":", 1)[0]]
+        return {"instructions": [{"sourceActivityIds": [ids], "targetActivityIds": [ids]}]}
+
+    async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        found = {
+            "p1": [{"id": "k1", "definitionId": f"{SUB}:1"}],
+            "k1": [{"id": "s1", "definitionId": f"{INNER}:1"}],
+        }
+        return found.get(query["superProcessInstance"], [])
+
+    async def activity_instances(self, instance: str) -> dict[str, Any]:
+        return {
+            "p1": tree(act("call_kyc_step", "callActivity", "KYC")),
+            "k1": tree(act("call_aml", "callActivity", "AML screen")),
+            "s1": tree(act("kyc_aml", "userTask", "Screen")),
+        }[instance]
+
+
+def test_impact_lists_a_case_inside_a_subflow() -> None:
+    found = assess(SubflowOperaton(), release(2, SUB_DOC), old_doc=SUB_DOC)
+    assert found.moves and found.problems == []
+    assert (found.stages, found.open_steps) == (["AML screen"], ["Screen"])
+    assert found.instances == {"p1": MAIN, "k1": SUB, "s1": INNER}
+
+
+def test_a_removed_inner_stage_names_the_stage() -> None:
+    class Gone(SubflowOperaton):
+        async def definitions_in(self, deployment_id: str) -> list[dict[str, Any]]:
+            n = deployment_id[-1]
+            return [
+                {"id": f"{k}:{n}", "key": k} for k in (MAIN, SUB, INNER)[: 3 if n == "1" else 2]
+            ]
+
+    found = assess(Gone(), release(2, SUB_DOC), old_doc=SUB_DOC)
+    assert found.problems == ["Stage AML screen isn't in v2"]

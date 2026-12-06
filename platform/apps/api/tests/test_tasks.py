@@ -604,7 +604,8 @@ def test_a_submission_operaton_refuses_is_failed(
     # claimed by someone else now: bd2 may read it, not submit it
     detail = world.http.get(f"/app/tasks/{task['id']}", headers=world.auth("bd2")).json()
     assert detail["editable"] is False
-    assert world.submit("bd2", task["id"], outcome="approve").status_code == 404
+    # a step held by someone else is refused with "With <name>" (S3-34), not hidden
+    assert world.submit("bd2", task["id"], outcome="approve").status_code == 409
     with op("pilot") as client:
         client.post(f"task/{task['id']}/unclaim")
 
@@ -1201,7 +1202,7 @@ def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: 
     path = f"/app/tasks/{recce['id']}/assignee"
 
     def move(user: str, to: str) -> httpx.Response:
-        body = {"user_id": str(world.users[to])}
+        body = {"user_id": str(world.users[to]), "reason": "wrong person"}
         return world.http.post(path, json=body, headers=world.auth(user))
 
     # who may: the stage's level 2 only; the list is the field's own
@@ -1239,8 +1240,9 @@ def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: 
     act(world, "design2", "design_recce", code)
     review = world.task("design2", "zm:design_recce_review", code)
     group_step = f"/app/tasks/{review['id']}/assignee"
-    body = {"user_id": str(world.users["design1"])}
-    assert world.http.post(group_step, json=body, headers=world.auth("design2")).status_code == 409
+    body = {"user_id": str(world.users["design1"]), "reason": "wrong person"}
+    # a level-2 step: its department's level 2 is not above it (#232's default policy)
+    assert world.http.post(group_step, json=body, headers=world.auth("design2")).status_code == 403
     act(world, "design2", "design_recce_review", code)
     assert "zm:design_2d" in [t["form_key"] for t in world.tasks("design2", case=code)]
     assert "zm:design_2d" not in [t["form_key"] for t in world.tasks("design1", case=code)]
@@ -1257,7 +1259,7 @@ def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
     act(world, "design2", "design_allocate", code)  # Asha
     recce = world.task("design1", "zm:design_recce", code)
     path = f"/app/tasks/{recce['id']}/assignee"
-    body = {"user_id": str(world.users["design2"])}
+    body = {"user_id": str(world.users["design2"]), "reason": "wrong person"}
 
     async def down(self: OperatonClient, task_id: str, user_id: str) -> None:
         raise OperatonError("set_assignee", 503, "unavailable")
@@ -1295,7 +1297,7 @@ def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
     drive(world, code, until="design")
     act(world, "design2", "design_allocate", code)  # Asha
     recce = world.task("design1", "zm:design_recce", code)
-    body = {"user_id": str(world.users["design2"])}
+    body = {"user_id": str(world.users["design2"]), "reason": "wrong person"}
 
     def fields() -> dict[str, Any]:
         with op("pilot") as client:

@@ -392,10 +392,66 @@
         },
         "stages": {
           "items": {
-            "$ref": "#/$defs/Stage"
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Stage"
+              },
+              {
+                "$ref": "#/$defs/SubflowUse"
+              }
+            ]
           },
           "minItems": 1,
           "type": "array"
+        },
+        "repair_by": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of an entry at its level or above. Unset: the top level of the\n`management` department; without that department, only platform owners."
+        },
+        "reassign": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReassignPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."
+        },
+        "correct_by": {
+          "anyOf": [
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may correct a submitted value (#260). Unset: client admins only."
         }
       },
       "required": [
@@ -616,6 +672,13 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Role"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -743,6 +806,89 @@
         "parallel"
       ],
       "title": "ParallelGroup",
+      "type": "object"
+    },
+    "ReassignPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "level_above",
+                "same_or_above"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ],
+          "default": "level_above"
+        },
+        "reason_required": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "title": "ReassignPolicy",
+      "type": "object"
+    },
+    "Role": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "Operaton group `role__<key>`.",
+          "pattern": "^[a-z][a-z0-9_]{0,39}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "department": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display only: the department it sits in, if any."
+        }
+      },
+      "required": [
+        "key",
+        "name"
+      ],
+      "title": "Role",
+      "type": "object"
+    },
+    "RolePerformer": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "description": "A role of org.roles: whoever holds it when the task is created.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "RolePerformer",
       "type": "object"
     },
     "Route": {
@@ -908,6 +1054,9 @@
               },
               {
                 "$ref": "#/$defs/FieldPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
               }
             ]
           },
@@ -923,6 +1072,59 @@
         "form"
       ],
       "title": "Start",
+      "type": "object"
+    },
+    "Subflow": {
+      "additionalProperties": false,
+      "description": "A set of stages several flows use (S3-54); one process, called by each user.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "stages": {
+          "description": "Their `after` names stages of this sub-flow only.",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "stages"
+      ],
+      "title": "Subflow",
+      "type": "object"
+    },
+    "SubflowUse": {
+      "additionalProperties": false,
+      "properties": {
+        "use": {
+          "description": "The key of a `subflows` entry.",
+          "type": "string"
+        },
+        "key": {
+          "description": "What the flow's other stages put in `after`; also its call activity's name.",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "after": {
+          "default": [],
+          "description": "Stage keys of the flow that must finish before the sub-flow starts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "use",
+        "key"
+      ],
+      "title": "SubflowUse",
       "type": "object"
     },
     "Task": {
@@ -947,6 +1149,9 @@
             },
             {
               "$ref": "#/$defs/FieldPerformer"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
             }
           ]
         },
@@ -1008,6 +1213,11 @@
             "$ref": "#/$defs/Route"
           },
           "type": "array"
+        },
+        "delegable": {
+          "default": true,
+          "description": "False: nobody may ask a colleague to help with this step (#232).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1035,6 +1245,15 @@
       },
       "minItems": 1,
       "type": "array"
+    },
+    "subflows": {
+      "default": {},
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Subflow"
+        }
+      },
+      "type": "object"
     },
     "fields": {
       "additionalProperties": {

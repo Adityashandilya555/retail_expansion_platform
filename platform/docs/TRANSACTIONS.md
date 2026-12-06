@@ -29,6 +29,9 @@ The compiler emits these attributes (`zm_compiler.compile`, `bpmn.RETRY_CYCLE`).
   owner". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
   The owner fixes the cause and resets the job's retries (`PUT /job/{id}/retries`). The integration test
   `test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback` walks through this.
+- **Repair (#243) and sub-flows (#252).** A stage waiting to start (or stuck) counts as running for a repair: a move
+  or skip cancels its transition instance (`transitionInstanceId`). A stage a repair starts, and a sub-flow's use and
+  inner stages, start as jobs too.
 - **Migration (#66).** A case parked at an async point has a transition instance, not a task. `migration.activities`
   already walks transition instances, so the parked stage needs an instruction like a running one. The case moves
   cleanly, or the impact lists it as not movable.

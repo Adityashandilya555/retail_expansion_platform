@@ -28,6 +28,8 @@ SETUP_DONE="# setup complete"
 SLUG=pilot-local
 OWNER_EMAIL="${LOCAL_OWNER_EMAIL:-owner@local.demo}"
 
+# a value inside a curl config file's double quotes: backslash and quote escaped
+curl_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 die() { echo "local-run: $*" >&2; exit 1; }
 # a server listens on the port; with lsof it also names it (slim Linux images have no lsof)
 listening() {
@@ -82,7 +84,8 @@ uv run --no-build python scripts/local_env.py check || exit 1
 
 # ── the stack from dev-up.sh must be up ─────────────────────────────────────────────────────
 # the credentials go to curl on stdin (-K -), never on its command line where `ps` shows them
-printf 'user = "%s:%s"\n' "${ZM_ADMIN_USER_ID:-zm-service}" "${ZM_ADMIN_USER_PASSWORD:-zm-local-only}" \
+printf 'user = "%s:%s"\n' "$(curl_escape "${ZM_ADMIN_USER_ID:-zm-service}")" \
+  "$(curl_escape "${ZM_ADMIN_USER_PASSWORD:-zm-local-only}")" \
   | curl -fsS -K - "$OPERATON_URL/version" -o /dev/null \
   || die "operaton-pilot isn't answering at $OPERATON_URL: run scripts/dev-up.sh first"
 if docker compose ps --status running --services 2>/dev/null | grep -qx api; then
@@ -98,6 +101,13 @@ done
 # ── setup ───────────────────────────────────────────────────────────────────────────────────
 if $setup; then
   echo "setting up $SLUG …"
+  # a setup that runs again drops the old marker and the header block an earlier run wrote, so a
+  # run that fails halfway is never taken for a finished one
+  if [[ -f "$CREDENTIALS" ]]; then
+    sed -i.bak -e "/^$SETUP_DONE\$/d" -e '/^# Z-Matrix local sign-ins (/d' \
+      -e '/^owner console  http/d' -e '/^client app     http/d' "$CREDENTIALS"
+    rm -f "$CREDENTIALS.bak"
+  fi
   if [[ -z "${LOCAL_STORAGE_SERVICE_KEY:-}" ]]; then
     LOCAL_STORAGE_SERVICE_KEY="$("${supabase[@]}" --workdir infra status -o env 2>/dev/null \
       | sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p')"
@@ -177,4 +187,14 @@ Z-Matrix is running (Ctrl-C stops all three):
   api            ${API_BASE_URL}/healthz
 Sign-ins: ${CREDENTIALS}. Start over with no cases: scripts/reset-local.sh
 URLS
-wait
+# bash 3.2 has no `wait -n`: poll the three pids; one that is gone stops the others
+names=(api web console)
+while true; do
+  for i in 0 1 2; do
+    if ! kill -0 "${pids[$i]}" 2>/dev/null; then
+      echo "local-run: ${names[$i]} exited; stopping the rest" >&2
+      exit 1
+    fi
+  done
+  sleep 2
+done

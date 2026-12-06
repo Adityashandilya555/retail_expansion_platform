@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from zm_schema import WorkflowV1, group_id, validate
+from zm_schema.semantics import roles_used
 
 
 def test_two_flows_are_valid(two_flows: dict[str, Any]) -> None:
@@ -265,3 +266,46 @@ def test_route_and_skip_rules_are_checked_at_their_path(minimal: dict[str, Any])
     task["skip_if"] = "x.getClass()"
     paths = [e.path for e in validate(minimal)]
     assert paths == ["flows[0].stages[0].tasks[0].skip_if"]
+
+
+def _with_role(minimal: dict[str, Any]) -> dict[str, Any]:
+    minimal["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "bd"}]
+    return minimal
+
+
+def test_a_role_performer_must_name_a_role_of_the_org(minimal: dict[str, Any]) -> None:
+    task = minimal["flows"][0]["stages"][0]["tasks"][0]
+    task["performer"] = {"role": "cfo"}
+    errors = validate(minimal)
+    assert [(e.path, e.message) for e in errors] == [
+        (
+            "flows[0].stages[0].tasks[0].performer",
+            "role 'cfo' is not in org.roles",
+        )
+    ]
+    assert validate(_with_role(minimal)) == []
+
+
+def test_role_keys_are_unique_lowercase_and_their_department_exists(
+    minimal: dict[str, Any],
+) -> None:
+    minimal["org"]["roles"] = [
+        {"key": "cfo", "name": "CFO"},
+        {"key": "cfo", "name": "CFO again", "department": "nope"},
+    ]
+    assert {e.path for e in validate(minimal)} == {
+        "org.roles[1].key",
+        "org.roles[1].department",
+    }
+    minimal["org"]["roles"] = [{"key": "CFO", "name": "CFO"}]
+    with pytest.raises(ValidationError):
+        WorkflowV1.model_validate(minimal)
+
+
+def test_roles_used_lists_task_and_starter_uses(minimal: dict[str, Any]) -> None:
+    _with_role(minimal)
+    flow = minimal["flows"][0]
+    flow["start"]["performers"].append({"role": "cfo"})
+    flow["stages"][0]["tasks"][0]["performer"] = {"role": "cfo"}
+    wf = WorkflowV1.model_validate(minimal)
+    assert roles_used(wf) == {"cfo": [f"start of {flow['key']}", "task bd_qualify"]}
