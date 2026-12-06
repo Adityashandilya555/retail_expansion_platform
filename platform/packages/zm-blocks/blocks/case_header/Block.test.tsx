@@ -30,6 +30,18 @@ test("without title_field the case's own title heads the page", async () => {
   expect(await screen.findByRole("heading", { level: 1, name: "Indiranagar 12th Main" })).toBeDefined();
 });
 
+test("a case opened by another links back to it, and shows the cases it opened", async () => {
+  const linked = sampleCase({
+    started_from: { id: "c-7", code: "MX-0007", step: "open_vendor", result: null },
+    linked: [{ id: "c-9", code: "VN-0001", step: "open_vendor", result: "completed" }],
+  });
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => linked } });
+  const from = await screen.findByRole("link", { name: "MX-0007" });
+  expect(from.getAttribute("href")).toBe("/app/cases/MX-0007");
+  expect(screen.getByText("Started from").textContent).toContain("MX-0007");
+  expect(screen.getByRole("link", { name: "VN-0001" }).parentElement?.textContent).toContain("completed");
+});
+
 test("every case block on the page shares one GET /app/cases/{code}", async () => {
   const calls = drawPage(
     casePage({

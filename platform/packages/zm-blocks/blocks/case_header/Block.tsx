@@ -1,7 +1,8 @@
-import { Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
+import { Anchor, Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
+import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
 import { flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
@@ -94,6 +95,37 @@ function Repair({ c }: { c: CaseDetail }) {
   );
 }
 
+const RESULT = { completed: "completed", rejected: "rejected", withdrawn: "withdrawn" } as const;
+
+/** the cases a case opened and the one that opened it (issue 223), each a link to its page */
+function Linked({ c }: { c: CaseDetail }) {
+  const to = (code: string) => `/app/cases/${encodeURIComponent(code)}`;
+  if (!c.started_from && c.linked.length === 0) return null;
+  return (
+    <Stack gap={2}>
+      {c.started_from && (
+        <Text size="sm">
+          Started from{" "}
+          <Anchor component={Link} to={to(c.started_from.code)}>
+            {c.started_from.code}
+          </Anchor>
+        </Text>
+      )}
+      {c.linked.map((l) => (
+        <Text key={`${l.step}-${l.id}`} size="sm">
+          Opened{" "}
+          <Anchor component={Link} to={to(l.code)}>
+            {l.code}
+          </Anchor>{" "}
+          <Text component="span" size="sm" c="dimmed">
+            {l.result ? RESULT[l.result] : "in progress"}
+          </Text>
+        </Text>
+      ))}
+    </Stack>
+  );
+}
+
 /** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker,
  * and the stages the case is moving to (issue 261). */
 export function CaseHeader({ props, ui, page }: BlockProps) {
@@ -130,6 +162,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 })}
               </Group>
             )}
+            <Linked c={c} />
             {c.starting.map((s) => (
               <Text key={s.stage} size="sm" c={s.stuck ? TONE_COLORS.warning : "dimmed"} role="status">
                 {s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`}

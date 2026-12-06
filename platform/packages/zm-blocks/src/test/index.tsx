@@ -211,6 +211,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
       { kind: "stage_started", at: AT, stage: "legal" },
     ],
     starting: [],
+    started_from: null,
+    linked: [],
     ...over,
   };
 }
