@@ -19,7 +19,10 @@ def _v1_to_v2(doc: dict[str, Any]) -> dict[str, Any]:
     fields = doc.get("fields")
     fields = fields if isinstance(fields, dict) else {}
     types = {k: f for k, f in fields.items() if isinstance(f, dict)}
-    for flow in doc.get("flows") or []:
+    subflows = doc.get("subflows")
+    units = [*(doc.get("flows") or [])]
+    units += list(subflows.values()) if isinstance(subflows, dict) else []  # #252
+    for flow in units:
         for stage in (flow.get("stages") or []) if isinstance(flow, dict) else []:
             for item in (stage.get("tasks") or []) if isinstance(stage, dict) else []:
                 group = item.get("parallel", [item]) if isinstance(item, dict) else []

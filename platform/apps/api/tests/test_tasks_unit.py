@@ -472,6 +472,16 @@ def test_who_may_open_a_task() -> None:
         tasks.may_open(me, {"assignee": "someone"}, set(), "bd")
 
 
+def test_the_owner_of_a_delegated_step_may_read_it_and_submit_once_resolved() -> None:
+    """S3-34: asked a colleague, the owner is not the assignee: read-only while it is pending,
+    theirs again (Operaton's `resolve` gives them the assignee back, but `owner` alone suffices)."""
+    owner = tasks.Person(uuid.uuid4(), {"legal": 1})
+    asked = {"assignee": "colleague", "owner": str(owner.id), "delegationState": "PENDING"}
+    assert tasks.may_open(owner, asked, set(), "bd") is False
+    back = {**asked, "delegationState": "RESOLVED"}
+    assert tasks.may_open(owner, back, set(), "bd") is True
+
+
 def test_form_invalid_is_a_422_problem_with_field_errors() -> None:
     app = FastAPI()
     errors.install(app)

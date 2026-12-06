@@ -99,6 +99,11 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
           <Text size="sm" fw={600} lh={1.2}>
             {s.name}
           </Text>
+          {s.via_name && (
+            <Text size="xs" fw={600}>
+              {s.via_name}
+            </Text>
+          )}
           <Text size="xs" c="dimmed">
             {note(s.key)}
           </Text>
@@ -153,6 +158,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
             const before = s.after.map((a) => flow.stages.find((x) => x.key === a)?.name ?? a);
             return (
               <li key={s.key}>
+                {s.via_name && `${s.via_name}: `}
                 {s.name}
                 {before.length > 0 && `, after ${before.join(" and ")}`}
                 {note(s.key) && `: ${note(s.key)}`}

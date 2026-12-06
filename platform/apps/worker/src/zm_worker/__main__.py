@@ -75,6 +75,12 @@ def tick() -> None:
         reconcile.run_once()
     except Exception:  # the registry is down: try again next minute, keep the loop alive
         log.exception("reconcile pass failed")
+    try:  # out-of-office windows (#232), on the same cadence
+        from zm_worker import away
+
+        away.run_once()
+    except Exception:
+        log.exception("away sweep failed")
     clean_storage(now)  # after the reconciler: listing buckets must not hold up stuck submissions
 
 
@@ -299,6 +305,11 @@ def main(argv: list[str] | None = None) -> None:
 
         reconcile.run_once()
         return
+    if args[:1] == ["away"]:  # one out-of-office pass by hand (#232)
+        from zm_worker import away
+
+        away.run_once()
+        return
     if args[:1] == ["cleanup-storage"]:  # one pass by hand (#178)
         from zm_worker import storage_cleanup
 
@@ -315,7 +326,7 @@ def main(argv: list[str] | None = None) -> None:
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
             " | cleanup-storage [--client SLUG]"
-            " | reconcile | compat-live | deprovision SLUG --yes"
+            " | reconcile | away | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
             " | check-exposure [--quiet] | reseal]"
         )

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
-import { flowOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
 
@@ -129,7 +129,23 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 })}
               </Group>
             )}
-            <StageTracker stages={trackerStages(c.stages)} label={`${label} stages`} />
+            {c.stages.some((s) => s.via_name) ? (
+              // a sub-flow's stages group under its name (S3-54)
+              <Group gap="md" align="flex-start">
+                {runsOf(c.stages).map((run) => (
+                  <Stack key={run.stages[0]?.key} gap={2}>
+                    {run.name && (
+                      <Text size="xs" fw={600}>
+                        {run.name}
+                      </Text>
+                    )}
+                    <StageTracker stages={trackerStages(run.stages)} label={`${run.name ?? label} stages`} />
+                  </Stack>
+                ))}
+              </Group>
+            ) : (
+              <StageTracker stages={trackerStages(c.stages)} label={`${label} stages`} />
+            )}
           </Stack>
         );
       }}

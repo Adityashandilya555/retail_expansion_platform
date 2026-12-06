@@ -426,3 +426,26 @@ def test_history_detail_asks_for_variable_updates_of_one_instance(op: OperatonCl
     }
     run(op.history_detail("pi-1"))
     assert "variableName" not in sent(route).url.params
+
+
+@respx.mock
+def test_claim_unclaim_delegate_resolve_paths(op: OperatonClient) -> None:
+    """#232: the four task calls, at the engine-rest paths of Operaton v2.2.2 (TaskResource); a
+    resolve sends no variables (only routing variables reach Operaton)."""
+    calls = {
+        name: respx.post(f"{BASE}/task/t%201/{name}").mock(return_value=httpx.Response(204))
+        for name in ("claim", "unclaim", "delegate", "resolve")
+    }
+
+    async def go() -> None:
+        await op.claim("t 1", "u1")
+        await op.unclaim("t 1")
+        await op.delegate("t 1", "u2")
+        await op.resolve("t 1")
+
+    run(go())
+    sent = {name: call.calls[0].request.content for name, call in calls.items()}
+    assert json.loads(sent["claim"]) == {"userId": "u1"}
+    assert sent["unclaim"] == b""
+    assert json.loads(sent["delegate"]) == {"userId": "u2"}
+    assert json.loads(sent["resolve"]) == {"variables": {}}

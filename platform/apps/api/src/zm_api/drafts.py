@@ -43,7 +43,7 @@ from zm_api import releases, versioning
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
-from zm_schema import Error, SchemaVersionError, WorkflowV1, validate
+from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
 from zm_schema.errors import join
 from zm_schema.semantics import stage_tasks
 from zm_schema.versioning import upgrade
@@ -185,7 +185,10 @@ def fill_errors(doc: Any, published: Sequence[dict[str, Any]] = ()) -> list[Erro
     except ValueError:  # ValidationError and SchemaVersionError are ValueErrors
         return []
     reached = {flow.start.form for flow in wf.flows} | {
-        t.form for flow in wf.flows for stage in flow.stages for t, _, _ in stage_tasks(stage, "")
+        t.form
+        for flow in wf.flows
+        for stage in flat_stage_models(wf, flow)
+        for t, _, _ in stage_tasks(stage, "")
     }
     passes = FILLABLE | {"info", "computed"}
     released = {key for fields in published for key in fields}
@@ -267,7 +270,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
     stages: dict[str, Any] = {}
     tasks: dict[str, Any] = {}
     for flow in wf.flows:
-        for stage in flow.stages:
+        for stage in flat_stage_models(wf, flow):
             where = f"{flow.key}.{stage.key}"
             placed = list(stage_tasks(stage, ""))
             # the stage without its tasks' bodies: their paths give their order and parallel groups
