@@ -1571,7 +1571,7 @@ export interface components {
             department_name?: string | null;
             /**
              * Level
-             * @description Set for a fixed department level approver only (#217).
+             * @description Set for a fixed department level approver only (issue 217).
              */
             level?: number | null;
             /**

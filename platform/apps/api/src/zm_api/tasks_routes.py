@@ -63,7 +63,7 @@ class ApprovalLinkOut(_Model):
     department: str | None = None
     department_name: str | None = None
     level: int | None = None
-    """Set for a fixed department level approver only (#217)."""
+    """Set for a fixed department level approver only (issue 217)."""
     status: Literal["approved", "pending", "sent_back", "rejected", "skipped"]
     """This approver's decision in the current round (a send back starts a new one)."""
     by: UUID | None = None
