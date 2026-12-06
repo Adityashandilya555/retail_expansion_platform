@@ -1,0 +1,11 @@
+{
+  "name": "case_comments",
+  "version": 1,
+  "description": "The case's comment thread: every comment on the case and on its tasks, oldest first, with a box to add one, mention people and attach files.",
+  "regions": ["tasks", "activity"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

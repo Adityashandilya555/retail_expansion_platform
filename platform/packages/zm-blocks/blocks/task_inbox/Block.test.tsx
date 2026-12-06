@@ -24,6 +24,7 @@ const task = (over: Partial<TaskItem> = {}): TaskItem => ({
   created: "2026-10-20T09:00:00Z",
   assignee: null,
   form_key: "zm:dd_checklist",
+  priority: 50,
   ...over,
 });
 
@@ -172,7 +173,40 @@ test("SLA: a task with an SLA shows its Due date, and an Overdue badge once it h
   const site = await screen.findByRole("table", { name: /MX-0001/ });
   expect(headers(site)).toEqual(["Task", "Stage", "Created", "Due"]);
   const rows = [...site.querySelectorAll("tbody tr")];
-  expect(rows.map((r) => r.textContent?.includes("Overdue"))).toEqual([false, true, false]);
+  expect(rows.map((r) => r.textContent?.includes("Overdue"))).toEqual([true, false, false]); // the overdue one is the earliest due, so first
   expect(cells(site).map((r) => r[3]).at(-1)).toBe("—");
   expect(within(site).getAllByText("Overdue")).toHaveLength(1);
+});
+
+test("S3-52: urgent first, Later holds followed-up tasks", async () => {
+  const ahead = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  tasksApi(() =>
+    json([
+      task({ id: "n", name: "Normal one", created: "2026-10-20T09:00:00Z" }),
+      task({ id: "u", name: "Urgent one", priority: 100, created: "2026-10-21T09:00:00Z" }),
+      task({ id: "l", name: "Aside one", priority: 75, follow_up: ahead }),
+      task({ id: "p", name: "Past follow-up", follow_up: "2026-10-01T09:00:00Z", created: "2026-10-22T09:00:00Z" }),
+    ]),
+  );
+  draw({ scope: "mine", group_by: "none" });
+  await screen.findByText("Urgent one");
+  const table = screen.getByRole("table");
+  // most urgent first; a follow-up that has come is Now again; the priority column shows once any isn't normal
+  expect(headers(table)).toEqual(["Case", "Task", "Stage", "Created", "Priority"]);
+  expect(cells(table).map((r) => [r[1], r[4]])).toEqual([
+    ["Urgent one", "Urgent"],
+    ["Normal one", "Normal"],
+    ["Past follow-up", "Normal"],
+  ]);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("radio", { name: "Later (1)" }));
+  await screen.findByText("Aside one");
+  expect(cells(screen.getByRole("table")).map((r) => [r[1], r[4]])).toEqual([["Aside one", "High"]]);
+});
+
+test("S3-52: the priority column stays hidden while every task is normal", async () => {
+  tasksApi(() => json([task()]));
+  draw({ scope: "mine", group_by: "none" });
+  await screen.findByText("DD checklist");
+  expect(headers(screen.getByRole("table"))).toEqual(["Case", "Task", "Stage", "Created"]);
 });

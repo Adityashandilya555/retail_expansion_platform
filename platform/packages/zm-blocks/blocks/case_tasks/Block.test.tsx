@@ -76,7 +76,11 @@ test("a task opens from the list and its id goes into the URL", async () => {
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
   expect(location()).toBe(`${PATH}?tab=tasks&task=t-dd`);
   // the form's document slot then lists the case's versions of its field
-  await waitFor(() => expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/app/cases/MX-0001", "/app/tasks/t-dd", "/app/cases/MX-0001/files"]));
+  await waitFor(() =>
+    expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual(
+      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/tasks/t-dd"].sort(),
+    ),
+  );
 });
 
 test("the API's 422 shows on the field", async () => {

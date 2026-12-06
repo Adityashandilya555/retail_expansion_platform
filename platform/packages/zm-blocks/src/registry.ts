@@ -4,6 +4,8 @@ import type { components } from "@zm/api-client";
 import type { ComponentType, ReactNode } from "react";
 import { CaseActivity } from "../blocks/case_activity/Block";
 import caseActivityManifest from "../blocks/case_activity/manifest.json";
+import { CaseComments } from "../blocks/case_comments/Block";
+import caseCommentsManifest from "../blocks/case_comments/manifest.json";
 import { CaseFields } from "../blocks/case_fields/Block";
 import caseFieldsManifest from "../blocks/case_fields/manifest.json";
 import { CaseHeader } from "../blocks/case_header/Block";
@@ -70,6 +72,7 @@ export const blocks: BlockRegistry = {
   case_fields: { 1: { manifest: caseFieldsManifest, Block: CaseFields } },
   case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks } },
   case_activity: { 1: { manifest: caseActivityManifest, Block: CaseActivity } },
+  case_comments: { 1: { manifest: caseCommentsManifest, Block: CaseComments } },
   kpi_strip: { 1: { manifest: kpiStripManifest, Block: KpiStrip } },
   // batch 2 (S2-12)
   stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
