@@ -636,6 +636,11 @@ def test_initiator_up_is_the_group_one_level_above_the_initiator() -> None:
     assert tasks.initiator_up(plain, plain["flows"][0], ["bd__L2"]) == {}  # no relative approver
 
 
+def test_a_conditional_step_nobody_is_above_goes_to_the_top_level() -> None:
+    wf, _ = _with_approval([{**UP1[0], "when": {"field": "city", "op": "eq", "value": "Pune"}}])
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L2"]) == {"initiator_up_1": "bd__L2"}
+
+
 @pytest.mark.parametrize(
     ("groups", "why"),
     [
@@ -650,29 +655,33 @@ def test_initiator_up_refuses_a_case_nobody_could_approve(groups: list[str], why
 
 
 @pytest.mark.parametrize(
-    ("version", "allow_self", "last_by", "refused"),
+    ("version", "allow_self", "history", "refused"),
     [
-        (3, False, "me", True),  # separation of duties (#217)
-        (3, False, "other", False),
-        (3, True, "me", False),  # the approval allows it
-        (2, False, "me", False),  # releases before v3 always allowed it
+        (3, False, [("task", "me")], True),  # separation of duties (#217)
+        (3, False, [("task", "other")], False),
+        (3, False, [("task", "me"), ("task", "other")], True),  # an earlier round counts too
+        (3, False, [("task", "other"), ("L1", "me")], True),  # so does an earlier step
+        (3, False, [("task", "other"), ("L1", "me"), ("task", "other")], False),  # a new round
+        (3, True, [("task", "me")], False),  # the approval allows it
+        (2, False, [("task", "me")], False),  # releases before v3 always allowed it
     ],
 )
 def test_the_submitter_of_a_task_cannot_approve_it(
-    monkeypatch: pytest.MonkeyPatch, version: int, allow_self: bool, last_by: str, refused: bool
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    allow_self: bool,
+    history: list[tuple[str, str]],
+    refused: bool,
 ) -> None:
     me, other = uuid.uuid4(), uuid.uuid4()
-    wf, tid = _with_approval(
-        [{"approver": {"department": "bd", "level": 2}}], allow_self=allow_self
-    )
+    chain = [{"approver": {"department": "bd", "level": n}} for n in (1, 2)]
+    wf, tid = _with_approval(chain, allow_self=allow_self)
     wf["schema_version"] = version
-    by = {"me": me, "other": other}[last_by]
+    keys = {"task": tid, "L1": f"{tid}__appr_bd_L1"}
+    who = {"me": me, "other": other}
 
     async def decisions(_ctx: Any, _case: Any) -> list[dict[str, Any]]:
-        return [
-            {"task_def_key": tid, "submitted_by": other if by == me else me},
-            {"task_def_key": tid, "submitted_by": by},  # the last submission counts
-        ]
+        return [{"task_def_key": keys[k], "submitted_by": who[w]} for k, w in history]
 
     monkeypatch.setattr(tasks, "decisions", decisions)
     view = SimpleNamespace(

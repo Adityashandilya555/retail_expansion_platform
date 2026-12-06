@@ -64,15 +64,18 @@ def start_department(flow: Mapping[str, Any]) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def relative_ups(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[int]:
-    """Every `up` a relative approver of the flow's tasks names (sub-flows included), sorted."""
+def relative_ups(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], *, sure: bool = False
+) -> list[int]:
+    """Every `up` a relative approver of the flow's tasks names (sub-flows included), sorted;
+    `sure`: only those of steps without a condition."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
         for item in stage.get("tasks", []):
             for t in item.get("parallel", [item]):
                 for link in (t.get("approval") or {}).get("chain", []):
                     a = approver(link)
-                    if "relative" in a:
+                    if "relative" in a and not (sure and link.get("when")):
                         ups.add(int(a["up"]))
     return sorted(ups)
 

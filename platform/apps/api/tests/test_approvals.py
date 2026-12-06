@@ -73,6 +73,22 @@ def test_chain_progress_is_the_current_round() -> None:
     assert [x.status for x in approvals.chain(step, redone)] == ["pending", "pending"]
 
 
+def test_a_conditional_step_the_open_one_is_past_shows_skipped() -> None:
+    wf = qsr()
+    chain = next(
+        t for f in wf["flows"] for s in f["stages"] for t in s["tasks"] if t.get("approval")
+    )["approval"]["chain"]
+    chain[0]["when"] = {"field": "city", "op": "eq", "value": "Pune"}  # #217
+    step = approvals.step_of(wf, L3)
+    assert step is not None
+    started = [d("qsr_licences", None, 1)]
+    links = approvals.chain(step, started, current_step=L3)
+    assert [x.status for x in links] == ["skipped", "pending"]
+    assert [x.name for x in links] == ["legal L2", "legal L3"]
+    # without the open step, an undecided one is still pending
+    assert [x.status for x in approvals.chain(step, started)] == ["pending", "pending"]
+
+
 def test_a_repeated_approver_gets_its_own_step() -> None:
     """The same department and level twice in a chain: the compiler's `_<i>` id for the second."""
     wf = qsr()

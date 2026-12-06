@@ -267,6 +267,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
                     decided,
                     {d["key"]: d["name"] for d in wf["org"]["departments"]},
                     tasks.field_labels(wf, wf.get("fields", {})),
+                    view.form_key,
                 )
             ],
             reasons=[ReasonOut(**r) for r in step.reasons],

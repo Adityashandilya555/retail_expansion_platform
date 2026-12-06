@@ -181,16 +181,16 @@ def masked_start_values(
 
 def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
     """A task's display name; approval steps are named as the compiler names them."""
-    base, _, approval = task_def_key.partition("__appr_")
+    step = approvals.step_of(workflow, task_def_key)
+    if step is not None:
+        link = step.approval["chain"][step.ids.index(task_def_key)]
+        names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
+        fields = tasks.field_labels(workflow, workflow.get("fields", {}))
+        return f"{step.task['name']}: {approvals.approver_name(link, names, fields)} approval"
     for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
-            if t["id"] == base:
-                if not approval:
-                    return t["name"]
-                dept, _, level = approval.rpartition("_L")
-                level = level.split("_")[0]
-                names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
-                return f"{t['name']}: {names.get(dept, dept)} L{level} approval"
+            if t["id"] == task_def_key:
+                return t["name"]
     return task_def_key
 
 
@@ -471,7 +471,10 @@ async def _reached(
                 for st in fl["stages"]:
                     before = st["key"] not in dept and _after(fl["stages"], st["key"]) & dept
                     if not before:
-                        keys |= {t["id"] for it in st["tasks"] for t in it.get("parallel", [it])}
+                        for it in st["tasks"]:
+                            for t in it.get("parallel", [it]):
+                                # with its approval steps: one by a field has no group (#217)
+                                keys |= {t["id"], *approvals.step_ids(t)}
             for d in wf["org"]["departments"]:
                 if d["key"] in departments:
                     groups |= {group_id(d["key"], lv["n"]) for lv in d["levels"]}

@@ -1342,8 +1342,17 @@ def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
 def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
+        old = task.get("approval") or {}
+        # #217: what this tool can't say, it mustn't drop
+        if any(c.get("when") or policy.dept_level(c) is None for c in old.get("chain", [])):
+            raise UnprocessableContent(
+                f"The approval of {a.task_id} has conditional, relative or by-field steps; change"
+                " it in the editor"
+            )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons"})
         value["chain"] = [{"approver": c} for c in value["chain"]]
+        if "allow_self" in old:
+            value["allow_self"] = old["allow_self"]
         if len(a.send_back_to) == 1:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:

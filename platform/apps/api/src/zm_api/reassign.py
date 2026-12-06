@@ -38,6 +38,7 @@ from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
 from zm_schema import approvals as policy
 
 _log = logging.getLogger(__name__)
+NO_GROUP = "This step is assigned from a person field, so it has no group"
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -284,8 +285,10 @@ async def reassign(
     group = None
     if to_group:
         if name is not None:
-            raise Conflict("This step is assigned from a person field, so it has no group")
+            raise Conflict(NO_GROUP)
         group = ",".join(await groups_of(ctx, task_id)) or None
+        if group is None:  # an approver from a field (#217) has none either
+            raise Conflict(NO_GROUP)
     else:
         picked = {p.id: p for p in found.pickable.people}.get(str(to))
         if picked is None:

@@ -131,23 +131,30 @@ def chain(
     decisions: Iterable[Mapping[str, Any]],
     names: Mapping[str, str] | None = None,
     fields: Mapping[str, str] | None = None,
+    current_step: str | None = None,
 ) -> list[Link]:
     """Each approver's state in the current round: the decisions after the approved task's last
     submission (a send back, and the task again, starts a new round). `decisions`: the case's
     submissions the engine took or may have taken (not failed), oldest first, with
-    `task_def_key`, `outcome`, `submitted_by`, `name`, `created_at`."""
+    `task_def_key`, `outcome`, `submitted_by`, `name`, `created_at`. `current_step`: the open
+    step, so the conditional steps before it that were never decided show as skipped."""
     seen = list(decisions)
     starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
     current = seen[starts[-1] + 1 :] if starts else seen
     latest = {d["task_def_key"]: d for d in current if d["task_def_key"] in step.ids}
     links = step.approval["chain"]
+    reached = step.ids.index(current_step) if current_step in step.ids else 0
     out = []
     for i, (aid, link) in enumerate(zip(step.ids, links, strict=True)):
         d = latest.get(aid)
         fixed = policy.dept_level(link)
         status: Status = status_of(d["outcome"]) if d else "pending"
         # a conditional step (#217) a later one already decided past was skipped
-        if d is None and link.get("when") and any(x in latest for x in step.ids[i + 1 :]):
+        if (
+            d is None
+            and link.get("when")
+            and (i < reached or any(x in latest for x in step.ids[i + 1 :]))
+        ):
             status = "skipped"
         out.append(
             Link(

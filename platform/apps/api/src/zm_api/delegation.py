@@ -94,6 +94,8 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     if holder != str(user_id) and not await reassign.supervises(ctx, view):
         raise Forbidden("Only whoever holds this step, or a supervisor, can release it")
     group = ",".join(await reassign.groups_of(ctx, task_id)) or None
+    if group is None:  # assigned from a field (#171, #217): released, nobody could take it
+        raise Conflict(reassign.NO_GROUP)
     await ctx.operaton.unclaim(task_id)
     async with ctx.db.begin() as conn:
         await reassign.record(
@@ -152,12 +154,21 @@ def _task_def(view: tasks.TaskView) -> dict[str, Any]:
     return (reassign._step_def(flow, view.task["taskDefinitionKey"]) if flow else None) or {}
 
 
-def _approval_link(view: tasks.TaskView) -> dict[str, Any] | None:
-    """The `{department, level}` an approval step is for; None for any other step, and for a
-    relative or field approver (#217), which any colleague may be asked about like a field step."""
+async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, Any] | None:
+    """The `{department, level}` an approval step is for: a relative approver's (#217) from the
+    group the case resolved it to. None for any other step, and for a field approver, which any
+    colleague may be asked about like a field step."""
     key = view.task["taskDefinitionKey"]
     step = approvals.step_of(view.release.workflow, key)
-    return None if step is None else policy.dept_level(step.approval["chain"][step.ids.index(key)])
+    if step is None:
+        return None
+    link = step.approval["chain"][step.ids.index(key)]
+    if "relative" in policy.approver(link):
+        for g in await reassign.groups_of(ctx, view.task["id"]):
+            dept, sep, n = g.rpartition("__L")
+            if sep and n.isdigit():
+                return {"department": dept, "level": int(n)}
+    return policy.dept_level(link)
 
 
 def _cannot(message: str, path: str = "/to") -> UnprocessableContent:
@@ -187,8 +198,9 @@ async def delegate(
         raise Conflict(f"With {names.get(str(waiting.delegate), tasks.UNKNOWN_PERSON)}")
     if to == user_id or colleague is None:
         raise _cannot("Ask someone else, who is active here")
-    link = _approval_link(view)
-    # #217: separation of duties
+    link = await _approval_link(ctx, view)
+    if to in await tasks.barred_approvers(ctx, view):  # separation of duties (#217)
+        raise _cannot(tasks.SELF_APPROVAL)
     if link is not None and colleague.levels.get(link["department"], 0) < link["level"]:
         raise _cannot("This approval goes only to someone who could approve it")
     await ctx.operaton.delegate(task_id, str(to))
@@ -211,11 +223,13 @@ async def colleagues(ctx: ClientContext, user_id: UUID, task_id: str) -> list[ta
     view = await tasks.open_task(ctx, user_id, task_id)
     if view.task.get("assignee") != str(user_id):
         raise Forbidden("Only whoever holds this step can ask a colleague")
-    link = _approval_link(view)
+    link = await _approval_link(ctx, view)
+    barred = await tasks.barred_approvers(ctx, view) | {user_id}
     return [
         who
         for uid, (who, levels, _) in (await reassign.people(ctx)).items()
-        if uid != user_id and (link is None or levels.get(link["department"], 0) >= link["level"])
+        if uid not in barred
+        and (link is None or levels.get(link["department"], 0) >= link["level"])
     ]
 
 

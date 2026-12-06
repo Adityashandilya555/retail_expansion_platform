@@ -204,12 +204,29 @@ def test_title_is_the_first_text_start_field() -> None:
     assert cases.title(doc, flow, {}) == ""
 
 
+def tasks_of(doc: dict[str, Any], flow: dict[str, Any]) -> list[dict[str, Any]]:
+    from zm_schema import flat_stages
+
+    return [
+        t for st in flat_stages(doc, flow) for it in st["tasks"] for t in it.get("parallel", [it])
+    ]
+
+
 def test_task_names_follow_the_compiler() -> None:
     doc = matrix_retail()
     assert cases.task_name(doc, "legal_dd_checklist") == "Fill DD checklist"
-    # an approval step `<task>__appr_<dept>_L<n>`, named like the compiler names it
+    # approval steps `<task>__appr_<key>`, named by their approver (#217)
+    t = next(t for f in doc["flows"] for t in tasks_of(doc, f) if t["id"] == "fin_ca_entry")
+    t["approval"] = {
+        "chain": [
+            {"approver": {"department": "management", "level": 1}},
+            {"approver": {"relative": "initiator", "up": 1}},
+        ]
+    }
     name = cases.task_name(doc, "fin_ca_entry__appr_management_L1")
     assert name == "Enter CA code, KYC and amount: Management L1 approval"
+    name = cases.task_name(doc, "fin_ca_entry__appr_up1")
+    assert name == "Enter CA code, KYC and amount: One level above the initiator approval"
     assert cases.task_name(doc, "unknown") == "unknown"
 
 

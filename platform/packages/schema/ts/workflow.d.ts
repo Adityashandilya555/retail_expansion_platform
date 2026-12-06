@@ -4,7 +4,7 @@
  * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
  */
 export interface WorkflowV1 {
-  schema_version: 2;
+  schema_version: 3;
   org: Org;
   /**
    * @minItems 1
@@ -184,7 +184,11 @@ export interface Approval {
    *
    * @minItems 1
    */
-  chain: [DeptLevel, ...DeptLevel[]];
+  chain: [ApprovalStep, ...ApprovalStep[]];
+  /**
+   * Whoever submitted the task may approve it too (#217); off: separation of duties.
+   */
+  allow_self?: boolean;
   /**
    * Where Send back goes: a task of the stage (default: the approved task itself), or several
    * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
@@ -196,13 +200,30 @@ export interface Approval {
    */
   reject_reasons?: Option[];
 }
+export interface ApprovalStep {
+  approver: DeptLevel | RelativeApprover | FieldApprover;
+  /**
+   * The step runs only when this holds (#217); null: always.
+   */
+  when?:
+    (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
+}
 export interface DeptLevel {
   department: string;
   level: number;
 }
-export interface Option {
-  id: string;
-  label: string;
+export interface RelativeApprover {
+  relative: "initiator";
+  /**
+   * Levels above the initiator's, in the flow's starting department (#217).
+   */
+  up: number;
+}
+export interface FieldApprover {
+  /**
+   * A `user`-type field filled by the approved task or earlier.
+   */
+  from_field: string;
 }
 export interface FieldCondition {
   field: string;
@@ -286,6 +307,10 @@ export interface LegacyRule {
    * releases keep working. A draft or Publish refuses it: the next release rewrites it.
    */
   legacy: string;
+}
+export interface Option {
+  id: string;
+  label: string;
 }
 export interface Route {
   when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;

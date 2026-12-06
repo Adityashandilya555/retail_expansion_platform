@@ -1053,6 +1053,19 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
 
 
+def test_set_approval_chain_keeps_what_it_cannot_say(held: SimpleNamespace) -> None:
+    """#217: allow_self stays; steps it can't write (a condition, a relative approver) refuse."""
+    t = task(held.doc, "fc_send")
+    t["approval"] = {"chain": [{"approver": {"department": "bd", "level": 1}}], "allow_self": True}
+    assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
+    assert task(held.doc, "fc_send")["approval"]["allow_self"] is True
+    task(held.doc, "fc_send")["approval"]["chain"] = [
+        {"approver": {"relative": "initiator", "up": 1}}
+    ]
+    result = call(held, "set_approval_chain", ARGS["set_approval_chain"])
+    assert not result["ok"] and "relative" in str(result), result
+
+
 def test_an_edit_made_on_a_read_older_than_the_draft_is_refused(held: SimpleNamespace) -> None:
     def read() -> str:
         return call(held, "get_task", {"task_id": "bd_upload_loi"})["draft_sha256"]

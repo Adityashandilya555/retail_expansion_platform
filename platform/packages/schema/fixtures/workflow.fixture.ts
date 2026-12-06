@@ -16,7 +16,7 @@ const review: Task = {
 const initiator: Performer = { initiator: true };
 
 export const twoFlows: WorkflowV1 = {
-  schema_version: 2,
+  schema_version: 3,
   org: {
     departments: [
       { key: "bd", name: "Business development", levels: [{ n: 1, name: "BD Executive" }] },
