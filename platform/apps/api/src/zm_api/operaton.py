@@ -14,6 +14,7 @@ from GitHub at the tag, and probed against the operaton/operaton:2.1.5 image):
   `TaskAlreadyClaimedException` (also a 500), for callers that handle it.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -29,6 +30,20 @@ from zm_api.logs import request_id
 
 Json = dict[str, Any]
 _log = logging.getLogger("zm_api.operaton")
+# what `TaskDto.updateTask` copies onto the task (`followUp` is TaskDto's name for followUpDate)
+_TASK_FIELDS = (
+    "name",
+    "description",
+    "assignee",
+    "owner",
+    "delegationState",
+    "due",
+    "priority",
+    "parentTaskId",
+    "caseInstanceId",
+    "tenantId",
+)
+_STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
 _NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id")
 
 
@@ -263,7 +278,15 @@ class OperatonClient:
     async def delete_process_instance(self, instance_id: str) -> None:
         path = f"process-instance/{_id(instance_id)}"
         params = {"skipCustomListeners": "true"}
-        await self._call("delete_process_instance", "DELETE", path, params=params)
+        for attempt in range(5):
+            try:
+                await self._call("delete_process_instance", "DELETE", path, params=params)
+                return
+            except OperatonError as e:
+                # a stage start runs as a job (#261): the job executor may hold the instance's row
+                if e.upstream_type != "OptimisticLockingException" or attempt == 4:
+                    raise
+                await asyncio.sleep(0.2 * (attempt + 1))
 
     async def list_tasks(
         self, query: Mapping[str, Any], *, first: int = 0, max_results: int = 200
@@ -298,6 +321,20 @@ class OperatonClient:
         it with nobody."""
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
+
+    async def set_follow_up(self, task_id: str, at: datetime | None) -> None:
+        """Set (or clear, with None) the task's follow-up date. `PUT /task/{id}` replaces every
+        field `TaskDto.updateTask` reads (engine-rest at v2.2.2), so the task is read first and
+        sent back with only `followUp` changed.
+
+        Not atomic: Operaton's PUT replaces every updatable field from the DTO (there is no
+        partial update), so a reassignment or an escalation between our read and our PUT would be
+        reverted. The window is milliseconds and only the holder calls this; the holder's own
+        assignee is what we send back. Left as it is (#277 review)."""
+        task = await self.get_task(task_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS}
+        body["followUp"] = None if at is None else at.astimezone(UTC).strftime(_STAMP)
+        await self._call("set_follow_up", "PUT", f"task/{_id(task_id)}", json=body)
 
     async def variable(self, instance_id: str, name: str) -> Any:
         """`GET /process-instance/{id}/variables/{name}`: its value, or None if it isn't set."""
@@ -380,6 +417,12 @@ class OperatonClient:
         `childTransitionInstances`."""
         path = f"process-instance/{_id(instance_id)}/activity-instances"
         return await self._call("activity_instances", "GET", path)
+
+    async def incidents(self, instance_id: str) -> list[Json]:
+        """`GET /incident` of one process instance: a job that ran out of retries (#261), with
+        its `activityId` and `incidentMessage`."""
+        params = {"processInstanceId": instance_id}
+        return await self._call("incidents", "GET", "incident", params=params)
 
     # Migration (#66): MigrationRestService.java:33-56, MigrationRestServiceImpl.java:51-138
     async def definitions_in(self, deployment_id: str) -> list[Json]:

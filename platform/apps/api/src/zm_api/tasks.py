@@ -19,8 +19,8 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Container, Iterable, Iterator, Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -45,6 +45,7 @@ from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
+from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -178,20 +179,26 @@ def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
     """`user` fields that assign a later step (`performer: {from_field}`): a form that shows one
     must fill it, or that step would have nobody."""
     return {
-        t["performer"]["from_field"] for t in _flow_tasks(flow) if "from_field" in t["performer"]
+        t["performer"][key]
+        for t in _flow_tasks(flow)
+        for key in ("from_field", "people_from_field")
+        if key in t["performer"]
     }
 
 
 def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
     """Whose members a `user` field may pick: the department of the earliest stage, in the
-    flow's order, holding a step it assigns (`performer: {from_field}`). `project_exec` is
-    Project's, though `fc_actuals` (also its) sits in the later Management stage. None when it
-    assigns no step: anyone active."""
+    flow's order, holding a step it assigns (`performer: {from_field}` or `{people_from_field}`).
+    `project_exec` is Project's, though `fc_actuals` (also its) sits in the later Management
+    stage. None when it assigns no step: anyone active."""
     # ponytail: one department per field, from its first stage; add a per-field constraint if a
     # client needs another list
     for stage in flow["stages"]:
         for item in stage["tasks"]:
-            if any(t["performer"].get("from_field") == field for t in item.get("parallel", [item])):
+            if any(
+                field in (t["performer"].get("from_field"), t["performer"].get("people_from_field"))
+                for t in item.get("parallel", [item])
+            ):
                 return stage["department"]
     return None
 
@@ -387,7 +394,7 @@ def _validate(
     errors = submission_errors(form["schema"], dict(values))
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
-        empty = values.get(field) in (None, "")
+        empty = values.get(field) in (None, "", [])
         if field in form["schema"].get("properties", {}) and empty and f"/{field}" not in paths:
             errors.append({"path": f"/{field}", "message": "Required: it assigns a later step"})
     for field in document_fields(form):
@@ -396,9 +403,14 @@ def _validate(
         if value is not None and not failed and value not in (documents or {}).get(field, []):
             errors.append({"path": f"/{field}", "message": "Not a file uploaded to this field"})
     for field, allowed in (people or {}).items():
-        value = values.get(field)  # a string, or the schema has already said so
-        if f"/{field}" not in paths and value not in (None, "") and value not in allowed:
-            errors.append({"path": f"/{field}", "message": "Pick someone from the list"})
+        value = values.get(field)  # a string or a list of strings, or the schema has said so
+        if f"/{field}" in paths or value in (None, "", []):
+            continue
+        # a `multiple` field holds a list: each id is checked as a single one is (#250)
+        for i, one in enumerate(value if isinstance(value, list) else [value]):
+            if one not in allowed:
+                where = f"/{field}/{i}" if isinstance(value, list) else f"/{field}"
+                errors.append({"path": where, "message": "Pick someone from the list"})
     if errors:
         errors.sort(key=lambda e: e["path"])
         raise FormInvalid([FieldError(**e) for e in errors])
@@ -441,18 +453,48 @@ async def _documents(
         return out
 
 
-def routing_values(names: Iterable[str], values: Mapping[str, Any]) -> dict[str, Any]:
+def _joined_ids(value: Any) -> str | None:
+    """A non-empty list of user ids as `id,id` (within the text column); None for anything
+    else."""
+    if not isinstance(value, list) or not value:
+        return None
+    if not all(isinstance(v, str) and _person_uuid(v) is not None for v in value):
+        return None
+    joined = ",".join(value)
+    return joined if len(joined) <= MAX_ENGINE_TEXT else None
+
+
+def encodes_lists(workflow: Mapping[str, Any]) -> bool:
+    """Whether a release's cases send lists, checklists and documents to the engine (#214):
+    a release published at schema v2 or later. A v1 release's rules (legacy) were written for
+    null there, and a published release never changes what it does."""
+    version = workflow.get("schema_version", 1)
+    return isinstance(version, int) and version >= 2
+
+
+def routing_values(
+    names: Iterable[str], values: Mapping[str, Any], *, encode: bool = True
+) -> dict[str, Any]:
     """The routing variables (D5) present in `values`; a name left out is not sent, so it keeps
-    what an earlier form set (every one starts as null with the case). A list or object, and a
-    string longer than Operaton's text column, go as null; the full value stays with us."""
+    what an earlier form set (every one starts as null with the case). With `encode` (a v2
+    release, `encodes_lists`), options and checklists go comma-wrapped and a document as its key
+    (`engine_value`, #214); other objects and lists, and a string longer than Operaton's text
+    column, go as null: the full value stays with us. A list of user ids (a `multiple` user
+    field, #250) goes comma-joined, as `operaton:candidateUsers` reads it."""
     out: dict[str, Any] = {}
     for name in names:
         if name not in values:
             continue
         value = values[name]
-        if isinstance(value, dict | list) or (
-            isinstance(value, str) and len(value) > MAX_ENGINE_TEXT
-        ):
+        if (ids := _joined_ids(value)) is not None:
+            value = ids
+        else:
+            value = (
+                engine_value(value) if encode else None if isinstance(value, dict | list) else value
+            )
+        if isinstance(value, str) and len(value) > MAX_ENGINE_TEXT:
+            # shortcut: the engine reads such a value as unset; anything evaluating rules on our
+            # side (`evaluate`, once something calls it) must drop it the same way
             value = None
         out[name] = value
     return out
@@ -665,7 +707,9 @@ async def _start_case(
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
     engine_values = {
         **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
-        **routing_values(release.routing_vars.get(key, []), values),
+        **routing_values(
+            release.routing_vars.get(key, []), values, encode=encodes_lists(release.workflow)
+        ),
         # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
         "initiator": str(user_id),
         "initiator_groups": initiator_groups(me.groups),
@@ -772,6 +816,19 @@ class TaskItem:
     """When the task is due (its SLA, #219); None without one."""
     assignee_name: str | None = None
     """Who holds it, by name: "With <name>" for anyone else (#232)."""
+    priority: int = 50
+    """Operaton's task priority (#250): 25 low, 50 normal (the default), 75 high, 100 urgent."""
+    follow_up: datetime | None = None
+    """Until when the holder put it aside (#250); None: no follow-up."""
+
+
+def priority_label(priority: int) -> str:
+    """The inbox's word for a priority (#250)."""
+    if priority >= 100:
+        return "Urgent"
+    if priority >= 75:
+        return "High"
+    return "Low" if priority <= 25 else "Normal"
 
 
 def _form_key(task: Mapping[str, Any]) -> str:
@@ -813,6 +870,8 @@ async def _items(
             form_key=t.get("formKey"),
             due=time_or_none(t.get("due")),
             assignee_name=holders.get(t["assignee"]) if t.get("assignee") else None,
+            priority=t.get("priority", 50),
+            follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
         )
         out.append((item, case, stage))
     return out
@@ -829,6 +888,22 @@ def team_groups(workflow: Mapping[str, Any] | None, me: Person) -> set[str]:
     return out
 
 
+async def team_members(conn: AsyncConnection, departments: Iterable[str]) -> list[UUID]:
+    """The active people with a membership in one of `departments`, whose named-candidate steps
+    (`candidateUser`) a lead sees under `team` (#250)."""
+    found = sorted(set(departments))
+    if not found:
+        return []
+    rows = await conn.execute(
+        text(
+            "select distinct m.user_id from app.memberships m join app.users u on u.id = m.user_id"
+            " where u.status = 'active' and m.department = any(:d)"
+        ),
+        {"d": found},
+    )
+    return sorted(r.user_id for r in rows)
+
+
 async def list_tasks(
     ctx: ClientContext,
     user_id: UUID,
@@ -838,20 +913,26 @@ async def list_tasks(
 ) -> list[TaskItem]:
     """`mine`: assigned to the user, or unassigned and offered to one of their groups. `team`
     (level 2 and above): every task of their departments' groups, assigned or not."""
+    members: list[UUID] = []
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
         if scope == "team":
             if not any(n >= 2 for n in me.levels.values()):
                 raise Forbidden("Team tasks are for level 2 and above")
             release = await releases.active_release(conn)
+            members = await team_members(conn, {d for d, n in me.levels.items() if n >= 2})
     queries: list[dict[str, Any]] = []
     if scope == "team":
         groups = team_groups(release.workflow if release else None, me)
         queries.append({"candidateGroups": sorted(groups), "includeAssignedTasks": True})
+        # named candidates (#250) belong to people, not groups: one query per team member
+        queries += [{"candidateUser": str(m), "includeAssignedTasks": True} for m in members]
     else:
         queries.append({"assignee": str(user_id)})
         if me.groups:  # an empty candidateGroups list is an error in Operaton
             queries.append({"candidateGroups": sorted(me.groups), "unassigned": True})
+        # named candidates (`people_from_field`, #250): offered to the person, not a group
+        queries.append({"candidateUser": str(user_id), "unassigned": True})
     for q in queries:
         if case is not None:
             q["processInstanceBusinessKey"] = case
@@ -861,7 +942,10 @@ async def list_tasks(
         for t in result:
             found.setdefault(t["id"], t)
     ordered = sorted(found.values(), key=lambda t: (t["created"], t["id"]))
-    return [item for item, _, _ in await _items(ctx, ordered, flow)]
+    items = [item for item, _, _ in await _items(ctx, ordered, flow)]
+    # most urgent first, then the earlier due date (none last), then the oldest (#250)
+    never = datetime.max.replace(tzinfo=UTC)
+    return sorted(items, key=lambda i: (-i.priority, i.due or never, i.created, i.id))
 
 
 @dataclass(frozen=True)
@@ -883,7 +967,11 @@ class TaskView:
 
 
 def may_open(
-    me: Person, task: Mapping[str, Any], candidates: set[str], stage_department: str | None
+    me: Person,
+    task: Mapping[str, Any],
+    candidates: set[str],
+    stage_department: str | None,
+    candidate_users: Container[str] = (),
 ) -> bool:
     """True if the user can submit the task, False if they can only read it; NotFound (never
     403, so ids don't leak) if they may not see it at all."""
@@ -892,7 +980,7 @@ def may_open(
         return True
     if task.get("owner") == str(me.id):  # asked a colleague: theirs again once it is resolved
         return task.get("delegationState") != "PENDING"
-    if candidates & me.groups:
+    if candidates & me.groups or str(me.id) in candidate_users:
         return assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
     if stage_department:
@@ -913,10 +1001,14 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         raise NotFound("No such task")
     item, case, stage = found[0]
     candidates: set[str] = set()
+    candidate_users: set[str] = set()
     if task.get("assignee") != str(user_id):
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
-    editable = may_open(me, task, candidates, stage["department"] if stage else None)
+        candidate_users = {link["userId"] for link in links if link.get("userId")}
+    editable = may_open(
+        me, task, candidates, stage["department"] if stage else None, candidate_users
+    )
     if not editable and task.get("owner") != str(user_id):
         # one they may submit is theirs; one they may only read needs its case in their scope
         # (#56), here so that every route opening a task (read, files, reassign) checks it
@@ -1019,8 +1111,14 @@ def _person_id(defs: Mapping[str, Any], field: str, value: Any) -> UUID | None:
 
 
 def person_ids(defs: Mapping[str, Any], values: Mapping[str, Any]) -> set[UUID]:
-    """The ids the `user` fields of `values` hold (`defs`: the release's fields)."""
-    return {i for f, v in values.items() if (i := _person_id(defs, f, v)) is not None}
+    """The ids the `user` fields of `values` hold (`defs`: the release's fields); a `multiple`
+    field holds a list of them."""
+    return {
+        i
+        for f, v in values.items()
+        for one in (v if isinstance(v, list) else [v])
+        if (i := _person_id(defs, f, one)) is not None
+    }
 
 
 def _person_uuid(value: Any) -> UUID | None:
@@ -1050,9 +1148,14 @@ def named(
     `names_of`); an id nobody has (any more) reads "Unknown person". Text that is no id stays
     as it is: it was the name."""
     out = dict(values)
-    for f, v in values.items():
+
+    def one(f: str, v: Any) -> Any:
         if (i := _person_id(defs, f, v)) is not None:
-            out[f] = {"id": v, "name": names.get(str(i), UNKNOWN_PERSON)}
+            return {"id": v, "name": names.get(str(i), UNKNOWN_PERSON)}
+        return v
+
+    for f, v in values.items():
+        out[f] = [one(f, x) for x in v] if isinstance(v, list) else one(f, v)
     return out
 
 
@@ -1096,13 +1199,13 @@ class Submission:
     submitted_by: UUID
     idempotency_key: str
 
-    def engine_values(self, names: Iterable[str]) -> dict[str, Any]:
+    def engine_values(self, names: Iterable[str], *, encode: bool = True) -> dict[str, Any]:
         merged = dict(self.values)
         if self.outcome is not None:
             merged[f"{self.form_key}_outcome"] = self.outcome
         if self.comment is not None:
             merged[f"{self.form_key}_comment"] = self.comment
-        return routing_values(names, merged)
+        return routing_values(names, merged, encode=encode)
 
 
 _SUB_COLUMNS = (
@@ -1279,7 +1382,11 @@ async def submit(
             await ctx.operaton.claim(task_id, str(user_id))
             claimed = True
         await ctx.operaton.complete(
-            task_id, sub.engine_values(view.release.routing_vars.get(key, []))
+            task_id,
+            sub.engine_values(
+                view.release.routing_vars.get(key, []),
+                encode=encodes_lists(view.release.workflow),
+            ),
         )
     except ApiError as e:
         if claimed and refused(e):  # give the task back to its group, as it was
@@ -1313,6 +1420,23 @@ def refuse_if_with_another(view: TaskView, user_id: UUID) -> None:
     holder = view.task.get("assignee")
     if holder is not None and holder != str(user_id):
         raise Conflict(f"With {view.assignee_name or UNKNOWN_PERSON}")
+
+
+async def set_follow_up(
+    ctx: ClientContext, user_id: UUID, task_id: str, at: datetime | None
+) -> TaskItem:
+    """Put the task aside until `at` (or back with None): only for the one who holds it. 404
+    for a task the user can't open, 409 "Take it first" for an unassigned one and "With <name>"
+    for another person's, 422 for a time that is not in the future."""
+    view = await open_task(ctx, user_id, task_id)
+    if view.task.get("assignee") is None:
+        raise Conflict("Take it first")
+    refuse_if_with_another(view, user_id)
+    if at is not None and at <= datetime.now(UTC):
+        raise FormInvalid([FieldError(path="/at", message="Pick a time in the future")])
+    await ctx.operaton.set_follow_up(task_id, at)
+    # #231: notify on follow-up (the holder, when it returns)
+    return replace(view.item, follow_up=at)
 
 
 async def check(
@@ -1383,15 +1507,20 @@ def _reason(e: ApiError) -> str:
 # --- reconciler (run by the worker) ----------------------------------------------------------
 
 
-async def _routing_names(ctx: ClientContext, sub: Submission) -> list[str]:
+async def _engine_values(ctx: ClientContext, sub: Submission) -> dict[str, Any]:
+    """`sub.engine_values` with its release's routing variables and list encoding."""
     async with ctx.db.connect() as conn:
-        names = (
+        row = (
             await conn.execute(
-                text("select routing_vars -> :k from app.releases where version = :v"),
+                text(
+                    "select routing_vars -> :k as names, workflow -> 'schema_version' as version"
+                    " from app.releases where version = :v"
+                ),
                 {"k": sub.form_key, "v": sub.release_version},
             )
-        ).scalar_one_or_none()
-    return list(names or [])
+        ).one_or_none()
+    names, version = (row.names, row.version) if row else (None, None)
+    return sub.engine_values(list(names or []), encode=encodes_lists({"schema_version": version}))
 
 
 async def _bump_attempts(ctx: ClientContext, submission_id: UUID) -> None:
@@ -1437,9 +1566,7 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     try:
         if assignee is None:
             await ctx.operaton.claim(sub.operaton_task_id, str(sub.submitted_by))
-        await ctx.operaton.complete(
-            sub.operaton_task_id, sub.engine_values(await _routing_names(ctx, sub))
-        )
+        await ctx.operaton.complete(sub.operaton_task_id, await _engine_values(ctx, sub))
     except ApiError as e:
         if refused(e):
             return await _fail(ctx, sub, f"retry refused: {_reason(e)}")

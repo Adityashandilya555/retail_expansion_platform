@@ -551,6 +551,15 @@
             "title": "Stages",
             "type": "array"
           },
+          "starting": {
+            "default": [],
+            "description": "Stages the case is moving to (issue 261): the step before them is done, and the engine starts\nthem within seconds. Show \"Moving to <name>\u2026\"; `stuck`, \"waiting for the owner\".",
+            "items": {
+              "$ref": "#/components/schemas/StartingOut"
+            },
+            "title": "Starting",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "open",
@@ -1364,6 +1373,158 @@
           "health"
         ],
         "title": "ClientOverview",
+        "type": "object"
+      },
+      "CommentEdit": {
+        "properties": {
+          "body": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "CommentEdit",
+        "type": "object"
+      },
+      "CommentIn": {
+        "properties": {
+          "body": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "file_ids": {
+            "default": [],
+            "description": "Confirmed uploads of yours (at most 20), attached to the comment.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "File Ids",
+            "type": "array"
+          },
+          "mentions": {
+            "default": [],
+            "description": "People who can see the case (at most 20); they are told once notifications exist.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Mentions",
+            "type": "array"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An open task of the case: the comment belongs to it. Absent: a comment on the case.",
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "CommentIn",
+        "type": "object"
+      },
+      "CommentOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "format": "uuid",
+            "title": "Author",
+            "type": "string"
+          },
+          "author_name": {
+            "title": "Author Name",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "edited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited At"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileRef"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "mentions": {
+            "items": {
+              "$ref": "#/components/schemas/PersonRef"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
+          "task_def_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Def Key"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "task_def_key",
+          "author",
+          "author_name",
+          "body",
+          "mentions",
+          "files",
+          "at",
+          "edited_at"
+        ],
+        "title": "CommentOut",
         "type": "object"
       },
       "ConversationIn": {
@@ -2351,6 +2512,25 @@
         "title": "FileOut",
         "type": "object"
       },
+      "FileRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "FileRef",
+        "type": "object"
+      },
       "FlowCases": {
         "properties": {
           "count": {
@@ -2367,6 +2547,28 @@
           "count"
         ],
         "title": "FlowCases",
+        "type": "object"
+      },
+      "FollowUpIn": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the task returns to the holder's Now list: in the future; null clears it.",
+            "title": "At"
+          }
+        },
+        "required": [
+          "at"
+        ],
+        "title": "FollowUpIn",
         "type": "object"
       },
       "FormOut": {
@@ -3358,6 +3560,25 @@
           "email"
         ],
         "title": "PersonOut",
+        "type": "object"
+      },
+      "PersonRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PersonRef",
         "type": "object"
       },
       "Preferences": {
@@ -4472,6 +4693,30 @@
         "title": "StageOut",
         "type": "object"
       },
+      "StartingOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "stuck": {
+            "default": false,
+            "description": "The stage's start failed every retry: it waits for the owner (issue 261).",
+            "title": "Stuck",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stage",
+          "name"
+        ],
+        "title": "StartingOut",
+        "type": "object"
+      },
       "StepOut": {
         "properties": {
           "attempts": {
@@ -4780,6 +5025,19 @@
             "title": "Flow",
             "type": "string"
           },
+          "follow_up": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Until when the holder put it aside; null: no follow-up.",
+            "title": "Follow Up"
+          },
           "form_key": {
             "anyOf": [
               {
@@ -4799,6 +5057,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "priority": {
+            "default": 50,
+            "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
+            "title": "Priority",
+            "type": "integer"
           },
           "stage": {
             "anyOf": [
@@ -4882,6 +5146,19 @@
             "title": "Flow",
             "type": "string"
           },
+          "follow_up": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Until when the holder put it aside; null: no follow-up.",
+            "title": "Follow Up"
+          },
           "form_key": {
             "anyOf": [
               {
@@ -4901,6 +5178,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "priority": {
+            "default": 50,
+            "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
+            "title": "Priority",
+            "type": "integer"
           },
           "stage": {
             "anyOf": [
@@ -5239,6 +5522,18 @@
       },
       "UploadIn": {
         "properties": {
+          "case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A case code: the upload is for a comment on it.",
+            "title": "Case"
+          },
           "field": {
             "title": "Field",
             "type": "string"
@@ -5275,7 +5570,7 @@
                 "type": "null"
               }
             ],
-            "description": "The task whose form holds the field; or `flow`, for its start form.",
+            "description": "The task whose form holds the field; or `flow`, for its start form; or `case`, for a\ncomment's attachment (`field` is then ignored).",
             "title": "Task Id"
           }
         },
@@ -6272,6 +6567,245 @@
           }
         },
         "summary": "Get Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/comments": {
+      "get": {
+        "description": "The case's comments, case and task ones, oldest first; `task` (an Operaton task id)\nnarrows them to that task's. 404 for a case outside the user's scope.",
+        "operationId": "list_comments_app_cases__code__comments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CommentOut"
+                  },
+                  "title": "Response List Comments App Cases  Code  Comments Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Comments",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Comment on the case, or on one of its open tasks (`task_id`). Anyone who can see the case\nmay; a mention of someone who can't is 422 at `mentions.<i>`.",
+        "operationId": "post_comment_app_cases__code__comments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Comment",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/comments/people": {
+      "get": {
+        "description": "Whom a comment on the case may mention: the active people who can see it, by name, at\nmost 200; `q` keeps those whose name contains it.",
+        "operationId": "comment_people_app_cases__code__comments_people_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonRef"
+                  },
+                  "title": "Response Comment People App Cases  Code  Comments People Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Comment People",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/comments/{comment_id}": {
+      "patch": {
+        "description": "Change a comment's body: its author only, within 15 minutes (else 409).",
+        "operationId": "edit_comment_app_cases__code__comments__comment_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "title": "Comment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Edit Comment",
         "tags": [
           "app"
         ]
@@ -7325,6 +7859,59 @@
           }
         },
         "summary": "Delegate Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/follow-up": {
+      "put": {
+        "description": "Put a step I hold aside until `at` (or back with null). 409 \"Take it first\" when nobody\nholds it and \"With <name>\" for another person's; 422 for a time that isn't in the future.",
+        "operationId": "set_follow_up_app_tasks__task_id__follow_up_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowUpIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Follow Up",
         "tags": [
           "app"
         ]

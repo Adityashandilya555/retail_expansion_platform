@@ -109,7 +109,7 @@ function unavailableFor(e: unknown): string | null {
 }
 
 /** PUT the file to Storage's signed URL: XMLHttpRequest, since fetch reports no upload progress. */
-function put(url: string, file: File, onProgress: (fraction: number) => void): Promise<void> {
+export function put(url: string, file: File, onProgress: (fraction: number) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url);

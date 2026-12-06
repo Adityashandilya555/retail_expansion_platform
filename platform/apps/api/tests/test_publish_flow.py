@@ -24,7 +24,7 @@ from zm_api.main import create_app
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
 
-from .conftest import JWT_SECRET, bearer, token
+from .conftest import JWT_SECRET, bearer, eventually, token
 from .test_publish import INI, PLATFORM_URL, engine_client, platform_sql, register, vault_sql
 from .test_tasks import START, Stack
 from .test_tasks_unit import matrix_retail
@@ -90,11 +90,14 @@ class Site:
         return response.json()
 
     def task(self, user: str, form_key: str, case: str) -> dict[str, Any]:
-        response = self.http.get(
-            "/app/tasks", params={"case": case, "scope": "mine"}, headers=self.as_user(user)
-        )
-        assert response.status_code == 200, response.text
-        (found,) = [t for t in response.json() if t["form_key"] == f"zm:{form_key}"]
+        def read() -> list[dict[str, Any]]:
+            response = self.http.get(
+                "/app/tasks", params={"case": case, "scope": "mine"}, headers=self.as_user(user)
+            )
+            assert response.status_code == 200, response.text
+            return [t for t in response.json() if t["form_key"] == f"zm:{form_key}"]
+
+        (found,) = eventually(read)
         return found
 
     def shortlist(self, case: str) -> None:

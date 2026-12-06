@@ -210,6 +210,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
       { kind: "stage_done", at: AT, stage: "bd_qualification" },
       { kind: "stage_started", at: AT, stage: "legal" },
     ],
+    starting: [],
     ...over,
   };
 }
@@ -223,6 +224,7 @@ export const sampleTask: TaskDetail = {
     case_code: "MX-0001",
     stage: "legal",
     created: AT,
+    priority: 50,
     assignee: null,
     form_key: "zm:legal_dd_checklist",
   },

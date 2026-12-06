@@ -385,6 +385,22 @@ def test_a_refused_deployment_keeps_the_engines_parse_report(op: OperatonClient)
 
 
 @respx.mock
+def test_a_delete_racing_the_job_executor_is_retried(op: OperatonClient) -> None:
+    """#261: a stage start runs as a job, so deleting a just-started instance can hit an
+    optimistic lock; the delete tries again instead of leaving an orphan."""
+    locked = httpx.Response(500, json={"type": "OptimisticLockingException", "message": "x"})
+    route = respx.delete(f"{BASE}/process-instance/pi-1").mock(
+        side_effect=[locked, locked, httpx.Response(204)]
+    )
+    run(op.delete_process_instance("pi-1"))
+    assert route.call_count == 3
+    other = httpx.Response(500, json={"type": "ProcessEngineException", "message": "x"})
+    respx.delete(f"{BASE}/process-instance/pi-2").mock(return_value=other)
+    with pytest.raises(OperatonError):
+        run(op.delete_process_instance("pi-2"))
+
+
+@respx.mock
 def test_modify_and_restart_send_the_instructions(op: OperatonClient) -> None:
     modify = respx.post(f"{BASE}/process-instance/pi-1/modification").respond(204)
     restart = respx.post(f"{BASE}/process-definition/def-1/restart").respond(204)
@@ -449,3 +465,46 @@ def test_claim_unclaim_delegate_resolve_paths(op: OperatonClient) -> None:
     assert sent["unclaim"] == b""
     assert json.loads(sent["delegate"]) == {"userId": "u2"}
     assert json.loads(sent["resolve"]) == {"variables": {}}
+
+
+@respx.mock
+def test_set_follow_up_puts_the_whole_task_back(op: OperatonClient) -> None:
+    """#250: `PUT /task/{id}` replaces every field `TaskDto.updateTask` reads (Operaton v2.2.2), so
+    the task is read first and sent back with only `followUp` changed."""
+    from datetime import UTC, datetime
+
+    held = {
+        "id": "t1",
+        "name": "Check",
+        "description": "d",
+        "assignee": "u1",
+        "owner": "u2",
+        "delegationState": "RESOLVED",
+        "due": "2026-10-20T09:00:00.000+0000",
+        "followUpDate": None,
+        "followUp": None,
+        "priority": 75,
+        "parentTaskId": None,
+        "caseInstanceId": None,
+        "tenantId": None,
+        "formKey": "zm:t1",  # read-only: never sent back
+        "created": "2026-10-18T09:00:00.000+0000",
+    }
+    respx.get(f"{BASE}/task/t1").respond(200, json=held)
+    put = respx.put(f"{BASE}/task/t1").mock(return_value=httpx.Response(204))
+    run(op.set_follow_up("t1", datetime(2026, 11, 1, 8, 30, tzinfo=UTC)))
+    assert body(put) == {
+        "name": "Check",
+        "description": "d",
+        "assignee": "u1",
+        "owner": "u2",
+        "delegationState": "RESOLVED",
+        "due": "2026-10-20T09:00:00.000+0000",
+        "followUp": "2026-11-01T08:30:00.000+0000",
+        "priority": 75,
+        "parentTaskId": None,
+        "caseInstanceId": None,
+        "tenantId": None,
+    }
+    run(op.set_follow_up("t1", None))
+    assert body(put)["followUp"] is None

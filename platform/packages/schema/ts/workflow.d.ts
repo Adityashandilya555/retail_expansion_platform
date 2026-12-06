@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json`, schema version 1.
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
  */
 export interface WorkflowV1 {
-  schema_version: 1;
+  schema_version: 2;
   org: Org;
   /**
    * @minItems 1
@@ -102,8 +102,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -126,6 +126,12 @@ export interface FieldPerformer {
    * A `user`-type field filled earlier in the case.
    */
   from_field: string;
+}
+export interface PeopleFromFieldPerformer {
+  /**
+   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   */
+  people_from_field: string;
 }
 export interface RolePerformer {
   /**
@@ -153,7 +159,7 @@ export interface Stage {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -161,12 +167,17 @@ export interface Task {
   show?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
-  skip_if?: string | InitiatorAtLeastRule | null;
+  skip_if?:
+    (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
   route?: Route[];
   /**
    * Due date, reminders, escalation and breach of the performer's step (#219).
    */
   sla?: Sla | null;
+  /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
   /**
    * False: nobody may ask a colleague to help with this step (#232).
    */
@@ -250,13 +261,98 @@ export interface Breach {
    */
   do: "approve" | "reject" | "send_back" | "close_case";
 }
+export interface FieldCondition {
+  field: string;
+  op:
+    | "eq"
+    | "ne"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "between"
+    | "is_set"
+    | "is_empty"
+    | "contains"
+    | "in"
+    | "not_in"
+    | "contains_any"
+    | "contains_all"
+    | "is_true"
+    | "is_false"
+    | "before"
+    | "after"
+    | "on_or_before"
+    | "on_or_after"
+    | "is_uploaded";
+  /**
+   * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
+   * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+   */
+  value?: number | number | string | (number | number)[] | string[] | FieldRef | null;
+}
+export interface FieldRef {
+  /**
+   * Compare with another field's value instead of a literal.
+   */
+  field: string;
+}
+export interface AllOf {
+  /**
+   * @minItems 1
+   */
+  all: [
+    FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule,
+    ...(FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule)[]
+  ];
+}
+export interface AnyOf {
+  /**
+   * @minItems 1
+   */
+  any: [
+    FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule,
+    ...(FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule)[]
+  ];
+}
+export interface NotOf {
+  not: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+}
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
 }
+export interface InitiatorInRule {
+  /**
+   * A department key: the person who started the case is in it, at any level.
+   */
+  initiator_in: string;
+}
+export interface OutcomeRule {
+  outcome: OutcomeRef;
+}
+export interface OutcomeRef {
+  task: string;
+  /**
+   * One of the task's outcome ids.
+   */
+  is: string;
+}
+export interface LegacyRule {
+  /**
+   * A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
+   * releases keep working. A draft or Publish refuses it: the next release rewrites it.
+   */
+  legacy: string;
+}
 export interface Route {
-  when: string | InitiatorAtLeastRule;
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
   to: string;
   label: string;
+}
+export interface PriorityRule {
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  then: "low" | "normal" | "high" | "urgent";
+  otherwise?: "low" | "normal" | "high" | "urgent";
 }
 export interface ParallelGroup {
   /**
@@ -348,6 +444,10 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
+  /**
+   * user: several people (a list of user ids), for a `people_from_field` performer (#250).
+   */
+  multiple?: boolean;
 }
 export interface DocumentRule {
   /**

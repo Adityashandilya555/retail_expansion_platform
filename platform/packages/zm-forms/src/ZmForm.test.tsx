@@ -338,6 +338,24 @@ describe("user field", () => {
   const picker = () => screen.getByLabelText(/Design executive/, { selector: "input" }) as HTMLInputElement;
   const dropdown = async () => (await screen.findByRole("listbox")).textContent;
 
+  test("a multiple user field is a multi-select of people and submits a list of ids (S3-52)", async () => {
+    const schema = {
+      type: "object",
+      properties: {
+        reviewers: { type: "array", items: { type: "string" }, uniqueItems: true, title: "Reviewers", "x-zm-type": "user", "x-zm-multiple": true },
+      },
+      "x-zm-layout": [{ key: "s", title: "Who", rows: [[{ field: "reviewers" }]] }],
+    } as unknown as typeof ALLOC;
+    const loadPeople = loader();
+    const { user, onSubmit } = renderForm({ schema, loadPeople });
+    expect(loadPeople).toHaveBeenCalledWith("reviewers");
+    await user.click(screen.getByLabelText("Reviewers", { selector: "input" }));
+    await user.click(await screen.findByRole("option", { name: /Dev Menon/ }));
+    await user.click(screen.getByRole("option", { name: /asha\.b@matrix\.test/ }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ reviewers: ["u-dev", "u-asha-b"] });
+  });
+
   test("a searchable picker; two people of one name are told apart by email; submits the picked id", async () => {
     const loadPeople = loader();
     const { user, onSubmit } = renderForm({ schema: ALLOC, loadPeople });

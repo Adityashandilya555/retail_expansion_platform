@@ -27,6 +27,7 @@
           "key": "tasks",
           "description": "Tasks tab: the case's open tasks and decision history.",
           "allowed_blocks": [
+            "case_comments",
             "case_tasks"
           ]
         },
@@ -34,7 +35,8 @@
           "key": "activity",
           "description": "Activity tab: what happened on the case.",
           "allowed_blocks": [
-            "case_activity"
+            "case_activity",
+            "case_comments"
           ]
         },
         {
@@ -87,6 +89,22 @@
         "version": 1,
         "description": "What happened on the case, oldest first: created, each stage started, done or closed, and each submitted task, with who and when. No form values.",
         "regions": [
+          "activity"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        }
+      }
+    },
+    "case_comments": {
+      "1": {
+        "name": "case_comments",
+        "version": 1,
+        "description": "The case's comment thread: every comment on the case and on its tasks, oldest first, with a box to add one, mention people and attach files.",
+        "regions": [
+          "tasks",
           "activity"
         ],
         "props": {
@@ -320,7 +338,7 @@
       "1": {
         "name": "task_inbox",
         "version": 1,
-        "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page.",
+        "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column shows once any task is not normal, and tasks the holder put aside for later are under Later.",
         "regions": [
           "main",
           "aside"
@@ -355,7 +373,8 @@
                   "stage",
                   "created",
                   "due",
-                  "assignee"
+                  "assignee",
+                  "priority"
                 ]
               }
             }

@@ -2,8 +2,10 @@
 (platform/prototype/matrix.py:160-334).
 
 Changes from the prototype (#19): no `historyTimeToLive` (D7); form keys are plain `zm:<id>`
-strings, never expressions; a user task takes either an assignee expression or a comma list of
-candidate groups; several listeners can be set on an inline end event. Output is deterministic:
+strings, never expressions; a user task takes an assignee expression, candidate users (an
+expression over a `people_from_field` variable) or a comma list of candidate groups, and may set
+`operaton:priority` (#250: a number, or the one generated attribute expression, built only from a
+validated rule); several listeners can be set on an inline end event. Output is deterministic:
 nodes and flows keep insertion order and coordinates are formatted with fixed precision.
 """
 
@@ -14,6 +16,8 @@ from xml.sax.saxutils import escape, quoteattr
 from zm_schema.semantics import EXPRESSION
 
 NAMESPACE = "https://z-matrix/workflow"
+RETRY_CYCLE = "R3/PT1M"
+"""An async point's job (#261): three tries a minute apart, then an incident for the owner."""
 
 
 class CompileError(ValueError):
@@ -159,6 +163,9 @@ class Proc:
                 f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
                 "</bpmn:timerEventDefinition></operaton:taskListener>"
             )
+        if n.get("async_before"):
+            cycle = "operaton:failedJobRetryTimeCycle"
+            inner += f"<{cycle}>{RETRY_CYCLE}</{cycle}>"
         if n["kind"] == "call":
             inner += (
                 '<operaton:in businessKey="#{execution.processBusinessKey}" />'
@@ -186,11 +193,14 @@ class Proc:
             who = (
                 f" operaton:assignee={quoteattr(n['assignee'])}"
                 if n.get("assignee")
+                else f" operaton:candidateUsers={quoteattr(n['users'])}"
+                if n.get("users")
                 else f' operaton:candidateGroups="{n["groups"]}"'
             )
             due = f" operaton:dueDate={quoteattr(n['due'])}" if n.get("due") else ""
+            prio = f" operaton:priority={quoteattr(n['priority'])}" if n.get("priority") else ""
             return (
-                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}>'
+                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}{prio}>'
                 f"{ext}</bpmn:userTask>"
             )
         if k == "xor":
@@ -198,9 +208,10 @@ class Proc:
         if k == "par":
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":
+            wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""
             return (
                 f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
-                f'operaton:calledElementBinding="deployment">{ext}</bpmn:callActivity>'
+                f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
             )
         if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
             return (

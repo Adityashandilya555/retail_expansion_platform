@@ -23,6 +23,7 @@ import datetime
 import json
 import os
 import sys
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -141,11 +142,16 @@ def _value(name: str, prop: Mapping[str, Any]) -> Any:
 
 
 def task(s: Session, who: str, task_id: str, code: str) -> dict[str, Any]:
-    found = [
-        t
-        for t in s.ok(who, "GET", "/app/tasks", params={"case": code})
-        if t["form_key"] == f"zm:{task_id}"
-    ]
+    found: list[dict[str, Any]] = []
+    for _ in range(100):  # a stage starts as a job (#261), seconds after the step before it
+        found = [
+            t
+            for t in s.ok(who, "GET", "/app/tasks", params={"case": code})
+            if t["form_key"] == f"zm:{task_id}"
+        ]
+        if found:
+            break
+        time.sleep(0.2)
     if not found:
         raise DemoError(f"{who} doesn't see {task_id} of {code}")
     return found[0]
@@ -193,12 +199,12 @@ def drive(http: httpx.Client, code: str, users: list[Mapping[str, Any]]) -> list
     for who, step in THROUGH_LEGAL:
         submit(s, who, step, third)
 
-    if not any(
-        t["case_code"] == first and t["form_key"] == "zm:legal_dd_checklist"
-        for t in s.ok("legal1", "GET", "/app/tasks")
-    ):
-        raise DemoError(f"Legal L1's My work doesn't show legal_dd_checklist under {first}")
-    stages = {c: open_stages(s, c) for c in (first, second, third)}
+    task(s, "legal1", "legal_dd_checklist", first)  # raises if Legal L1 never sees it
+    for _ in range(100):  # the third case's next stage starts as a job (#261)
+        stages = {c: open_stages(s, c) for c in (first, second, third)}
+        if stages[third] and "legal" not in stages[third] and stages[second]:
+            break
+        time.sleep(0.2)
     if "legal" not in stages[first] or stages[second] != {"bd_qualification"}:
         raise DemoError(f"cases aren't where the demo needs them: {stages}")
     if "legal" in stages[third] or not stages[third]:

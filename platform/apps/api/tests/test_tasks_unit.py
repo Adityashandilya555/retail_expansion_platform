@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -161,6 +162,25 @@ def test_every_routing_variable_is_sent_and_only_scalars_within_the_text_column(
         "short": "ok",
         "long": None,
     }
+
+
+def test_options_checklists_and_documents_reach_the_engine_as_strings_a_rule_can_test() -> None:
+    """#214: a rule on a multi_select or checklist tests `,a,b,`; on a document, its key."""
+    values = {
+        "tags": ["a", "b"],
+        "docs": {"gst": "yes", "pan": "no"},
+        "lease": {"key": "c/lease.pdf", "sha256": "0" * 64, "name": "lease.pdf"},
+    }
+    assert tasks.routing_values(list(values), values) == {
+        "tags": ",a,b,",
+        "docs": ",gst,",
+        "lease": "c/lease.pdf",
+    }
+    # a v1 release keeps what its legacy rules were written for: null (a release never changes)
+    assert tasks.routing_values(list(values), values, encode=False) == dict.fromkeys(values)
+    assert not tasks.encodes_lists({"schema_version": 1})
+    assert tasks.encodes_lists({"schema_version": 2})
+    assert not tasks.encodes_lists({})
 
 
 def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
@@ -368,13 +388,13 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def bump(ctx: Any, sid: uuid.UUID) -> None:
         out.append(("attempt",))
 
-    async def names(ctx: Any, sub: tasks.Submission) -> list[str]:
-        return ["fin_supervisor_outcome"]
+    async def engine_values(ctx: Any, sub: tasks.Submission) -> dict[str, Any]:
+        return sub.engine_values(["fin_supervisor_outcome"])
 
     monkeypatch.setattr(tasks, "commit", commit)
     monkeypatch.setattr(tasks, "_set_status", set_status)
     monkeypatch.setattr(tasks, "_bump_attempts", bump)
-    monkeypatch.setattr(tasks, "_routing_names", names)
+    monkeypatch.setattr(tasks, "_engine_values", engine_values)
     return out
 
 
@@ -638,3 +658,235 @@ def test_task_items_carry_due(monkeypatch: pytest.MonkeyPatch) -> None:
         "2026-12-07T09:30:00+00:00",
         None,
     ]
+
+
+# ── richer tasks (#250) ──
+
+
+class _Db:
+    def connect(self) -> "_Db":
+        return self
+
+    async def __aenter__(self) -> "_Db":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+
+class InboxEngine:
+    """Operaton's task queries over a fixed set of tasks: assignee, candidate groups, and
+    candidate users (a task's `candidates`), with `unassigned`."""
+
+    def __init__(self, found: list[dict]) -> None:
+        self.found = found
+        self.queries: list[dict] = []
+        self.follow_ups: list[tuple[str, Any]] = []
+
+    async def all_tasks(self, query: dict) -> list[dict]:
+        self.queries.append(query)
+        out = []
+        for t in self.found:
+            if "assignee" in query and t.get("assignee") == query["assignee"]:
+                out.append(t)
+            elif query.get("unassigned") and t.get("assignee") is None:
+                if query.get("candidateUser") in t.get("candidates", []):
+                    out.append(t)
+                elif set(query.get("candidateGroups", [])) & set(t.get("groups", [])):
+                    out.append(t)
+        return out
+
+    async def process_instances(self, ids: list[str]) -> list[dict]:
+        return [{"id": "p1", "businessKey": "C-1"}]
+
+    async def set_follow_up(self, task_id: str, at: Any) -> None:
+        self.follow_ups.append((task_id, at))
+
+
+def inbox(
+    monkeypatch: pytest.MonkeyPatch, engine: InboxEngine, people: dict[uuid.UUID, tasks.Person]
+) -> Any:
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+
+    async def cases_by_code(conn: Any, codes: Any) -> dict:
+        return {"C-1": case}
+
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: {"flows": [{"key": "f", "stages": []}]}}
+
+    async def person(conn: Any, user_id: uuid.UUID) -> tasks.Person:
+        return people[user_id]
+
+    monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+
+    async def names_of(conn: Any, ids: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "names_of", names_of)
+    return SimpleNamespace(operaton=engine, db=_Db())
+
+
+def op_task(tid: str, **fields: Any) -> dict:
+    return {
+        "id": tid,
+        "processInstanceId": "p1",
+        "taskDefinitionKey": tid,
+        "created": "2026-12-05T09:00:00.000+0000",
+        **fields,
+    }
+
+
+def test_urgent_task_sorts_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC1: priority first, then the earlier due date (none last), then age, then id."""
+    me = tasks.Person(uuid.uuid4(), {"bd": 1})
+    found = [
+        op_task(
+            "normal_soon", assignee=str(me.id), priority=50, due="2026-12-06T09:00:00.000+0000"
+        ),
+        op_task("low", assignee=str(me.id), priority=25, due="2026-12-01T09:00:00.000+0000"),
+        op_task("urgent_no_due", assignee=str(me.id), priority=100),
+        op_task(
+            "normal_later", assignee=str(me.id), priority=50, due="2026-12-09T09:00:00.000+0000"
+        ),
+        op_task("normal_no_due", assignee=str(me.id), priority=50),
+        op_task("high", assignee=str(me.id), priority=75, followUp="2026-12-20T09:00:00.000+0000"),
+    ]
+    ctx = inbox(monkeypatch, InboxEngine(found), {me.id: me})
+    got = asyncio.run(tasks.list_tasks(ctx, me.id))
+    assert [t.id for t in got] == [
+        "urgent_no_due",
+        "high",
+        "normal_soon",
+        "normal_later",
+        "normal_no_due",
+        "low",
+    ]
+    assert [t.priority for t in got] == [100, 75, 50, 50, 50, 25]
+    assert (
+        got[1].follow_up is not None and got[1].follow_up.isoformat() == "2026-12-20T09:00:00+00:00"
+    )
+    assert got[0].follow_up is None
+    assert [tasks.priority_label(t.priority) for t in got] == [
+        "Urgent",
+        "High",
+        "Normal",
+        "Normal",
+        "Normal",
+        "Low",
+    ]
+
+
+def held_view(me: tasks.Person, assignee: str | None, holder_name: str | None = None) -> Any:
+    item = tasks.TaskItem(
+        id="t1",
+        name="Check",
+        flow="f",
+        case_code="C-1",
+        stage=None,
+        created=datetime(2026, 12, 5, 9, 0, tzinfo=UTC),
+        assignee=assignee,
+        form_key=None,
+    )
+    return SimpleNamespace(
+        item=item, task={"id": "t1", "assignee": assignee}, assignee_name=holder_name, me=me
+    )
+
+
+def test_follow_up_only_by_the_assignee_and_moves_to_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC2: the holder sets a future follow-up (the item carries it, so the inbox files it under
+    Later); an unassigned task is 409 "Take it first", another's "With <name>", a past date 422,
+    and a task the user can't open stays 404 (`open_task`)."""
+    me = tasks.Person(uuid.uuid4(), {"bd": 1})
+    engine = InboxEngine([])
+    ctx: Any = SimpleNamespace(operaton=engine, db=_Db())
+    now = datetime.now(UTC)
+    later = now + timedelta(days=3)
+    views: dict[str, Any] = {}
+
+    async def open_task(ctx: Any, user_id: uuid.UUID, task_id: str) -> Any:
+        if task_id not in views:
+            raise NotFound("No such task")
+        return views[task_id]
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    views["mine"] = held_view(me, str(me.id))
+    views["free"] = held_view(me, None)
+    views["theirs"] = held_view(me, str(uuid.uuid4()), "Ravi")
+
+    item = asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
+    assert item.follow_up == later and engine.follow_ups == [("mine", later)]
+    assert item.follow_up > now  # Later, not Now
+    asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", None))
+    assert engine.follow_ups[-1] == ("mine", None)
+
+    with pytest.raises(errors.Conflict, match="Take it first"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "free", later))
+    with pytest.raises(errors.Conflict, match="With Ravi"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "theirs", later))
+    with pytest.raises(errors.FormInvalid) as e:
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", now - timedelta(minutes=1)))
+    assert e.value.errors[0].path == "/at"
+    with pytest.raises(NotFound):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "elsewhere", later))
+    assert len(engine.follow_ups) == 2  # none of the refusals reached Operaton
+
+
+def test_both_candidates_see_it_until_one_takes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC3: a task naming two candidate users is in both inboxes (the third query), and once one
+    takes it, it is only in theirs. Both may open it; once taken, only the holder may submit."""
+    ana = tasks.Person(uuid.uuid4(), {})
+    raj = tasks.Person(uuid.uuid4(), {})
+    other = tasks.Person(uuid.uuid4(), {})
+    t = op_task("review", candidates=[str(ana.id), str(raj.id)])
+    engine = InboxEngine([t])
+    ctx = inbox(monkeypatch, engine, {p.id: p for p in (ana, raj, other)})
+
+    def listed(p: tasks.Person) -> list[str]:
+        return [i.id for i in asyncio.run(tasks.list_tasks(ctx, p.id))]
+
+    assert listed(ana) == ["review"] and listed(raj) == ["review"] and listed(other) == []
+    asked = [{k: v for k, v in q.items() if k != "sorting"} for q in engine.queries]
+    assert {"candidateUser": str(ana.id), "unassigned": True} in asked
+    assert tasks.may_open(raj, t, set(), None, {str(ana.id), str(raj.id)}) is True
+    with pytest.raises(NotFound):
+        tasks.may_open(other, t, set(), None, {str(ana.id), str(raj.id)})
+
+    t["assignee"] = str(ana.id)  # Ana takes it
+    assert listed(ana) == ["review"] and listed(raj) == []
+    assert tasks.may_open(raj, t, set(), None, {str(ana.id), str(raj.id)}) is False
+    assert tasks.may_open(ana, t, set(), None, {str(ana.id), str(raj.id)}) is True
+
+
+def test_a_multiple_user_field_is_sent_to_the_engine_as_a_comma_list() -> None:
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert tasks.routing_values(["reviewers", "tags"], {"reviewers": [a, b], "tags": ["x"]}) == {
+        "reviewers": f"{a},{b}",  # plain: `candidateUsers` reads it as it is
+        "tags": ",x,",  # a list of options, comma-wrapped (#214)
+    }
+
+
+def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#250: `team` also asks Operaton for each team member's `candidateUser` tasks, so a step
+    naming people (not a group) shows to the lead."""
+    lead = tasks.Person(uuid.uuid4(), {"bd": 2})
+    ana, raj = uuid.uuid4(), uuid.uuid4()
+    t = op_task("review", candidates=[str(ana)])
+    engine = InboxEngine([t])
+    ctx = inbox(monkeypatch, engine, {lead.id: lead})
+
+    async def active(conn: Any) -> None:
+        return None
+
+    async def members(conn: Any, departments: Any) -> list[uuid.UUID]:
+        assert set(departments) == {"bd"}
+        return [ana, raj]
+
+    monkeypatch.setattr(tasks.releases, "active_release", active)
+    monkeypatch.setattr(tasks, "team_members", members)
+    asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
+    asked = {q.get("candidateUser") for q in engine.queries}
+    assert {str(ana), str(raj)} <= asked

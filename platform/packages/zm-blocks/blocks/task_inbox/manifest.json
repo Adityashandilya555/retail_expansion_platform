@@ -1,7 +1,7 @@
 {
   "name": "task_inbox",
   "version": 1,
-  "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page.",
+  "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column shows once any task is not normal, and tasks the holder put aside for later are under Later.",
   "regions": ["main", "aside"],
   "props": {
     "type": "object",
@@ -10,7 +10,7 @@
       "scope": { "enum": ["mine", "team"], "default": "mine" },
       "flow": { "type": "string" },
       "group_by": { "enum": ["case", "none"], "default": "case" },
-      "columns": { "type": "array", "items": { "enum": ["case", "task", "stage", "created", "due", "assignee"] } }
+      "columns": { "type": "array", "items": { "enum": ["case", "task", "stage", "created", "due", "assignee", "priority"] } }
     }
   }
 }

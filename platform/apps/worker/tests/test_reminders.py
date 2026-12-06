@@ -14,7 +14,7 @@ from zm_worker import reminders
 
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 WORKFLOW = {
-    "schema_version": 1,
+    "schema_version": 2,
     "org": {"departments": [{"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]}]},
     "flows": [
         {

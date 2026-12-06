@@ -37,7 +37,7 @@ from zm_api.releases import cache_clear
 from zm_api.users import create_owner
 from zm_worker import invites
 
-from .conftest import bearer, token
+from .conftest import bearer, eventually, token
 from .test_publish import INI, VAULTS, engine_client, platform_sql, register, vault_sql
 from .test_tasks import Stack, env_vars
 
@@ -261,7 +261,7 @@ def test_the_admin_invites_priya_legal_l1_who_then_sees_legal_tasks(world: World
     start = {"flow": "store_launch", "values": {"store_name": "Koramangala", "city": "Bengaluru"}}
     started = world.http.post("/app/cases", json=start, headers=world.access[PRIYA])
     assert started.status_code == 201, started.text
-    assert world.tasks(PRIYA) == {"zm:ppl_l1"}
+    assert eventually(lambda: world.tasks(PRIYA)) == {"zm:ppl_l1"}
 
 
 def test_listing_filters_by_status_and_never_shows_an_invite_token(
@@ -553,7 +553,7 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     # a case started now: the role's step is in the holder's list and absent for a non-holder
     start = {"flow": "store_launch", "values": {"store_name": "Indiranagar", "city": "Bengaluru"}}
     assert world.http.post("/app/cases", json=start, headers=world.access[PRIYA]).status_code == 201
-    assert "zm:ppl_cfo" in world.tasks(PRIYA)
+    assert "zm:ppl_cfo" in eventually(lambda: world.tasks(PRIYA))  # the stage starts as a job
     assert "zm:ppl_cfo" not in world.tasks(ADMIN)
 
     # moved: the next lookups follow, for the open case and for one started after the move
@@ -565,7 +565,10 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     assert "zm:ppl_cfo" not in world.tasks(PRIYA)
     again = {**start, "values": {**start["values"], "store_name": "Jayanagar"}}
     assert world.http.post("/app/cases", json=again, headers=world.access[PRIYA]).status_code == 201
-    cfo_tasks = world.http.get("/app/tasks", headers=world.access[ADMIN]).json()
+    cfo_tasks = eventually(
+        lambda: world.http.get("/app/tasks", headers=world.access[ADMIN]).json(),
+        lambda ts: [t["form_key"] for t in ts].count("zm:ppl_cfo") == 2,
+    )
     assert [t["form_key"] for t in cfo_tasks].count("zm:ppl_cfo") == 2
 
 
