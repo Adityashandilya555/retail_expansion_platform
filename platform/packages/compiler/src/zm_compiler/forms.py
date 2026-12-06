@@ -80,8 +80,10 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
             "required": ["key", "sha256", "name"],
             "additionalProperties": False,
         }
+        if f.document and many_files(f):  # #221: a list of files, counted by the API's rules
+            s = {"type": "array", "items": s}
         if f.document:
-            s["x-zm-document"] = f.document.model_dump(mode="json")
+            s["x-zm-document"] = f.document.model_dump(mode="json", exclude_none=True)
     else:  # computed
         s = {"type": "number", "readOnly": True}
     s["title"] = f.label
@@ -95,13 +97,28 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         s["x-zm-formula"] = f.formula
     if f.options:
         s["x-zm-options"] = [o.model_dump(mode="json") for o in f.options]
+    # #221: checked by @zm/forms and the API (zm_schema.forms.rule_errors), not by the schema
+    for name, rule in (
+        ("validate", f.validate_),
+        ("visible-if", f.visible_if),
+        ("required-if", f.required_if),
+        ("pick-from", f.pick_from),
+    ):
+        if rule is not None:
+            s[f"x-zm-{name}"] = rule.model_dump(mode="json", by_alias=True, exclude_none=True)
     return s
+
+
+def many_files(f: FieldDef) -> bool:
+    """A document field whose value is a list of files: one with a file count other than 1."""
+    d = f.document
+    return d is not None and (d.min_files or d.max_files) is not None and d.max_files != 1
 
 
 def _layout(form: Form | None) -> list[dict[str, Any]]:
     if form is None:
         return []
-    return [s.model_dump(mode="json", exclude_none=True) for s in form.sections]
+    return [s.model_dump(mode="json", by_alias=True, exclude_none=True) for s in form.sections]
 
 
 def build_form(

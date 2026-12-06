@@ -274,7 +274,16 @@ async def test_no_token_a_revoked_one_or_a_sign_in_token_is_401_and_runs_nothing
 
 # --- integration: the pilot vault ----------------------------------------------------------
 
-SLOT = {"accept": ["pdf"], "max_mb": 25, "required": False, "keep_versions": True, "section": None}
+SLOT = {
+    "accept": ["pdf"],
+    "max_mb": 25,
+    "required": False,
+    "keep_versions": True,
+    "section": None,
+    "required_if": None,
+    "min_files": None,
+    "max_files": None,
+}
 
 
 async def _token(c: Clients) -> str:

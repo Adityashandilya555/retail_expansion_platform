@@ -99,6 +99,8 @@ def engine_value(value: Any) -> Any:
     `,a,b,`; an uploaded document its storage key. Other objects and lists can't go: None."""
     if _is_document(value):
         return value["key"]
+    if isinstance(value, list) and value and all(_is_document(x) for x in value):
+        return ",".join(x["key"] for x in value)  # a slot's files (#221): set when there is one
     if isinstance(value, list) and all(isinstance(x, str) for x in value):
         return "," + ",".join(value) + ","
     if isinstance(value, dict) and all(v in ("yes", "no", "na") for v in value.values()):
@@ -109,8 +111,8 @@ def engine_value(value: Any) -> Any:
 
 
 def _set(value: Any) -> bool:
-    """Filled: not None, not "", and a list (as a set of items) not empty."""
-    return value is not None and value != "" and value != set()
+    """Filled: not None, not "", and a list (as a set of items, or a slot's files) not empty."""
+    return value is not None and value != "" and value != set() and value != []
 
 
 # ── evaluation ───────────────────────────────────────────────────────────────

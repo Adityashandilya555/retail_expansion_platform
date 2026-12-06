@@ -84,6 +84,9 @@ SLOT = {
     "max_mb": 25,
     "required": False,
     "keep_versions": True,
+    "required_if": None,
+    "min_files": None,
+    "max_files": None,
     "section": None,
 }
 
@@ -535,6 +538,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "options": [],
             "template_rows": [],
             "seed_from": "",
+            "validate": None,
+            "visible_if": None,
+            "required_if": None,
             "formula": "",
         },
         lambda d: d["fields"]["gst_no"],
@@ -549,6 +555,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required": False,
             "template_rows": [],
             "seed_from": "",
+            "validate": None,
+            "visible_if": None,
+            "required_if": None,
             "formula": "",
         },
         lambda d: d["fields"]["site_name"],
@@ -1143,6 +1152,9 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "validate": None,
+        "visible_if": None,
+        "required_if": None,
         "formula": "",
     }
     section = ARGS["arrange_form"]["sections"][0]
@@ -2297,3 +2309,50 @@ def test_removing_a_lane_with_tasks_needs_the_owners_yes(held: SimpleNamespace) 
     result = call(held, "remove_lane", sent("remove_lane", {**args, "confirmed": False}))
     assert result["ok"] is False and "nso_signoff" in result["summary"]
     assert held.doc == matrix_retail()
+
+
+def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> None:
+    """Issue 221: add_field takes validate, visible_if and required_if (a null one is left out);
+    add_document_slot takes required_if and the file counts; update_field clears a null rule."""
+    gstin = {
+        "key": "gstin",
+        "type": "text",
+        "label": "GSTIN",
+        "required": False,
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
+        "visible_if": None,
+        "required_if": None,
+    }
+    result = call(held, "add_field", sent("add_field", gstin))
+    assert result["ok"], result
+    assert held.doc["fields"]["gstin"]["validate"]["message"] == "15"
+    assert "visible_if" not in held.doc["fields"]["gstin"]
+    changes = {k: v for k, v in gstin.items() if k != "type"} | {"validate": None}
+    result = call(held, "update_field", sent("update_field", changes))
+    assert result["ok"], result
+    assert "validate" not in held.doc["fields"]["gstin"]
+
+    photos = {
+        "task_id": "bd_upload_loi",
+        "key": "loi_photos",
+        "label": "Site photos",
+        **SLOT,
+        "min_files": 2,
+        "max_files": 5,
+    }
+    result = call(held, "add_document_slot", sent("add_document_slot", photos))
+    assert result["ok"], result
+    rule = held.doc["fields"]["loi_photos"]["document"]
+    assert (rule["min_files"], rule["max_files"]) == (2, 5)
+    when = {"field": "loi_photos", "op": "is_uploaded"}
+    found = tools.add_document_slot(
+        held.doc,
+        tools.DocumentSlot.model_validate(
+            {**photos, "key": "lease", "label": "Lease", "required_if": when, "draft_sha256": "x"}
+        ),
+    )
+    assert found[0]["value"]["required_if"] == when

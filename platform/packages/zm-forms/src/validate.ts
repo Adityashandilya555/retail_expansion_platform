@@ -1,6 +1,7 @@
 // Ajv 2020 for compiled forms (#19). Paths match the API's (zm_schema.submission_errors) by the shared fixtures.
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import { evaluate, type Condition } from "./conditions";
 
 export type FieldSchema = {
   type?: string;
@@ -14,7 +15,7 @@ export type FieldSchema = {
 };
 
 /** A `Section` of workflow.json as compiled into `x-zm-layout` (the API may drop sections, so `rows` can be empty). */
-export type FormSection = { key: string; title: string; rows: { field: string; span?: number }[][] };
+export type FormSection = { key: string; title: string; rows: { field: string; span?: number }[][]; visible_if?: Condition; required_if?: Condition };
 
 /** A compiled form: `FormSpec.schema` from the compiler. */
 export type FormSchema = {
@@ -33,7 +34,7 @@ export type FieldError = { path: string; message: string };
 /** Shared with @zm/blocks (manifest props). `strictTypes` off: compiled `then` branches carry `minLength` without `type`. */
 export const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -49,14 +50,127 @@ function toFieldError(e: ErrorObject): FieldError | null {
   return { path: e.instancePath, message: e.message ?? "Invalid" };
 }
 
-/** Errors sorted by path (code points, like Python's `sorted`), one per path. */
-export function formErrors(schema: FormSchema, values: Record<string, unknown>): FieldError[] {
+/** Errors sorted by path (code points, like Python's `sorted`), one per path: the schema's, then the form rules' (issue 221), none
+ * at a field its rule hides. `today`: the local date, for a date bound of `today` or an offset. */
+export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date()): FieldError[] {
   const validate = ajv.compile(schema); // cached per schema object
-  if (validate(values)) return [];
+  const hidden = hiddenFields(schema, values);
   const byPath = new Map<string, FieldError>();
-  for (const e of validate.errors ?? []) {
+  for (const e of validate(values) ? [] : (validate.errors ?? [])) {
     const f = toFieldError(e);
-    if (f && !byPath.has(f.path)) byPath.set(f.path, f);
+    if (f && !byPath.has(f.path) && !hidden.has(unescape(f.path.split("/")[1] ?? ""))) byPath.set(f.path, f);
+  }
+  for (const [field, message] of Object.entries(ruleErrors(schema, values, hidden, today))) {
+    const path = `/${escape(field)}`;
+    if (!byPath.has(path)) byPath.set(path, { path, message });
   }
   return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+const unescape = (part: string) => part.replaceAll("~1", "/").replaceAll("~0", "~");
+
+// ── form rules (issue 221): as zm_schema.forms, which the API runs on every submit ──
+
+type Values = Record<string, unknown>;
+const typesOf = (schema: FormSchema) => Object.fromEntries(Object.entries(schema.properties).map(([k, p]) => [k, p["x-zm-type"] ?? ""]));
+const holds = (rule: unknown, values: Values, types: Record<string, string>) => evaluate(rule as Condition, values, types);
+const cells = (s: FormSection) => s.rows.flat().map((c) => c.field);
+const empty = (v: unknown) =>
+  v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
+
+/** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out. */
+export function hiddenFields(schema: FormSchema, values: Values): Set<string> {
+  const props = schema.properties;
+  const types = typesOf(schema);
+  let hidden = new Set<string>();
+  for (let i = 0; i <= Object.keys(props).length; i++) {
+    const seen = Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
+    const now = new Set(Object.entries(props).flatMap(([k, p]) => ("x-zm-visible-if" in p && !holds(p["x-zm-visible-if"], seen, types) ? [k] : [])));
+    for (const section of schema["x-zm-layout"] ?? []) if (section.visible_if && !holds(section.visible_if, seen, types)) cells(section).forEach((f) => now.add(f));
+    const same = now.size === hidden.size && [...now].every((k) => hidden.has(k));
+    hidden = now;
+    if (same) break;
+  }
+  return new Set([...hidden].filter((k) => k in props));
+}
+
+/** The fields a `required_if` (the field's, or its section's) makes required now. */
+export function requiredNow(schema: FormSchema, values: Values, hidden: Set<string> = hiddenFields(schema, values)): Set<string> {
+  const types = typesOf(schema);
+  const seen = Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
+  const out = new Set(Object.entries(schema.properties).flatMap(([k, p]) => ("x-zm-required-if" in p && holds(p["x-zm-required-if"], seen, types) ? [k] : [])));
+  for (const section of schema["x-zm-layout"] ?? []) if (section.required_if && holds(section.required_if, seen, types)) cells(section).forEach((f) => out.add(f));
+  return out;
+}
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** A date bound as YYYY-MM-DD: `today`, an offset from it (`P30D`, `-P1Y`), or a date field's value. */
+function bound(b: unknown, values: Values, today: Date): string | null {
+  if (b && typeof b === "object") {
+    const v = values[(b as { field: string }).field];
+    return typeof v === "string" && v ? v : null;
+  }
+  if (b === "today") return iso(today);
+  const m = /^([+-]?)P(\d+)([DWMY])$/.exec(String(b));
+  if (!m) return null;
+  const n = Number(m[2]) * (m[1] === "-" ? -1 : 1);
+  if (m[3] === "D" || m[3] === "W") return iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n * (m[3] === "W" ? 7 : 1)));
+  const months = today.getMonth() + n * (m[3] === "Y" ? 12 : 1);
+  const last = new Date(today.getFullYear(), months + 1, 0).getDate(); // 31 Jan + 1 month: 28/29 Feb
+  return iso(new Date(today.getFullYear(), months, Math.min(today.getDate(), last)));
+}
+
+/** The whole value matches; a pattern this browser can't read passes here (the API checks it on submit). */
+function matches(pattern: string, v: string): boolean {
+  try {
+    return new RegExp(`^(?:${pattern})$`).test(v);
+  } catch {
+    return true;
+  }
+}
+
+type Checks = { min?: number; max?: number; min_length?: number; max_length?: number; pattern?: string; min_date?: unknown; max_date?: unknown; message?: string };
+
+function check(rule: Checks, v: unknown, values: Values, today: Date): string | null {
+  if (typeof v === "number") {
+    if (rule.min !== undefined && v < rule.min) return `At least ${rule.min}`;
+    if (rule.max !== undefined && v > rule.max) return `At most ${rule.max}`;
+  }
+  if (typeof v !== "string") return null;
+  const length = [...v].length; // code points, as Python's len
+  if (rule.min_length !== undefined && length < rule.min_length) return `At least ${rule.min_length} characters`;
+  if (rule.max_length !== undefined && length > rule.max_length) return `At most ${rule.max_length} characters`;
+  if (rule.pattern !== undefined && !matches(rule.pattern, v)) return rule.message ?? "Not in the expected format";
+  const low = rule.min_date === undefined ? null : bound(rule.min_date, values, today);
+  if (low && v < low) return `On or after ${low}`;
+  const high = rule.max_date === undefined ? null : bound(rule.max_date, values, today);
+  if (high && v > high) return `On or before ${high}`;
+  return null;
+}
+
+/** Field → the first form rule its value breaks: required_if, then its checks (`x-zm-validate`), then a list of files' counts. */
+export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date): Record<string, string> {
+  const needed = requiredNow(schema, values, hidden);
+  const out: Record<string, string> = {};
+  for (const [k, p] of Object.entries(schema.properties)) {
+    const v = values[k];
+    if (hidden.has(k) || p.readOnly) continue;
+    if (empty(v)) {
+      if (needed.has(k)) out[k] = "Required";
+      continue;
+    }
+    const problem = check((p["x-zm-validate"] ?? {}) as Checks, v, values, today);
+    if (problem) out[k] = problem;
+    const files = (p["x-zm-document"] ?? {}) as { min_files?: number; max_files?: number };
+    if (Array.isArray(v) && files.min_files !== undefined && v.length < files.min_files) out[k] ??= `Add at least ${files.min_files} files`;
+    if (Array.isArray(v) && files.max_files !== undefined && v.length > files.max_files) out[k] ??= `At most ${files.max_files} files`;
+  }
+  return out;
+}
+
+/** `values` without the fields the form's rules hide: what a submit sends (the API drops them too). */
+export function visibleValues(schema: FormSchema, values: Values): Values {
+  const hidden = hiddenFields(schema, values);
+  return Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
 }

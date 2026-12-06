@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "gstin": {
+      "title": "GSTIN",
+      "type": "string",
+      "x-zm-type": "text",
+      "x-zm-validate": {
+        "message": "Enter a 15-character GSTIN",
+        "pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]"
+      }
+    },
+    "msme_certificate": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "sha256",
+        "name"
+      ],
+      "title": "MSME certificate",
+      "type": "object",
+      "x-zm-document": {
+        "accept": [
+          "pdf"
+        ],
+        "keep_versions": false,
+        "max_mb": 25
+      },
+      "x-zm-required-if": {
+        "field": "msme_registered",
+        "op": "is_true"
+      },
+      "x-zm-type": "document",
+      "x-zm-visible-if": {
+        "field": "msme_registered",
+        "op": "is_true"
+      }
+    },
+    "msme_registered": {
+      "title": "MSME registered",
+      "type": "boolean",
+      "x-zm-type": "yes_no"
+    },
+    "signed_on": {
+      "format": "date",
+      "title": "Signed on",
+      "type": "string",
+      "x-zm-type": "date"
+    },
+    "site_name": {
+      "title": "Vendor name",
+      "type": "string",
+      "x-zm-type": "text",
+      "x-zm-validate": {
+        "max_length": 50,
+        "min_length": 3
+      }
+    },
+    "site_photos": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "sha256",
+          "name"
+        ],
+        "type": "object"
+      },
+      "title": "Site photos",
+      "type": "array",
+      "x-zm-document": {
+        "accept": [
+          "jpg"
+        ],
+        "keep_versions": false,
+        "max_files": 3,
+        "max_mb": 25,
+        "min_files": 2
+      },
+      "x-zm-type": "document"
+    },
+    "starts_on": {
+      "format": "date",
+      "title": "Starts on",
+      "type": "string",
+      "x-zm-type": "date",
+      "x-zm-validate": {
+        "min_date": {
+          "field": "signed_on"
+        }
+      }
+    },
+    "turnover": {
+      "title": "Turnover",
+      "type": "number",
+      "x-zm-type": "currency",
+      "x-zm-validate": {
+        "max": 1000000000,
+        "min": 0
+      }
+    },
+    "udyam_no": {
+      "title": "Udyam number",
+      "type": "string",
+      "x-zm-type": "text"
+    }
+  },
+  "required": [
+    "site_name",
+    "udyam_no"
+  ],
+  "type": "object",
+  "x-zm-layout": [
+    {
+      "key": "vendor",
+      "rows": [
+        [
+          {
+            "field": "site_name",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "gstin",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "turnover",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "signed_on",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "starts_on",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "msme_registered",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "msme_certificate",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "site_photos",
+            "span": 12
+          }
+        ]
+      ],
+      "title": "Vendor"
+    },
+    {
+      "key": "msme",
+      "rows": [
+        [
+          {
+            "field": "udyam_no",
+            "span": 12
+          }
+        ]
+      ],
+      "title": "MSME",
+      "visible_if": {
+        "field": "msme_registered",
+        "op": "is_true"
+      }
+    }
+  ]
+}

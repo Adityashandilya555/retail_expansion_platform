@@ -21,9 +21,11 @@ from zm_schema.conditions import (
     TEXT,
     UNREADABLE,
     depth_and_leaves,
+    leaves,
     value_problem,
 )
 from zm_schema.errors import Error, join
+from zm_schema.forms import pattern_problem
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
@@ -35,6 +37,7 @@ from zm_schema.models import (
     FieldCondition,
     FieldPerformer,
     FieldRef,
+    FieldValidate,
     Flow,
     InitiatorAtLeastRule,
     InitiatorInRule,
@@ -183,6 +186,30 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
 
+    def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
+        """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
+        allowed = {
+            "min": NUMBER_TYPES - {"computed"},
+            "max": NUMBER_TYPES - {"computed"},
+            "min_length": {"text", "textarea"},
+            "max_length": {"text", "textarea"},
+            "pattern": {"text", "textarea"},
+            "message": {"text", "textarea"},
+            "min_date": {"date"},
+            "max_date": {"date"},
+        }
+        for name in sorted(v.model_fields_set):
+            if getattr(v, name) is not None and ftype not in allowed[name]:
+                err(join(path, name), f"a {ftype} field takes no {name}")
+        for lo, hi in (("min", "max"), ("min_length", "max_length")):
+            a, b = getattr(v, lo), getattr(v, hi)
+            if a is not None and b is not None and a > b:
+                err(join(path, lo), f"{lo} is more than {hi}")
+        if v.pattern is not None and (problem := pattern_problem(v.pattern)):
+            err(join(path, "pattern"), problem)
+        if v.message is not None and v.pattern is None:
+            err(join(path, "message"), "a message is for a pattern")
+
     def check_text(text: str, path: str) -> None:
         if any(e in text for e in EXPRESSION):
             err(path, "must not contain ${ or #{: the engine would run it as an expression")
@@ -282,6 +309,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
+        d = f.document
+        if d and d.min_files and d.max_files and d.min_files > d.max_files:
+            err(join(p, "document.min_files"), "min_files is more than max_files")
+        if f.validate_ is not None:
+            check_validate(f.type, f.validate_, join(p, "validate"))
+        if f.pick_from is not None:
+            if f.type != "user":
+                err(join(p, "pick_from"), "only a user field has pick_from")
+            check_dept_level(f.pick_from, join(p, "pick_from"))  # type: ignore[arg-type]
         # #53: line items' starting rows, computed formulas
         if (f.template_rows or f.seed_from) and f.type != "line_items":
             err(p, "template_rows and seed_from are for line_items fields")
@@ -482,6 +518,46 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
+
+    # ── form rules (#221): a field's or a section's visible_if and required_if read only the
+    # fields of each form that places it (the form shows and hides them as it is filled), and a
+    # date bound's {field} is a date field there too
+    def check_form_rule(cond: Condition, path: str, allowed: set[str], where: str) -> None:
+        for leaf in leaves(cond):
+            if not isinstance(leaf, FieldCondition):
+                err(path, "a form rule reads only fields: no outcome, initiator or stage")
+                return
+            for name in [leaf.field] + (
+                [leaf.value.field] if isinstance(leaf.value, FieldRef) else []
+            ):
+                if name in doc.fields and name not in allowed:
+                    err(path, f"'{name}' is not on {where}: a form rule reads its own form")
+                    return
+        check_rule(cond, path, allowed, set())
+
+    for fid, form in doc.forms.items():
+        used = form_fields[fid]
+        for si, section in enumerate(form.sections):
+            sp = join("forms", fid, "sections", si)
+            own = {c.field for row in section.rows for c in row}
+            for name in ("visible_if", "required_if"):
+                cond = getattr(section, name)
+                if cond is not None:  # its own fields would hide or need the section itself
+                    check_form_rule(cond, join(sp, name), used - own, f"form '{fid}' outside it")
+        for key in sorted(used & doc.fields.keys()):
+            f = doc.fields[key]
+            for name in ("visible_if", "required_if"):
+                cond = getattr(f, name)
+                if cond is not None:
+                    path = join("fields", key, name)
+                    check_form_rule(cond, path, used - {key}, f"form '{fid}' (or is the field)")
+            for bound in ("min_date", "max_date"):
+                ref = getattr(f.validate_, bound, None) if f.validate_ else None
+                if isinstance(ref, FieldRef):
+                    other = doc.fields.get(ref.field)
+                    if other is None or other.type != "date" or ref.field not in used - {key}:
+                        msg = f"'{ref.field}' is not another date field of form '{fid}'"
+                        err(join("fields", key, "validate", bound, "field"), msg)
 
     # ── flows ──
     flow_keys: set[str] = set()

@@ -250,7 +250,7 @@ async def reassignable(
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
-    return Reassignable(view, field, tasks._listed(workflow, flow, field, found))
+    return Reassignable(view, field, tasks._listed(workflow, flow, field, found, form))
 
 
 @dataclass(frozen=True)

@@ -474,6 +474,34 @@
         "keep_versions": {
           "default": false,
           "type": "boolean"
+        },
+        "min_files": {
+          "anyOf": [
+            {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At least this many files (#221). Either count makes the value a list of files, unless\n`max_files` is 1."
+        },
+        "max_files": {
+          "anyOf": [
+            {
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At most this many files (#221)."
         }
       },
       "required": [
@@ -702,6 +730,103 @@
           "default": false,
           "description": "Hidden from new forms; stored values are kept.",
           "type": "boolean"
+        },
+        "validate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldValidate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "visible_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Shown only when this holds over the form's values (#221); hidden, it is never required\nand its value is cleared on submit."
+        },
+        "required_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when this holds over the form's values (#221)."
+        },
+        "pick_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PickFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "user: who may be picked; unset, the department of the step it assigns, else anyone."
         }
       },
       "required": [
@@ -737,6 +862,129 @@
         "field"
       ],
       "title": "FieldRef",
+      "type": "object"
+    },
+    "FieldValidate": {
+      "additionalProperties": false,
+      "description": "Checks on a value (#221), in the form and, authoritatively, in the API.",
+      "properties": {
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number, currency, percent: the least value."
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_length": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "text, textarea: the fewest characters."
+        },
+        "max_length": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no\nlook-arounds, back-references or nested repeats (RE2-safe)."
+        },
+        "min_date": {
+          "anyOf": [
+            {
+              "pattern": "^(today|[+-]?P\\d{1,4}[DWMY])$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "date: the earliest day."
+        },
+        "max_date": {
+          "anyOf": [
+            {
+              "pattern": "^(today|[+-]?P\\d{1,4}[DWMY])$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a value that fails `pattern` is told, e.g. \"Enter a 15-character GSTIN\"."
+        }
+      },
+      "title": "FieldValidate",
       "type": "object"
     },
     "Flow": {
@@ -1300,6 +1548,29 @@
       "title": "Parallel",
       "type": "object"
     },
+    "PickFrom": {
+      "additionalProperties": false,
+      "description": "Who a `user` field may pick (#221): members of `department` at `level` (or above).",
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "department"
+      ],
+      "title": "PickFrom",
+      "type": "object"
+    },
     "ReassignPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -1500,6 +1771,80 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "visible_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The section shows only when this holds over the form's values (#221)."
+        },
+        "required_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Every field of the section is required when this holds (#221)."
         }
       },
       "required": [

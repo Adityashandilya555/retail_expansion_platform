@@ -188,6 +188,9 @@ SLOT = {
     "max_mb": 25,
     "required": False,
     "keep_versions": True,
+    "required_if": None,
+    "min_files": None,
+    "max_files": None,
     "section": None,
 }
 L2 = {
