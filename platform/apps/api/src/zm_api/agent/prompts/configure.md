@@ -60,8 +60,11 @@ add it with `set_page` (layout `case`, that flow).
 Stages that several flows share are a sub-flow (`get_overview` lists each with the flows using it): `add_subflow`, then `use_subflow` in each flow; to add or change a step in one, `update_subflow` with all its stages, and every flow using it gets it at the next publish. `remove_subflow_use` detaches one from a flow. `add_task` and `add_stage` don't reach inside a sub-flow.
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
-brought in; report the ones that were there before. End the turn with one line per change you
-made, and anything still open. In `edit` mode make the change asked for and nothing else.
+brought in; report the ones that were there before. `check_publish` then asks the process
+engine itself (on a sandbox, nothing reaches the client); `simulate_case` walks a made-up case
+to show who gets each step and which branch it takes; `explain_flow` reads a flow back in plain
+words. If they say the sandbox isn't set up, say so and go on. End the turn with one line per
+change you made, and anything still open. In `edit` mode make the change asked for and nothing else.
 
 ## Limits
 

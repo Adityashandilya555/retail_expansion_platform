@@ -28,12 +28,12 @@ from jsonpointer import JsonPointer
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import text
 
-from zm_api import drafts, templates
+from zm_api import drafts, releases, sandbox, templates
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_compiler import process_key
+from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
-from zm_schema import audience, catalogue, flat_stages
 from zm_schema.blocks import tasks_in
 from zm_schema.errors import loc_to_path
 from zm_schema.models import Condition, FieldType
@@ -2047,6 +2047,62 @@ async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("The draft against the live release", found.model_dump())
 
 
+class FlowToRead(_Args):
+    flow: str
+
+
+class CaseScript(_Args):
+    flow: str
+    script: sandbox.Script
+
+
+NO_SANDBOX = "The sandbox engine isn't set up here; Publish still checks the draft itself"
+
+
+async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
+    """The draft compiled as Publish compiles it (published fields, migration decisions)."""
+    from zm_api import decisions, publish  # publish imports drafts, which these tools use
+
+    async with ctx.db.connect() as conn:
+        draft = await drafts._draft(conn)
+        published = await releases.published_fields(conn)
+        decided = await decisions.load(conn)
+    wf, release = publish._compile(ctx.client.slug, draft, published, decided)
+    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release
+
+
+async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
+    _, release = await _compiled(ctx)
+    if sandbox.client() is None:
+        return {"ok": False, "summary": NO_SANDBOX}
+    messages = await sandbox.check_release(ctx.client.slug, release)
+    if not messages:
+        return {"ok": True, "summary": "The process engine takes the draft"}
+    found = [m.model_dump() for m in messages]
+    return {"ok": False, "summary": "The process engine refused the draft", "engine": found}
+
+
+async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
+    workflow, release = await _compiled(ctx)
+    engine = sandbox.client()
+    if engine is None:
+        return {"ok": False, "summary": NO_SANDBOX}
+    try:
+        trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
+    finally:
+        await engine.aclose()
+    return _ok(f"A case of '{a.flow}' walked on the sandbox", trace.model_dump())
+
+
+async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
+    doc = (await _draft(ctx))[0]
+    try:
+        workflow = migrate(doc).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    except (SchemaVersionError, ValueError) as e:
+        raise UnprocessableContent(f"The draft can't be read: {e}") from None
+    return _ok(f"Flow '{a.flow}' in words", sandbox.explain(workflow, a.flow))
+
+
 async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
     n = await ctx.operaton.count_instances(process_key(ctx.client.slug, a.flow))
     if n:
@@ -2626,6 +2682,29 @@ TOOLS: dict[str, Tool] = {
         "Every problem in the draft, each with its path; ok when there is none.",
         NoArgs,
         read=validate_draft,
+    ),
+    "check_publish": Tool(
+        "Deploys the draft to the sandbox engine and deletes it again: what the process engine"
+        " would say at Publish, each message naming the elements it means. Nothing reaches the"
+        " client's own engine.",
+        NoArgs,
+        read=check_publish,
+    ),
+    "simulate_case": Tool(
+        "Walks one made-up case of a flow on the sandbox engine by a script: the start form's"
+        " values, then each step completes an open task with its values and button, runs every"
+        " open task on its first button (`auto`), or lets time pass (`advance`, e.g. P2D) so"
+        " timers fire. Answers who each task went to, the path taken (branches, lanes), timers,"
+        " what is still open and the stages' state. Holds no real data; deleted afterwards.",
+        CaseScript,
+        read=simulate_case,
+        strict=False,  # the form values are free-form
+    ),
+    "explain_flow": Tool(
+        "The flow in plain words: who starts it, each stage and what it waits for, each step and"
+        " who does it, every condition, approval chain, SLA and exit.",
+        FlowToRead,
+        read=explain_flow,
     ),
     "diff_vs_live": Tool(
         "What publishing the draft would change against the live release.",

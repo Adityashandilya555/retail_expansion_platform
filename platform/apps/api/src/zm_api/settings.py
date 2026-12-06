@@ -54,3 +54,13 @@ def agent_max_tokens_per_conversation() -> int:
 
 def log_level() -> str:
     return os.environ.get("LOG_LEVEL", "info")
+
+
+def sandbox_operaton() -> tuple[str, tuple[str, str]] | None:
+    """`SANDBOX_OPERATON_URL` (its engine-rest base), `SANDBOX_OPERATON_USER` and
+    `SANDBOX_OPERATON_PASSWORD`: the shared engine drafts are tried on (#226); None while the URL
+    isn't set."""
+    url = os.environ.get("SANDBOX_OPERATON_URL")
+    if not url:
+        return None
+    return url, (_required("SANDBOX_OPERATON_USER"), _required("SANDBOX_OPERATON_PASSWORD"))

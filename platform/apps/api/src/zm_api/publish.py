@@ -37,7 +37,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from zm_api import cr_review, decisions, drafts, releases, versioning
+from zm_api import cr_review, decisions, drafts, releases, sandbox, versioning
 from zm_api.clients import forget_overview
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import (
@@ -246,6 +246,10 @@ async def publish(
             decided = await decisions.load(conn)
             wf, release = _compile(slug, draft, published, decided)
             await _refuse_dropped_flows_with_open_cases(ctx, conn, wf)
+            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment
+            messages = await sandbox.check_release(slug, release)
+            if messages:
+                raise BadRequest("The process engine refused the release", engine=messages)
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}

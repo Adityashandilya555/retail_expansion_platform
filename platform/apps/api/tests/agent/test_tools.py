@@ -669,6 +669,8 @@ GOES_IN = {
     "kpi_strip": {"standard": ["hero"]},
 }
 
+AUTO = {"task": None, "values": {}, "outcome": None, "auto": True, "advance": None}
+
 # (tool, arguments, where to look in the result, what is there)
 READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (
@@ -707,6 +709,27 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ("list_templates", {}, lambda r: [t["key"] for t in r["data"]], ["matrix-retail", "qsr"]),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
+    # #226: no sandbox engine in the unit tests; the integration tests run it
+    ("check_publish", {}, lambda r: (r["ok"], r["summary"]), (False, tools.NO_SANDBOX)),
+    (
+        "simulate_case",
+        {
+            "flow": "store_launch",
+            "script": {"start": {}, "initiator_groups": [], "steps": [AUTO]},
+        },
+        lambda r: (r["ok"], r["summary"]),
+        (False, tools.NO_SANDBOX),
+    ),
+    (
+        "explain_flow",
+        {"flow": "store_launch"},
+        lambda r: r["data"].splitlines()[:3],
+        [
+            "Matrix BD - Site lifecycle: started by Business development L1 or above.",
+            "Stage BD - Site qualification (Business development), from the start:",
+            "  - Review site draft: Business development L2",
+        ],
+    ),
     (
         "list_blocks",  # #37: the block manifests' names and versions; where a block goes is the
         {},  # layouts' `allowed_blocks`, as validation reads them
