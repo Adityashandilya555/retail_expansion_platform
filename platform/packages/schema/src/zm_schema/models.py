@@ -118,6 +118,11 @@ class FieldPerformer(_Model):
     """A `user`-type field filled earlier in the case."""
 
 
+class PeopleFromFieldPerformer(_Model):
+    people_from_field: str
+    """A `user` field with `multiple: true`: each person named in it may take the task (#250)."""
+
+
 class RolePerformer(_Model):
     role: str
     """A role of org.roles: whoever holds it when the task is created."""
@@ -135,6 +140,8 @@ def _performer_tag(v: Any) -> str | None:
         return "InitiatorPerformer"
     if "from_field" in keys:
         return "FieldPerformer"
+    if "people_from_field" in keys:
+        return "PeopleFromFieldPerformer"
     if "role" in keys:
         return "RolePerformer"
     if "department" in keys:
@@ -146,13 +153,14 @@ Performer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
     | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")]
+    | Annotated[PeopleFromFieldPerformer, Tag("PeopleFromFieldPerformer")]
     | Annotated[RolePerformer, Tag("RolePerformer")],
     Discriminator(
         _performer_tag,
         custom_error_type="performer",
         custom_error_message=(
             "performer must be {department, level[, or_above]}, {initiator: true} "
-            "{from_field: <user field>} or {role: <key>}"
+            "{from_field: <user field>}, {people_from_field: <user field>} or {role: <key>}"
         ),
     ),
 ]
@@ -177,6 +185,20 @@ class InitiatorAtLeastRule(_Model):
 
 Rule = Annotated[str, StringConstraints(min_length=1)] | InitiatorAtLeastRule
 """A JUEL expression over field keys (as in the prototype), or a check on the initiator's level."""
+
+
+# ── priority (#250) ─────────────────────────────────────────────────────────
+
+PriorityLevel = Literal["low", "normal", "high", "urgent"]
+"""Operaton task priority 25, 50, 75 or 100."""
+PRIORITY_VALUES: dict[str, int] = {"low": 25, "normal": 50, "high": 75, "urgent": 100}
+
+
+class PriorityRule(_Model):
+    when: Rule
+    """# #214: moves to typed conditions."""
+    then: PriorityLevel
+    otherwise: PriorityLevel = "normal"
 
 
 # ── flows ───────────────────────────────────────────────────────────────────
@@ -306,6 +328,8 @@ class Task(_Model):
     route: list[Route] = []
     sla: Sla | None = None
     """Due date, reminders, escalation and breach of the performer's step (#219)."""
+    priority: PriorityLevel | PriorityRule | None = None
+    """None: Operaton's default, 50 (#250)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
 
@@ -425,6 +449,8 @@ class FieldDef(_Model):
     older release keep its forms (S2-25)."""
     hidden: bool = False
     """Hidden from new forms; stored values are kept."""
+    multiple: bool = False
+    """user: several people (a list of user ids), for a `people_from_field` performer (#250)."""
 
 
 class Cell(_Model):

@@ -102,8 +102,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -126,6 +126,12 @@ export interface FieldPerformer {
    * A `user`-type field filled earlier in the case.
    */
   from_field: string;
+}
+export interface PeopleFromFieldPerformer {
+  /**
+   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   */
+  people_from_field: string;
 }
 export interface RolePerformer {
   /**
@@ -153,7 +159,7 @@ export interface Stage {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -167,6 +173,10 @@ export interface Task {
    * Due date, reminders, escalation and breach of the performer's step (#219).
    */
   sla?: Sla | null;
+  /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
   /**
    * False: nobody may ask a colleague to help with this step (#232).
    */
@@ -258,6 +268,14 @@ export interface Route {
   to: string;
   label: string;
 }
+export interface PriorityRule {
+  /**
+   * # #214: moves to typed conditions.
+   */
+  when: string | InitiatorAtLeastRule;
+  then: "low" | "normal" | "high" | "urgent";
+  otherwise?: "low" | "normal" | "high" | "urgent";
+}
 export interface ParallelGroup {
   /**
    * @minItems 2
@@ -348,6 +366,10 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
+  /**
+   * user: several people (a list of user ids), for a `people_from_field` performer (#250).
+   */
+  multiple?: boolean;
 }
 export interface DocumentRule {
   /**

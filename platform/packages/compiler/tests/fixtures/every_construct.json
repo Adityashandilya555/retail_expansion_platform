@@ -51,13 +51,20 @@
               "id": "bd_large",
               "name": "Large site check",
               "performer": {"department": "bd", "level": 2},
-              "skip_if": "area > 1000"
+              "skip_if": "area > 1000",
+              "priority": {"when": "area > 500", "then": "urgent"}
             },
             {
               "parallel": [
                 {"id": "bd_lane_a", "name": "Check A", "performer": {"department": "bd", "level": 1}, "skip_if": "area > 1000"},
                 {"id": "bd_lane_b", "name": "Check B", "performer": {"from_field": "site_owner"}}
               ]
+            },
+            {
+              "id": "bd_peers",
+              "name": "Peer review",
+              "performer": {"people_from_field": "reviewers"},
+              "priority": "high"
             }
           ]
         },
@@ -118,7 +125,8 @@
   "fields": {
     "site_name": {"type": "text", "label": "Site name", "required": true},
     "area": {"type": "number", "label": "Area", "required": true},
-    "site_owner": {"type": "user", "label": "Site owner", "required": true}
+    "site_owner": {"type": "user", "label": "Site owner", "required": true},
+    "reviewers": {"type": "user", "label": "Reviewers", "multiple": true}
   },
   "forms": {
     "start": {
@@ -126,7 +134,7 @@
         {
           "key": "s",
           "title": "Site",
-          "rows": [[{"field": "site_name"}], [{"field": "area"}], [{"field": "site_owner"}]]
+          "rows": [[{"field": "site_name"}], [{"field": "area"}], [{"field": "site_owner"}], [{"field": "reviewers"}]]
         }
       ]
     }

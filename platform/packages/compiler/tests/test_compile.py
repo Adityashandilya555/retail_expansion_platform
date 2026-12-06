@@ -425,3 +425,34 @@ def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
     with pytest.raises(CompileError, match="two processes would have the key"):
         compile(wf, "ec")
+
+
+# ── priority and named candidates (#250) ──
+
+
+def test_priority_level_and_rule_compile() -> None:
+    root = _bd()
+    ts = {x.get("id"): x for x in root.iter(f"{BPMN}userTask")}
+    assert ts["bd_peers"].get(OP + "priority") == "75"
+    assert ts["bd_large"].get(OP + "priority") == "${(area > 500) ? 100 : 50}"
+    assert ts["bd_route"].get(OP + "priority") is None
+    # a rule that isn't safe JUEL never reaches the engine
+    raw = json.loads(EVERY.read_text())
+    large = raw["flows"][0]["stages"][0]["tasks"][3]
+    assert large["id"] == "bd_large"
+    large["priority"] = {"when": "area.class", "then": "urgent"}
+    with pytest.raises(Exception, match="priority"):
+        compile(doc(raw), "ec")
+
+
+def test_people_from_field_compiles_candidate_users() -> None:
+    r = compile(every_construct(), "ec")
+    ts = {
+        x.get("id"): x
+        for x in ET.fromstring(r.bpmn["zm_ec__every__bd.bpmn"]).iter(f"{BPMN}userTask")
+    }
+    peers = ts["bd_peers"]
+    assert peers.get(OP + "candidateUsers") == "${reviewers}"
+    assert peers.get(OP + "candidateGroups") is None
+    assert peers.get(OP + "assignee") is None
+    assert "reviewers" in r.routing_vars["start:every"]

@@ -2,8 +2,10 @@
 (platform/prototype/matrix.py:160-334).
 
 Changes from the prototype (#19): no `historyTimeToLive` (D7); form keys are plain `zm:<id>`
-strings, never expressions; a user task takes either an assignee expression or a comma list of
-candidate groups; several listeners can be set on an inline end event. Output is deterministic:
+strings, never expressions; a user task takes an assignee expression, candidate users (an
+expression over a `people_from_field` variable) or a comma list of candidate groups, and may set
+`operaton:priority` (#250: a number, or the one generated attribute expression, built only from a
+validated rule); several listeners can be set on an inline end event. Output is deterministic:
 nodes and flows keep insertion order and coordinates are formatted with fixed precision.
 """
 
@@ -186,11 +188,14 @@ class Proc:
             who = (
                 f" operaton:assignee={quoteattr(n['assignee'])}"
                 if n.get("assignee")
+                else f" operaton:candidateUsers={quoteattr(n['users'])}"
+                if n.get("users")
                 else f' operaton:candidateGroups="{n["groups"]}"'
             )
             due = f" operaton:dueDate={quoteattr(n['due'])}" if n.get("due") else ""
+            prio = f" operaton:priority={quoteattr(n['priority'])}" if n.get("priority") else ""
             return (
-                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}>'
+                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}{prio}>'
                 f"{ext}</bpmn:userTask>"
             )
         if k == "xor":

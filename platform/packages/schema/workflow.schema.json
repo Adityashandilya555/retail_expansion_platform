@@ -441,6 +441,11 @@
           "default": false,
           "description": "Hidden from new forms; stored values are kept.",
           "type": "boolean"
+        },
+        "multiple": {
+          "default": false,
+          "description": "user: several people (a list of user ids), for a `people_from_field` performer (#250).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -906,6 +911,62 @@
       "title": "ParallelGroup",
       "type": "object"
     },
+    "PeopleFromFieldPerformer": {
+      "additionalProperties": false,
+      "properties": {
+        "people_from_field": {
+          "description": "A `user` field with `multiple: true`: each person named in it may take the task (#250).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "people_from_field"
+      ],
+      "title": "PeopleFromFieldPerformer",
+      "type": "object"
+    },
+    "PriorityRule": {
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            }
+          ],
+          "description": "# #214: moves to typed conditions."
+        },
+        "then": {
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "otherwise": {
+          "default": "normal",
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ],
+      "title": "PriorityRule",
+      "type": "object"
+    },
     "ReassignPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -1204,6 +1265,9 @@
                 "$ref": "#/$defs/FieldPerformer"
               },
               {
+                "$ref": "#/$defs/PeopleFromFieldPerformer"
+              },
+              {
                 "$ref": "#/$defs/RolePerformer"
               }
             ]
@@ -1299,6 +1363,9 @@
               "$ref": "#/$defs/FieldPerformer"
             },
             {
+              "$ref": "#/$defs/PeopleFromFieldPerformer"
+            },
+            {
               "$ref": "#/$defs/RolePerformer"
             }
           ]
@@ -1373,6 +1440,27 @@
           ],
           "default": null,
           "description": "Due date, reminders, escalation and breach of the performer's step (#219)."
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "urgent"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/PriorityRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None: Operaton's default, 50 (#250)."
         },
         "delegable": {
           "default": true,
