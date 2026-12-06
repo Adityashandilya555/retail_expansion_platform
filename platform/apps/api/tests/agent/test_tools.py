@@ -669,8 +669,6 @@ GOES_IN = {
     "kpi_strip": {"standard": ["hero"]},
 }
 
-AUTO = {"task": None, "values": {}, "outcome": None, "auto": True, "advance": None}
-
 # (tool, arguments, where to look in the result, what is there)
 READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (
@@ -709,16 +707,19 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ("list_templates", {}, lambda r: [t["key"] for t in r["data"]], ["matrix-retail", "qsr"]),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
-    # #226: no sandbox engine in the unit tests; the integration tests run it
-    ("check_publish", {}, lambda r: (r["ok"], r["summary"]), (False, tools.NO_SANDBOX)),
+    # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
+    ("check_publish", {}, lambda r: r["ok"] or r["summary"] == tools.NO_SANDBOX, True),
     (
         "simulate_case",
         {
             "flow": "store_launch",
-            "script": {"start": {}, "initiator_groups": [], "steps": [AUTO]},
+            "script": {"start": {}, "initiator_groups": ["bd__L1"], "steps": []},
         },
-        lambda r: (r["ok"], r["summary"]),
-        (False, tools.NO_SANDBOX),
+        lambda r: (
+            r["summary"] == tools.NO_SANDBOX
+            or [t["task"] for t in r["data"]["open_tasks"]] == ["bd_review_draft"]
+        ),
+        True,
     ),
     (
         "explain_flow",

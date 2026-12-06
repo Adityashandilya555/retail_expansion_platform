@@ -111,3 +111,121 @@ def test_explain_reads_decisions_lanes_and_approvals() -> None:
     assert sandbox.rule_words(rule, fields, names) == (
         "the initiator is at least Business development L2"
     )
+
+
+class FakeEngine:
+    """Just enough engine for `simulate`: bd_review_draft is open, completing it opens
+    bd_site_details; one stage start waits as a job, one timer is due."""
+
+    def __init__(self) -> None:
+        self.open = [{"id": "t1", "taskDefinitionKey": "bd_review_draft", "name": "Review"}]
+        self.jobs_left = [{"id": "j1"}]
+        self.timers = [{"id": "j2", "activityId": "reminder"}]
+        self.completed: list[tuple[str, dict]] = []
+        self.deleted: list[str] = []
+        self.started: dict = {}
+
+    async def deploy(self, name, files, *, source):  # noqa: ANN001, ANN201
+        return {"id": "d-1"}
+
+    async def delete_deployment(self, deployment_id):  # noqa: ANN001, ANN201
+        self.deleted.append(deployment_id)
+
+    async def definitions_in(self, deployment_id):  # noqa: ANN001, ANN201
+        return [{"id": "def-main"}]
+
+    async def definition_in(self, deployment_id, key):  # noqa: ANN001, ANN201
+        return {"id": "def-main"}
+
+    async def start(self, definition_id, *, business_key, values):  # noqa: ANN001, ANN201
+        self.started = {"key": business_key, **values}
+        return {"id": "pi-1"}
+
+    async def jobs(self, query):  # noqa: ANN001, ANN201
+        if query.get("timers"):
+            found, self.timers = self.timers, []
+            return found
+        found, self.jobs_left = self.jobs_left, []
+        return found
+
+    async def execute_job(self, job_id):  # noqa: ANN001, ANN201
+        return None
+
+    async def all_tasks(self, query):  # noqa: ANN001, ANN201
+        return list(self.open)
+
+    async def identity_links(self, task_id):  # noqa: ANN001, ANN201
+        return [{"groupId": "bd__L2", "type": "candidate"}]
+
+    async def complete(self, task_id, values):  # noqa: ANN001, ANN201
+        self.completed.append((task_id, dict(values)))
+        self.open = [{"id": "t2", "taskDefinitionKey": "bd_site_details", "name": "Details"}]
+
+    async def history_variables(self, ids, names):  # noqa: ANN001, ANN201
+        return [
+            {"name": "case_status", "value": "open"},
+            {"name": "m_bd_qualification", "value": "in progress"},
+        ]  # noqa: E501
+
+    async def history_instances(self, key):  # noqa: ANN001, ANN201
+        return [{"id": "pi-1"}]
+
+    async def history_activities(self, instance_id, kind):  # noqa: ANN001, ANN201
+        if kind != "userTask":
+            return []
+        a2 = {"id": "a2", "activityId": "x2", "activityName": "Details", "startTime": "2"}
+        a1 = {"id": "a1", "activityId": "x1", "activityName": "Review", "startTime": "1"}
+        return [a2, a1]
+
+
+def test_simulate_walks_the_script_and_deletes_the_deployment() -> None:
+    draft = matrix_retail()
+    workflow = migrate(draft).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    fake = FakeEngine()
+    script = sandbox.Script(
+        start={},
+        initiator_groups=["bd__L1"],
+        steps=[
+            sandbox.ScriptStep(
+                task="bd_review_draft", values={}, outcome=None, auto=False, advance=None
+            ),
+            sandbox.ScriptStep(task=None, values={}, outcome=None, auto=False, advance="P2D"),
+        ],
+    )
+    trace = run(sandbox.simulate(fake, "pilot", workflow, release(), "store_launch", script))  # type: ignore[arg-type]
+    assert [(s.task, s.groups, s.outcome) for s in trace.steps] == [
+        ("bd_review_draft", ["bd__L2"], sandbox._first_outcome(workflow, "bd_review_draft"))
+    ]
+    assert fake.completed[0][1]["bd_review_draft_outcome"] == trace.steps[0].outcome
+    assert [t.task for t in trace.open_tasks] == ["bd_site_details"]
+    assert trace.timers == ["reminder"] and trace.path == ["Review", "Details"]
+    assert trace.case_status == "open" and trace.stages == {"bd_qualification": "in progress"}
+    assert fake.started["initiator"] == sandbox.INITIATOR and fake.started["key"].startswith("SIM-")
+    assert fake.deleted == ["d-1"]
+
+
+def test_simulate_names_what_is_open_when_the_script_is_wrong() -> None:
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    fake = FakeEngine()
+    wrong = sandbox.ScriptStep(task="nope", values={}, outcome=None, auto=False, advance=None)
+    script = sandbox.Script(start={}, initiator_groups=[], steps=[wrong])
+    with pytest.raises(BadRequest, match="'nope' isn't open .*bd_review_draft"):
+        run(sandbox.simulate(fake, "pilot", workflow, release(), "store_launch", script))  # type: ignore[arg-type]
+    assert fake.deleted == ["d-1"]
+    with pytest.raises(BadRequest, match="No flow"):
+        run(sandbox.simulate(fake, "pilot", workflow, release(), "nope", script))  # type: ignore[arg-type]
+
+
+def test_auto_runs_every_open_task_on_its_first_button() -> None:
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    fake = FakeEngine()
+
+    async def complete(task_id, values):  # noqa: ANN001, ANN202
+        fake.completed.append((task_id, dict(values)))
+        fake.open = []  # the case is done after one
+
+    fake.complete = complete  # type: ignore[method-assign]
+    auto = sandbox.ScriptStep(task=None, values={}, outcome=None, auto=True, advance=None)
+    script = sandbox.Script(start={}, initiator_groups=[], steps=[auto])
+    trace = run(sandbox.simulate(fake, "pilot", workflow, release(), "store_launch", script))  # type: ignore[arg-type]
+    assert [s.task for s in trace.steps] == ["bd_review_draft"] and trace.open_tasks == []
