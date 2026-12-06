@@ -175,9 +175,9 @@ def test_row_span_and_document_rule(minimal: dict[str, Any]) -> None:
 
 def test_approval_chain_and_parallel_approval(minimal: dict[str, Any]) -> None:
     t = minimal["flows"][0]["stages"][0]["tasks"][0]
-    t["approval"] = {"chain": [{"department": "legal", "level": 1}]}
+    t["approval"] = {"chain": [{"approver": {"department": "legal", "level": 1}}]}
     assert [e.path for e in validate(minimal)] == [
-        "flows[0].stages[0].tasks[0].approval.chain[0].department"
+        "flows[0].stages[0].tasks[0].approval.chain[0].approver.department"
     ]
 
 
@@ -270,3 +270,40 @@ def test_roles_used_lists_task_and_starter_uses(minimal: dict[str, Any]) -> None
     flow["stages"][0]["tasks"][0]["performer"] = {"role": "cfo"}
     wf = WorkflowV1.model_validate(minimal)
     assert roles_used(wf) == {"cfo": [f"start of {flow['key']}", "task bd_qualify"]}
+
+
+def test_approval_steps_are_checked(minimal: dict[str, Any]) -> None:
+    """#217: a relative approver needs a level above a starter; a field approver a user field
+    filled by then; a step's `when` reads what was filled by the approved task or earlier."""
+    minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
+    minimal["fields"]["later"] = {"type": "user", "label": "Later"}
+    t = minimal["flows"][0]["stages"][0]["tasks"][0]
+    at = "flows[0].stages[0].tasks[0].approval.chain"
+    t["approval"] = {
+        "chain": [
+            {"approver": {"relative": "initiator", "up": 1}},
+            {"approver": {"relative": "initiator", "up": 2}},
+            {"approver": {"from_field": "site_name"}},
+            {"approver": {"from_field": "later"}},
+            {
+                "approver": {"department": "bd", "level": 2},
+                "when": {"field": "later", "op": "is_set"},
+            },
+            {
+                "approver": {"department": "bd", "level": 2},
+                "when": {"field": "monthly_rent", "op": "gt", "value": 5},
+            },
+        ]
+    }
+    paths = sorted(e.path for e in validate(minimal))
+    assert paths == [
+        f"{at}[1].approver.up",
+        f"{at}[2].approver.from_field",
+        f"{at}[3].approver.from_field",
+        f"{at}[4].when.field",
+    ]
+    # the deploy gate checks only what the compiler needs: a field filled later reads null
+    assert sorted(e.path for e in validate(minimal, rules=False)) == [
+        f"{at}[1].approver.up",
+        f"{at}[2].approver.from_field",
+    ]

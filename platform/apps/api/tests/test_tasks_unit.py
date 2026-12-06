@@ -613,3 +613,85 @@ def test_starter_groups_include_role_starters() -> None:
     flow = doc["flows"][0]
     flow["start"]["performers"] = [{"department": "legal", "level": 1}, {"role": "cfo"}]
     assert tasks.starter_groups(doc, flow) == {"legal__L1", "role__cfo"}
+
+
+def _with_approval(chain: list[dict[str, Any]], **extra: Any) -> tuple[dict[str, Any], str]:
+    """matrix-retail with an approval on its first task: (the workflow, that task's id)."""
+    from zm_schema import flat_stages
+
+    wf = matrix_retail()
+    first = flat_stages(wf, wf["flows"][0])[0]["tasks"][0]
+    first = first.get("parallel", [first])[0]
+    first["approval"] = {"chain": chain, **extra}
+    return wf, first["id"]
+
+
+UP1 = [{"approver": {"relative": "initiator", "up": 1}}]
+
+
+def test_initiator_up_is_the_group_one_level_above_the_initiator() -> None:
+    wf, _ = _with_approval(UP1)
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L1"]) == {"initiator_up_1": "bd__L2"}
+    plain = matrix_retail()
+    assert tasks.initiator_up(plain, plain["flows"][0], ["bd__L2"]) == {}  # no relative approver
+
+
+def test_a_conditional_step_nobody_is_above_goes_to_the_top_level() -> None:
+    wf, _ = _with_approval([{**UP1[0], "when": {"field": "city", "op": "eq", "value": "Pune"}}])
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L2"]) == {"initiator_up_1": "bd__L2"}
+
+
+@pytest.mark.parametrize(
+    ("groups", "why"),
+    [
+        (["bd__L2"], "no level above Business development Supervisor"),
+        (["legal__L1"], "you have no level in Business development"),
+    ],
+)
+def test_initiator_up_refuses_a_case_nobody_could_approve(groups: list[str], why: str) -> None:
+    wf, _ = _with_approval(UP1)
+    with pytest.raises(errors.UnprocessableContent, match=f"approver above you: {why}"):
+        tasks.initiator_up(wf, wf["flows"][0], groups)
+
+
+@pytest.mark.parametrize(
+    ("version", "allow_self", "history", "refused"),
+    [
+        (3, False, [("task", "me")], True),  # separation of duties (#217)
+        (3, False, [("task", "other")], False),
+        (3, False, [("task", "me"), ("task", "other")], True),  # an earlier round counts too
+        (3, False, [("task", "other"), ("L1", "me")], True),  # so does an earlier step
+        (3, False, [("task", "other"), ("L1", "me"), ("task", "other")], False),  # a new round
+        (3, True, [("task", "me")], False),  # the approval allows it
+        (2, False, [("task", "me")], False),  # releases before v3 always allowed it
+    ],
+)
+def test_the_submitter_of_a_task_cannot_approve_it(
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    allow_self: bool,
+    history: list[tuple[str, str]],
+    refused: bool,
+) -> None:
+    me, other = uuid.uuid4(), uuid.uuid4()
+    chain = [{"approver": {"department": "bd", "level": n}} for n in (1, 2)]
+    wf, tid = _with_approval(chain, allow_self=allow_self)
+    wf["schema_version"] = version
+    keys = {"task": tid, "L1": f"{tid}__appr_bd_L1"}
+    who = {"me": me, "other": other}
+
+    async def decisions(_ctx: Any, _case: Any) -> list[dict[str, Any]]:
+        return [{"task_def_key": keys[k], "submitted_by": who[w]} for k, w in history]
+
+    monkeypatch.setattr(tasks, "decisions", decisions)
+    view = SimpleNamespace(
+        release=SimpleNamespace(workflow=wf),
+        task={"taskDefinitionKey": f"{tid}__appr_bd_L2"},
+        case=SimpleNamespace(id=uuid.uuid4()),
+    )
+    run = tasks.refuse_self_approval(None, view, me)  # type: ignore[arg-type]
+    if refused:
+        with pytest.raises(errors.Forbidden, match="someone else must approve"):
+            asyncio.run(run)
+    else:
+        asyncio.run(run)

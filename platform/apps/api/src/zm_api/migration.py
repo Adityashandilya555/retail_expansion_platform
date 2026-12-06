@@ -47,9 +47,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import Conflict, NotFound
+from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient
 from zm_api.releases import ReleaseRow
+from zm_schema import approvals as policy
 
 _PARALLEL = 8
 """Operaton calls in flight at once while reading the cases' activity trees."""
@@ -140,6 +141,8 @@ class Running:
     """What changes for it when it moves, e.g. a field now required that it has no value for."""
     instances: dict[str, str] = field(default_factory=dict)
     """Process instance id → its process key: the main process first, then each running stage."""
+    ups: dict[str, str] = field(default_factory=dict)
+    """`initiator_up_<n>` the new release's relative approvers need (#217), set on the move."""
 
     @property
     def moves(self) -> bool:
@@ -283,6 +286,16 @@ async def _assess(
     out.notes = _required_notes(
         old.workflow.get("fields", {}), new.workflow.get("fields", {}), case.started_version, has
     )
+    # a relative approver (#217) of the new release: its group, from the initiator's levels then
+    new_flow = tasks._flow(new.workflow, case.flow)
+    if new_flow is not None and policy.relative_ups(new.workflow, new_flow):
+        have = await operaton.variable(case.process_instance_id, "initiator_groups")
+        try:
+            out.ups = tasks.initiator_up(
+                new.workflow, new_flow, [g for g in str(have or "").split(",") if g]
+            )
+        except UnprocessableContent as e:
+            out.problems.append(e.detail or str(e))
     return out
 
 
@@ -444,6 +457,9 @@ async def start(ctx: ClientContext, from_version: int, codes: list[str], by: UUI
         for r in running.values():
             for instance, key in r.instances.items():
                 by_key.setdefault(key, []).append(instance)
+        for r in running.values():  # before the move: the steps it reaches resolve them
+            for instance in r.instances if r.ups else ():
+                await ctx.operaton.set_variables(instance, r.ups)
         batches = []
         error: Exception | None = None
         try:

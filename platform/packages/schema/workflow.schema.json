@@ -90,10 +90,15 @@
         "chain": {
           "description": "Approvers in order; each can approve, reject (if allowed) or send back.",
           "items": {
-            "$ref": "#/$defs/DeptLevel"
+            "$ref": "#/$defs/ApprovalStep"
           },
           "minItems": 1,
           "type": "array"
+        },
+        "allow_self": {
+          "default": false,
+          "description": "Whoever submitted the task may approve it too (#217); off: separation of duties.",
+          "type": "boolean"
         },
         "send_back_to": {
           "anyOf": [
@@ -130,6 +135,66 @@
         "chain"
       ],
       "title": "Approval",
+      "type": "object"
+    },
+    "ApprovalStep": {
+      "additionalProperties": false,
+      "properties": {
+        "approver": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "$ref": "#/$defs/RelativeApprover"
+            },
+            {
+              "$ref": "#/$defs/FieldApprover"
+            }
+          ]
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The step runs only when this holds (#217); null: always."
+        }
+      },
+      "required": [
+        "approver"
+      ],
+      "title": "ApprovalStep",
       "type": "object"
     },
     "Apps": {
@@ -299,6 +364,20 @@
         "accept"
       ],
       "title": "DocumentRule",
+      "type": "object"
+    },
+    "FieldApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "from_field": {
+          "description": "A `user`-type field filled by the approved task or earlier.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_field"
+      ],
+      "title": "FieldApprover",
       "type": "object"
     },
     "FieldCondition": {
@@ -1120,6 +1199,27 @@
       "title": "ReassignPolicy",
       "type": "object"
     },
+    "RelativeApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "relative": {
+          "const": "initiator",
+          "type": "string"
+        },
+        "up": {
+          "description": "Levels above the initiator's, in the flow's starting department (#217).",
+          "maximum": 9,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "relative",
+        "up"
+      ],
+      "title": "RelativeApprover",
+      "type": "object"
+    },
     "Role": {
       "additionalProperties": false,
       "properties": {
@@ -1547,7 +1647,7 @@
   "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).",
   "properties": {
     "schema_version": {
-      "const": 2,
+      "const": 3,
       "type": "integer"
     },
     "org": {

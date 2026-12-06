@@ -352,7 +352,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "reject_reasons": [],
         },
         lambda d: task(d, "fc_send")["approval"],
-        {"chain": [{"department": "management", "level": 1}], "allow_reject": False},
+        {"chain": [{"approver": {"department": "management", "level": 1}}], "allow_reject": False},
     ),
     (
         "add_document_slot",
@@ -1053,6 +1053,19 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
 
 
+def test_set_approval_chain_keeps_what_it_cannot_say(held: SimpleNamespace) -> None:
+    """#217: allow_self stays; steps it can't write (a condition, a relative approver) refuse."""
+    t = task(held.doc, "fc_send")
+    t["approval"] = {"chain": [{"approver": {"department": "bd", "level": 1}}], "allow_self": True}
+    assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
+    assert task(held.doc, "fc_send")["approval"]["allow_self"] is True
+    task(held.doc, "fc_send")["approval"]["chain"] = [
+        {"approver": {"relative": "initiator", "up": 1}}
+    ]
+    result = call(held, "set_approval_chain", ARGS["set_approval_chain"])
+    assert not result["ok"] and "relative" in str(result), result
+
+
 def test_an_edit_made_on_a_read_older_than_the_draft_is_refused(held: SimpleNamespace) -> None:
     def read() -> str:
         return call(held, "get_task", {"task_id": "bd_upload_loi"})["draft_sha256"]
@@ -1482,8 +1495,8 @@ def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNa
     assert [lv["name"] for lv in dept(doc, "legal")["levels"]][0] == "Legal Trainee"
     assert task(doc, "legal_dd_checklist")["performer"]["level"] == 2
     assert task(doc, "nso_comms")["approval"]["chain"] == [
-        {"department": "legal", "level": 2},
-        {"department": "bd", "level": 1},  # another department's ladder is not touched
+        {"approver": {"department": "legal", "level": 2}},
+        {"approver": {"department": "bd", "level": 1}},  # another department's ladder: untouched
     ]
     # a plain department is every level: it stays as it is
     assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal", "management"]

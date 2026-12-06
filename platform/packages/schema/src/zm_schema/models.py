@@ -318,9 +318,59 @@ class Option(_Model):
     label: Text
 
 
+class RelativeApprover(_Model):
+    relative: Literal["initiator"]
+    up: Annotated[int, Field(ge=1, le=9)]
+    """Levels above the initiator's, in the flow's starting department (#217)."""
+
+
+class FieldApprover(_Model):
+    from_field: str
+    """A `user`-type field filled by the approved task or earlier."""
+
+
+def _approver_tag(v: Any) -> str | None:
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "relative" in keys:
+        return "RelativeApprover"
+    if "from_field" in keys:
+        return "FieldApprover"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+Approver = Annotated[
+    Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RelativeApprover, Tag("RelativeApprover")]
+    | Annotated[FieldApprover, Tag("FieldApprover")],
+    Discriminator(
+        _approver_tag,
+        custom_error_type="approver",
+        custom_error_message=(
+            "approver must be {department, level}, {relative: initiator, up} or {from_field}"
+        ),
+    ),
+]
+
+
+class ApprovalStep(_Model):
+    approver: Approver
+    when: Condition | None = None
+    """The step runs only when this holds (#217); null: always."""
+
+
 class Approval(_Model):
-    chain: list[DeptLevel] = Field(min_length=1)
+    chain: list[ApprovalStep] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
+    allow_self: bool = False
+    """Whoever submitted the task may approve it too (#217); off: separation of duties."""
     send_back_to: str | list[str] | None = None
     """Where Send back goes: a task of the stage (default: the approved task itself), or several
     (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."""
@@ -539,7 +589,7 @@ class WorkflowV1(_Model):
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}

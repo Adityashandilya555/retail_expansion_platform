@@ -9,7 +9,7 @@ from zm_api import cli, templates
 def test_loads_both_templates() -> None:
     found = templates.load_templates()
     assert [t.key for t in found] == ["matrix-retail", "qsr"]
-    assert all(t.version == 1 and t.workflow["schema_version"] == 2 for t in found)
+    assert all(t.version == 1 and t.workflow["schema_version"] == 3 for t in found)
     assert found[0].name == templates.TEMPLATE_NAMES["matrix-retail"]
 
 

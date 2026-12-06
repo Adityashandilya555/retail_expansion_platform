@@ -315,8 +315,8 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
     show_labels: {},
     approval: {
       chain: [
-        { department: "legal", department_name: "Legal", level: 2, status: "approved" as const, by: "u-l2", by_name: "Legal Supervisor", at: "2026-10-21T10:00:00Z" },
-        { department: "legal", department_name: "Legal", level: 3, status: "pending" as const, by: null, by_name: null, at: null },
+        { name: "Legal L2", department: "legal", department_name: "Legal", level: 2, status: "approved" as const, by: "u-l2", by_name: "Legal Supervisor", at: "2026-10-21T10:00:00Z" },
+        { name: "Legal L3", department: "legal", department_name: "Legal", level: 3, status: "pending" as const, by: null, by_name: null, at: null },
       ],
       reasons: [{ id: "title", label: "Title not clear" }],
       send_back_targets: [{ task_id: "qsr_licences", name: "Statutory licences" }],

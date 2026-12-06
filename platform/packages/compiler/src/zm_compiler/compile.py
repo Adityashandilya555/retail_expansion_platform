@@ -12,9 +12,12 @@ from zm_compiler.conditions import fields_read, juel
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
+from zm_schema.approvals import step_ids, up_var
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     Condition,
+    DeptLevel,
+    FieldApprover,
     FieldPerformer,
     Flow,
     InitiatorPerformer,
@@ -22,6 +25,7 @@ from zm_schema.models import (
     LevelPerformer,
     Outcome,
     ParallelGroup,
+    RelativeApprover,
     RolePerformer,
     Stage,
     SubflowUse,
@@ -99,6 +103,12 @@ class _Compiler:
                             add(name)
                 if isinstance(t.performer, FieldPerformer):
                     add(t.performer.from_field)
+                for step in t.approval.chain if t.approval else []:  # #217
+                    if step.when is not None:
+                        for name in fields_read(step.when):
+                            add(name)
+                    if isinstance(step.approver, FieldApprover):
+                        add(step.approver.from_field)
         return found
 
     def form_fields(self, form_id: str | None) -> list[str]:
@@ -308,7 +318,7 @@ class _Compiler:
     ) -> None:
         tid = t.id
         approval_ids = self.approval_ids(t)
-        after = approval_ids[0] if approval_ids else nxt
+        after = self.approval_entry(t, approval_ids, 0) if approval_ids else nxt
 
         def target(to: str | None) -> str | End:
             if to is None:
@@ -380,11 +390,33 @@ class _Compiler:
 
     @staticmethod
     def approval_ids(t: Task) -> list[str]:
-        ids: list[str] = []
-        for i, link in enumerate(t.approval.chain if t.approval else []):
-            aid = f"{t.id}__appr_{link.department}_L{link.level}"
-            ids.append(aid if aid not in ids else f"{aid}_{i}")
-        return ids
+        chain = t.approval.chain if t.approval else []
+        return step_ids(t.id, [s.approver.model_dump() for s in chain])
+
+    @staticmethod
+    def approval_entry(t: Task, ids: list[str], i: int) -> str:
+        """Where the flow enters approval step `i`: its `when` gateway, or the step itself."""
+        assert t.approval is not None
+        return f"{ids[i]}_when" if t.approval.chain[i].when is not None else ids[i]
+
+    def approver(self, t: Task, a: object) -> tuple[str, dict[str, str]]:
+        """An approval step's task name and its candidate groups or assignee (#217)."""
+        if isinstance(a, RelativeApprover):
+            up = "one level" if a.up == 1 else f"{a.up} levels"
+            # the group is the case's own: the API sets it at start from the initiator's level
+            return f"{t.name}: approval {up} above the initiator", {
+                "groups": f"${{{up_var(a.up)}}}"
+            }
+        if isinstance(a, FieldApprover):
+            label = self.wf.fields[a.from_field].label
+            who = a.from_field if any(e in label for e in ("${", "#{")) else label
+            return f"{t.name}: approval by {who}", {"assignee": f"${{{a.from_field}}}"}
+        assert isinstance(a, DeptLevel)
+        dept = next(d for d in self.wf.org.departments if d.key == a.department)
+        return (
+            f"{t.name}: {dept.name} L{a.level} approval",
+            {"groups": group_id(a.department, a.level)},
+        )
 
     def judged(self, t: Task) -> list[str]:
         """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
@@ -415,19 +447,18 @@ class _Compiler:
         # a send-back goes straight to the task, past its skip rule: the approver asked for it
         # to be done again, so it must not be skipped (routes and outcomes use `target()`)
         backs = None if isinstance(back, str) else list(back)
-        for i, (aid, link) in enumerate(zip(ids, chain, strict=True)):
-            dept = next(d for d in self.wf.org.departments if d.key == link.department)
-            p.node(
-                aid,
-                "task",
-                f"{t.name}: {dept.name} L{link.level} approval",
-                form=form_key(aid),
-                groups=group_id(link.department, link.level),
-            )
+        for i, (aid, step) in enumerate(zip(ids, chain, strict=True)):
+            approve_to = self.approval_entry(t, ids, i + 1) if i + 1 < len(ids) else nxt
+            if step.when is not None:  # a conditional step (#217): skipped when it doesn't hold
+                c = self.cond(step.when)
+                p.node(aid + "_when", "xor", "Needed?")
+                p.flow(aid + "_when", aid, f"${{{c}}}")
+                p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
+            name, who = self.approver(t, step.approver)
+            p.node(aid, "task", name, form=form_key(aid), **who)
             gw = aid + "_gw"
             p.node(gw, "xor")
             p.flow(aid, gw)
-            approve_to = ids[i + 1] if i + 1 < len(ids) else nxt
             p.flow(
                 gw, approve_to, f"${{{aid}_outcome == 'approve'}}", "Approve", hint=f"{aid}_approve"
             )
