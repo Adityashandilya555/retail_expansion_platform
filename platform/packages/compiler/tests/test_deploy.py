@@ -302,6 +302,76 @@ def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait:
     return got
 
 
+def _engine_variables(values: dict[str, Any]) -> dict[str, Any]:
+    """As the API sends them (`zm_api.operaton.variables`): typed plain values only."""
+    out: dict[str, Any] = {}
+    for name, value in values.items():
+        kind = (
+            "Null"
+            if value is None
+            else "Boolean"
+            if isinstance(value, bool)
+            else "Long"
+            if isinstance(value, int)
+            else "Double"
+            if isinstance(value, float)
+            else "String"
+        )
+        out[name] = {"value": value, "type": kind}
+    return out
+
+
+def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) -> None:
+    """#214: each shared vector's compiled JUEL, run on the engine, takes the branch the Python
+    evaluator predicts; an unset field evaluates false with no engine error (every variable a
+    rule reads starts as null, as the API does at case start)."""
+    from pydantic import TypeAdapter
+
+    from zm_compiler.bpmn import End, Proc
+    from zm_compiler.conditions import juel
+    from zm_schema.conditions import engine_value
+    from zm_schema.models import Condition
+
+    vectors = json.loads(
+        (Path(__file__).parents[2] / "schema/tests/condition_vectors.json").read_text()
+    )
+    types = {k: f["type"] for k, f in vectors["fields"].items()}
+    names = [*types, "initiator_groups", *(f"{t}_outcome" for t in vectors["outcomes"])]
+    adapter: TypeAdapter[Any] = TypeAdapter(Condition)
+    run = uuid.uuid4().hex[:6]
+    files = {}
+    for i, v in enumerate(vectors["vectors"]):
+        expr = juel(adapter.validate_python(v["condition"]), types, vectors["levels"])
+        p = Proc(f"zm_vec_{run}_{i}", v["name"])
+        p.node("start", "start")
+        p.node("gw", "xor")
+        p.flow("start", "gw")
+        p.flow("gw", End("Yes", sets=[("result", "yes")]), f"${{{expr}}}", hint="yes")
+        p.flow("gw", End("No", sets=[("result", "no")]), f"${{!({expr})}}", hint="no")
+        files[f"vec_{i}.bpmn"] = (f"vec_{i}.bpmn", p.xml(), "application/xml")
+    response = rest.post(
+        "/deployment/create",
+        data={"deployment-name": f"vectors-{run}", "deployment-source": "zm-compiler-test"},
+        files=files,
+    )
+    assert response.status_code == 200, response.text
+    try:
+        wrong = []
+        for i, v in enumerate(vectors["vectors"]):
+            values = dict.fromkeys(names) | {k: engine_value(x) for k, x in v["values"].items()}
+            started = rest.post(
+                f"/process-definition/key/zm_vec_{run}_{i}/start",
+                json={"variables": _engine_variables(values)},
+            )
+            assert started.status_code == 200, (v["name"], started.text)
+            result = main_variable(rest, started.json()["id"], "result")
+            if result != ["yes" if v["expected"] else "no"]:
+                wrong.append((v["name"], result))
+        assert wrong == []
+    finally:
+        rest.delete(f"/deployment/{response.json()['id']}", params={"cascade": "true"})
+
+
 def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
     """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
     instances run under the sub-flow's process), then moves on; a close inside it closes the case

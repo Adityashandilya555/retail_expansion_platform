@@ -163,6 +163,25 @@ def test_every_routing_variable_is_sent_and_only_scalars_within_the_text_column(
     }
 
 
+def test_options_checklists_and_documents_reach_the_engine_as_strings_a_rule_can_test() -> None:
+    """#214: a rule on a multi_select or checklist tests `,a,b,`; on a document, its key."""
+    values = {
+        "tags": ["a", "b"],
+        "docs": {"gst": "yes", "pan": "no"},
+        "lease": {"key": "c/lease.pdf", "sha256": "0" * 64, "name": "lease.pdf"},
+    }
+    assert tasks.routing_values(list(values), values) == {
+        "tags": ",a,b,",
+        "docs": ",gst,",
+        "lease": "c/lease.pdf",
+    }
+    # a v1 release keeps what its legacy rules were written for: null (a release never changes)
+    assert tasks.routing_values(list(values), values, encode=False) == dict.fromkeys(values)
+    assert not tasks.encodes_lists({"schema_version": 1})
+    assert tasks.encodes_lists({"schema_version": 2})
+    assert not tasks.encodes_lists({})
+
+
 def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
     doc = matrix_retail()
     release = compile(migrate(doc), "pilot-local")
@@ -368,13 +387,13 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def bump(ctx: Any, sid: uuid.UUID) -> None:
         out.append(("attempt",))
 
-    async def names(ctx: Any, sub: tasks.Submission) -> list[str]:
-        return ["fin_supervisor_outcome"]
+    async def engine_values(ctx: Any, sub: tasks.Submission) -> dict[str, Any]:
+        return sub.engine_values(["fin_supervisor_outcome"])
 
     monkeypatch.setattr(tasks, "commit", commit)
     monkeypatch.setattr(tasks, "_set_status", set_status)
     monkeypatch.setattr(tasks, "_bump_attempts", bump)
-    monkeypatch.setattr(tasks, "_routing_names", names)
+    monkeypatch.setattr(tasks, "_engine_values", engine_values)
     return out
 
 

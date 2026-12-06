@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "org": {
     "departments": [
       {
@@ -380,7 +380,32 @@
               "form": "legal_licensing",
               "route": [
                 {
-                  "when": "!(lic_fssai && lic_health_trade && lic_shops_estab && lic_fire_noc && lic_storage)",
+                  "when": {
+                    "not": {
+                      "all": [
+                        {
+                          "field": "lic_fssai",
+                          "op": "is_true"
+                        },
+                        {
+                          "field": "lic_health_trade",
+                          "op": "is_true"
+                        },
+                        {
+                          "field": "lic_shops_estab",
+                          "op": "is_true"
+                        },
+                        {
+                          "field": "lic_fire_noc",
+                          "op": "is_true"
+                        },
+                        {
+                          "field": "lic_storage",
+                          "op": "is_true"
+                        }
+                      ]
+                    }
+                  },
                   "to": "legal_licensing",
                   "label": "Some pending"
                 }

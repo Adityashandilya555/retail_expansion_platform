@@ -10,12 +10,13 @@ const review: Task = {
   show: ["monthly_rent"],
   outcomes: [{ id: "back", label: "Send back", to: "lg_dd", comment_required: true }],
   route: [],
+  skip_if: { not: { all: [{ field: "monthly_rent", op: "gt", value: 0 }, { initiator_in: "legal" }] } },
 };
 
 const initiator: Performer = { initiator: true };
 
 export const twoFlows: WorkflowV1 = {
-  schema_version: 1,
+  schema_version: 2,
   org: {
     departments: [
       { key: "bd", name: "Business development", levels: [{ n: 1, name: "BD Executive" }] },
