@@ -205,3 +205,43 @@ test("S3-61: a step-form currency field is corrected as a number, and a computed
   await vi.waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeDefined());
   expect(await calls.find((c) => c.method === "POST")?.clone().json()).toEqual({ value: 12000, reason: "typo in LOI" });
 });
+
+test("S3-61: a step-form select is corrected from the options its property carries", async () => {
+  const user = userEvent.setup();
+  const calls = drawPage(overview(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({
+          can_correct: true,
+          sections: [
+            {
+              key: "_other",
+              title: "Other details",
+              fields: [
+                {
+                  key: "site_type",
+                  label: "Site type",
+                  type: "select",
+                  value: "high_street",
+                  since: null,
+                  property: { type: "string", enum: ["high_street", "mall"], "x-zm-type": "select", "x-zm-options": [{ id: "high_street", label: "High street" }, { id: "mall", label: "Mall" }] },
+                },
+              ],
+            },
+          ],
+        }),
+      "GET /app/cases/MX-0001/fields/site_type/correct/preview": () => ({ routing: false, already_ran: [], warning: null }),
+      "POST /app/cases/MX-0001/fields/site_type/correct": () => ({ id: 3, field: "site_type", old: "high_street", new: "mall" }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Options for Site type" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct value: Site type" });
+  await user.click(within(dialog).getAllByLabelText(/Site type/)[0] as HTMLElement);
+  await user.click(await screen.findByRole("option", { name: "Mall" }));
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "wrong type");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  await vi.waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeDefined());
+  expect(await calls.find((c) => c.method === "POST")?.clone().json()).toEqual({ value: "mall", reason: "wrong type" });
+});

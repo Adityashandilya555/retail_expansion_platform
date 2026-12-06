@@ -27,7 +27,7 @@ const BY_TYPE: Record<string, FieldSchema> = {
  * built from its workflow type (a number is a number, not text). */
 function propertyOf(flow: FlowOf, field: Field): FieldSchema {
   const properties = (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties;
-  const known = properties?.[field.key] ?? BY_TYPE[field.type ?? ""] ?? { type: "string", "x-zm-type": "text" };
+  const known = (field.property as FieldSchema | null | undefined) ?? properties?.[field.key] ?? BY_TYPE[field.type ?? ""] ?? { type: "string", "x-zm-type": "text" };
   return { ...known, title: field.label };
 }
 

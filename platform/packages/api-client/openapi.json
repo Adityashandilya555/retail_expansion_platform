@@ -2367,6 +2367,19 @@
             "title": "Label",
             "type": "string"
           },
+          "property": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The field's JSON-schema property in the case's own release (type, options, bounds), for an\ninput of its kind; none for a document or computed field.",
+            "title": "Property"
+          },
           "since": {
             "anyOf": [
               {

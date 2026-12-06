@@ -57,6 +57,9 @@ class FieldOut(_Model):
     since: int | None
     """Set when the case's release didn't have the field: the release that added it (no value;
     the shell shows "added in vN")."""
+    property: dict[str, Any] | None = None
+    """The field's JSON-schema property in the case's own release (type, options, bounds), for an
+    input of its kind; none for a document or computed field."""
 
 
 class SectionOut(_Model):

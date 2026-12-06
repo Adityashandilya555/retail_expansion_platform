@@ -755,7 +755,7 @@ class Section:
     key: str
     title: str
     fields: list[dict[str, Any]]
-    """`{key, label, type, value, since}` per field, in layout order."""
+    """`{key, label, type, value, since, property}` per field, in layout order."""
 
 
 @dataclass
@@ -868,18 +868,37 @@ async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
     return [*[r.instance_id for r in rows], case.process_instance_id]
 
 
+def release_properties(forms: Mapping[str, Any]) -> dict[str, Any]:
+    """Every field's schema property across a release's forms, a start form's first."""
+    out: dict[str, Any] = {}
+    for key in sorted(forms, key=lambda k: not k.startswith("start:")):
+        for name, prop in forms[key]["schema"].get("properties", {}).items():
+            out.setdefault(name, prop)
+    return out
+
+
+def _property(properties: Mapping[str, Any] | None, field: str) -> dict[str, Any] | None:
+    prop = (properties or {}).get(field)
+    if prop is None or prop.get("x-zm-type") in {"document", "computed"}:
+        return None
+    return dict(prop)
+
+
 def sections(
     form: Mapping[str, Any],
     values: Mapping[str, Any],
     defs: Mapping[str, Any],
     known: Mapping[str, Any],
+    properties: Mapping[str, Any] | None = None,
 ) -> list[Section]:
     """A form as the user sees it (`tasks.visible_form`), filled with the case's values and
     labelled from `defs`, its release's fields (S2-25): a renamed field shows its new label, and
     a field hidden since (removed) still shows a value the case has. A field missing from
     `known`, the case's own release's fields, has `since`: the release that added it. A value
     whose field the form no longer places is listed last, in an `_other` section (section keys
-    are ids, so it can't clash with one)."""
+    are ids, so it can't clash with one). `properties`: the case's own release's JSON-schema
+    property of each field, from any of its forms (`release_properties`); each cell carries its
+    own as `property` (none for a document or computed field, or one that release lacks)."""
     props = form["schema"].get("properties", {})
 
     def cell(f: str) -> dict[str, Any]:
@@ -890,6 +909,7 @@ def sections(
             "type": d.get("type"),
             "value": values.get(f),
             "since": None if f in known else d.get("since"),
+            "property": _property(properties, f),
         }
 
     out = []
@@ -1104,6 +1124,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             shown,
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
+            release_properties(forms),
         )
         if start
         else [],
