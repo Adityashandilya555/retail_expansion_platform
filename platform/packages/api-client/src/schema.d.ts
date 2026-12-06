@@ -220,6 +220,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/fields/{field}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Correction
+         * @description Replace the field's value with a reason; the old one stays in its history. 422 with the
+         *     field's error at `value` when it refuses the value, and for a value equal to the current.
+         */
+        post: operations["post_correction_app_cases__code__fields__field__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/fields/{field}/correct/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Correction
+         * @description What correcting the field to `value` (JSON) touches: whether it reaches the engine, and the
+         *     finished stages that already went by the old value. 404 out of the user's scope, 403 unless the
+         *     flow's `correct_by` admits them or for a field hidden from them.
+         */
+        get: operations["preview_correction_app_cases__code__fields__field__correct_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/files": {
         parameters: {
             query?: never;
@@ -1071,6 +1114,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Correction
+         * @description Correct a value of one of the client's cases as a platform owner (always allowed).
+         */
+        post: operations["post_correction_owner_clients__client_id__cases__code__fields__field__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Correction Preview
+         * @description What correcting the field to `value` (JSON) touches; changes nothing.
+         */
+        get: operations["get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/cases/{code}/repair": {
         parameters: {
             query?: never;
@@ -1727,6 +1810,12 @@ export interface components {
         /** CaseDetail */
         CaseDetail: {
             /**
+             * Can Correct
+             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
+            /**
              * Can Repair
              * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
              *     /app/cases/{code}/repair`.
@@ -2161,6 +2250,40 @@ export interface components {
              */
             started_at: string;
         };
+        /** CorrectionIn */
+        CorrectionIn: {
+            /** Reason */
+            reason: string;
+            value: components["schemas"]["JsonValue"];
+        };
+        /** CorrectionOut */
+        CorrectionOut: {
+            /** Field */
+            field: string;
+            /** Id */
+            id: number;
+            new: components["schemas"]["JsonValue"];
+            old: components["schemas"]["JsonValue"];
+        };
+        /** CorrectionPreviewOut */
+        CorrectionPreviewOut: {
+            /**
+             * Already Ran
+             * @description Names of the finished stages whose routing read the field.
+             */
+            already_ran: string[];
+            /**
+             * Routing
+             * @description The new value reaches the engine: the field (or a computed one reading it) is read by a
+             *     route or a skip rule.
+             */
+            routing: boolean;
+            /**
+             * Warning
+             * @description Set when `already_ran` isn't empty.
+             */
+            warning: string | null;
+        };
         /** DecisionOut */
         DecisionOut: {
             /**
@@ -2324,6 +2447,11 @@ export interface components {
             /** By Name */
             by_name?: string | null;
             /**
+             * Field
+             * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
+             */
+            field?: string | null;
+            /**
              * From Name
              * @description `reassigned` (S3-12): who held the step before; null if nobody did.
              */
@@ -2333,10 +2461,14 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected";
+            /** Label */
+            label?: string | null;
+            new?: components["schemas"]["JsonValue"] | null;
+            old?: components["schemas"]["JsonValue"] | null;
             /**
              * Reason
-             * @description `repaired`: why.
+             * @description `repaired`, `corrected`: why.
              */
             reason?: string | null;
             /** Stage */
@@ -2372,6 +2504,11 @@ export interface components {
             new: components["schemas"]["JsonValue"] | null;
             /** @description The value before (raw JSON); null for the first. */
             old: components["schemas"]["JsonValue"] | null;
+            /**
+             * Reason
+             * @description A correction's reason.
+             */
+            reason?: string | null;
             /**
              * Source
              * @enum {string}
@@ -2452,6 +2589,14 @@ export interface components {
              * @description The label in the release the sections follow: a renamed field shows its new one.
              */
             label: string;
+            /**
+             * Property
+             * @description The field's JSON-schema property in the case's own release (type, options, bounds), for an
+             *     input of its kind; none for a document or computed field.
+             */
+            property?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Since
              * @description Set when the case's release didn't have the field: the release that added it (no value;
@@ -4228,6 +4373,76 @@ export interface operations {
             };
         };
     };
+    post_correction_app_cases__code__fields__field__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_correction_app_cases__code__fields__field__correct_preview_get: {
+        parameters: {
+            query: {
+                value: string;
+            };
+            header?: never;
+            path: {
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_case_files_app_cases__code__files_get: {
         parameters: {
             query?: {
@@ -5667,6 +5882,78 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_correction_owner_clients__client_id__cases__code__fields__field__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get: {
+        parameters: {
+            query: {
+                value: string;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

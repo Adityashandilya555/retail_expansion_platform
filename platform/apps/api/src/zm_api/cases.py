@@ -755,7 +755,7 @@ class Section:
     key: str
     title: str
     fields: list[dict[str, Any]]
-    """`{key, label, type, value, since}` per field, in layout order."""
+    """`{key, label, type, value, since, property}` per field, in layout order."""
 
 
 @dataclass
@@ -785,7 +785,14 @@ class Decision:
 
 
 EventKind = Literal[
-    "created", "stage_started", "stage_done", "stage_closed", "submitted", "reassigned", "repaired"
+    "created",
+    "stage_started",
+    "stage_done",
+    "stage_closed",
+    "submitted",
+    "reassigned",
+    "repaired",
+    "corrected",
 ]
 
 
@@ -807,7 +814,13 @@ class Event:
     action: str | None = None
     """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
     reason: str | None = None
-    """`repaired`: why, as the person wrote it."""
+    """`repaired`, `corrected`: why, as the person wrote it."""
+    field: str | None = None
+    """`corrected` (#260): the field's key and label; `old` and `new` are null when the field is
+    hidden from the viewer."""
+    label: str | None = None
+    old: Any = None
+    new: Any = None
 
 
 def events(
@@ -852,6 +865,9 @@ class CaseDetail:
     starting: list[Starting] = field(default_factory=list)
     can_repair: bool = False
     """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
+    can_correct: bool = False
+    """The user may correct a submitted value (#260): `corrections.may_correct`, whatever the
+    field."""
 
 
 async def starting(
@@ -888,18 +904,37 @@ async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
     return [*[r.instance_id for r in rows], case.process_instance_id]
 
 
+def release_properties(forms: Mapping[str, Any]) -> dict[str, Any]:
+    """Every field's schema property across a release's forms, a start form's first."""
+    out: dict[str, Any] = {}
+    for key in sorted(forms, key=lambda k: not k.startswith("start:")):
+        for name, prop in forms[key]["schema"].get("properties", {}).items():
+            out.setdefault(name, prop)
+    return out
+
+
+def _property(properties: Mapping[str, Any] | None, field: str) -> dict[str, Any] | None:
+    prop = (properties or {}).get(field)
+    if prop is None or prop.get("x-zm-type") in {"document", "computed"}:
+        return None
+    return dict(prop)
+
+
 def sections(
     form: Mapping[str, Any],
     values: Mapping[str, Any],
     defs: Mapping[str, Any],
     known: Mapping[str, Any],
+    properties: Mapping[str, Any] | None = None,
 ) -> list[Section]:
     """A form as the user sees it (`tasks.visible_form`), filled with the case's values and
     labelled from `defs`, its release's fields (S2-25): a renamed field shows its new label, and
     a field hidden since (removed) still shows a value the case has. A field missing from
     `known`, the case's own release's fields, has `since`: the release that added it. A value
     whose field the form no longer places is listed last, in an `_other` section (section keys
-    are ids, so it can't clash with one)."""
+    are ids, so it can't clash with one). `properties`: the case's own release's JSON-schema
+    property of each field, from any of its forms (`release_properties`); each cell carries its
+    own as `property` (none for a document or computed field, or one that release lacks)."""
     props = form["schema"].get("properties", {})
 
     def cell(f: str) -> dict[str, Any]:
@@ -910,6 +945,7 @@ def sections(
             "type": d.get("type"),
             "value": values.get(f),
             "since": None if f in known else d.get("since"),
+            "property": _property(properties, f),
         }
 
     out = []
@@ -948,7 +984,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
     # repair imports this module; the other way round is a call-time import
-    from zm_api import repair
+    from zm_api import corrections, repair
 
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
@@ -1018,6 +1054,22 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
         ids = await instances(conn, case)
+        admin = (
+            await conn.execute(
+                text("select is_client_admin from app.users where id = :u"), {"u": user_id}
+            )
+        ).scalar_one_or_none()
+        fixes = (
+            await conn.execute(
+                text(
+                    "select r.field, r.old, r.new, r.reason, r.by_user, r.by_kind, r.at,"
+                    " b.name as by_name from app.value_corrections r"
+                    " left join app.users b on b.id = r.by_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         repairs = (
             await conn.execute(
                 text(
@@ -1100,6 +1152,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     return CaseDetail(
         row=row,
         can_repair=repair.may_repair(workflow, case.flow, me.levels),
+        can_correct=corrections.may_correct(workflow, case.flow, me.levels, me.roles, bool(admin)),
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
@@ -1107,6 +1160,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             shown,
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
+            release_properties(forms),
         )
         if start
         else [],
@@ -1169,6 +1223,21 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=r.reason,
                 )
                 for r in repairs
+            ]
+            + [
+                # the old and new value only for a user who may see the field
+                Event(
+                    "corrected",
+                    c.at,
+                    by=c.by_user,
+                    by_name=c.by_name or ("Owner" if c.by_kind == "owner" else None),
+                    reason=c.reason,
+                    field=c.field,
+                    label=tasks.field_labels(workflow, [c.field])[c.field],
+                    old=None if c.field in hidden else c.old,
+                    new=None if c.field in hidden else c.new,
+                )
+                for c in fixes
             ],
             repaired,
         ),

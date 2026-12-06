@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Query, Response
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from zm_api import cases, field_history, preview, repair
+from zm_api import cases, corrections, field_history, preview, repair
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
 routes = client_router()
@@ -57,6 +57,9 @@ class FieldOut(_Model):
     since: int | None
     """Set when the case's release didn't have the field: the release that added it (no value;
     the shell shows "added in vN")."""
+    property: dict[str, Any] | None = None
+    """The field's JSON-schema property in the case's own release (type, options, bounds), for an
+    input of its kind; none for a document or computed field."""
 
 
 class SectionOut(_Model):
@@ -110,7 +113,12 @@ class EventOut(_Model):
     action: Literal["move", "skip", "reopen"] | None = None
     """`repaired`: what was done; `stage` is its target."""
     reason: str | None = None
-    """`repaired`: why."""
+    """`repaired`, `corrected`: why."""
+    field: str | None = None
+    """`corrected`: the field's key and label, and its values (null when hidden from the user)."""
+    label: str | None = None
+    old: JsonValue | None = None
+    new: JsonValue | None = None
 
 
 class StartingOut(_Model):
@@ -124,6 +132,8 @@ class CaseDetail(CaseRow):
     can_repair: bool = False
     """The user may repair the case: move it to a stage, skip one, reopen it. `POST
     /app/cases/{code}/repair`."""
+    can_correct: bool = False
+    """The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`."""
     sections: list[SectionOut]
     """The start form of the newer of the active release and the case's own, as the user sees
     it, filled with the case's values; a removed field shows while the case has a value for it.
@@ -177,6 +187,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
     return CaseDetail(
         **_row(detail.row),
         can_repair=detail.can_repair,
+        can_correct=detail.can_correct,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],
@@ -210,6 +221,27 @@ async def post_repair(
     return await repair.repair(ctx, uid, "client", code, body)
 
 
+@routes.get("/cases/{code}/fields/{field}/correct/preview")
+async def preview_correction(
+    code: str, field: str, ctx: ClientCtx, uid: UserId, value: str
+) -> corrections.CorrectionPreviewOut:
+    """What correcting the field to `value` (JSON) touches: whether it reaches the engine, and the
+    finished stages that already went by the old value. 404 out of the user's scope, 403 unless the
+    flow's `correct_by` admits them or for a field hidden from them."""
+    return await corrections.preview(
+        ctx, uid, "client", code, field, corrections.parse_value(value)
+    )
+
+
+@routes.post("/cases/{code}/fields/{field}/correct")
+async def post_correction(
+    code: str, field: str, body: corrections.CorrectionIn, ctx: ClientCtx, uid: UserId
+) -> corrections.CorrectionOut:
+    """Replace the field's value with a reason; the old one stays in its history. 422 with the
+    field's error at `value` when it refuses the value, and for a value equal to the current."""
+    return await corrections.correct(ctx, uid, "client", code, field, body)
+
+
 class FieldChangeOut(_Model):
     field: str
     label: str
@@ -223,6 +255,8 @@ class FieldChangeOut(_Model):
     """The task def key of the step that made the change."""
     step_name: str | None
     source: Literal["start", "submission", "reassign", "correction", "engine"]
+    reason: str | None = None
+    """A correction's reason."""
 
 
 class FieldHistoryOut(_Model):

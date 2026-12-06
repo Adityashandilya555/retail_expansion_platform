@@ -44,7 +44,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, repair, tasks
+from zm_api import corrections, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound
@@ -781,3 +781,29 @@ async def post_repair(
 ) -> repair.RepairOut:
     """Repair one of the client's cases as a platform owner (always allowed)."""
     return await repair.repair(ctx, owner.owner_id, "owner", code, body)
+
+
+CORRECT = "/clients/{client_id}/cases/{code}/fields/{field}/correct"
+
+
+@routes.get(CORRECT + "/preview")
+async def get_correction_preview(
+    client_id: UUID, code: str, field: str, ctx: OwnedClient, owner: OwnerCtx, value: str
+) -> corrections.CorrectionPreviewOut:
+    """What correcting the field to `value` (JSON) touches; changes nothing."""
+    return await corrections.preview(
+        ctx, owner.owner_id, "owner", code, field, corrections.parse_value(value)
+    )
+
+
+@routes.post(CORRECT)
+async def post_correction(
+    client_id: UUID,
+    code: str,
+    field: str,
+    body: corrections.CorrectionIn,
+    ctx: OwnedClient,
+    owner: OwnerCtx,
+) -> corrections.CorrectionOut:
+    """Correct a value of one of the client's cases as a platform owner (always allowed)."""
+    return await corrections.correct(ctx, owner.owner_id, "owner", code, field, body)
