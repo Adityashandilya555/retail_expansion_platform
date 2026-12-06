@@ -44,7 +44,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await users.resync(ctx, older_than=older_than)
                     if mail is not None:
                         out[row.slug] += await invites.send(ctx, mail)
-                        out[row.slug] += await reminders.send(ctx, mail)
+                    # due_soon events are emitted every pass; the reminder email only with mail
+                    out[row.slug] += await reminders.send(ctx, mail)
                     # the bell fills without mail; mail rows wait until there is a sender (#231)
                     out[row.slug] += await notify.send(ctx, mail)
                     await migration.settle(ctx)

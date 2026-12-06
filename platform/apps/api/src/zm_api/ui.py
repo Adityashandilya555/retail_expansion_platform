@@ -59,6 +59,11 @@ class UiField(BaseModel):
     type: str
 
 
+class UiStatus(BaseModel):
+    key: str
+    label: str
+
+
 class UiFlow(BaseModel):
     key: str
     name: str
@@ -75,6 +80,8 @@ class UiFlow(BaseModel):
     document_fields: list[UiField] = []
     """The flow's document fields the user may see, in flow order (the document checklist, #53):
     those placed on its start form and its steps' forms."""
+    statuses: list[UiStatus] = []
+    """The flow's business statuses in flow order: the case table's status filter offers each."""
 
 
 class AppUi(BaseModel):
@@ -191,6 +198,7 @@ def visible_ui(
             start_fields=form_fields(wf, f.start.form),
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
+            statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],
         )
         for f in wf.flows
     ]

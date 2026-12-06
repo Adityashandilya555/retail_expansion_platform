@@ -3949,6 +3949,11 @@ export interface components {
             /** Start Fields */
             start_fields: components["schemas"]["UiField"][];
             start_form: components["schemas"]["FormOut"] | null;
+            /**
+             * Statuses
+             * @default []
+             */
+            statuses: components["schemas"]["UiStatus"][];
         };
         /** UiRelease */
         UiRelease: {
@@ -3974,6 +3979,13 @@ export interface components {
             via?: string | null;
             /** Via Name */
             via_name?: string | null;
+        };
+        /** UiStatus */
+        UiStatus: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
         };
         /** UnreadOut */
         UnreadOut: {

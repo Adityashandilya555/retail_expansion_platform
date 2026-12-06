@@ -21,7 +21,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const cases = useCases(flow?.key);
+  const cases = useCases(flow?.key, params.get("status"));
   if (!flow) throw new Error("the release has no flow");
 
   const label = flow.case_label;
@@ -30,14 +30,13 @@ export function CaseTable({ props, ui }: BlockProps) {
   const picked = params.getAll("stage");
   const tile = tileOf(params.get("kpi"));
   const term = search.trim().toLowerCase();
-  // the flow's business statuses (S3-33) the cases hold now: one Select option each
-  const statuses = [...new Map((cases.data?.rows ?? []).flatMap((c) => (c.status_key && c.status_label ? [[c.status_key, c.status_label] as const] : []))).entries()].map(([value, label]) => ({ value, label }));
+  // the flow's business statuses (S3-33): one Select option each; the API filters by the chosen one
+  const statuses = flow.statuses.map((x) => ({ value: x.key, label: x.label }));
   const business = params.get("status");
   const rows = (cases.data?.rows ?? []).filter((c) => {
     const at = currentStage(c.stages)?.key ?? "";
     return (
       inTableScope(c, only) &&
-      (!business || c.status_key === business) &&
       (tile ? inTile(tile, c, flow) : picked.length === 0 || picked.includes(at)) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term))
     );

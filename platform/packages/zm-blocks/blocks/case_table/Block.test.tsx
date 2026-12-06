@@ -171,31 +171,38 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   await expectNoAxeViolations();
 });
 
-test("S3-33: filter by business status", async () => {
-  const labelled = [
-    { ...sampleCases[0], status_key: "vendor_changes", status_label: "Vendor requested changes" },
-    { ...sampleCases[1], status_key: "signed", status_label: "Signed" },
-    { ...sampleCases[2], status_key: "vendor_changes", status_label: "Vendor requested changes" },
-  ];
-  drawPage(sitesPage({ ...SITES, columns: ["code", "status_label"] }), {
+const withStatuses: AppUi = {
+  ...sampleUi,
+  flows: sampleUi.flows.map((f) => ({
+    ...f,
+    statuses: [
+      { key: "vendor_changes", label: "Vendor requested changes" },
+      { key: "signed", label: "Signed" },
+    ],
+  })),
+};
+
+test("S3-33: the status filter asks the API for that status, options from the flow's statuses", async () => {
+  const labelled = sampleCases.map((c) => ({ ...c, status_key: "vendor_changes", status_label: "Vendor requested changes" }));
+  const calls = drawPage(sitesPage({ ...SITES, columns: ["code", "status_label"] }), {
     path: "/app/sites",
-    routes: { "GET /app/cases": () => labelled },
+    ui: withStatuses,
+    routes: {
+      "GET /app/cases": (req) => (new URL(req.url).searchParams.get("status_key") === "vendor_changes" ? [labelled[0]] : labelled),
+    },
   });
   const table = await screen.findByRole("table", { name: "Sites" });
-  await within(table).findByText("Signed");
+  await within(table).findByText("MX-0003");
   expect(headers(table)).toEqual(["Code", "Business status"]);
-  expect(cells(table)).toEqual([
-    ["MX-0001", "Vendor requested changes"],
-    ["MX-0002", "Signed"],
-    ["MX-0003", "Vendor requested changes"],
-  ]);
+  expect(new URL(calls[0]?.url ?? "").searchParams.has("status_key")).toBe(false);
   await userEvent.setup().click(screen.getAllByLabelText("Filter by business status")[0] as HTMLElement);
   await userEvent.setup().click(await screen.findByRole("option", { name: "Vendor requested changes" }));
   expect(location()).toBe("/app/sites?status=vendor_changes");
-  expect(codes(table)).toEqual(["MX-0001", "MX-0003"]);
+  await vi.waitFor(() => expect(codes(table)).toEqual(["MX-0001"]));
+  expect(new URL(calls.at(-1)?.url ?? "").searchParams.get("status_key")).toBe("vendor_changes");
 });
 
-test("S3-33: no Business status filter while no case has one", async () => {
+test("S3-33: no Business status filter while the flow has no statuses", async () => {
   drawPage(sitesPage(SITES), { path: "/app/sites", routes });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");

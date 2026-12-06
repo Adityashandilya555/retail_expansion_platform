@@ -107,9 +107,11 @@ async def recipients(ctx: ClientContext, task: dict[str, Any]) -> list[str]:
 
 
 async def send(
-    ctx: ClientContext, mail: httpx.AsyncClient, now: datetime | None = None
+    ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
 ) -> Counter[str]:
-    """Remind for every due task inside a window: counts `reminded`, `remind_failed`."""
+    """Remind for every due task inside a window: counts `reminded`, `remind_failed`. The
+    `due_soon` event (the bell, #231) is emitted every pass, mail or not; the email claim and send
+    run only with a mail client, so a reminder missed without one goes out once there is one."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     async with ctx.db.connect() as conn:
@@ -137,6 +139,22 @@ async def send(
             if not due - timedelta(seconds=w) <= now < due:
                 continue
             kind = f"remind:{w}"
+            who = await people(ctx, task)
+            if cases is None:
+                cases = await _cases_of(ctx, found)
+            if (case := cases.get(task["id"])) is not None:  # #231: the bell hears of it too
+                async with ctx.db.begin() as conn:
+                    await notifications.emit(
+                        conn,
+                        "due_soon",
+                        case.id,
+                        f"due_soon:{task['id']}:{w}",
+                        task_id=task["id"],
+                        task_key=task["taskDefinitionKey"],
+                        payload={"users": [uid for uid, _ in who], "name": task["name"]},
+                    )
+            if mail is None:
+                continue  # nothing claimed: the email goes out once mail is configured
             async with ctx.db.begin() as conn:
                 claimed = (
                     await conn.execute(
@@ -150,7 +168,6 @@ async def send(
             if claimed is None:
                 continue
             try:
-                who = await people(ctx, task)
                 for _, to in who:
                     await invites.email(
                         mail,
@@ -176,19 +193,6 @@ async def send(
                     )
                 out["remind_failed"] += 1
                 continue
-            if cases is None:
-                cases = await _cases_of(ctx, found)
-            if (case := cases.get(task["id"])) is not None:  # #231: the bell hears of it too
-                async with ctx.db.begin() as conn:
-                    await notifications.emit(
-                        conn,
-                        "due_soon",
-                        case.id,
-                        f"due_soon:{task['id']}:{w}",
-                        task_id=task["id"],
-                        task_key=task["taskDefinitionKey"],
-                        payload={"users": [uid for uid, _ in who], "name": task["name"]},
-                    )
             out["reminded"] += 1
     return out
 

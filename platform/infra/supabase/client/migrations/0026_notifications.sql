@@ -31,7 +31,7 @@ create index events_unprocessed on app.events (processed_at) where processed_at 
 create table app.notifications (
   id         bigint generated always as identity primary key,
   event_id   bigint not null references app.events (id) on delete cascade,
-  user_id    uuid not null references app.users (id),
+  user_id    uuid not null references app.users (id) on delete cascade,
   channel    text not null check (channel in ('email', 'in_app')),
   case_id    uuid not null,
   title      text not null,

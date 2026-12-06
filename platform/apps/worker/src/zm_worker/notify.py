@@ -208,7 +208,7 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     conn,
                     kind,
                     case["id"],
-                    f"{kind}:{case['id']}",
+                    f"{kind}:{case['id']}:{row[root]}",  # a reopened case ends again
                     payload={"reason": row.get("deleteReason")},
                     at=time_of(row[end]) if row.get(end) else None,
                 ):

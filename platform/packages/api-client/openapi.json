@@ -5567,6 +5567,14 @@
                 "type": "null"
               }
             ]
+          },
+          "statuses": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiStatus"
+            },
+            "title": "Statuses",
+            "type": "array"
           }
         },
         "required": [
@@ -5656,6 +5664,24 @@
           "department"
         ],
         "title": "UiStage",
+        "type": "object"
+      },
+      "UiStatus": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "UiStatus",
         "type": "object"
       },
       "UnreadOut": {

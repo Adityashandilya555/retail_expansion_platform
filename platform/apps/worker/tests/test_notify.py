@@ -211,6 +211,7 @@ class Engine:
         self.started: list[dict[str, Any]] = []
         self.finished: list[dict[str, Any]] = []
         self.links: list[dict[str, Any]] = []
+        self.completed: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
 
     async def history_tasks_started_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -220,7 +221,7 @@ class Engine:
         if kw.get("started_after"):
             return self.started
         if kw.get("activity_id") == "completed_end":
-            return []
+            return self.completed
         return self.finished
 
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -261,7 +262,9 @@ def hist_task(task_id: str = "t1", **kw: Any) -> dict[str, Any]:
     return {**base, **kw}
 
 
-def cycle(db: Db, engine: Engine, now: datetime = NOW) -> tuple[Counter[str], list[httpx.Request]]:
+def cycle(
+    db: Db, engine: Engine, now: datetime = NOW, mail: bool = True
+) -> tuple[Counter[str], list[httpx.Request]]:
     sent: list[httpx.Request] = []
 
     def sink(request: httpx.Request) -> httpx.Response:
@@ -269,9 +272,11 @@ def cycle(db: Db, engine: Engine, now: datetime = NOW) -> tuple[Counter[str], li
         return httpx.Response(200, json={"id": "e"})
 
     async def go() -> Counter[str]:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(sink)) as mail:
-            ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p"))
-            return await notify.send(ctx, mail, now=now)
+        ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p"))
+        if not mail:
+            return await notify.send(ctx, None, now=now)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(sink)) as client:
+            return await notify.send(ctx, client, now=now)
 
     return asyncio.run(go()), sent
 
@@ -404,3 +409,25 @@ def test_task_assigned_dedupes_across_overlapping_watermarks() -> None:
     assert db.kinds() == ["task_assigned"] and db.events[0]["dedupe"] == "task_assigned:t1"
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(BEN, "in_app")]
     assert db.cursors["task_assigned"] == NOW + timedelta(minutes=1)
+
+
+def test_in_app_due_soon_notifies_without_mail() -> None:
+    rule = [{"on": "due_soon", "to": "initiator", "channel": "in_app"}]
+    db = Db(workflow(notify=rule))
+    seed(db, "due_soon", payload={"name": "Check"})
+    _, sent = cycle(db, Engine(), mail=False)
+    assert sent == [] and [(n["user"], n["channel"]) for n in db.notifications] == [(ANA, "in_app")]
+
+
+def test_a_reopened_case_notifies_its_second_completion() -> None:
+    db = Db()
+    engine = Engine()
+    end = {"id": "a1", "rootProcessInstanceId": "p1", "endTime": stamp(NOW)}
+    engine.completed = [end]
+    cycle(db, engine)
+    engine.completed = [end, {**end, "id": "a2", "rootProcessInstanceId": "p1-again"}]
+    db.cases[0]["process_instance_id"] = "p1-again"  # the case was reopened on a new instance
+    cycle(db, engine, NOW + timedelta(minutes=1))
+    cycle(db, engine, NOW + timedelta(minutes=2))  # re-reading either completes nothing new
+    done = [e["dedupe"] for e in db.events if e["kind"] == "case_completed"]
+    assert len(done) == 2 and len(set(done)) == 2

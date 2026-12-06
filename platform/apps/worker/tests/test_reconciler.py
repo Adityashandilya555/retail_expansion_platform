@@ -118,7 +118,11 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append(ctx.slug)
         return Counter()
 
+    async def fake_reminders(ctx: SimpleNamespace, mail: object) -> Counter[str]:
+        return Counter()  # reminders have their own tests
+
     monkeypatch.setattr(reconcile.notify, "send", fake_notify)
+    monkeypatch.setattr(reconcile.reminders, "send", fake_reminders)
     return seen
 
 

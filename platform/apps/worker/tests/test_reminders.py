@@ -133,7 +133,7 @@ def task(**kw: Any) -> dict[str, Any]:
 
 
 def run(
-    db: Db, tasks: list[dict[str, Any]], fail: list[bool] | None = None
+    db: Db, tasks: list[dict[str, Any]], fail: list[bool] | None = None, mailed: bool = True
 ) -> tuple[Counter[str], list[dict[str, Any]]]:
     sent: list[dict[str, Any]] = []
 
@@ -144,8 +144,10 @@ def run(
         return httpx.Response(200, json={"id": "e"})
 
     async def go() -> Counter[str]:
+        ctx = SimpleNamespace(db=db, operaton=Engine(tasks), client=SimpleNamespace(slug="p"))
+        if not mailed:
+            return await reminders.send(ctx, None, now=NOW)
         async with httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail:
-            ctx = SimpleNamespace(db=db, operaton=Engine(tasks), client=SimpleNamespace(slug="p"))
             return await reminders.send(ctx, mail, now=NOW)
 
     return asyncio.run(go()), sent
@@ -184,3 +186,12 @@ def test_recipients_are_the_assignee_else_the_candidate_groups_members() -> None
     assert [m["to"] for m in sent] == [["ana@x.test"]]
     _, sent = run(Db(), [task(due=due_in(hours=1))])
     assert sorted(m["to"][0] for m in sent) == ["ana@x.test", "ben@x.test"]
+
+
+def test_without_mail_the_event_is_emitted_and_the_email_waits() -> None:
+    db = Db()
+    soon = [task(due=due_in(hours=3))]
+    assert run(db, soon, mailed=False)[0] == Counter()
+    assert list(db.events) == ["due_soon:t1:14400"] and db.claims == set()  # nothing claimed
+    done, sent = run(db, soon)  # once mail is configured the reminder goes out, once
+    assert done == Counter(reminded=1) and len(sent) == 2 and len(db.events) == 1
