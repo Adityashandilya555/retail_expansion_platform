@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Button, Code, Group, Menu, Modal, SegmentedControl, Stack, TextInput, Title, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, Button, Code, Group, Menu, Modal, SegmentedControl, Stack, TextInput, Title, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError, StatusPill, type Column } from "@zm/ui";
@@ -19,7 +19,8 @@ export function priorityLabel(priority: number): "Urgent" | "High" | "Normal" | 
   if (priority >= 75) return "High";
   return priority <= 25 ? "Low" : "Normal";
 }
-const PRIORITY_COLOR = { Urgent: "red", High: "orange", Normal: "gray", Low: "blue" } as const;
+// the label always names the priority; the tone is StatusPill's (theme colours only)
+const PRIORITY_TONE = { Urgent: "closed", High: "warning", Normal: "queued", Low: "open" } as const;
 
 /** Most urgent first, then the earlier due date (none last), then the oldest (the API sorts the same way). */
 const priorityOf = (t: TaskItem) => t.priority ?? 50;
@@ -87,7 +88,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
       header: "Priority",
       render: (t) => {
         const label = priorityLabel(priorityOf(t));
-        return <Badge color={PRIORITY_COLOR[label]} variant="light">{label}</Badge>;
+        return <StatusPill tone={PRIORITY_TONE[label]}>{label}</StatusPill>;
       },
       sortValue: (t) => -priorityOf(t),
     },

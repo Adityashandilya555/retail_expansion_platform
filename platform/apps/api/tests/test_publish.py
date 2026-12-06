@@ -273,7 +273,14 @@ def test_a_form_change_is_v2_and_running_cases_keep_v1_forms(clients: Clients) -
         await ctx.operaton.start_by_key(
             key, business_key=business_key, values={"initiator_groups": ",bd__L1,"}
         )
-        task = (await ctx.operaton.list_tasks({"processInstanceBusinessKey": business_key}))[0]
+        task = None
+        for _ in range(100):  # the first stage starts as a job (#261)
+            found = await ctx.operaton.list_tasks({"processInstanceBusinessKey": business_key})
+            if found:
+                task = found[0]
+                break
+            await asyncio.sleep(0.2)
+        assert task is not None
 
         vault_sql(
             "pilot",

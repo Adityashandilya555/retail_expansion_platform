@@ -611,6 +611,7 @@ def stored(name: str, **changes: Any) -> SimpleNamespace:
         "name": name,
         "field": "dd_report",
         "task_def_key": "legal_dd",
+        "attached": False,
         "case_id": uuid.uuid4(),
         "code": "MX-0001",
         "version": 1,
@@ -681,14 +682,21 @@ def test_an_upload_nothing_has_committed_is_only_its_uploaders(downloading: Any)
 
 
 def test_a_comments_file_downloads_for_anyone_who_sees_the_case(downloading: Any) -> None:
-    """#250: a comment's attachment has no version, yet whoever can see the case (the scope
-    check) may open it; a case outside their scope is still 404."""
-    note = stored("note.pdf", version=None, task_def_key="comment")
+    """#250: a comment's attachment has no version, yet once a comment lists it whoever can see
+    the case (the scope check) may open it; a case outside their scope is still 404."""
+    note = stored("note.pdf", version=None, task_def_key="comment", attached=True)
     assert "token" in downloading(note, uuid.uuid4())
+    other = stored("n.pdf", version=None, task_def_key="comment", attached=True, code="MX-0002")
     with pytest.raises(NotFound):
-        downloading(
-            stored("note.pdf", version=None, task_def_key="comment", code="MX-0002"), uuid.uuid4()
-        )
+        downloading(other, uuid.uuid4())
+
+
+def test_an_unattached_comment_upload_is_only_its_uploaders(downloading: Any) -> None:
+    """Uploaded for a comment nobody posted (yet): not the case's, so only the uploader opens it."""
+    draft = stored("draft.pdf", version=None, task_def_key="comment", attached=False)
+    assert "token" in downloading(draft, draft.uploaded_by)
+    with pytest.raises(NotFound):
+        downloading(draft, uuid.uuid4())
 
 
 # --- routes ----------------------------------------------------------------------------------

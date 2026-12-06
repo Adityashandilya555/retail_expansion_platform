@@ -57,6 +57,7 @@ from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound
 from zm_schema import catalogue
 from zm_schema.models import FieldType
+from zm_schema.versioning import SchemaVersionError, upgrade
 
 log = logging.getLogger("zm_api.agent")
 
@@ -182,7 +183,11 @@ def _state(
     in the history); once the owner decided it (`status` no longer open), it says so instead."""
     o = tools.overview(doc)
     read = _last_read(rows)
-    untouched = (t.key for t in _starters() if t.workflow == doc)
+    try:  # a draft saved before a schema bump still matches its (upgraded) template
+        current = upgrade(doc)
+    except SchemaVersionError:
+        current = doc
+    untouched = (t.key for t in _starters() if t.workflow == current)
     brief = {
         "mode": mode,
         "template": next(untouched, None),

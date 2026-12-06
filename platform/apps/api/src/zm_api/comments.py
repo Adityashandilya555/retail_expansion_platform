@@ -1,6 +1,6 @@
 """Comment threads on a case and on its tasks (#250, S3-52).
 
-Stored in `app.comments` (migration 0023), never as Operaton comments: bodies, mentions and files
+Stored in `app.comments` (migration 0024), never as Operaton comments: bodies, mentions and files
 stay with us (D5). A case comment has no task; a task comment carries the Operaton task id and its
 definition key, and the task must belong to the case.
 
@@ -13,15 +13,16 @@ definition key, and the task must belong to the case.
 - Edit: the author, within 15 minutes (`edited_at` is set), else 409. Nothing is deleted.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from datetime import datetime, timedelta
+from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 
-from zm_api import cases, tasks
+from zm_api import cases, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     Conflict,
@@ -29,10 +30,12 @@ from zm_api.errors import (
     Forbidden,
     FormInvalid,
     NotFound,
-    Unauthorized,
 )
 
 EDIT_WINDOW = timedelta(minutes=15)
+MAX_LISTED = 20
+MAX_PEOPLE = 200
+
 Body = Annotated[str, StringConstraints(min_length=1, max_length=5000)]
 
 
@@ -54,10 +57,10 @@ class CommentIn(_Model):
     body: Body
     task_id: str | None = None
     """An open task of the case: the comment belongs to it. Absent: a comment on the case."""
-    mentions: list[UUID] = []
-    """People who can see the case; they are told once notifications exist."""
-    file_ids: list[UUID] = []
-    """Confirmed uploads of yours, attached to the comment."""
+    mentions: list[UUID] = Field(default=[], max_length=MAX_LISTED)
+    """People who can see the case (at most 20); they are told once notifications exist."""
+    file_ids: list[UUID] = Field(default=[], max_length=MAX_LISTED)
+    """Confirmed uploads of yours (at most 20), attached to the comment."""
 
 
 class CommentEdit(_Model):
@@ -131,14 +134,119 @@ async def _people(ctx: ClientContext, ids: list[UUID]) -> dict[UUID, tuple[str, 
         return {r.id: (r.name, r.status == "active") for r in rows}
 
 
-async def _sees(ctx: ClientContext, user_id: UUID, case: tasks.Case) -> bool:
-    """Whether the user is in the case's scope; a deactivated one is not."""
-    try:
+@dataclass(frozen=True)
+class Member:
+    name: str
+    levels: dict[str, int]
+    roles: frozenset[str]
+    admin: bool
+
+
+@dataclass(frozen=True)
+class Directory:
+    """The client's active people and who took part in the case, from three small queries."""
+
+    people: dict[UUID, Member]
+    involved: frozenset[UUID]
+    """Who started the case or committed a step in it."""
+    workflow: Mapping[str, Any] | None
+
+
+async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select u.id, u.name, u.is_client_admin, m.department, m.level from app.users u"
+                " left join app.memberships m on m.user_id = u.id where u.status = 'active'"
+                " order by u.name, u.email"
+            )
+        )
+        found: dict[UUID, tuple[str, bool, dict[str, int]]] = {}
+        for r in rows:
+            _, _, levels = found.setdefault(r.id, (r.name, bool(r.is_client_admin), {}))
+            if r.department is not None:
+                levels[r.department] = r.level
+        roles: dict[UUID, set[str]] = {}
+        for r in await conn.execute(text("select user_id, role from app.role_holders")):
+            roles.setdefault(r.user_id, set()).add(r.role)
+        took_part = await conn.execute(
+            text(
+                "select created_by as u from app.cases where id = :c union select submitted_by"
+                " from app.submissions where case_id = :c and status = 'committed'"
+            ),
+            {"c": case.id},
+        )
+        involved = frozenset(r.u for r in took_part)
+        release = await releases.active_release(conn)
+    people = {
+        i: Member(name, levels, frozenset(roles.get(i, ())), admin)
+        for i, (name, admin, levels) in found.items()
+    }
+    return Directory(people, involved, release.workflow if release else None)
+
+
+async def _task_people(ctx: ClientContext, case: tasks.Case) -> tuple[set[str], set[str]]:
+    """The user ids and group ids the case's open tasks name (holder, owner, candidates): one
+    task query and one identity-links call per open task."""
+    users: set[str] = set()
+    groups: set[str] = set()
+    for t in await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code}):
+        users |= {u for u in (t.get("assignee"), t.get("owner")) if u}
+        for link in await ctx.operaton.identity_links(t["id"]):
+            if link.get("userId"):
+                users.add(link["userId"])
+            if link.get("groupId"):
+                groups.add(link["groupId"])
+    return users, groups
+
+
+async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, str]:
+    """Every active person who can see `case` (id → name), computed once for everyone instead of
+    asking `cases.visible` per person (each a few engine calls): those whose scope is `all`; those
+    whose `department` scope has reached the case (one `_reached` per department); and those who
+    took part (started it, committed a step, hold or may take an open task of it). The same rule
+    as `cases.visible`, read from the case's side."""
+    directory = await _directory(ctx, case)
+    workflow = directory.workflow
+    scopes = {
+        i: (
+            scope.scope_of(workflow, m.levels, m.admin),
+            scope.level_scopes(workflow or {}, m.levels),
+        )
+        for i, m in directory.people.items()
+    }
+    wide = {
+        d
+        for _, per in scopes.values()
+        for d, sc in per.items()
+        if scope.WIDTH[sc] >= scope.WIDTH["department"]
+    }
+    reached: set[str] = set()
+    if any(sc == "department" for sc, _ in scopes.values()):
         async with ctx.db.connect() as conn:
-            them = await tasks.person(conn, user_id)
-    except Unauthorized:
-        return False
-    return await cases.visible(ctx, user_id, case, them.levels)
+            for d in sorted(wide):
+                if case.code in await cases._reached(ctx, conn, frozenset({d}), case):
+                    reached.add(d)
+    users, groups = await _task_people(ctx, case)
+    out: dict[UUID, str] = {}
+    for i, m in directory.people.items():
+        sc, per = scopes[i]
+        held = tasks.Person(i, m.levels, m.roles).groups & groups
+        if (
+            sc == "all"
+            or i in directory.involved
+            or str(i) in users
+            or held
+            or (
+                sc == "department"
+                and any(
+                    d in reached and scope.WIDTH[x] >= scope.WIDTH["department"]
+                    for d, x in per.items()
+                )
+            )
+        ):
+            out[i] = m.name
+    return out
 
 
 async def _files(ctx: ClientContext, ids: list[UUID]) -> dict[UUID, str]:
@@ -232,18 +340,23 @@ async def _get(ctx: ClientContext, case_id: UUID, comment_id: int) -> Row | None
     return Row(*found) if found else None
 
 
-async def _update(ctx: ClientContext, comment_id: int, body: str, at: datetime) -> Row:
+async def _edit(
+    ctx: ClientContext, case_id: UUID, comment_id: int, author: UUID, body: str
+) -> Row | None:
+    """The row, edited, or None when it isn't this author's, is another case's or is past the
+    window: the one statement checks all three."""
     async with ctx.db.begin() as conn:
         found = (
             await conn.execute(
                 text(
-                    "update app.comments set body = :b, edited_at = :at where id = :i"
+                    "update app.comments set body = :b, edited_at = now() where id = :i"
+                    " and case_id = :c and author = :u and at > now() - interval '15 minutes'"
                     f" returning {_COLUMNS}"
                 ),
-                {"b": body, "at": at, "i": comment_id},
+                {"b": body, "i": comment_id, "c": case_id, "u": author},
             )
-        ).one()
-    return Row(*found)
+        ).one_or_none()
+    return Row(*found) if found else None
 
 
 async def _render(ctx: ClientContext, rows: list[Row]) -> list[CommentOut]:
@@ -290,16 +403,16 @@ async def post(ctx: ClientContext, user_id: UUID, code: str, body: CommentIn) ->
     if body.task_id is not None:
         task = (body.task_id, await _task_def_key(ctx, case, body.task_id))
     mentions = list(dict.fromkeys(body.mentions))
-    people = await _people(ctx, mentions)
     errors = []
-    for i, who in enumerate(body.mentions):
-        known = people.get(who)
-        if known is None:
-            errors.append(FieldError(path=f"mentions.{i}", message="No such person"))
-        elif not known[1] or not await _sees(ctx, who, case):
-            errors.append(
-                FieldError(path=f"mentions.{i}", message=f"{known[0]} can't see this case")
-            )
+    if mentions:
+        can = await _mentionable_ids(ctx, case)  # once, however many are named
+        known = await _people(ctx, mentions)
+        for i, who in enumerate(body.mentions):
+            if who in can:
+                continue
+            name = known.get(who)
+            message = "No such person" if name is None else f"{name[0]} can't see this case"
+            errors.append(FieldError(path=f"mentions.{i}", message=message))
     if errors:
         raise FormInvalid(errors)
     # #231: notify mentions
@@ -312,25 +425,26 @@ async def post(ctx: ClientContext, user_id: UUID, code: str, body: CommentIn) ->
 async def edit(
     ctx: ClientContext, user_id: UUID, code: str, comment_id: int, body: str
 ) -> CommentOut:
-    """Change a comment's body: its author only (403), within 15 minutes (409)."""
+    """Change a comment's body: its author only (403), within 15 minutes (409). One UPDATE
+    decides; only when it changed nothing does a read tell the two refusals apart."""
     _, case = await _open_case(ctx, user_id, code)
-    row = await _get(ctx, case.id, comment_id)
+    row = await _edit(ctx, case.id, comment_id, user_id, body)
     if row is None:
-        raise NotFound("No such comment")
-    if row.author != user_id:
-        raise Forbidden("Only the author can edit a comment")
-    now = datetime.now(UTC)
-    if now - row.at > EDIT_WINDOW:
+        found = await _get(ctx, case.id, comment_id)
+        if found is None:
+            raise NotFound("No such comment")
+        if found.author != user_id:
+            raise Forbidden("Only the author can edit a comment")
         raise Conflict("Comments can't be edited after 15 minutes")
-    return (await _render(ctx, [await _update(ctx, comment_id, body, now)]))[0]
+    return (await _render(ctx, [row]))[0]
 
 
-async def mentionable(ctx: ClientContext, user_id: UUID, code: str) -> list[PersonRef]:
-    """The active people who can see the case (so may be mentioned), by name; 404 out of scope."""
+async def mentionable(
+    ctx: ClientContext, user_id: UUID, code: str, q: str | None = None
+) -> list[PersonRef]:
+    """The active people who can see the case (so may be mentioned), by name, at most 200; `q`
+    keeps those whose name contains it (any case). 404 out of scope."""
     _, case = await _open_case(ctx, user_id, code)
-    async with ctx.db.connect() as conn:
-        rows = await conn.execute(
-            text("select id, name from app.users where status = 'active' order by name, email")
-        )
-        everyone = [PersonRef(id=r.id, name=r.name) for r in rows]
-    return [p for p in everyone if await _sees(ctx, p.id, case)]
+    found = sorted((n, i) for i, n in (await _mentionable_ids(ctx, case)).items())
+    needle = (q or "").strip().casefold()
+    return [PersonRef(id=i, name=n) for n, i in found if needle in n.casefold()][:MAX_PEOPLE]

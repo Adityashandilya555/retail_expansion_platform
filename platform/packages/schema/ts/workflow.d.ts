@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json`, schema version 1.
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
  */
 export interface WorkflowV1 {
-  schema_version: 1;
+  schema_version: 2;
   org: Org;
   /**
    * @minItems 1
@@ -167,7 +167,8 @@ export interface Task {
   show?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
-  skip_if?: string | InitiatorAtLeastRule | null;
+  skip_if?:
+    (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
   route?: Route[];
   /**
    * Due date, reminders, escalation and breach of the performer's step (#219).
@@ -260,19 +261,96 @@ export interface Breach {
    */
   do: "approve" | "reject" | "send_back" | "close_case";
 }
+export interface FieldCondition {
+  field: string;
+  op:
+    | "eq"
+    | "ne"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "between"
+    | "is_set"
+    | "is_empty"
+    | "contains"
+    | "in"
+    | "not_in"
+    | "contains_any"
+    | "contains_all"
+    | "is_true"
+    | "is_false"
+    | "before"
+    | "after"
+    | "on_or_before"
+    | "on_or_after"
+    | "is_uploaded";
+  /**
+   * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
+   * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+   */
+  value?: number | number | string | (number | number)[] | string[] | FieldRef | null;
+}
+export interface FieldRef {
+  /**
+   * Compare with another field's value instead of a literal.
+   */
+  field: string;
+}
+export interface AllOf {
+  /**
+   * @minItems 1
+   */
+  all: [
+    FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule,
+    ...(FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule)[]
+  ];
+}
+export interface AnyOf {
+  /**
+   * @minItems 1
+   */
+  any: [
+    FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule,
+    ...(FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule)[]
+  ];
+}
+export interface NotOf {
+  not: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+}
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
 }
+export interface InitiatorInRule {
+  /**
+   * A department key: the person who started the case is in it, at any level.
+   */
+  initiator_in: string;
+}
+export interface OutcomeRule {
+  outcome: OutcomeRef;
+}
+export interface OutcomeRef {
+  task: string;
+  /**
+   * One of the task's outcome ids.
+   */
+  is: string;
+}
+export interface LegacyRule {
+  /**
+   * A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
+   * releases keep working. A draft or Publish refuses it: the next release rewrites it.
+   */
+  legacy: string;
+}
 export interface Route {
-  when: string | InitiatorAtLeastRule;
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
   to: string;
   label: string;
 }
 export interface PriorityRule {
-  /**
-   * # #214: moves to typed conditions.
-   */
-  when: string | InitiatorAtLeastRule;
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
   then: "low" | "normal" | "high" | "urgent";
   otherwise?: "low" | "normal" | "high" | "urgent";
 }

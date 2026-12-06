@@ -36,7 +36,7 @@ from zm_api.publish import publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
 
-from .conftest import JWT_SECRET, bearer, token
+from .conftest import JWT_SECRET, bearer, eventually, token
 from .test_publish import ENGINES, INI, PLATFORM_URL, platform_sql, register, vault_sql
 from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
@@ -130,11 +130,13 @@ class World:
         return response.json()
 
     def do(self, user: str, task: str, case: str, **body: Any) -> None:
-        found = [
-            t
-            for t in self.get(user, "/app/tasks", scope="mine", case=case)
-            if t["form_key"] == f"zm:{task}"
-        ]
+        found = eventually(  # a stage starts as a job, seconds after the step before it (#261)
+            lambda: [
+                t
+                for t in self.get(user, "/app/tasks", scope="mine", case=case)
+                if t["form_key"] == f"zm:{task}"
+            ]
+        )
         assert found, (user, task, case)
         detail = self.get(user, f"/app/tasks/{found[0]['id']}")
         values = body.pop("values", None) or fill(detail["form"]["schema"])
@@ -627,8 +629,16 @@ def _events(w: World, code: str, kind: str) -> list[dict[str, Any]]:
 
 
 def _open_keys(code: str) -> set[str]:
-    """The task definition keys of the case's open tasks, from the engine (every stage)."""
+    """The task definition keys of the case's open tasks, from the engine (every stage), once no
+    stage start is still waiting as a job (#261: a moved or reopened stage starts as one)."""
     with engine_client() as op:
+        ids = [p["id"] for p in op.get("process-instance", params={"businessKey": code}).json()]
+
+        def pending() -> bool:
+            params = {"executable": "true"}
+            return any(op.get("job", params={**params, "processInstanceId": i}).json() for i in ids)
+
+        eventually(pending, lambda p: not p)
         found = op.get("task", params={"processInstanceBusinessKey": code}).json()
     return {t["taskDefinitionKey"] for t in found}
 

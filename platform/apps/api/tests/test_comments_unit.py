@@ -1,5 +1,6 @@
 """Comment threads (#250) without the stack: the database and Operaton are replaced by an
-in-memory store; the rules (scope, mentions, edit window) are the real ones."""
+in-memory store and a counting engine; the rules (scope, mentions, edit window, bounds) are the
+real ones."""
 
 import asyncio
 import uuid
@@ -8,14 +9,50 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from zm_api import cases, comments, tasks
-from zm_api.errors import Conflict, FormInvalid, NotFound
+from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 
 CASE = SimpleNamespace(id=uuid.uuid4(), code="MX-0001", flow="f", release_version=1)
-ANA, RAJ, EVE, OUT = (uuid.uuid4() for _ in range(4))
-NAMES = {ANA: "Ana", RAJ: "Raj", EVE: "Eve", OUT: "Olu"}
-SEES = {ANA, RAJ, EVE}
+ANA, RAJ, LEE, UMA, OUT, TAL, EVE = (uuid.uuid4() for _ in range(7))
+NAMES = {
+    ANA: "Ana",
+    RAJ: "Raj",
+    LEE: "Lee",
+    UMA: "Uma",
+    OUT: "Olu",
+    TAL: "Tal",
+    EVE: "Eve",  # deactivated: not in the directory
+}
+SEES = {ANA, RAJ, LEE, TAL}  # who `cases.visible` admits as the caller
+LEVELS = [
+    {"n": 1, "scope": "own"},
+    {"n": 2, "scope": "department"},
+    {"n": 3, "scope": "all"},
+]
+WORKFLOW = {
+    "org": {"departments": [{"key": "bd", "levels": LEVELS}, {"key": "ops", "levels": LEVELS}]}
+}
+
+
+def member(name: str, levels: dict[str, int], admin: bool = False) -> comments.Member:
+    return comments.Member(name, levels, frozenset(), admin)
+
+
+def directory() -> comments.Directory:
+    return comments.Directory(
+        {
+            ANA: member("Ana", {"bd": 1}, admin=True),  # all
+            RAJ: member("Raj", {"bd": 1}),  # started the case
+            LEE: member("Lee", {"bd": 2}),  # bd's lead: the case reached bd
+            UMA: member("Uma", {"ops": 2}),  # ops' lead: it hasn't reached ops
+            OUT: member("Olu", {"bd": 1}),  # no part in it
+            TAL: member("Tal", {"ops": 1}),  # an open task offers it to them
+        },
+        frozenset({RAJ}),
+        WORKFLOW,
+    )
 
 
 class _Db:
@@ -27,6 +64,21 @@ class _Db:
 
     async def __aexit__(self, *_: object) -> None:
         return None
+
+
+class Engine:
+    """Counts every call; two open tasks of the case, one offered to Tal."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def all_tasks(self, query: dict) -> list[dict]:
+        self.calls.append("all_tasks")
+        return [{"id": "t1", "assignee": None}, {"id": "t2", "assignee": str(RAJ)}]
+
+    async def identity_links(self, task_id: str) -> list[dict]:
+        self.calls.append("identity_links")
+        return [{"userId": str(TAL), "type": "candidate"}] if task_id == "t1" else []
 
 
 class Store:
@@ -55,10 +107,14 @@ class Store:
     async def get(self, ctx, case_id, comment_id):  # type: ignore[no-untyped-def]
         return next((r for r in self.rows if r.id == comment_id), None)
 
-    async def update(self, ctx, comment_id, body, at):  # type: ignore[no-untyped-def]
+    async def edit(self, ctx, case_id, comment_id, author, body):  # type: ignore[no-untyped-def]
+        if comment_id > len(self.rows):
+            return None
         old = self.rows[comment_id - 1]
+        if old.author != author or datetime.now(UTC) - old.at > timedelta(minutes=15):
+            return None
         self.rows[comment_id - 1] = new = comments.Row(
-            *{**old.__dict__, "body": body, "edited_at": at}.values()
+            *{**old.__dict__, "body": body, "edited_at": datetime.now(UTC)}.values()
         )
         return new
 
@@ -66,6 +122,8 @@ class Store:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Store]:
     store = Store()
+    engine = Engine()
+    reached_calls: list[str] = []
 
     async def person(conn: Any, user_id: uuid.UUID) -> tasks.Person:
         return tasks.Person(user_id, {})
@@ -75,6 +133,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Store]:
 
     async def visible(ctx: Any, user_id: uuid.UUID, case: Any, levels: Any) -> bool:
         return user_id in SEES
+
+    async def reached(ctx: Any, conn: Any, departments: Any, only: Any, *a: Any) -> set[str]:
+        reached_calls.append(",".join(sorted(departments)))
+        return {"MX-0001"} if "bd" in departments else set()
+
+    async def directory_of(ctx: Any, case: Any) -> comments.Directory:
+        return directory()
 
     async def people(ctx: Any, ids: list[uuid.UUID]) -> dict:
         return {i: (NAMES[i], i != EVE) for i in ids}
@@ -90,14 +155,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Store]:
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
     monkeypatch.setattr(cases, "visible", visible)
+    monkeypatch.setattr(cases, "_reached", reached)
+    monkeypatch.setattr(comments, "_directory", directory_of)
     monkeypatch.setattr(comments, "_people", people)
     monkeypatch.setattr(comments, "_files", files)
     monkeypatch.setattr(comments, "_task_def_key", task_key)
     monkeypatch.setattr(comments, "_insert", store.insert)
     monkeypatch.setattr(comments, "_rows", store.rows_of)
     monkeypatch.setattr(comments, "_get", store.get)
-    monkeypatch.setattr(comments, "_update", store.update)
-    return SimpleNamespace(db=_Db()), store
+    monkeypatch.setattr(comments, "_edit", store.edit)
+    ctx = SimpleNamespace(
+        db=_Db(), operaton=engine, engine_calls=engine.calls, reached=reached_calls
+    )
+    return ctx, store
 
 
 def run(coro: Any) -> Any:
@@ -117,8 +187,28 @@ def test_comment_with_a_mention_shows_on_the_case(world: tuple[Any, Store]) -> N
     assert everything[1].task_def_key == "bd_check"
     only = run(comments.list_comments(ctx, RAJ, "MX-0001", "t1"))
     assert [c.body for c in only] == ["On a task"]
-    with pytest.raises(NotFound):  # a task of another case
+
+
+def test_a_task_of_another_case_is_404(world: tuple[Any, Store]) -> None:
+    ctx, store = world
+    with pytest.raises(NotFound):
         run(comments.post(ctx, ANA, "MX-0001", comments.CommentIn(body="x", task_id="t9")))
+    assert store.rows == []
+
+
+def test_task_comments_follow_case_visibility(world: tuple[Any, Store]) -> None:
+    """Whoever can see the case sees all of its comments, task ones too; anyone else, 404. (The
+    task form's sections hidden at a level don't hide its comments: the rule is the case's.)"""
+    ctx, _ = world
+    run(comments.post(ctx, RAJ, "MX-0001", comments.CommentIn(body="On a task", task_id="t1")))
+    for reader in (ANA, LEE, TAL):
+        assert [c.body for c in run(comments.list_comments(ctx, reader, "MX-0001"))] == [
+            "On a task"
+        ]
+    with pytest.raises(NotFound):
+        run(comments.list_comments(ctx, OUT, "MX-0001"))
+    with pytest.raises(NotFound):
+        run(comments.list_comments(ctx, OUT, "MX-0001", "t1"))
 
 
 def test_out_of_scope_user_gets_404(world: tuple[Any, Store]) -> None:
@@ -127,6 +217,7 @@ def test_out_of_scope_user_gets_404(world: tuple[Any, Store]) -> None:
         comments.list_comments(ctx, OUT, "MX-0001"),
         comments.post(ctx, OUT, "MX-0001", comments.CommentIn(body="hi")),
         comments.edit(ctx, OUT, "MX-0001", 1, "hi"),
+        comments.mentionable(ctx, OUT, "MX-0001"),
     ):
         with pytest.raises(NotFound):
             run(call)
@@ -134,15 +225,80 @@ def test_out_of_scope_user_gets_404(world: tuple[Any, Store]) -> None:
 
 def test_mention_of_someone_who_cannot_see_the_case_is_422(world: tuple[Any, Store]) -> None:
     ctx, store = world
-    body = comments.CommentIn(body="hi", mentions=[RAJ, OUT, EVE])
+    body = comments.CommentIn(body="hi", mentions=[RAJ, OUT, EVE, UMA, LEE, TAL])
     with pytest.raises(FormInvalid) as e:
         run(comments.post(ctx, ANA, "MX-0001", body))
     got = {x.path: x.message for x in e.value.errors}
     assert got == {
         "mentions.1": "Olu can't see this case",
         "mentions.2": "Eve can't see this case",  # deactivated
+        "mentions.3": "Uma can't see this case",  # a lead of a department it hasn't reached
     }
     assert store.rows == []
+
+
+def test_mentionable_is_bounded_and_filtered(
+    world: tuple[Any, Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One task query and one identity-links call per open task, one `_reached` per department:
+    however many people the client has."""
+    ctx, _ = world
+    found = run(comments.mentionable(ctx, ANA, "MX-0001"))
+    assert [p.name for p in found] == ["Ana", "Lee", "Raj", "Tal"]  # by name
+    assert ctx.engine_calls == ["all_tasks", "identity_links", "identity_links"]
+    assert ctx.reached == ["bd", "ops"]
+    assert [p.name for p in run(comments.mentionable(ctx, ANA, "MX-0001", "  AN"))] == ["Ana"]
+    # 400 more people in scope: the same calls, and at most 200 listed
+    many = {uuid.uuid4(): member(f"P{n:03}", {"bd": 3}) for n in range(400)}
+    many[ANA] = member("Ana", {"bd": 1}, admin=True)
+
+    async def big(ctx: Any, case: Any) -> comments.Directory:
+        return comments.Directory(many, frozenset(), WORKFLOW)
+
+    monkeypatch.setattr(comments, "_directory", big)
+    ctx.engine_calls.clear()
+    assert len(run(comments.mentionable(ctx, ANA, "MX-0001"))) == comments.MAX_PEOPLE
+    assert ctx.engine_calls == ["all_tasks", "identity_links", "identity_links"]
+
+
+def test_mentions_and_files_are_capped_at_20() -> None:
+    comments.CommentIn(body="x", mentions=[uuid.uuid4() for _ in range(20)])
+    with pytest.raises(ValidationError):
+        comments.CommentIn(body="x", mentions=[uuid.uuid4() for _ in range(21)])
+    with pytest.raises(ValidationError):
+        comments.CommentIn(body="x", file_ids=[uuid.uuid4() for _ in range(21)])
+
+
+def test_another_users_upload_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files query only finds the author's confirmed uploads: a file id it doesn't return
+    (someone else's, unconfirmed, another case's) is 422 at `file_ids.<i>`, and nothing is
+    stored."""
+    statements: list[str] = []
+
+    class Conn:
+        async def execute(self, statement: Any, params: Any = None) -> list:
+            statements.append(str(statement))
+            return []  # none of the ids is the author's
+
+    class Db:
+        def begin(self) -> "Db":
+            return self
+
+        async def __aenter__(self) -> Conn:
+            return Conn()
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    theirs = uuid.uuid4()
+    with pytest.raises(FormInvalid) as e:
+        run(comments._insert(SimpleNamespace(db=Db()), CASE, ANA, "hi", None, [], [theirs]))  # type: ignore[arg-type]
+    assert [(x.path, x.message) for x in e.value.errors] == [
+        ("file_ids.0", "Not an upload of yours")
+    ]
+    assert len(statements) == 1 and statements[0].startswith(
+        "select id, key, case_id from app.files"
+    )
 
 
 def test_edit_after_15_minutes_is_409(world: tuple[Any, Store]) -> None:
@@ -150,8 +306,6 @@ def test_edit_after_15_minutes_is_409(world: tuple[Any, Store]) -> None:
     run(comments.post(ctx, ANA, "MX-0001", comments.CommentIn(body="first")))
     out = run(comments.edit(ctx, ANA, "MX-0001", 1, "better"))
     assert out.body == "better" and out.edited_at is not None
-    with pytest.raises(Exception, match="author"):
-        run(comments.edit(ctx, RAJ, "MX-0001", 1, "mine now"))
     old = store.rows[0]
     store.rows[0] = comments.Row(
         *{**old.__dict__, "at": datetime.now(UTC) - timedelta(minutes=16)}.values()
@@ -159,3 +313,13 @@ def test_edit_after_15_minutes_is_409(world: tuple[Any, Store]) -> None:
     with pytest.raises(Conflict, match="Comments can't be edited after 15 minutes"):
         run(comments.edit(ctx, ANA, "MX-0001", 1, "too late"))
     assert store.rows[0].body == "better"
+
+
+def test_a_non_author_edit_is_403_and_an_unknown_comment_404(world: tuple[Any, Store]) -> None:
+    ctx, store = world
+    run(comments.post(ctx, ANA, "MX-0001", comments.CommentIn(body="first")))
+    with pytest.raises(Forbidden, match="author"):
+        run(comments.edit(ctx, RAJ, "MX-0001", 1, "mine now"))
+    with pytest.raises(NotFound):
+        run(comments.edit(ctx, ANA, "MX-0001", 99, "x"))
+    assert store.rows[0].body == "first"

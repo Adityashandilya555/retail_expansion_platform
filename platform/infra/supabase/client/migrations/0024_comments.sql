@@ -1,4 +1,4 @@
--- 0023: comment threads on a case and on its tasks (#250). Whoever may see the case sees all of
+-- 0024: comment threads on a case and on its tasks (#250). Whoever may see the case sees all of
 -- its comments. A case comment has no task; a task comment names the Operaton task and its
 -- definition key (Operaton's task ids aren't foreign keys: the engine is another database). Never
 -- sent to Operaton: its comments, mentions and files stay here. Edited in place within 15 minutes

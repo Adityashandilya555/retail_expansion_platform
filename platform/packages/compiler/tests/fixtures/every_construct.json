@@ -52,7 +52,7 @@
               "name": "Large site check",
               "performer": {"department": "bd", "level": 2},
               "skip_if": "area > 1000",
-              "priority": {"when": "area > 500", "then": "urgent"}
+              "priority": {"when": {"field": "area", "op": "gt", "value": 500}, "then": "urgent"}
             },
             {
               "parallel": [

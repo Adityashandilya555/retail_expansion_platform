@@ -5,20 +5,23 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
+from zm_compiler.conditions import fields_read, juel
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
+from zm_schema.groups import level_groups
 from zm_schema.models import (
     PRIORITY_VALUES,
+    Condition,
     DeptLevel,
     DueField,
     FieldPerformer,
     Flow,
-    InitiatorAtLeastRule,
     InitiatorPerformer,
+    LegacyRule,
     LevelPerformer,
     Outcome,
     ParallelGroup,
@@ -30,7 +33,7 @@ from zm_schema.models import (
     SubflowUse,
     Task,
 )
-from zm_schema.semantics import FIELD_KEY, GROUP_ID, rule_problem
+from zm_schema.semantics import FIELD_KEY, GROUP_ID
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
@@ -71,19 +74,9 @@ def form_key(form_id: str) -> str:
     return key
 
 
-def level_groups(
-    levels: Mapping[str, list[int]], department: str, level: int, or_above: bool
-) -> list[str]:
-    """The candidate groups for a level performer: its own level, or every level from it up
-    (`or_above`). The one copy of this rule: the API's start and team checks use it too (#26)."""
-    ns = [n for n in levels.get(department, []) if n >= level] if or_above else [level]
-    return [group_id(department, n) for n in ns]
-
-
 class _Compiler:
-    def __init__(self, wf: WorkflowV1, client_slug: str, rules: bool = True) -> None:
+    def __init__(self, wf: WorkflowV1, client_slug: str) -> None:
         self.wf = wf
-        self.rules = rules
         self.slug = client_slug
         self.levels = {d.key: sorted(lv.n for lv in d.levels) for d in wf.org.departments}
         self.forms: dict[str, FormSpec] = {}
@@ -94,19 +87,10 @@ class _Compiler:
     def groups_for(self, department: str, level: int, or_above: bool) -> list[str]:
         return level_groups(self.levels, department, level, or_above)
 
-    def cond(self, rule: object) -> str:
-        """A rule as JUEL (without `${}`): text passes through; initiator level checks use the
-        comma-wrapped `initiator_groups` variable the API sets at case start (S1-10)."""
-        if isinstance(rule, InitiatorAtLeastRule):
-            dl = rule.initiator_at_least
-            checks = [
-                f"initiator_groups.contains(',{g},')"
-                for g in self.groups_for(dl.department, dl.level, or_above=True)
-            ]
-            return "(" + " || ".join(checks) + ")"
-        if self.rules and (problem := rule_problem(str(rule), self.wf.fields)):
-            raise CompileError(f"rule {rule!r}: {problem}")
-        return str(rule)
+    def cond(self, rule: Condition) -> str:
+        """A rule as JUEL (without `${}`), null-safe and escaped (#214)."""
+        types = {k: f.type for k, f in self.wf.fields.items()}
+        return juel(rule, types, self.levels)
 
     def rule_fields(self, flow: Flow) -> list[str]:
         """Fields any rule or assignee of the flow reads: they must reach Operaton (D5)."""
@@ -119,17 +103,19 @@ class _Compiler:
         for stage in flat_stage_models(self.wf, flow):
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
+                if isinstance(t.priority, PriorityRule):  # read when the task is created (#250)
+                    rules.append(t.priority.when)
                 for rule in rules:
-                    if isinstance(rule, str):
-                        for name in IDENT.findall(rule):
+                    if isinstance(rule, LegacyRule):  # read as v1 did: any field key in the text
+                        for name in IDENT.findall(rule.legacy):
+                            add(name)
+                    else:
+                        for name in fields_read(rule):
                             add(name)
                 if isinstance(t.performer, FieldPerformer):
                     add(t.performer.from_field)
                 elif isinstance(t.performer, PeopleFromFieldPerformer):
                     add(t.performer.people_from_field)
-                if isinstance(t.priority, PriorityRule) and isinstance(t.priority.when, str):
-                    for name in IDENT.findall(t.priority.when):  # #214: typed conditions
-                        add(name)
                 for sla in (t.sla, t.approval.sla if t.approval else None):
                     for key in _sla_fields(sla):  # a due date and a person to escalate to
                         add(key)
@@ -265,7 +251,13 @@ class _Compiler:
                 p.flow(f"join_{k}", f"call_{k}")
             if isinstance(s, SubflowUse):
                 sub = self.wf.subflows[s.use]
-                p.node(f"call_{k}", "call", sub.name, called=subflow_process_key(self.slug, s.use))
+                p.node(
+                    f"call_{k}",
+                    "call",
+                    sub.name,
+                    called=subflow_process_key(self.slug, s.use),
+                    async_before=True,  # #261: as a stage start below
+                )
                 for inner in sub.stages:
                     p.node(
                         f"closed_{inner.key}",
@@ -281,6 +273,10 @@ class _Compiler:
                     "call",
                     s.name,
                     called=f"{key}__{k}",
+                    # #261: the step that finished the last stage commits before this one starts,
+                    # so a failure here is a retried job (then an incident), never the user's
+                    # rollback
+                    async_before=True,
                     listeners=[
                         ("start", set_var("stage", s.name)),
                         ("start", set_var(f"m_{k}", "in progress")),
@@ -611,14 +607,14 @@ def _tasks(stage: Stage) -> list[Task]:
 
 
 def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:  # noqa: A001
-    """Compile a validated document for one client into a release. `rules=False` skips the
-    text-rule token check (#213): only for releases that are already live (the deploy gate)."""
+    """Compile a validated document for one client into a release. `rules=False` accepts
+    `legacy` rules (`zm_schema.validate`): only for releases already live (the deploy gate)."""
     if not SLUG.fullmatch(client_slug):
         raise CompileError(f"client slug {client_slug!r} must match {SLUG.pattern}")
     errors = validate(wf.model_dump(mode="json", by_alias=True, exclude_unset=True), rules=rules)
     if errors:
         raise CompileError("invalid workflow: " + "; ".join(str(e) for e in errors))
-    c = _Compiler(wf, client_slug, rules)
+    c = _Compiler(wf, client_slug)
     bpmn: dict[str, bytes] = {}
     keys: dict[str, str] = {}
     subflow_keys: dict[str, str] = {}

@@ -375,7 +375,10 @@ async def download(
             await conn.execute(
                 text(
                     "select f.key, f.name, f.field, f.task_def_key, f.case_id, f.version,"
-                    " f.uploaded_by, c.code, r.workflow from app.files f"
+                    " f.uploaded_by, c.code, r.workflow,"
+                    " exists (select 1 from app.comments cm where f.id = any(cm.file_ids))"
+                    " as attached"
+                    " from app.files f"
                     " left join app.cases c on c.id = f.case_id"
                     " left join app.releases r on r.version = c.release_version"
                     " where f.id = :id and f.status = 'confirmed'"
@@ -384,9 +387,11 @@ async def download(
             )
         ).one_or_none()
         hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
+    # a comment's attachment is the case's once a comment lists it; before that, its uploader's
+    shared = row is not None and row.task_def_key == COMMENT and row.attached
     if (
         row is None
-        or (row.version is None and row.task_def_key != COMMENT and row.uploaded_by != user_id)
+        or (row.version is None and not shared and row.uploaded_by != user_id)
         or (row.case_id is not None and row.field in hidden)
     ):
         raise NotFound("No such file")

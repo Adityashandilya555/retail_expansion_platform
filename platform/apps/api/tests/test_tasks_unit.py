@@ -164,6 +164,25 @@ def test_every_routing_variable_is_sent_and_only_scalars_within_the_text_column(
     }
 
 
+def test_options_checklists_and_documents_reach_the_engine_as_strings_a_rule_can_test() -> None:
+    """#214: a rule on a multi_select or checklist tests `,a,b,`; on a document, its key."""
+    values = {
+        "tags": ["a", "b"],
+        "docs": {"gst": "yes", "pan": "no"},
+        "lease": {"key": "c/lease.pdf", "sha256": "0" * 64, "name": "lease.pdf"},
+    }
+    assert tasks.routing_values(list(values), values) == {
+        "tags": ",a,b,",
+        "docs": ",gst,",
+        "lease": "c/lease.pdf",
+    }
+    # a v1 release keeps what its legacy rules were written for: null (a release never changes)
+    assert tasks.routing_values(list(values), values, encode=False) == dict.fromkeys(values)
+    assert not tasks.encodes_lists({"schema_version": 1})
+    assert tasks.encodes_lists({"schema_version": 2})
+    assert not tasks.encodes_lists({})
+
+
 def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
     doc = matrix_retail()
     release = compile(migrate(doc), "pilot-local")
@@ -369,13 +388,13 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def bump(ctx: Any, sid: uuid.UUID) -> None:
         out.append(("attempt",))
 
-    async def names(ctx: Any, sub: tasks.Submission) -> list[str]:
-        return ["fin_supervisor_outcome"]
+    async def engine_values(ctx: Any, sub: tasks.Submission) -> dict[str, Any]:
+        return sub.engine_values(["fin_supervisor_outcome"])
 
     monkeypatch.setattr(tasks, "commit", commit)
     monkeypatch.setattr(tasks, "_set_status", set_status)
     monkeypatch.setattr(tasks, "_bump_attempts", bump)
-    monkeypatch.setattr(tasks, "_routing_names", names)
+    monkeypatch.setattr(tasks, "_engine_values", engine_values)
     return out
 
 
@@ -845,7 +864,29 @@ def test_both_candidates_see_it_until_one_takes_it(monkeypatch: pytest.MonkeyPat
 def test_a_multiple_user_field_is_sent_to_the_engine_as_a_comma_list() -> None:
     a, b = str(uuid.uuid4()), str(uuid.uuid4())
     assert tasks.routing_values(["reviewers", "tags"], {"reviewers": [a, b], "tags": ["x"]}) == {
-        "reviewers": f"{a},{b}",
-        "tags": None,
+        "reviewers": f"{a},{b}",  # plain: `candidateUsers` reads it as it is
+        "tags": ",x,",  # a list of options, comma-wrapped (#214)
     }
-    assert tasks.routing_values(["reviewers"], {"reviewers": []}) == {"reviewers": None}
+
+
+def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#250: `team` also asks Operaton for each team member's `candidateUser` tasks, so a step
+    naming people (not a group) shows to the lead."""
+    lead = tasks.Person(uuid.uuid4(), {"bd": 2})
+    ana, raj = uuid.uuid4(), uuid.uuid4()
+    t = op_task("review", candidates=[str(ana)])
+    engine = InboxEngine([t])
+    ctx = inbox(monkeypatch, engine, {lead.id: lead})
+
+    async def active(conn: Any) -> None:
+        return None
+
+    async def members(conn: Any, departments: Any) -> list[uuid.UUID]:
+        assert set(departments) == {"bd"}
+        return [ana, raj]
+
+    monkeypatch.setattr(tasks.releases, "active_release", active)
+    monkeypatch.setattr(tasks, "team_members", members)
+    asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
+    asked = {q.get("candidateUser") for q in engine.queries}
+    assert {str(ana), str(raj)} <= asked

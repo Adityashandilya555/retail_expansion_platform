@@ -1,0 +1,52 @@
+# Transaction boundaries (#261)
+
+When a user completes a step, Operaton runs everything up to the next wait state in that same request and database
+transaction. If anything on that path fails, the user's submit is rolled back, even when the cause is a step after theirs.
+This note decides where that path is cut.
+
+## The boundaries
+
+| Where | Async? | Why |
+|---|---|---|
+| Each stage's call activity in the main process (`call_<stage>`) | `asyncBefore`, retry `R3/PT1M` | Finishing a stage commits the user's work. The next stage starts as a job seconds later, so a failure there doesn't undo the submit. |
+| Business rule tasks (#228), compensation handlers (#247) | `asyncBefore` (when they land) | Same reason: work after the user's step. |
+| User tasks, gateways, routes and `skip_if` inside a stage | no | A branch is decided in the user's request, so a bad condition fails there, where the person can see it. Except a stage's **first** step: see below. |
+
+The job runs the call activity, and with it the stage process up to its first wait state. So the first step's `skip_if`
+gateway and the creation of its task (a `from_field` assignee, candidate groups) run inside the job: a rule that
+throws there, or an assignee that resolves to null, doesn't fail the previous user's submit. It becomes an incident on
+`call_<stage>`, like any other failed start. Every later step's `skip_if`, routes and outcomes still run in the request
+of the person who finishes the step before them.
+
+The compiler emits these attributes (`zm_compiler.compile`, `bpmn.RETRY_CYCLE`). No other node is async. A test
+(`test_only_a_stage_start_is_asynchronous`) holds that rule.
+
+## What it changes
+
+- **The next stage appears a moment later.** After the last step of a stage, the submit returns at once. The next
+  stage's first task appears once the job executor has run the job, usually within a second or two. This also applies
+  to the first stage when a case starts. The job executor stays on (`infra/operaton/default.yml`).
+- **"Moving to <stage>…" on the case page.** While the job waits, the main process holds a *transition instance*
+  before `call_<stage>`. That stage's start listeners haven't run yet, so it still reads as `queued`. `GET
+  /app/cases/{code}` lists such stages in `starting`. The case header shows "Moving to <stage>…" and reads the case again
+  every 3 s until the stage has started.
+- **A failure becomes an incident instead of a rollback.** A job that fails runs 3 times in all, one minute apart
+  (about 2 minutes). After that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for the
+  owner". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
+  The owner fixes the cause and resets the job's retries (`PUT /job/{id}/retries`). The integration test
+  `test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback` walks through this.
+- **Repair (#243) and sub-flows (#252).** A stage waiting to start (or stuck) counts as running for a repair: a move
+  or skip cancels its transition instance (`transitionInstanceId`). A stage a repair starts, and a sub-flow's use and
+  inner stages, start as jobs too.
+- **Migration (#66).** A case parked at an async point has a transition instance, not a task. `migration.activities`
+  already walks transition instances, so the parked stage needs an instruction like a running one. The case moves
+  cleanly, or the impact lists it as not movable.
+- **Deleting a just-started instance** (the duplicate-start cleanup) can race the job executor and hit an optimistic
+  lock; `delete_process_instance` tries again a few times.
+- **Tests.** Anything that reads "the next task" right after a start or a complete has to wait for it. The tests use
+  `eventually(...)`. Production code never assumes the next task exists at once.
+
+## Later (261b)
+
+- The owner's retry action and the incident list, with #245's "needs attention" view.
+- `asyncBefore` on business rule tasks and compensation, with #228 and #247.

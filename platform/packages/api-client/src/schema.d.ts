@@ -255,7 +255,8 @@ export interface paths {
         };
         /**
          * Comment People
-         * @description Whom a comment on the case may mention: the active people who can see it, by name.
+         * @description Whom a comment on the case may mention: the active people who can see it, by name, at
+         *     most 200; `q` keeps those whose name contains it.
          */
         get: operations["comment_people_app_cases__code__comments_people_get"];
         put?: never;
@@ -1866,6 +1867,13 @@ export interface components {
             /** Stages */
             stages: components["schemas"]["StageOut"][];
             /**
+             * Starting
+             * @description Stages the case is moving to (issue 261): the step before them is done, and the engine starts
+             *     them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner".
+             * @default []
+             */
+            starting: components["schemas"]["StartingOut"][];
+            /**
              * Status
              * @enum {string}
              */
@@ -2212,13 +2220,13 @@ export interface components {
             body: string;
             /**
              * File Ids
-             * @description Confirmed uploads of yours, attached to the comment.
+             * @description Confirmed uploads of yours (at most 20), attached to the comment.
              * @default []
              */
             file_ids: string[];
             /**
              * Mentions
-             * @description People who can see the case; they are told once notifications exist.
+             * @description People who can see the case (at most 20); they are told once notifications exist.
              * @default []
              */
             mentions: string[];
@@ -3522,6 +3530,19 @@ export interface components {
              */
             via_name?: string | null;
         };
+        /** StartingOut */
+        StartingOut: {
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Stuck
+             * @description The stage's start failed every retry: it waits for the owner (issue 261).
+             * @default false
+             */
+            stuck: boolean;
+        };
         /** StepOut */
         StepOut: {
             /** Attempts */
@@ -4492,7 +4513,9 @@ export interface operations {
     };
     comment_people_app_cases__code__comments_people_get: {
         parameters: {
-            query?: never;
+            query?: {
+                q?: string | null;
+            };
             header?: never;
             path: {
                 code: string;
