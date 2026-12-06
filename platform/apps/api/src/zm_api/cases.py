@@ -34,8 +34,10 @@ from zm_schema.blocks import tasks_in
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
-StageState = Literal["queued", "open", "done", "closed", "skipped"]
+StageState = Literal["queued", "open", "done", "closed", "skipped", "rejected"]
 CaseStatus = Literal["open", "completed", "closed"]
+STAGE_MARKS = (("m_", ""), ("", "_result"))
+"""A stage's variables on the main process: `m_<stage>`, `<stage>_result` (issue 216)."""
 MAX_CASES = 500  # shortcut: the newest 500 (after ?status=); paging comes with #92
 
 
@@ -85,7 +87,9 @@ def stage_states(
 ) -> list[Stage]:
     """Each stage's state from the main process's history.
 
-    From `m_<stage>`: none → queued, `in progress` → open, `done` → done. `case_status =
+    From `m_<stage>`: none → queued, `in progress` → open, `done` → done, `skipped` (its
+    `run_if` didn't hold, issue 216) → skipped; done with `<stage>_result = rejected` (an approval
+    that ends the stage) → rejected. `case_status =
     closed:<k>` makes `k` closed and the stages after it queued. With the call activities'
     history (`activities`), cancelled ones are closed (a parallel stage the close ended) and the
     times are filled in. Without it, a stage started when its `m_<stage>` was first set: `started`
@@ -118,6 +122,10 @@ def stage_states(
         else:
             m = variables.get(f"m_{k}")
             state = "queued" if m is None else "open" if m == "in progress" else "done"
+        if state in ("queued", "done") and variables.get(f"m_{k}") == "skipped":
+            state = "skipped"  # never called: no activity, the gateway's marker
+        elif state == "done" and variables.get(f"{k}_result") == "rejected":
+            state = "rejected"
         if k == closing:
             state = "closed"
         elif k in later:
@@ -311,10 +319,11 @@ async def list_cases(
     if not cases:
         return [], False
     names = {"case_status"} | {
-        f"m_{s['key']}"
+        f"{prefix}{s['key']}{suffix}"
         for wf in workflows.values()
         for fl in tasks.flat_flows(wf)
         for s in fl["stages"]
+        for prefix, suffix in STAGE_MARKS
     }
     found = await history_variables(ctx, [c.process_instance_id for c in cases], sorted(names))
     history, created = _by_instance(found), _by_instance(found, "createTime")
@@ -561,8 +570,8 @@ async def _reach_of(
     ids = [pid for pid, (c, keys) in stages.items() if keys and c.code not in out]
     for v in await history_variables(ctx, ids, names):
         c, keys = stages[v["processInstanceId"]]
-        if v["name"].removeprefix("m_") in keys:
-            out.add(c.code)
+        if v["name"].removeprefix("m_") in keys and v.get("value") != "skipped":
+            out.add(c.code)  # a skipped stage never reached the department
     # a stage inside a running sub-flow has no marker on the root until the sub-flow returns: its
     # `call_<stage>` activity in the called instance says it was reached (S3-54)
     limit = asyncio.Semaphore(CLOSED_READS)
@@ -1037,8 +1046,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     flow_def = tasks._flow(workflow, case.flow)
     if flow_def is None:
         raise NotFound("No such case")
+    marks = [f"{p}{s['key']}{x}" for s in flow_def["stages"] for p, x in STAGE_MARKS]
     variables = _by_instance(
-        await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
+        await ctx.operaton.history_variables([case.process_instance_id], ["case_status", *marks])
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
     if uses := uses_of(flow_def):

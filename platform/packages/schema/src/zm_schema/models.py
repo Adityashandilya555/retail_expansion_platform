@@ -252,6 +252,19 @@ class OutcomeRule(_Model):
     outcome: OutcomeRef
 
 
+StageResult = Literal["completed", "rejected", "skipped"]
+
+
+class StageRule(_Model):
+    """A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
+    end_stage`) or `skipped` (its `run_if` didn't hold). Only a later stage's `run_if` reads it."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    stage: str
+    is_: StageResult = Field(alias="is")
+
+
 class LegacyRule(_Model):
     legacy: Annotated[str, StringConstraints(min_length=1)]
     """A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
@@ -265,6 +278,7 @@ _CONDITION_TAGS = {
     "initiator_at_least": "InitiatorAtLeastRule",
     "initiator_in": "InitiatorInRule",
     "outcome": "OutcomeRule",
+    "stage": "StageRule",
     "legacy": "LegacyRule",
     "field": "FieldCondition",
 }
@@ -286,13 +300,15 @@ Condition = Annotated[
     | Annotated[InitiatorAtLeastRule, Tag("InitiatorAtLeastRule")]
     | Annotated[InitiatorInRule, Tag("InitiatorInRule")]
     | Annotated[OutcomeRule, Tag("OutcomeRule")]
+    | Annotated[StageRule, Tag("StageRule")]
     | Annotated[LegacyRule, Tag("LegacyRule")],
     Discriminator(
         _condition_tag,
         custom_error_type="condition",
         custom_error_message=(
             "a rule is {field, op, value?}, {all: [...]}, {any: [...]}, {not: ...}, "
-            "{initiator_at_least: ...}, {initiator_in: ...} or {outcome: {task, is}}"
+            "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}} or "
+            "{stage, is}"
         ),
     ),
 ]
@@ -366,6 +382,11 @@ class ApprovalStep(_Model):
     """The step runs only when this holds (#217); null: always."""
 
 
+class RejectTo(_Model):
+    to: str
+    """A task of the same stage: a reject sends the case back there to rework (#216)."""
+
+
 class Approval(_Model):
     chain: list[ApprovalStep] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
@@ -377,6 +398,10 @@ class Approval(_Model):
     allow_reject: bool = True
     reject_reasons: list[Option] = []
     """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
+    on_reject: Literal["close_case", "end_stage"] | RejectTo = "close_case"
+    """What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage
+    with the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back
+    to a task of the stage."""
 
 
 class Route(_Model):
@@ -451,6 +476,9 @@ class Stage(_Model):
     tasks: list[StageItem] = Field(min_length=1)
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
+    run_if: Condition | None = None
+    """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
+    successors go on. Null: always."""
 
 
 class Subflow(_Model):

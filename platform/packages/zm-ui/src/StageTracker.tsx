@@ -1,8 +1,8 @@
 import { Group, Text, ThemeIcon, Tooltip, VisuallyHidden } from "@mantine/core";
-import { Check, Circle, CircleDot, SkipForward, X, type LucideIcon } from "lucide-react";
+import { Ban, Check, Circle, CircleDot, SkipForward, X, type LucideIcon } from "lucide-react";
 import { TONE_COLORS } from "./theme";
 
-export type StageState = "done" | "open" | "queued" | "closed" | "skipped";
+export type StageState = "done" | "open" | "queued" | "closed" | "skipped" | "rejected";
 export type Stage = { key: string; label: string; state: StageState };
 
 const LOOK: Record<StageState, { icon: LucideIcon; color?: string; variant: "filled" | "light" | "outline" }> = {
@@ -10,7 +10,8 @@ const LOOK: Record<StageState, { icon: LucideIcon; color?: string; variant: "fil
   open: { icon: CircleDot, variant: "filled" }, // primary = the user's accent
   queued: { icon: Circle, color: TONE_COLORS.neutral, variant: "outline" },
   closed: { icon: X, color: TONE_COLORS.error, variant: "filled" },
-  skipped: { icon: SkipForward, color: TONE_COLORS.neutral, variant: "light" }, // a repair skipped it
+  skipped: { icon: SkipForward, color: TONE_COLORS.neutral, variant: "light" }, // a repair or its run_if skipped it
+  rejected: { icon: Ban, color: TONE_COLORS.warning, variant: "light" }, // an approval ended only this stage (issue 216)
 };
 
 /**

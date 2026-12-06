@@ -24,6 +24,7 @@ from zm_schema.models import (
     LegacyRule,
     NotOf,
     OutcomeRule,
+    StageRule,
 )
 
 _CMP = {
@@ -77,6 +78,8 @@ def juel(
         return _initiator(level_groups(groups, cond.initiator_in, 1, or_above=True))
     if isinstance(cond, OutcomeRule):
         return f"({_name(cond.outcome.task + '_outcome')} == {literal(cond.outcome.is_)})"
+    if isinstance(cond, StageRule):  # set by the stage's end or skip, before any reader (#216)
+        return f"({_name(cond.stage + '_result')} == {literal(cond.is_)})"
     if isinstance(cond, LegacyRule):
         return f"({cond.legacy})"  # a v1 rule of a live release, emitted as it always was
     assert isinstance(cond, FieldCondition)

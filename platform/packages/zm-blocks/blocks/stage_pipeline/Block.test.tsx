@@ -16,6 +16,14 @@ test("each stage shows the cases open in it now, then the completed ones", async
   expect(items).toEqual(["BD qualification1", "→Legal1", "→Design1", "→Completed0"]);
 });
 
+test("issue 216: under a stage, the cases that skipped it or ended it rejected", async () => {
+  const rejected = sampleCases.map((c, i) => (i === 0 ? { ...c, stages: c.stages.map((s, j) => (j === 1 ? { ...s, state: "rejected" as const } : s)) } : c));
+  drawPage(page, { path: "/app/home", routes: { "GET /app/cases": () => rejected } });
+  const list = await screen.findByRole("list", { name: "Store launch pipeline" });
+  expect(within(list).getByText("Legal").closest("li")?.textContent).toContain("1 rejected");
+  expect(within(list).queryByText(/skipped/)).toBeNull();
+});
+
 test("a cut-off list shows its counts as at least", async () => {
   drawPage(page, {
     path: "/app/home",

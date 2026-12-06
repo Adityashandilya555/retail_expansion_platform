@@ -301,6 +301,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "NSO - Ready to open",
             "department": None,
             "sla_days": 5,
+            "run_if": None,
         },
         lambda d: (
             stage(d, "nso")["name"],
@@ -480,6 +481,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "send_back_to": [],
             "allow_reject": False,
             "reject_reasons": [],
+            "on_reject": "close_case",
         },
         lambda d: task(d, "fc_send")["approval"],
         {"chain": [{"approver": {"department": "management", "level": 1}}], "allow_reject": False},
@@ -1429,6 +1431,7 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
         "chain": [{"department": "management", "level": 1}],
         "allow_reject": True,
         "reject_reasons": [{"id": "budget", "label": "Over budget"}],
+        "on_reject": "close_case",
     }
     one = tools.set_approval_chain(
         doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send"]})
@@ -1439,6 +1442,44 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
         doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
     )
     assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
+    assert "on_reject" not in several[0]["value"]  # close_case: the default, left out
+
+
+def test_set_approval_chain_says_what_a_reject_does() -> None:
+    """Issue 216: end_stage as it is, a task id as a rework loop `{to}`."""
+    doc = matrix_retail()
+    args = {
+        "draft_sha256": "x",
+        "task_id": "fc_send",
+        "chain": [{"department": "management", "level": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [],
+    }
+    for on_reject, stored in (("end_stage", "end_stage"), ("fc_send", {"to": "fc_send"})):
+        a = tools.ApprovalChain.model_validate({**args, "on_reject": on_reject})
+        assert tools.set_approval_chain(doc, a)[0]["value"]["on_reject"] == stored
+
+
+def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
+    """Issue 216: a rule (as `_rule` normalises it) on the stage; `{}` removes it."""
+    flow = held.doc["flows"][0]
+    stage, before = flow["stages"][1]["key"], flow["stages"][0]["key"]
+    rule = {"stage": before, "is": "completed"}
+    args = {
+        "flow": flow["key"],
+        "stage": stage,
+        "name": None,
+        "department": None,
+        "sla_days": None,
+        "run_if": rule,
+    }
+    result = call(held, "update_stage", sent("update_stage", args))
+    assert result["ok"], result
+    assert held.doc["flows"][0]["stages"][1]["run_if"] == rule
+    result = call(held, "update_stage", sent("update_stage", {**args, "run_if": {}}))
+    assert result["ok"], result
+    assert "run_if" not in held.doc["flows"][0]["stages"][1]
 
 
 def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
@@ -1446,6 +1487,7 @@ def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
     from zm_api.errors import UnprocessableContent
 
     args = {
+        "on_reject": "close_case",
         "draft_sha256": "x",
         "task_id": "fc_send",
         "chain": [{"department": "management", "level": 1}],
@@ -1563,6 +1605,7 @@ def test_renaming_a_level_lists_every_task_and_chain_step_using_it(
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
+        "on_reject": "close_case",
     }
     assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
     held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal:1"]
@@ -1631,6 +1674,7 @@ def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNa
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
+        "on_reject": "close_case",
     }
     assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
     held.doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] = ["legal", "management"]
@@ -1800,6 +1844,7 @@ def test_update_stage_keeps_task_performers(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "run_if": None,
     }
     result = call(held, "update_stage", sent("update_stage", args))
     assert result["ok"], result
@@ -2224,6 +2269,7 @@ def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
                 "name": "x",
                 "department": None,
                 "sla_days": None,
+                "run_if": None,
             },
         ),
     )

@@ -28,6 +28,9 @@
                 "$ref": "#/$defs/OutcomeRule"
               },
               {
+                "$ref": "#/$defs/StageRule"
+              },
+              {
                 "$ref": "#/$defs/LegacyRule"
               }
             ]
@@ -68,6 +71,9 @@
               },
               {
                 "$ref": "#/$defs/OutcomeRule"
+              },
+              {
+                "$ref": "#/$defs/StageRule"
               },
               {
                 "$ref": "#/$defs/LegacyRule"
@@ -129,6 +135,22 @@
             "$ref": "#/$defs/Option"
           },
           "type": "array"
+        },
+        "on_reject": {
+          "anyOf": [
+            {
+              "enum": [
+                "close_case",
+                "end_stage"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/RejectTo"
+            }
+          ],
+          "default": "close_case",
+          "description": "What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage\nwith the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back\nto a task of the stage."
         }
       },
       "required": [
@@ -177,6 +199,9 @@
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -284,6 +309,9 @@
             },
             {
               "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
             },
             {
               "$ref": "#/$defs/LegacyRule"
@@ -1071,6 +1099,9 @@
               "$ref": "#/$defs/OutcomeRule"
             },
             {
+              "$ref": "#/$defs/StageRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -1336,6 +1367,20 @@
       "title": "ReassignPolicy",
       "type": "object"
     },
+    "RejectTo": {
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "description": "A task of the same stage: a reject sends the case back there to rework (#216).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "title": "RejectTo",
+      "type": "object"
+    },
     "RelativeApprover": {
       "additionalProperties": false,
       "properties": {
@@ -1429,6 +1474,9 @@
             },
             {
               "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
             },
             {
               "$ref": "#/$defs/LegacyRule"
@@ -1562,6 +1610,46 @@
           ],
           "default": null,
           "description": "Days a case may spend in this stage; longer shows it as overdue (S2-29)."
+        },
+        "run_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on. Null: always."
         }
       },
       "required": [
@@ -1571,6 +1659,29 @@
         "tasks"
       ],
       "title": "Stage",
+      "type": "object"
+    },
+    "StageRule": {
+      "additionalProperties": false,
+      "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`) or `skipped` (its `run_if` didn't hold). Only a later stage's `run_if` reads it.",
+      "properties": {
+        "stage": {
+          "type": "string"
+        },
+        "is": {
+          "enum": [
+            "completed",
+            "rejected",
+            "skipped"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage",
+        "is"
+      ],
+      "title": "StageRule",
       "type": "object"
     },
     "Start": {
@@ -1749,6 +1860,9 @@
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"

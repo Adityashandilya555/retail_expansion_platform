@@ -149,6 +149,23 @@ export interface Stage {
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
   sla_days?: number | null;
+  /**
+   * The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
+   * successors go on. Null: always.
+   */
+  run_if?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
 }
 export interface Task {
   id: string;
@@ -162,7 +179,18 @@ export interface Task {
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:
-    (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
   route?: Route[];
   /**
    * False: nobody may ask a colleague to help with this step (#232).
@@ -199,6 +227,12 @@ export interface Approval {
    * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
    */
   reject_reasons?: Option[];
+  /**
+   * What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage
+   * with the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back
+   * to a task of the stage.
+   */
+  on_reject?: ("close_case" | "end_stage") | RejectTo;
 }
 export interface ApprovalStep {
   approver: DeptLevel | RelativeApprover | FieldApprover;
@@ -206,7 +240,18 @@ export interface ApprovalStep {
    * The step runs only when this holds (#217); null: always.
    */
   when?:
-    (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
 }
 export interface DeptLevel {
   department: string;
@@ -266,8 +311,28 @@ export interface AllOf {
    * @minItems 1
    */
   all: [
-    FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule,
-    ...(FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule)[]
+    (
+      | FieldCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | LegacyRule
+    ),
+    ...(
+      | FieldCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | LegacyRule
+    )[]
   ];
 }
 export interface AnyOf {
@@ -275,12 +340,41 @@ export interface AnyOf {
    * @minItems 1
    */
   any: [
-    FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule,
-    ...(FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule)[]
+    (
+      | FieldCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | LegacyRule
+    ),
+    ...(
+      | FieldCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | LegacyRule
+    )[]
   ];
 }
 export interface NotOf {
-  not: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  not:
+    | FieldCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | LegacyRule;
 }
 export interface InitiatorAtLeastRule {
   initiator_at_least: DeptLevel;
@@ -301,6 +395,14 @@ export interface OutcomeRef {
    */
   is: string;
 }
+/**
+ * A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
+ * end_stage`) or `skipped` (its `run_if` didn't hold). Only a later stage's `run_if` reads it.
+ */
+export interface StageRule {
+  stage: string;
+  is: "completed" | "rejected" | "skipped";
+}
 export interface LegacyRule {
   /**
    * A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
@@ -312,8 +414,23 @@ export interface Option {
   id: string;
   label: string;
 }
+export interface RejectTo {
+  /**
+   * A task of the same stage: a reject sends the case back there to rework (#216).
+   */
+  to: string;
+}
 export interface Route {
-  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  when:
+    | FieldCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | LegacyRule;
   to: string;
   label: string;
 }
@@ -350,7 +467,16 @@ export interface Decision {
 }
 export interface Branch {
   label: string;
-  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  when:
+    | FieldCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | LegacyRule;
   /**
    * @minItems 1
    */
