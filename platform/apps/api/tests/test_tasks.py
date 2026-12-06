@@ -347,13 +347,17 @@ def world() -> Iterator[World]:
                 keys = json.loads(
                     vault_sql("qsr", "select process_keys::text from app.releases")[0][0]
                 )
-                instance = await qsr.operaton.start_by_key(
+                await qsr.operaton.start_by_key(
                     next(iter(keys.values())),
                     values={"initiator": str(uuid.uuid4()), "initiator_groups": ",,"},
                 )
-                found = await qsr.operaton.list_tasks({"processInstanceId": instance["id"]})
-                if not found:  # the first task sits in a stage process
+                # the first task sits in a stage process an async job starts (#261): wait for it
+                found: list = []
+                for _ in range(100):
                     found = await qsr.operaton.list_tasks({"processDefinitionKeyLike": "%"})
+                    if found:
+                        break
+                    await asyncio.sleep(0.2)
                 assert released.version == 1 and found
                 return ids, slugs, users, found[0]["id"]
 

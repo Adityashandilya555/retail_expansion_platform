@@ -42,7 +42,14 @@ from .test_tasks import Stack
 Doc = dict[str, Any]
 OWNER = uuid.uuid4()
 TEMPLATES = Path(__file__).resolve().parents[3] / "packages" / "templates"
-NONE = {"template_rows": [], "seed_from": "", "formula": ""}
+NONE = {
+    "template_rows": [],
+    "seed_from": "",
+    "formula": "",
+    "validate": None,
+    "visible_if": None,
+    "required_if": None,
+}
 """The field tools' line-items and computed arguments (#53), unused by these fields."""
 
 OPTIONAL = json.loads((TEMPLATES / "matrix-retail" / "optional-fields.json").read_text())["fields"]

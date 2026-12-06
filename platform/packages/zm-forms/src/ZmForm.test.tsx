@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
+import vendorRules from "../../schema/tests/fixtures/vendor_rules.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
 import type { FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
@@ -544,5 +545,47 @@ describe("field types", () => {
     yes.focus();
     await user.keyboard("{ArrowRight}");
     expect([yes.checked, no.checked]).toEqual([true, false]);
+  });
+});
+
+describe("issue 221: form and document rules", () => {
+  const RULES = vendorRules as FormSchema;
+
+  test("visible_if: the MSME certificate and the MSME section show only once MSME registered is yes", async () => {
+    const { user } = renderForm({ schema: RULES });
+    expect(screen.queryByRole("group", { name: "MSME certificate" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "MSME" })).toBeNull();
+    await user.click(within(screen.getByRole("radiogroup", { name: "MSME registered" })).getByRole("radio", { name: "Yes" }));
+    expect(screen.getByRole("group", { name: "MSME certificate" })).toBeDefined();
+    expect(screen.getByRole("group", { name: "MSME" })).toBeDefined();
+  });
+
+  test("required_if: with yes and no file the submit stops at the certificate; with no it goes, without the hidden value", async () => {
+    const { user, onSubmit } = renderForm({ schema: RULES, values: { site_name: "Acme Traders", udyam_no: "UDYAM-1" } });
+    const msme = screen.getByRole("radiogroup", { name: "MSME registered" });
+    await user.click(within(msme).getByRole("radio", { name: "Yes" }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(await screen.findByText("Required")).toBeDefined();
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(within(msme).getByRole("radio", { name: "No" }));
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    // the MSME section is hidden: its stale value is cleared, never sent
+    expect(onSubmit).toHaveBeenCalledWith({ site_name: "Acme Traders", msme_registered: false });
+  });
+
+  test("a pattern's own message shows at the field", async () => {
+    const { user, onSubmit } = renderForm({ schema: RULES, values: { site_name: "Acme Traders" } });
+    await user.type(screen.getByLabelText("GSTIN"), "27AAAPL");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(await screen.findByText("Enter a 15-character GSTIN")).toBeDefined();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  test("a slot with file counts lists its files and says how many it takes", () => {
+    const doc = (n: string) => ({ key: `c/${n}.jpg`, sha256: "0".repeat(64), name: `${n}.jpg` });
+    renderForm({ schema: RULES, values: { site_photos: [doc("front"), doc("back")] } });
+    expect(screen.getByText("2 added: at least 2, at most 3")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Remove front.jpg" })).toBeDefined();
   });
 });

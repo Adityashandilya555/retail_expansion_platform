@@ -388,3 +388,14 @@ def test_matrix_retail_v1_migrates_its_rules_and_validates() -> None:
         "not": {"all": [{"field": k, "op": "is_true"} for k in licences]}
     }
     assert validate(v1) == []
+
+
+def test_a_slots_files_reach_the_engine_and_read_as_uploaded() -> None:
+    """#221: a document field with file counts holds a list of files."""
+    docs = [{"key": f"c/{n}.jpg", "sha256": "0" * 64, "name": f"{n}.jpg"} for n in "ab"]
+    assert engine_value(docs) == "c/a.jpg,c/b.jpg"
+    rule = CONDITION.validate_python({"field": "photos", "op": "is_uploaded"})
+    types = {"photos": "document"}
+    assert evaluate(rule, {"photos": docs}, types)
+    assert not evaluate(rule, {"photos": []}, types)
+    assert evaluate(rule, {"photos": engine_value(docs)}, types)

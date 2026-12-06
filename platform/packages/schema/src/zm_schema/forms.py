@@ -1,26 +1,42 @@
 """Submission validation against a compiled form (#19 `FormSpec.schema`), for the API's 422 (#26).
 
 Paths and messages mirror @zm/forms (packages/zm-forms/src/validate.ts); the shared fixtures in
-tests/fixtures/*.cases.json keep the two in step (#28).
+tests/fixtures/*.cases.json keep the two in step (#28). The form rules (#221: `x-zm-validate`,
+`x-zm-visible-if`, `x-zm-required-if`, a section's `visible_if` and `required_if`, a document's
+file counts) are checked here too: a field its rule hides is never required, and
+`visible_values` drops its value before a submit is stored.
 """
 
+import re
+from collections.abc import Mapping
+from datetime import date, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from pydantic import TypeAdapter
+
+from zm_schema.conditions import evaluate
+from zm_schema.models import Condition
+
+_CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 
 
 def _pointer(parts: list[Any]) -> str:
     return "".join("/" + str(p).replace("~", "~0").replace("/", "~1") for p in parts)
 
 
-def submission_errors(schema: dict[str, Any], values: Any) -> list[dict[str, str]]:
+def submission_errors(
+    schema: dict[str, Any], values: Any, today: date | None = None
+) -> list[dict[str, str]]:
     """`[{path, message}]` sorted by JSON Pointer, one per path; `[]` when valid.
 
     A missing or unknown property is reported at that property (as Ajv's `missingProperty` /
-    `additionalProperty`), every other error where it occurs.
+    `additionalProperty`), every other error where it occurs. Then the form rules: none at a
+    field they hide; `today` (default: the date today) for a date bound of `today` or an offset.
     """
     validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
     out: dict[str, str] = {}
+    hidden = hidden_fields(schema, values) if isinstance(values, dict) else set()
     for e in validator.iter_errors(values):
         at = list(e.absolute_path)
         if e.validator == "required":
@@ -38,4 +54,154 @@ def submission_errors(schema: dict[str, Any], values: Any) -> list[dict[str, str
             out.setdefault(_pointer(at), "Choose one of the options")
         else:
             out.setdefault(_pointer(at), e.message)
+    for p in [p for p in out if p.split("/")[1:2] and _unpointer(p.split("/")[1]) in hidden]:
+        del out[p]
+    if isinstance(values, dict):
+        for field, message in rule_errors(schema, values, hidden, today or date.today()).items():
+            out.setdefault(_pointer([field]), message)
     return [{"path": p, "message": out[p]} for p in sorted(out)]
+
+
+def _unpointer(part: str) -> str:
+    return part.replace("~1", "/").replace("~0", "~")
+
+
+# ── form rules (#221) ───────────────────────────────────────────────────────
+
+
+def _empty(v: Any) -> bool:
+    return v is None or v == "" or v == [] or v == {}
+
+
+def _holds(rule: Any, values: Mapping[str, Any], types: Mapping[str, str]) -> bool:
+    return evaluate(_CONDITION.validate_python(rule), values, types)
+
+
+def hidden_fields(schema: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
+    """The fields a `visible_if` (the field's, or its section's) hides, over `values` with the
+    hidden ones taken out: a rule reading a hidden field reads it as empty."""
+    props = schema.get("properties", {})
+    types = {k: p.get("x-zm-type", "") for k, p in props.items()}
+    hidden: set[str] = set()
+    for _ in range(len(props) + 1):  # each round can only hide more; stops when nothing changes
+        seen = {k: v for k, v in values.items() if k not in hidden}
+        now = {k for k, p in props.items() if "x-zm-visible-if" in p}
+        now = {k for k in now if not _holds(props[k]["x-zm-visible-if"], seen, types)}
+        for section in schema.get("x-zm-layout", []):
+            if "visible_if" in section and not _holds(section["visible_if"], seen, types):
+                now |= {c["field"] for row in section["rows"] for c in row}
+        if now == hidden:
+            break
+        hidden = now
+    return hidden & set(props)
+
+
+def visible_values(schema: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` without the fields the form's rules hide: a stale value never drives a route."""
+    hidden = hidden_fields(schema, values)
+    return {k: v for k, v in values.items() if k not in hidden}
+
+
+_OFFSET = re.compile(r"^([+-]?)P(\d+)([DWMY])$")
+
+
+def _bound(bound: Any, values: Mapping[str, Any], today: date) -> str | None:
+    """A date bound as YYYY-MM-DD: `today`, an offset from it, or a date field's value."""
+    if isinstance(bound, dict):
+        v = values.get(bound.get("field", ""))
+        return v if isinstance(v, str) and v else None
+    if bound == "today":
+        return today.isoformat()
+    m = _OFFSET.match(str(bound))
+    if m is None:
+        return None
+    n = int(m[2]) * (-1 if m[1] == "-" else 1)
+    if m[3] in "DW":
+        return (today + timedelta(days=n * (7 if m[3] == "W" else 1))).isoformat()
+    months = today.month - 1 + n * (12 if m[3] == "Y" else 1)
+    y, mo = today.year + months // 12, months % 12 + 1
+    last = (date(y + mo // 12, mo % 12 + 1, 1) - timedelta(days=1)).day
+    return date(y, mo, min(today.day, last)).isoformat()  # 31 Jan + 1 month: 28/29 Feb
+
+
+def _plain(n: Any) -> str:
+    return str(int(n)) if isinstance(n, float) and n.is_integer() else str(n)
+
+
+def rule_errors(
+    schema: Mapping[str, Any], values: Mapping[str, Any], hidden: set[str], today: date
+) -> dict[str, str]:
+    """Field → the first form rule its value breaks: required_if (the field's or its
+    section's), then its checks (`x-zm-validate`), then a list of files' counts."""
+    props = schema.get("properties", {})
+    types = {k: p.get("x-zm-type", "") for k, p in props.items()}
+    seen = {k: v for k, v in values.items() if k not in hidden}
+    needed = {k for k, p in props.items() if "x-zm-required-if" in p}
+    needed = {k for k in needed if _holds(props[k]["x-zm-required-if"], seen, types)}
+    for section in schema.get("x-zm-layout", []):
+        if "required_if" in section and _holds(section["required_if"], seen, types):
+            needed |= {c["field"] for row in section["rows"] for c in row}
+    out: dict[str, str] = {}
+    for k, p in props.items():
+        v = values.get(k)
+        if k in hidden or p.get("readOnly"):
+            continue
+        if _empty(v):
+            if k in needed:
+                out[k] = "Required"
+            continue
+        if problem := _check(p.get("x-zm-validate", {}), v, values, today):
+            out[k] = problem
+        rule = p.get("x-zm-document", {})
+        if isinstance(v, list) and len(v) < rule.get("min_files", 0):
+            out.setdefault(k, f"Add at least {rule['min_files']} files")
+        if isinstance(v, list) and len(v) > rule.get("max_files", len(v)):
+            out.setdefault(k, f"At most {rule['max_files']} files")
+    return out
+
+
+def _check(rule: Mapping[str, Any], v: Any, values: Mapping[str, Any], today: date) -> str | None:
+    number = isinstance(v, int | float) and not isinstance(v, bool)
+    if number and "min" in rule and v < rule["min"]:
+        return f"At least {_plain(rule['min'])}"
+    if number and "max" in rule and v > rule["max"]:
+        return f"At most {_plain(rule['max'])}"
+    if not isinstance(v, str):
+        return None
+    if "min_length" in rule and len(v) < rule["min_length"]:
+        return f"At least {rule['min_length']} characters"
+    if "max_length" in rule and len(v) > rule["max_length"]:
+        return f"At most {rule['max_length']} characters"
+    if "pattern" in rule and re.fullmatch(rule["pattern"], v) is None:
+        return rule.get("message") or "Not in the expected format"
+    low = _bound(rule["min_date"], values, today) if "min_date" in rule else None
+    if low and v < low:
+        return f"On or after {low}"
+    high = _bound(rule["max_date"], values, today) if "max_date" in rule else None
+    if high and v > high:
+        return f"On or before {high}"
+    return None
+
+
+# A pattern runs in Python's `re` (the API) and JS RegExp (@zm/forms), over a whole value: only
+# their common subset, and nothing that backtracks without end (RE2-safe, #221).
+_UNSAFE = [
+    (re.compile(r"\(\?(?!:)"), "no look-arounds, named groups or flags: only (?:...)"),
+    (re.compile(r"\\[1-9]|\\[kgpPAZzG]"), "no back-references or engine-specific escapes"),
+    # a repeat over a group that itself repeats: (a+)+, (a|aa)* and the like
+    (re.compile(r"\([^()]*[+*}][^()]*\)[+*{]"), "no repeat of a group that repeats"),
+]
+
+
+def pattern_problem(pattern: str) -> str | None:
+    """Why `pattern` can't be a field's check, or None."""
+    if len(pattern) > 200:
+        return "a pattern has 200 characters at most"
+    for bad, why in _UNSAFE:
+        if bad.search(pattern):
+            return f"not RE2-safe: {why}"
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return f"not a valid pattern: {e}"
+    return None

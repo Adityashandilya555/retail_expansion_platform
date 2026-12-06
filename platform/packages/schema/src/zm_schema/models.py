@@ -518,6 +518,43 @@ class DocumentRule(_Model):
     """Allowed file extensions, e.g. `["pdf", "jpg"]`."""
     max_mb: Annotated[int, Field(ge=1, le=100)] = 25
     keep_versions: bool = False
+    min_files: Annotated[int, Field(ge=1, le=50)] | None = None
+    """At least this many files (#221). Either count makes the value a list of files, unless
+    `max_files` is 1."""
+    max_files: Annotated[int, Field(ge=1, le=50)] | None = None
+    """At most this many files (#221)."""
+
+
+DateBound = Annotated[str, StringConstraints(pattern=r"^(today|[+-]?P\d{1,4}[DWMY])$")] | FieldRef
+"""`today`, an offset from today (`P30D`, `-P1Y`: days, weeks, months or years) or `{field}`, a
+date field of the same form."""
+
+
+class FieldValidate(_Model):
+    """Checks on a value (#221), in the form and, authoritatively, in the API."""
+
+    min: Number | None = None
+    """number, currency, percent: the least value."""
+    max: Number | None = None
+    min_length: Annotated[int, Field(ge=0, le=10000)] | None = None
+    """text, textarea: the fewest characters."""
+    max_length: Annotated[int, Field(ge=1, le=10000)] | None = None
+    pattern: Annotated[str, StringConstraints(min_length=1, max_length=200)] | None = None
+    """text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no
+    look-arounds, back-references or nested repeats (RE2-safe)."""
+    min_date: DateBound | None = None
+    """date: the earliest day."""
+    max_date: DateBound | None = None
+    message: Text | None = None
+    """What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN"."""
+
+
+class PickFrom(_Model):
+    """Who a `user` field may pick (#221): members of `department` at `level` (or above)."""
+
+    department: str
+    level: LevelNo = 1
+    or_above: bool = True
 
 
 class FieldDef(_Model):
@@ -541,6 +578,16 @@ class FieldDef(_Model):
     older release keep its forms (S2-25)."""
     hidden: bool = False
     """Hidden from new forms; stored values are kept."""
+    validate_: FieldValidate | None = Field(default=None, alias="validate")
+    visible_if: Condition | None = None
+    """Shown only when this holds over the form's values (#221); hidden, it is never required
+    and its value is cleared on submit."""
+    required_if: Condition | None = None
+    """Required when this holds over the form's values (#221)."""
+    pick_from: PickFrom | None = None
+    """user: who may be picked; unset, the department of the step it assigns, else anyone."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
 
 class Cell(_Model):
@@ -556,6 +603,10 @@ class Section(_Model):
     """Who sees the section (#56): `"<dept>"`, `"<dept>:<n>"` (level n or above) or `"*"`;
     absent = everyone. Its fields drop out of the form and the case's values for anyone else."""
     rows: list[list[Cell]] = Field(min_length=1)
+    visible_if: Condition | None = None
+    """The section shows only when this holds over the form's values (#221)."""
+    required_if: Condition | None = None
+    """Every field of the section is required when this holds (#221)."""
 
 
 class Form(_Model):

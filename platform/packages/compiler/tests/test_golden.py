@@ -113,3 +113,11 @@ def test_shared_form_fixtures(key: str, form_id: str) -> None:
     r = compile(template(key), key)
     blob = json.dumps(r.forms[form_id].schema, indent=2, sort_keys=True) + "\n"
     check(FORM_FIXTURES / f"{form_id}.schema.json", blob.encode())
+
+
+def test_form_rules_fixture() -> None:
+    """Issue 221's rules as the compiler emits them, for the cases @zm/forms and the API share."""
+    wf = json.loads((Path(__file__).parent / "fixtures" / "form_rules.json").read_text())
+    r = compile(doc(wf), "t")
+    blob = json.dumps(r.forms["start:store_launch"].schema, indent=2, sort_keys=True) + "\n"
+    check(FORM_FIXTURES / "vendor_rules.schema.json", blob.encode())

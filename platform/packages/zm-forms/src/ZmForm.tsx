@@ -1,11 +1,11 @@
-import { Alert, Anchor, Box, Button, Fieldset, Grid, Group, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
+import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { withComputed } from "./formula";
-import { FileSlot, FileVersions, isDocument, type DocumentRule, type FileApi } from "./FileSlot";
-import { formErrors, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
+import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
+import { formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
 
@@ -157,6 +157,28 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
   );
 }
 
+/** A document slot that takes several files (issue 221: `min_files`, `max_files`): the files so far, each removable, and a slot for the next. */
+function FileList({ name, label, rule, value, onChange, error, required, readOnly, files, onUploading }: { name: string; label: string; rule: DocumentRule & { min_files?: number; max_files?: number }; value: unknown; onChange: (v: DocumentValue[]) => void; error?: ReactNode; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void }) {
+  const list = Array.isArray(value) ? value.filter(isDocument) : [];
+  const full = rule.max_files !== undefined && list.length >= rule.max_files;
+  const counts = [rule.min_files && `at least ${rule.min_files}`, rule.max_files && `at most ${rule.max_files}`].filter(Boolean).join(", ");
+  return (
+    <Input.Wrapper label={label} withAsterisk={required} error={error} description={counts ? `${list.length} added: ${counts}` : undefined}>
+      <Stack gap={4} mt={4}>
+        {list.map((d, i) => (
+          <Group key={d.key} gap="xs" wrap="nowrap">
+            <Text size="sm">{d.name}</Text>
+            {!readOnly && <CloseButton size="sm" aria-label={`Remove ${d.name}`} onClick={() => onChange(list.filter((_, j) => j !== i))} />}
+          </Group>
+        ))}
+        {!full && !readOnly && (
+          <FileSlot name={name} label="Add a file" rule={rule} value={null} onChange={(v) => v && onChange([...list, v])} files={files} onUploading={onUploading} />
+        )}
+      </Stack>
+    </Input.Wrapper>
+  );
+}
+
 function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
@@ -199,6 +221,21 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
     case "computed":
       return <ComputedField {...common} value={derived?.[name]} />;
     case "document":
+      if (field.type === "array")
+        return (
+          <FileList
+            name={name}
+            label={common.label}
+            rule={field["x-zm-document"] as DocumentRule}
+            value={value}
+            onChange={onChange}
+            error={error}
+            required={required}
+            readOnly={readOnly}
+            files={files}
+            onUploading={onUploading}
+          />
+        );
       return (
         <FileSlot
           name={name}
@@ -260,6 +297,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   // computed fields over the form as it stands, after those they read (S2-12). Only the fields this user's form has:
   // one reading a computed field hidden from them shows blank here, while the API stores its value (nothing hidden shows)
   const derived = withComputed(props, form.getValues());
+  // issue 221: what the form's rules hide and require as it stands (the API checks the same on submit)
+  const hidden = hiddenFields(schema, form.getValues());
+  const needed = requiredNow(schema, form.getValues(), hidden);
 
   function showErrors(errors: FieldError[]) {
     const byField: Record<string, string> = {};
@@ -281,7 +321,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     busy.current = true;
     try {
       // everything after `busy` is set runs in here, so `finally` always clears it
-      const data = answered({ ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) });
+      // a field its rule hides is cleared: a stale value never drives a route
+      const data = answered(visibleValues(schema, { ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) }));
       // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
       for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
       // an optional line items field left as its template rows is unanswered, not a list of blank amounts
@@ -340,16 +381,16 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
           </Paper>
         )}
 
-        {layout.map((section) => (
+        {layout.map((section) => section.rows.flat().some((c) => !hidden.has(c.field)) && (
           <Fieldset key={section.key} legend={section.title}>
             <Stack gap="sm">
               {section.rows.map((row, i) => (
                 <Grid key={i}>
                   {row.map((cell) => {
                     const field = props[cell.field]; // absent when the field is hidden
-                    return field ? (
+                    return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
+                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field) || needed.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
                       </Grid.Col>
                     ) : null;
                   })}

@@ -248,6 +248,9 @@ def applies_state_and_district() -> tuple[Any, ...]:
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "validate": None,
+        "visible_if": None,
+        "required_if": None,
         "formula": "",
     }
     draft = matrix_retail()

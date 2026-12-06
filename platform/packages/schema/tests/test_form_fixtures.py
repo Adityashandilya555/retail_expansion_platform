@@ -30,6 +30,8 @@ def test_same_paths_as_the_browser(schema: dict[str, Any], case: dict[str, Any])
     errors = submission_errors(schema, case["values"])
     assert [e["path"] for e in errors] == case["paths"]
     assert all(e["message"] for e in errors)
+    for path, message in case.get("messages", {}).items():  # #221: the rules' own words
+        assert {e["path"]: e["message"] for e in errors}[path] == message
 
 
 def test_every_fixture_has_cases() -> None:

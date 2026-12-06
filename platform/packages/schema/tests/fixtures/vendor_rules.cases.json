@@ -1,0 +1,221 @@
+[
+  {
+    "name": "rules: the base passes",
+    "values": {
+      "site_name": "Acme Traders"
+    },
+    "paths": []
+  },
+  {
+    "name": "required_if: MSME yes without the certificate (and the MSME section's required field)",
+    "values": {
+      "site_name": "Acme Traders",
+      "msme_registered": true
+    },
+    "paths": [
+      "/msme_certificate",
+      "/udyam_no"
+    ],
+    "messages": {
+      "/msme_certificate": "Required",
+      "/udyam_no": "Required"
+    }
+  },
+  {
+    "name": "required_if: MSME yes with both",
+    "values": {
+      "site_name": "Acme Traders",
+      "msme_registered": true,
+      "msme_certificate": {
+        "key": "c/m.pdf",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "name": "m.pdf"
+      },
+      "udyam_no": "UDYAM-1"
+    },
+    "paths": []
+  },
+  {
+    "name": "visible_if: MSME no: the hidden fields are never required",
+    "values": {
+      "site_name": "Acme Traders",
+      "msme_registered": false
+    },
+    "paths": []
+  },
+  {
+    "name": "visible_if: a hidden field's stale value raises nothing",
+    "values": {
+      "site_name": "Acme Traders",
+      "msme_registered": false,
+      "udyam_no": ""
+    },
+    "paths": []
+  },
+  {
+    "name": "pattern: a bad GSTIN gets the field's message",
+    "values": {
+      "site_name": "Acme Traders",
+      "gstin": "27AAAPL1234C1Z"
+    },
+    "paths": [
+      "/gstin"
+    ],
+    "messages": {
+      "/gstin": "Enter a 15-character GSTIN"
+    }
+  },
+  {
+    "name": "pattern: a good GSTIN",
+    "values": {
+      "site_name": "Acme Traders",
+      "gstin": "27AAPFU0939F1ZV"
+    },
+    "paths": []
+  },
+  {
+    "name": "min: a turnover below 0",
+    "values": {
+      "site_name": "Acme Traders",
+      "turnover": -1
+    },
+    "paths": [
+      "/turnover"
+    ],
+    "messages": {
+      "/turnover": "At least 0"
+    }
+  },
+  {
+    "name": "max: a turnover above the limit",
+    "values": {
+      "site_name": "Acme Traders",
+      "turnover": 1000000001
+    },
+    "paths": [
+      "/turnover"
+    ],
+    "messages": {
+      "/turnover": "At most 1000000000"
+    }
+  },
+  {
+    "name": "min_length: too short a name",
+    "values": {
+      "site_name": "Ab"
+    },
+    "paths": [
+      "/site_name"
+    ],
+    "messages": {
+      "/site_name": "At least 3 characters"
+    }
+  },
+  {
+    "name": "max_length: too long a name",
+    "values": {
+      "site_name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "paths": [
+      "/site_name"
+    ],
+    "messages": {
+      "/site_name": "At most 50 characters"
+    }
+  },
+  {
+    "name": "min_date {field}: starts before it was signed",
+    "values": {
+      "site_name": "Acme Traders",
+      "signed_on": "2026-12-01",
+      "starts_on": "2026-11-30"
+    },
+    "paths": [
+      "/starts_on"
+    ],
+    "messages": {
+      "/starts_on": "On or after 2026-12-01"
+    }
+  },
+  {
+    "name": "min_date {field}: the same day",
+    "values": {
+      "site_name": "Acme Traders",
+      "signed_on": "2026-12-01",
+      "starts_on": "2026-12-01"
+    },
+    "paths": []
+  },
+  {
+    "name": "min_files: one photo",
+    "values": {
+      "site_name": "Acme Traders",
+      "site_photos": [
+        {
+          "key": "c/a.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "a.pdf"
+        }
+      ]
+    },
+    "paths": [
+      "/site_photos"
+    ],
+    "messages": {
+      "/site_photos": "Add at least 2 files"
+    }
+  },
+  {
+    "name": "max_files: four photos",
+    "values": {
+      "site_name": "Acme Traders",
+      "site_photos": [
+        {
+          "key": "c/a.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "a.pdf"
+        },
+        {
+          "key": "c/b.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "b.pdf"
+        },
+        {
+          "key": "c/c.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "c.pdf"
+        },
+        {
+          "key": "c/d.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "d.pdf"
+        }
+      ]
+    },
+    "paths": [
+      "/site_photos"
+    ],
+    "messages": {
+      "/site_photos": "At most 3 files"
+    }
+  },
+  {
+    "name": "files: two photos",
+    "values": {
+      "site_name": "Acme Traders",
+      "site_photos": [
+        {
+          "key": "c/a.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "a.pdf"
+        },
+        {
+          "key": "c/b.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "b.pdf"
+        }
+      ]
+    },
+    "paths": []
+  }
+]

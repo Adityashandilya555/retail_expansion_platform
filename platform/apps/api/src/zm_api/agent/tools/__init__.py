@@ -481,6 +481,14 @@ class DocumentSlot(_Edit):
     section: str | None
     """Key of the form's section that gets the slot's row; null = its `Documents` section (one
     with no audience; made when the form has none)."""
+    required_if: dict[str, Any] | None
+    """Required when this rule holds over fields of the form, e.g. `{"field":
+    "msme_registered", "op": "is_true"}`; null = as `required` says."""
+    min_files: int | None
+    """At least this many files, e.g. 2 site photos; null = none. Either count makes the slot
+    take several files (unless max_files is 1)."""
+    max_files: int | None
+    """At most this many files; null = no limit."""
 
 
 class OptionIn(_Args):
@@ -504,6 +512,18 @@ class NewField(_Edit):
     formula: str
     """computed: arithmetic over this form's number, currency, percent and computed fields, and
     `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
+    validate_: dict[str, Any] | None = Field(alias="validate")
+    """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
+    `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
+    "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
+    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
+    field>}`)."""
+    visible_if: dict[str, Any] | None
+    """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
+    `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
+    is cleared. Null = always shown."""
+    required_if: dict[str, Any] | None
+    """Required when this rule holds over fields of the same form; null = as `required` says."""
 
 
 class FieldChanges(_Edit):
@@ -521,6 +541,18 @@ class FieldChanges(_Edit):
     formula: str
     """computed: arithmetic over this form's number, currency, percent and computed fields, and
     `sum(<line_items field>)`; "" = none (sending "" removes it)."""
+    validate_: dict[str, Any] | None = Field(alias="validate")
+    """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
+    `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
+    "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
+    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
+    field>}`)."""
+    visible_if: dict[str, Any] | None
+    """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
+    `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
+    is cleared. Null = always shown."""
+    required_if: dict[str, Any] | None
+    """Required when this rule holds over fields of the same form; null = as `required` says."""
 
 
 class FieldRef(_Edit):
@@ -1717,8 +1749,11 @@ def _slot_task(doc: Doc, a: DocumentSlot) -> Doc:
 
 def add_document_slot(doc: Doc, a: DocumentSlot) -> Patch:
     task = _slot_task(doc, a)
-    rule = a.model_dump(include={"accept", "max_mb", "keep_versions"})
+    rule = a.model_dump(include={"accept", "max_mb", "keep_versions", "min_files", "max_files"})
+    rule = {k: v for k, v in rule.items() if v is not None}
     field = {"type": "document", "label": a.label, "required": a.required, "document": rule}
+    if a.required_if:
+        field["required_if"] = _rule(a.required_if)
     i, section = _slot_section(doc, task, a)
     if i is None:
         at = _ptr("forms", task["form"], "sections", "-")
@@ -1751,19 +1786,29 @@ def update_document_slot(doc: Doc, a: DocumentSlotChanges) -> Patch:
     ]
 
 
+def _field_rules(a: NewField | FieldChanges) -> Doc:
+    """A field's checks and rules (issue 221) as the draft holds them; null ones as None."""
+    return {
+        "validate": a.validate_ or None,
+        "visible_if": _rule(a.visible_if) if a.visible_if else None,
+        "required_if": _rule(a.required_if) if a.required_if else None,
+    }
+
+
 def add_field(doc: Doc, a: NewField) -> Patch:
-    field = a.model_dump(exclude={"key"})
-    for empty in ("options", "template_rows", "seed_from", "formula"):
+    field = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if"})
+    field |= _field_rules(a)
+    for empty in ("options", "template_rows", "seed_from", "formula", *_field_rules(a)):
         if not field[empty]:
             del field[empty]
     return _new_field(doc, a.key, field)
 
 
 def update_field(doc: Doc, a: FieldChanges) -> Patch:
-    values = a.model_dump(exclude={"key"})
+    values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if"})
     for unset in ("seed_from", "formula"):  # "" = none: removed, never stored empty
         values[unset] = values[unset] or None
-    return _set(_field(doc, a.key), doc["fields"][a.key], values)
+    return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a))
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
@@ -2548,11 +2593,13 @@ TOOLS: dict[str, Tool] = {
     "add_document_slot": Tool(
         "Ask for a file at a task: a new document field with its rule, added as a row at the end"
         " of one section of the task's form (null section = its `Documents` section, made if"
-        " missing, with no audience).",
+        " missing, with no audience). required_if makes it required only when a rule holds;"
+        " min_files and max_files let it take several files.",
         DocumentSlot,
         edit=add_document_slot,
         summary=lambda a: f"Added: {a.label}",
         explain=explain_document_slot,
+        strict=False,  # a free-form rule: checked by the draft's validation
     ),
     "update_document_slot": Tool(
         "Change a document slot's label, accepted types, size, versions or required; null keeps a"
@@ -2564,17 +2611,21 @@ TOOLS: dict[str, Tool] = {
     ),
     # forms
     "add_field": Tool(
-        "Define a new field; place it on a form with arrange_form.",
+        "Define a new field, with its checks (validate) and when it shows (visible_if) or is"
+        " required (required_if); place it on a form with arrange_form.",
         NewField,
         edit=add_field,
         summary=lambda a: f"Added: {a.label}",
+        strict=False,  # free-form rules: checked by the draft's validation
     ),
     "update_field": Tool(
-        "Set a field's label, options and whether it is required, all of them (start from"
-        " get_form): empty options clears them. Its key and type never change.",
+        "Set a field's label, options, whether it is required, its checks (validate) and when it"
+        " shows (visible_if) or is required (required_if), all of them (start from get_form):"
+        " empty options or a null rule clears it. Its key and type never change.",
         FieldChanges,
         edit=update_field,
         summary=lambda a: f"Updated field: {a.key}",
+        strict=False,  # free-form rules: checked by the draft's validation
     ),
     "remove_field": Tool(
         "Hides the field from new forms; the key and every stored value stay, so it's safe for"
