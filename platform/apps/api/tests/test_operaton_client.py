@@ -449,3 +449,46 @@ def test_claim_unclaim_delegate_resolve_paths(op: OperatonClient) -> None:
     assert sent["unclaim"] == b""
     assert json.loads(sent["delegate"]) == {"userId": "u2"}
     assert json.loads(sent["resolve"]) == {"variables": {}}
+
+
+@respx.mock
+def test_set_follow_up_puts_the_whole_task_back(op: OperatonClient) -> None:
+    """#250: `PUT /task/{id}` replaces every field `TaskDto.updateTask` reads (Operaton v2.2.2), so
+    the task is read first and sent back with only `followUp` changed."""
+    from datetime import UTC, datetime
+
+    held = {
+        "id": "t1",
+        "name": "Check",
+        "description": "d",
+        "assignee": "u1",
+        "owner": "u2",
+        "delegationState": "RESOLVED",
+        "due": "2026-10-20T09:00:00.000+0000",
+        "followUpDate": None,
+        "followUp": None,
+        "priority": 75,
+        "parentTaskId": None,
+        "caseInstanceId": None,
+        "tenantId": None,
+        "formKey": "zm:t1",  # read-only: never sent back
+        "created": "2026-10-18T09:00:00.000+0000",
+    }
+    respx.get(f"{BASE}/task/t1").respond(200, json=held)
+    put = respx.put(f"{BASE}/task/t1").mock(return_value=httpx.Response(204))
+    run(op.set_follow_up("t1", datetime(2026, 11, 1, 8, 30, tzinfo=UTC)))
+    assert body(put) == {
+        "name": "Check",
+        "description": "d",
+        "assignee": "u1",
+        "owner": "u2",
+        "delegationState": "RESOLVED",
+        "due": "2026-10-20T09:00:00.000+0000",
+        "followUp": "2026-11-01T08:30:00.000+0000",
+        "priority": 75,
+        "parentTaskId": None,
+        "caseInstanceId": None,
+        "tenantId": None,
+    }
+    run(op.set_follow_up("t1", None))
+    assert body(put)["followUp"] is None

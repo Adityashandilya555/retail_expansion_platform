@@ -610,6 +610,7 @@ def stored(name: str, **changes: Any) -> SimpleNamespace:
         "key": f"cases/MX-0001/legal_dd_checklist/dd_report/1-{name}",
         "name": name,
         "field": "dd_report",
+        "task_def_key": "legal_dd",
         "case_id": uuid.uuid4(),
         "code": "MX-0001",
         "version": 1,
@@ -708,7 +709,7 @@ def test_an_upload_names_a_task_or_a_flow_and_fits_size_limits(rows: dict[str, C
         for slot in ({}, {"task_id": "t1", "flow": "store_launch"}):
             response = http.post("/app/files/upload", json={**base, **slot}, headers=user)
             assert response.status_code == 400
-            assert response.json()["detail"] == "Send either task_id or flow"
+            assert response.json()["detail"] == "Send either task_id, flow or case"
         empty = {**base, "task_id": "t1", "size_bytes": 0}
         assert http.post("/app/files/upload", json=empty, headers=user).status_code == 422
 

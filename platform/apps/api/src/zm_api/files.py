@@ -215,6 +215,18 @@ async def start_slot(ctx: ClientContext, user_id: UUID, flow_key: str, field: st
     return Slot(flow_key, START, field, _rule(form, field), None, prefix)
 
 
+COMMENT = "comment"  # the task_def_key and field of a comment's attachments (#250)
+
+
+async def comment_slot(ctx: ClientContext, user_id: UUID, code: str) -> Slot:
+    """An attachment of a comment on a case the user may see; 404 for any other case."""
+    from zm_api import comments  # comments imports cases, which imports this module's peers
+
+    _, case = await comments._open_case(ctx, user_id, code)
+    rule = {"accept": sorted(STORED_TYPES), "max_mb": 25}
+    return Slot(case.flow, COMMENT, COMMENT, rule, case.id, f"cases/{code}/{COMMENT}/{COMMENT}")
+
+
 @dataclass(frozen=True)
 class Upload:
     file_id: UUID
@@ -362,8 +374,9 @@ async def download(
         row = (
             await conn.execute(
                 text(
-                    "select f.key, f.name, f.field, f.case_id, f.version, f.uploaded_by,"
-                    " c.code, r.workflow from app.files f left join app.cases c on c.id = f.case_id"
+                    "select f.key, f.name, f.field, f.task_def_key, f.case_id, f.version,"
+                    " f.uploaded_by, c.code, r.workflow from app.files f"
+                    " left join app.cases c on c.id = f.case_id"
                     " left join app.releases r on r.version = c.release_version"
                     " where f.id = :id and f.status = 'confirmed'"
                 ),
@@ -373,7 +386,7 @@ async def download(
         hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
     if (
         row is None
-        or (row.version is None and row.uploaded_by != user_id)
+        or (row.version is None and row.task_def_key != COMMENT and row.uploaded_by != user_id)
         or (row.case_id is not None and row.field in hidden)
     ):
         raise NotFound("No such file")
@@ -397,8 +410,11 @@ class _Model(BaseModel):
 
 class UploadIn(_Model):
     task_id: str | None = None
-    """The task whose form holds the field; or `flow`, for its start form."""
+    """The task whose form holds the field; or `flow`, for its start form; or `case`, for a
+    comment's attachment (`field` is then ignored)."""
     flow: str | None = None
+    case: str | None = None
+    """A case code: the upload is for a comment on it."""
     field: str
     name: Annotated[str, StringConstraints(min_length=1, max_length=255)]
     """The file's name; its extension must be one the field accepts."""
@@ -445,9 +461,11 @@ async def upload_file(body: UploadIn, ctx: ClientCtx, uid: UserId) -> UploadOut:
     of a flow they may start: the type and size must fit the field's rule. PUT the file to
     `upload_url`, then confirm it. A user with 20 uploads started and not finished is 409."""
     storage = storage_of(ctx)
-    if (body.task_id is None) == (body.flow is None):
-        raise BadRequest("Send either task_id or flow")
-    if body.task_id is not None:
+    if [body.task_id, body.flow, body.case].count(None) != 2:
+        raise BadRequest("Send either task_id, flow or case")
+    if body.case is not None:
+        slot = await comment_slot(ctx, uid, body.case)
+    elif body.task_id is not None:
         slot = await task_slot(ctx, uid, body.task_id, body.field)
     else:
         slot = await start_slot(ctx, uid, body.flow or "", body.field)

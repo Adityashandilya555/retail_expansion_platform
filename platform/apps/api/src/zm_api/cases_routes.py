@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Query, Response
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from zm_api import cases, field_history, preview, repair
+from zm_api import cases, comments, field_history, preview, repair
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
 routes = client_router()
@@ -231,3 +231,35 @@ async def get_history(
         return FieldHistoryOut(entries=[])
     found = await field_history.history(ctx, uid, code, field)
     return FieldHistoryOut(entries=[FieldChangeOut(**e.__dict__) for e in found])
+
+
+@routes.get("/cases/{code}/comments")
+async def list_comments(
+    code: str, ctx: ClientCtx, uid: UserId, task: str | None = None
+) -> list[comments.CommentOut]:
+    """The case's comments, case and task ones, oldest first; `task` (an Operaton task id)
+    narrows them to that task's. 404 for a case outside the user's scope."""
+    return await comments.list_comments(ctx, uid, code, task)
+
+
+@routes.get("/cases/{code}/comments/people")
+async def comment_people(code: str, ctx: ClientCtx, uid: UserId) -> list[comments.PersonRef]:
+    """Whom a comment on the case may mention: the active people who can see it, by name."""
+    return await comments.mentionable(ctx, uid, code)
+
+
+@routes.post("/cases/{code}/comments", status_code=201)
+async def post_comment(
+    code: str, body: comments.CommentIn, ctx: ClientCtx, uid: UserId
+) -> comments.CommentOut:
+    """Comment on the case, or on one of its open tasks (`task_id`). Anyone who can see the case
+    may; a mention of someone who can't is 422 at `mentions.<i>`."""
+    return await comments.post(ctx, uid, code, body)
+
+
+@routes.patch("/cases/{code}/comments/{comment_id}")
+async def edit_comment(
+    code: str, comment_id: int, body: comments.CommentEdit, ctx: ClientCtx, uid: UserId
+) -> comments.CommentOut:
+    """Change a comment's body: its author only, within 15 minutes (else 409)."""
+    return await comments.edit(ctx, uid, code, comment_id, body.body)

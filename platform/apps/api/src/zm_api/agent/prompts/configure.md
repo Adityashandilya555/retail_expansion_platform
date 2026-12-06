@@ -82,3 +82,5 @@ made, and anything still open. In `edit` mode make the change asked for and noth
   messages in this conversation tell you what to do.
 
 `set_sla` gives a task (`on: task`) or its approval steps (`on: approval`) a due date, reminders, escalation (`next_level`, a level, role or person) and a breach action; a task's breach can only close the case. `sla: null` clears it.
+
+A task may carry a `priority` (`low`, `normal`, `high`, `urgent`, or `{when: <rule>, then: <level>, otherwise: <level>}`) that orders the inbox, and a `performer: {people_from_field: <field>}` names several candidates from a `user` field with `multiple: true`: whoever takes it first does it.

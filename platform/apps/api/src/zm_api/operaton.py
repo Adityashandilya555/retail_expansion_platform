@@ -29,6 +29,20 @@ from zm_api.logs import request_id
 
 Json = dict[str, Any]
 _log = logging.getLogger("zm_api.operaton")
+# what `TaskDto.updateTask` copies onto the task (`followUp` is TaskDto's name for followUpDate)
+_TASK_FIELDS = (
+    "name",
+    "description",
+    "assignee",
+    "owner",
+    "delegationState",
+    "due",
+    "priority",
+    "parentTaskId",
+    "caseInstanceId",
+    "tenantId",
+)
+_STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
 _NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id")
 
 
@@ -298,6 +312,15 @@ class OperatonClient:
         it with nobody."""
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
+
+    async def set_follow_up(self, task_id: str, at: datetime | None) -> None:
+        """Set (or clear, with None) the task's follow-up date. `PUT /task/{id}` replaces every
+        field `TaskDto.updateTask` reads (engine-rest at v2.2.2), so the task is read first and
+        sent back with only `followUp` changed."""
+        task = await self.get_task(task_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS}
+        body["followUp"] = None if at is None else at.astimezone(UTC).strftime(_STAMP)
+        await self._call("set_follow_up", "PUT", f"task/{_id(task_id)}", json=body)
 
     async def variable(self, instance_id: str, name: str) -> Any:
         """`GET /process-instance/{id}/variables/{name}`: its value, or None if it isn't set."""

@@ -720,3 +720,17 @@ def test_candidates_say_whether_a_reason_and_a_group_apply(monkeypatch: pytest.M
         True,
         True,
     )
+
+
+def test_a_named_candidates_step_is_leveled_like_a_field_step() -> None:
+    """#250 Decision 4: a `people_from_field` step has no level of its own, so it counts as its
+    holder's level in the stage's department, or 1 while nobody holds it."""
+    doc = matrix_retail()
+    flow = tasks._flow(doc, "store_launch")
+    assert flow is not None
+    step = next(t for t in tasks._flow_tasks(flow) if t["id"] == "design_recce")
+    step["performer"] = {"people_from_field": "design_exec"}
+    assert reassign.step_level(doc, flow, "design_recce") == 1
+    assert reassign.step_level(doc, flow, "design_recce", {"design": 3}) == 3
+    assert reassign.may_reassign(doc, flow, "design_recce", {"design": 2})
+    assert not reassign.may_reassign(doc, flow, "design_recce", {"design": 1})
