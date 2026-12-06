@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import zm_worker.__main__ as worker_main
+from zm_api.errors import Conflict
 from zm_worker import schedules as sch
 
 SYSTEM = uuid.uuid4()
@@ -34,6 +35,7 @@ class World:
         self.starts: list[dict[str, Any]] = []
         self.children: dict[str, uuid.UUID] = {}
         self.crash_on_record = False
+        self.asked: dict[str, Any] = {}  # start key -> the values it first asked for
         self.history_calls: list[int] = []
         engine = SimpleNamespace(history_variables=self.history_variables)
         self.ctx = SimpleNamespace(operaton=engine, client=SimpleNamespace(slug="pilot"))
@@ -57,6 +59,9 @@ class World:
         async def values(ctx: Any, case_id: uuid.UUID, fields: list[str]) -> dict[str, Any]:
             return {f: self.values[(case_id, f)] for f in fields if (case_id, f) in self.values}
 
+        async def started_case(ctx: Any, user: uuid.UUID, key: str) -> uuid.UUID | None:
+            return self.children.get(key)
+
         async def rule_done(ctx: Any, rule: str, source: uuid.UUID, due: date) -> bool:
             return (rule, source, due) in self.rule_runs
 
@@ -77,6 +82,8 @@ class World:
 
         async def start_case(ctx: Any, user: uuid.UUID, flow: str, vals: Any, **kw: Any) -> Any:
             self.starts.append({"user": user, "flow": flow, "values": vals, **kw})
+            if self.asked.setdefault(kw["start_key"], vals) != vals:  # the real one's 409
+                raise Conflict("This Idempotency-Key already started a case with other values")
             child = self.children.setdefault(kw["start_key"], uuid.uuid4())
             return SimpleNamespace(id=child), True
 
@@ -86,6 +93,7 @@ class World:
             "_field_values": field_values,
             "_cases_of": cases_of,
             "_values": values,
+            "_started_case": started_case,
             "_rule_done": rule_done,
             "_record_rule": record_rule,
             "_schedule_done": schedule_done,
@@ -200,6 +208,20 @@ def test_a_crash_after_start_does_not_start_twice(world: World) -> None:
     assert len(world.starts) == 2 and len(set(world.children.values())) == 1  # same start key
     assert world.starts[0]["start_key"] == world.starts[1]["start_key"]
     assert list(world.rule_runs) == [("renewal", contract.id, date(2026, 6, 30))]
+
+    # a crash again, and the values changed before the retry: the start key is a 409, which means
+    # the case exists; its run row is written, pointing at it, and nothing starts twice
+    other = world.add_case("contract", contract_end="2026-07-30", vendor="Beta")
+    world.crash_on_record = True
+    with pytest.raises(OSError):
+        world.run("2026-06-30")
+    world.crash_on_record = False
+    world.values[(other.id, "vendor")] = "Beta Ltd"
+    assert world.run("2026-06-30") == Counter(recovered=1)
+    first = world.children[f"zm-rule:renewal:{other.id}:2026-06-30"]
+    assert world.rule_runs[("renewal", other.id, date(2026, 6, 30))] == first
+    assert len(set(world.children.values())) == 2
+    assert world.run("2026-06-30") == Counter()
 
 
 def test_a_rule_with_no_date_or_a_bad_one_is_left_alone(world: World) -> None:

@@ -1303,7 +1303,7 @@
       "description": "Start a case of the flow every period (issue 246), by the system user.",
       "properties": {
         "every": {
-          "description": "`[-]P<n>Y|M|W|D`, one unit, e.g. `P3M`.",
+          "description": "`P<n>Y|M|W|D`, one unit, positive, e.g. `P3M`.",
           "type": "string"
         },
         "starts": {

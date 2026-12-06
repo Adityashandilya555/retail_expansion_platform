@@ -450,7 +450,7 @@ class Schedule(_Model):
     """Start a case of the flow every period (issue 246), by the system user."""
 
     every: str
-    """`[-]P<n>Y|M|W|D`, one unit, e.g. `P3M`."""
+    """`P<n>Y|M|W|D`, one unit, positive, e.g. `P3M`."""
     starts: date | None = None
     """The cycles' anchor; unset, 2000-01-01 (calendar-aligned). A future date runs nothing."""
     for_each: ForEach | None = None

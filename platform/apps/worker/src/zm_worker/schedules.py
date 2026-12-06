@@ -28,7 +28,7 @@ from sqlalchemy import text
 
 from zm_api import cases, releases, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
-from zm_api.errors import ApiError
+from zm_api.errors import ApiError, Conflict
 from zm_api.registry import ready_clients
 from zm_schema.semantics import add_period, calendar_period
 
@@ -135,6 +135,17 @@ async def _values(ctx: ClientContext, case_id: UUID, fields: list[str]) -> dict[
         return {r.field: r.value for r in rows if r.value is not None}
 
 
+async def _started_case(ctx: ClientContext, user: UUID, key: str) -> UUID | None:
+    """The case an earlier start with this key made, if any."""
+    async with ctx.db.connect() as conn:
+        return (
+            await conn.execute(
+                text("select id from app.cases where created_by = :u and start_key = :k"),
+                {"u": user, "k": key},
+            )
+        ).scalar_one_or_none()
+
+
 async def _rule_done(ctx: ClientContext, rule: str, source: UUID, due: date) -> bool:
     async with ctx.db.connect() as conn:
         found = await conn.execute(
@@ -210,6 +221,16 @@ async def _start(
         case, _ = await tasks.start_case(
             ctx, system, flow, values, start_key=key, check_starter=False
         )
+    except Conflict as e:
+        # the key is taken with other values: an earlier pass started the case and crashed before
+        # its run row, and the values have changed since. That case is the one; record it.
+        found = await _started_case(ctx, system, key)
+        if found is None:
+            log.warning("%s not started (%s): %r", flow, key, e, extra={"client": ctx.client.slug})
+            out["refused"] += 1
+            return None
+        out["recovered"] += 1
+        return found
     except ApiError as e:
         log.warning("%s not started (%s): %r", flow, key, e, extra={"client": ctx.client.slug})
         out["refused"] += 1
@@ -242,11 +263,12 @@ async def date_rules(ctx: ClientContext, now: datetime | None = None) -> Counter
                 continue
             key = f"zm-rule:{rule['key']}:{case_id}:{due.isoformat()}"
             values = await _values(ctx, case_id, rule.get("copy_fields") or [])
+            before = out["recovered"]
             started = await _start(ctx, system, rule["start_flow"], values, key, out)
             if started is None:
                 continue
             await _record_rule(ctx, rule["key"], case_id, due, started)
-            out["started"] += 1
+            out["started"] += out["recovered"] == before
         if old:
             out["skipped_old"] += old
             log.info(
@@ -301,11 +323,12 @@ async def schedules(ctx: ClientContext, now: datetime | None = None) -> Counter[
                 if source_id is not None
                 else {}
             )
+            before = out["recovered"]
             started = await _start(ctx, system, flow["key"], values, key, out)
             if started is None:
                 continue
             await _record_schedule(ctx, flow["key"], cycle, source_id, started)
-            out["started"] += 1
+            out["started"] += out["recovered"] == before
     return out
 
 

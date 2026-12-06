@@ -351,7 +351,7 @@ export interface ReassignPolicy {
  */
 export interface Schedule {
   /**
-   * `[-]P<n>Y|M|W|D`, one unit, e.g. `P3M`.
+   * `P<n>Y|M|W|D`, one unit, positive, e.g. `P3M`.
    */
   every: string;
   /**
