@@ -979,3 +979,74 @@ def test_case_detail_shows_started_from_and_linked_cases() -> None:
     )
     assert detail.started_from is not None and detail.started_from.code == "MX-0007"
     assert detail.linked == []
+
+
+def test_case_detail_shows_started_automatically_and_the_link() -> None:
+    contract, renewal, audit = (uuid.uuid4() for _ in range(3))
+    workflow = {
+        "flows": [{"key": "audit", "schedule": {"every": "P3M"}}, {"key": "renewal"}],
+        "date_rules": [{"key": "renew", "link": True}, {"key": "quiet", "link": False}],
+    }
+
+    def run(kind: str, key: str, source: uuid.UUID | None, started: uuid.UUID, code: str):
+        return {
+            "kind": kind,
+            "key": key,
+            "source_case_id": source,
+            "started_case_id": started,
+            "source_code": None if source is None else "CT-0001",
+            "started_code": code,
+        }
+
+    rows = [
+        run("date_rule", "renew", contract, renewal, "RN-0001"),
+        run("schedule", "audit", None, audit, "AU-0001"),
+        run("date_rule", "quiet", contract, uuid.uuid4(), "RN-0002"),
+    ]
+
+    class Conn:
+        sql = ""
+
+        async def execute(self, statement: Any, params: dict[str, Any]) -> _Rows:
+            self.sql = str(statement)
+            mine = params["c"]
+            return _Rows([r for r in rows if mine in (r["source_case_id"], r["started_case_id"])])
+
+    conn = Conn()
+    auto, from_, linked = asyncio.run(cases.auto_links(conn, renewal, workflow))  # type: ignore[arg-type]
+    assert auto == cases.AutoStart("date_rule", "renew", "renew")
+    assert from_ == cases.LinkedCase(contract, "CT-0001", "date_rule:renew", None)
+    assert linked == []
+    auto, from_, _ = asyncio.run(cases.auto_links(conn, audit, workflow))  # type: ignore[arg-type]
+    assert auto == cases.AutoStart("schedule", "audit", "Every P3M")
+    assert from_ is None  # a schedule without for_each has no source case
+    auto, from_, linked = asyncio.run(cases.auto_links(conn, contract, workflow))  # type: ignore[arg-type]
+    assert (auto, from_) == (None, None)
+    assert [(c.code, c.step, c.result) for c in linked] == [
+        ("RN-0001", "date_rule:renew", None),
+        ("RN-0002", "date_rule:quiet", None),
+    ]
+    assert "order by at" in conn.sql
+    # a rule with link false doesn't show its source on the started case
+    quiet = rows[2]["started_case_id"]
+    assert asyncio.run(cases.auto_links(conn, quiet, workflow))[1] is None  # type: ignore[arg-type]
+    detail = cases_routes.CaseDetail.model_validate(
+        {
+            "code": "RN-0001",
+            "flow": "renewal",
+            "title": "t",
+            "status": "open",
+            "stages": [],
+            "fields": {},
+            "open_tasks": 0,
+            "my_tasks": 0,
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "release_version": 1,
+            "sections": [],
+            "tasks": [],
+            "history": [],
+            "events": [],
+            "started_automatically": {"kind": "date_rule", "key": "renew", "label": "renew"},
+        }
+    )
+    assert detail.started_automatically is not None and detail.started_automatically.key == "renew"

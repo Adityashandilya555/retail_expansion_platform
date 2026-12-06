@@ -9,6 +9,7 @@ import asyncio
 import json
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ import respx
 from zm_api.auth import RateLimit
 from zm_api.cli import main as cli
 from zm_api.operaton import OperatonClient
+from zm_api.registry import Client
 from zm_api.users import mirror
 
 BASE = "http://operaton.test:8080/engine-rest"
@@ -163,3 +165,61 @@ def test_operaton_failures_surface(op: OperatonClient) -> None:
 
     with pytest.raises(OperatonError):
         asyncio.run(mirror(op, UID, name="X", email="x@pilot.demo", groups=set()))
+
+
+class _FakeConn:
+    def __init__(self, user: dict[str, object]) -> None:
+        self.user = user
+
+    async def execute(self, *_: object) -> object:
+        user = self.user
+        return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: user))
+
+
+def test_the_system_user_cannot_sign_in(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from fastapi.testclient import TestClient
+
+    from zm_api import auth
+    from zm_api.context import Resolver
+    from zm_api.main import create_app
+
+    from .test_publish_unit import FakePlatform, FakeRegistry
+
+    pilot = rows["pilot-local"]
+    user: dict[str, object] = {"id": UID, "password_hash": None, "status": "active"}
+
+    class Db:
+        @asynccontextmanager
+        async def begin(self):  # noqa: ANN201
+            yield _FakeConn(user)
+
+    async def context(self: Resolver, row: Client) -> object:
+        return SimpleNamespace(db=Db())
+
+    async def issue(*_: object) -> str:
+        return "raw"
+
+    async def find_code(self: Resolver, code: str) -> Client | None:
+        return pilot
+
+    monkeypatch.setattr(Resolver, "context", context)
+    monkeypatch.setattr(Resolver, "find_code", find_code)
+    monkeypatch.setattr(auth, "_issue", issue)
+    app = create_app(resolver=Resolver(FakeRegistry(rows)))
+    app.state.platform = FakePlatform()
+    api = TestClient(app)
+    body = {"workspace_code": pilot.workspace_code, "email": "system@zm.invalid", "password": "pw"}
+    # a person with a password signs in; the system user doesn't, even with one set
+    user.update(password_hash=auth._hasher.hash("pw"), is_system=False)
+    assert api.post("/auth/login", json=body).status_code == 200
+    user.update(is_system=True)
+    refused = api.post("/auth/login", json=body)
+    wrong = api.post("/auth/login", json={**body, "password": "other"})
+    assert refused.status_code == 401
+    assert refused.json() | {"request_id": 0} == wrong.json() | {"request_id": 0}  # the same 401
+    user.update(password_hash=None)  # as the migration inserts it
+    assert api.post("/auth/login", json=body).status_code == 401

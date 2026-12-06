@@ -1613,6 +1613,24 @@ export interface components {
              */
             unanswered: boolean;
         };
+        /** AutoStart */
+        AutoStart: {
+            /**
+             * Key
+             * @description The date rule's key, or the scheduled flow's.
+             */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "date_rule" | "schedule";
+            /**
+             * Label
+             * @description What the case header says: the rule key, or "Every <every>".
+             */
+            label: string;
+        };
         /** AwayIn */
         AwayIn: {
             /**
@@ -1784,6 +1802,8 @@ export interface components {
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
             stages: components["schemas"]["StageOut"][];
+            /** @description Set when a date rule or a schedule started the case (issue 246), by the system user. */
+            started_automatically?: components["schemas"]["AutoStart"] | null;
             /** @description The case whose step opened this one (issue 223), with the child's own result. */
             started_from?: components["schemas"]["LinkedCase"] | null;
             /**

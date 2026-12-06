@@ -275,3 +275,46 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     assert patch(status="active") == "done"  # no hand over
     assert handed == [(leaver, None, admin), (leaver, heir, admin)]
     assert people.UserPatch().open_steps is None  # the group
+
+
+class _NoRows(list):  # type: ignore[type-arg]
+    def mappings(self) -> list[Any]:
+        return []
+
+    def all(self) -> list[Any]:
+        return []
+
+
+class _Sql:
+    """Records each statement; answers no rows."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def execute(self, statement: Any, _params: Any = None) -> _NoRows:
+        self.sql.append(str(statement))
+        return _NoRows()
+
+
+def test_the_system_user_is_not_listed_or_pickable() -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from zm_api import clients, reassign, tasks
+
+    conn = _Sql()
+    asyncio.run(people._users(conn, "u.id = :id", id=uuid.uuid4()))  # type: ignore[arg-type]
+    assert "not u.is_system" in conn.sql[-1]
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self):  # noqa: ANN201
+            yield conn
+
+    ctx = SimpleNamespace(db=Db())
+    form = {"schema": {"properties": {"lead": {"x-zm-type": "user"}}}}
+    asyncio.run(tasks.people_for(ctx, {"stages": []}, form))  # type: ignore[arg-type]
+    assert "not u.is_system" in conn.sql[-1]
+    asyncio.run(reassign.people(ctx))  # type: ignore[arg-type]
+    assert "not u.is_system" in conn.sql[-1]
+    assert "not is_system" in str(clients._USERS)

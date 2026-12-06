@@ -610,6 +610,21 @@ ARGS |= {  # edits that need a role the template doesn't have: test_add_update_r
     ),
     "remove_role": sent("remove_role", {"role": "cfo"}),
 }
+DATE_RULE = {
+    "key": "renewal",
+    "flow": "store_launch",
+    "field": "contract_end",
+    "offset": "-P30D",
+    "start_flow": "vendor_onboarding",
+    "copy_fields": ["title"],
+    "link": True,
+}
+ARGS |= {  # test_date_rule_tools_and_set_schedule runs them on a draft with a date field
+    "add_date_rule": sent("add_date_rule", DATE_RULE),
+    "update_date_rule": sent("update_date_rule", {**DATE_RULE, "offset": "P0D"}),
+    "remove_date_rule": sent("remove_date_rule", {"key": "renewal"}),
+    "set_schedule": sent("set_schedule", {"flow": "store_launch", "schedule": {"every": "P1M"}}),
+}
 # every key but `flow` is optional there (a key not given is unchanged): the argument checks below
 # drop and mistype each key, so its row is the bare call, which the other keys' rows extend
 ARGS["set_flow_policy"] = sent("set_flow_policy", {"flow": "store_launch"})
@@ -2149,3 +2164,94 @@ def test_add_step_inserts_a_start_case_step(held: SimpleNamespace) -> None:
     bad = call(held, "add_step", sent("add_step", {**args, "step": short}))
     assert bad["ok"] is False
     assert ids(held.doc, "bd_loi").count("open_again") == 0
+
+
+def _with_contract_end(held: SimpleNamespace) -> None:
+    """The vendor flow, and `contract_end` and the vendor start form's `title` on the site's."""
+    with_vendor_flow(held)
+    held.doc["fields"]["contract_end"] = {"type": "date", "label": "Contract end"}
+    rows = held.doc["forms"]["start"]["sections"][0]["rows"]
+    rows += [[{"field": "contract_end"}], [{"field": "title"}]]
+
+
+def test_date_rule_tools_and_set_schedule(held: SimpleNamespace) -> None:
+    _with_contract_end(held)
+    rules = lambda: held.doc.get("date_rules")  # noqa: E731
+    added = call(held, "add_date_rule", ARGS["add_date_rule"])
+    assert added["summary"] == "Added date rule: renewal"
+    assert rules() == [DATE_RULE]
+    again = call(held, "add_date_rule", ARGS["add_date_rule"])
+    assert again["ok"] is False and "already exists" in again["summary"]
+    changed = call(held, "update_date_rule", ARGS["update_date_rule"])
+    assert changed["summary"] == "Updated date rule: renewal"
+    assert rules() == [{**DATE_RULE, "offset": "P0D"}]
+    gone = call(held, "update_date_rule", {**ARGS["update_date_rule"], "key": "nope"})
+    assert gone["ok"] is False
+    assert call(held, "remove_date_rule", ARGS["remove_date_rule"])["summary"] == (
+        "Removed date rule: renewal"
+    )
+    assert rules() == []
+    assert call(held, "remove_date_rule", ARGS["remove_date_rule"])["ok"] is False  # gone
+
+    # the vendor flow starts by itself: its start form asks for nothing, nobody would fill it in
+    held.doc["fields"]["title"]["required"] = False
+    flow = lambda: held.doc["flows"][1]  # noqa: E731
+    every = {"flow": "vendor_onboarding", "schedule": {"every": "P1M"}}
+    assert call(held, "set_schedule", sent("set_schedule", every))["summary"] == (
+        "Scheduled vendor_onboarding"
+    )
+    assert flow()["schedule"] == {"every": "P1M"}
+    full = {"every": "P3M", "starts": "2026-01-01", "for_each": {"flow": "store_launch"}}
+    call(held, "set_schedule", sent("set_schedule", {**every, "schedule": full}))
+    assert flow()["schedule"] == full
+    cleared = {"flow": "vendor_onboarding", "schedule": None}
+    cleared_call = call(held, "set_schedule", sent("set_schedule", cleared))
+    assert cleared_call["summary"] == "Removed the schedule of vendor_onboarding"
+    assert "schedule" not in flow()
+    assert call(held, "set_schedule", sent("set_schedule", cleared))["summary"] == "Nothing changed"
+    nope = call(held, "set_schedule", sent("set_schedule", {**cleared, "flow": "nope"}))
+    assert nope["ok"] is False
+    # a schedule the schema refuses changes nothing
+    bad = {"flow": "vendor_onboarding", "schedule": {"every": "P1M", "zz": 1}}
+    assert call(held, "set_schedule", sent("set_schedule", bad))["ok"] is False
+    assert "schedule" not in flow()
+
+
+def test_remove_flow_refuses_when_a_date_rule_names_it(held: SimpleNamespace) -> None:
+    _with_contract_end(held)
+    call(held, "add_date_rule", ARGS["add_date_rule"])
+    result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert result["ok"] is False
+    assert result["summary"] == "Flow 'vendor_onboarding' is used by: date rule renewal"
+    call(
+        held,
+        "set_schedule",
+        sent(
+            "set_schedule",
+            {
+                "flow": "vendor_onboarding",
+                "schedule": {
+                    "every": "P1M",
+                    "for_each": {"flow": "store_launch"},
+                    "copy_fields": ["title"],
+                },
+            },
+        ),
+    )
+    field = call(held, "remove_field", {"key": "contract_end", "draft_sha256": READ})
+    assert field["summary"] == "Field 'contract_end' is used by: date rule renewal"
+    copied = call(held, "remove_field", {"key": "title", "draft_sha256": READ})
+    assert copied["summary"] == (
+        "Field 'title' is used by: date rule renewal, schedule of vendor_onboarding"
+    )
+    last = call(held, "remove_flow", {"flow": "store_launch", "draft_sha256": READ})
+    assert last["summary"] == (
+        "Flow 'store_launch' is used by: date rule renewal, schedule of vendor_onboarding"
+    )
+    assert [f["key"] for f in held.doc["flows"]] == ["store_launch", "vendor_onboarding"]
+    call(held, "remove_date_rule", sent("remove_date_rule", {"key": "renewal"}))
+    # the schedule of the flow itself goes with it; only another flow's for_each holds one
+    still = call(held, "remove_flow", {"flow": "store_launch", "draft_sha256": READ})
+    assert still["summary"].endswith("schedule of vendor_onboarding")
+    removed = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert removed["ok"], removed

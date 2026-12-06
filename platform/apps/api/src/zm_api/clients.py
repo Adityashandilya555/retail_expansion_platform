@@ -254,6 +254,7 @@ _USERS = text(
     "select count(*) filter (where status = 'active') as active,"
     " count(*) filter (where status = 'invited') as invited,"
     " count(*) filter (where status = 'deactivated') as deactivated from app.users"
+    " where not is_system"
 )
 _DOWN = Probe(up=False, ms=None)
 

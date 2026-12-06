@@ -180,7 +180,7 @@ async def people(ctx: ClientContext) -> Everyone:
                     "select u.id, u.name, u.email, m.department, m.level, h.role from app.users u"
                     " left join app.memberships m on m.user_id = u.id"
                     " left join app.role_holders h on h.user_id = u.id"
-                    " where u.status = 'active' order by u.name, u.email"
+                    " where u.status = 'active' and not u.is_system order by u.name, u.email"
                 )
             )
         ).all()

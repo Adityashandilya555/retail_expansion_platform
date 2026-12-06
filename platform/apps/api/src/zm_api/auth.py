@@ -360,14 +360,21 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
         user = (
             (
                 await conn.execute(
-                    text("select id, password_hash, status from app.users where email = :e"),
+                    text(
+                        "select id, password_hash, status, is_system from app.users"
+                        " where email = :e"
+                    ),
                     {"e": body.email},
                 )
             )
             .mappings()
             .one_or_none()
         )
-        if not _verify(user and user["password_hash"], body.password) or user["status"] != "active":
+        if (
+            not _verify(user and user["password_hash"], body.password)
+            or user["status"] != "active"
+            or user["is_system"]  # the automatic user (issue 246) never signs in
+        ):
             raise Unauthorized(WRONG_CLIENT)
         raw = await _issue(conn, CLIENT, user["id"])
     _set_cookie(response, CLIENT, f"{row.slug}.{raw}")

@@ -129,11 +129,21 @@ class LinkedCase(_Model):
     """How the child ended; null while it runs."""
 
 
+class AutoStart(_Model):
+    kind: Literal["date_rule", "schedule"]
+    key: str
+    """The date rule's key, or the scheduled flow's."""
+    label: str
+    """What the case header says: the rule key, or "Every <every>"."""
+
+
 class CaseDetail(CaseRow):
     started_from: LinkedCase | None = None
     """The case whose step opened this one (issue 223), with the child's own result."""
     linked: list[LinkedCase] = []
     """The cases this case's steps opened, oldest first."""
+    started_automatically: AutoStart | None = None
+    """Set when a date rule or a schedule started the case (issue 246), by the system user."""
     can_repair: bool = False
     """The user may repair the case: move it to a stage, skip one, reopen it. `POST
     /app/cases/{code}/repair`."""
@@ -192,6 +202,9 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         can_repair=detail.can_repair,
         started_from=None if detail.started_from is None else detail.started_from.__dict__,
         linked=[c.__dict__ for c in detail.linked],
+        started_automatically=(
+            None if detail.started_automatically is None else detail.started_automatically.__dict__
+        ),
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],

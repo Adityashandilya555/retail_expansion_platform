@@ -890,6 +890,66 @@ async def case_links(
     return from_, mine
 
 
+@dataclass(frozen=True)
+class AutoStart:
+    """How a case started by itself (issue 246): a date rule or a schedule, not a person."""
+
+    kind: str
+    """`date_rule` or `schedule`."""
+    key: str
+    """The rule's key, or the scheduled flow's."""
+    label: str
+    """What the case header says: the rule key, or "Every <every>"."""
+
+
+async def auto_links(
+    conn: AsyncConnection, case_id: UUID, workflow: Mapping[str, Any]
+) -> tuple[AutoStart | None, LinkedCase | None, list[LinkedCase]]:
+    """(how this case started by itself, the case it started from, the cases it started by
+    itself), oldest first. A date rule with `link` false doesn't show its source; `workflow` is
+    the case's release, for that flag and the schedule's period."""
+    rows = (
+        (
+            await conn.execute(
+                text(
+                    "select 'date_rule' as kind, r.rule as key, r.source_case_id,"
+                    " r.started_case_id, s.code as source_code, c.code as started_code, r.at"
+                    " from app.date_rule_runs r join app.cases s on s.id = r.source_case_id"
+                    " join app.cases c on c.id = r.started_case_id"
+                    " where r.source_case_id = :c or r.started_case_id = :c"
+                    " union all"
+                    " select 'schedule', r.flow, r.source_case_id, r.started_case_id,"
+                    " s.code, c.code, r.at from app.schedule_runs r"
+                    " left join app.cases s on s.id = r.source_case_id"
+                    " join app.cases c on c.id = r.started_case_id"
+                    " where r.source_case_id = :c or r.started_case_id = :c"
+                    " order by at"
+                ),
+                {"c": case_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    rules = {r.get("key"): r for r in workflow.get("date_rules") or []}
+    flows = {f.get("key"): f for f in workflow.get("flows") or []}
+    auto: AutoStart | None = None
+    from_: LinkedCase | None = None
+    mine: list[LinkedCase] = []
+    for r in rows:
+        step = f"{r['kind']}:{r['key']}"
+        if r["started_case_id"] == case_id:
+            every = ((flows.get(r["key"]) or {}).get("schedule") or {}).get("every")
+            label = r["key"] if r["kind"] == "date_rule" else f"Every {every or 'period'}"
+            auto = AutoStart(r["kind"], r["key"], label)
+            shown = r["kind"] == "schedule" or (rules.get(r["key"]) or {}).get("link", True)
+            if shown and r["source_case_id"] is not None:
+                from_ = LinkedCase(r["source_case_id"], r["source_code"], step, None)
+        if r["source_case_id"] == case_id:
+            mine.append(LinkedCase(r["started_case_id"], r["started_code"], step, None))
+    return auto, from_, mine
+
+
 @dataclass
 class CaseDetail:
     row: CaseRow
@@ -902,6 +962,7 @@ class CaseDetail:
     """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
     started_from: LinkedCase | None = None
     linked: list[LinkedCase] = field(default_factory=list)
+    started_automatically: AutoStart | None = None
 
 
 async def starting(
@@ -1069,6 +1130,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         ).one()
         ids = await instances(conn, case)
         started_from, linked = await case_links(conn, case.id)
+        auto, auto_from, auto_linked = await auto_links(conn, case.id, release.workflow)
+        started_from, linked = started_from or auto_from, [*linked, *auto_linked]
         repairs = (
             await conn.execute(
                 text(
@@ -1153,6 +1216,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         can_repair=repair.may_repair(workflow, case.flow, me.levels),
         started_from=started_from,
         linked=linked,
+        started_automatically=auto,
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank

@@ -280,6 +280,35 @@
         "title": "Asked",
         "type": "object"
       },
+      "AutoStart": {
+        "properties": {
+          "key": {
+            "description": "The date rule's key, or the scheduled flow's.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "date_rule",
+              "schedule"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "What the case header says: the rule key, or \"Every <every>\".",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "label"
+        ],
+        "title": "AutoStart",
+        "type": "object"
+      },
       "AwayIn": {
         "properties": {
           "cover": {
@@ -559,6 +588,17 @@
             },
             "title": "Stages",
             "type": "array"
+          },
+          "started_automatically": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoStart"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when a date rule or a schedule started the case (issue 246), by the system user."
           },
           "started_from": {
             "anyOf": [

@@ -252,7 +252,8 @@ async def people_for(
                 "select u.id, u.name, u.email,"
                 " array_remove(array_agg(m.department), null) as departments"
                 " from app.users u left join app.memberships m on m.user_id = u.id"
-                " where u.status = 'active' group by u.id order by u.name, u.email"
+                " where u.status = 'active' and not u.is_system"
+                " group by u.id order by u.name, u.email"
             )
         )
         people = [(r.id, r.name, str(r.email), r.departments) for r in rows]

@@ -109,7 +109,9 @@ _USERS = (
 
 async def _users(conn: AsyncConnection, where: str, **params: object) -> list[UserOut]:
     """`where` is one of this module's constant conditions, never input."""
-    rows = await conn.execute(text(f"{_USERS} where {where} group by u.id order by u.name"), params)
+    rows = await conn.execute(
+        text(f"{_USERS} where {where} and not u.is_system group by u.id order by u.name"), params
+    )
     return [UserOut(**r) for r in rows.mappings()]
 
 
@@ -282,7 +284,10 @@ async def client_admin(ctx: ClientCtx, uid: UserId) -> UUID:
     async with ctx.db.connect() as conn:
         allowed = (
             await conn.execute(
-                text("select is_client_admin from app.users where id = :id and status = 'active'"),
+                text(
+                    "select is_client_admin from app.users where id = :id and status = 'active'"
+                    " and not is_system"
+                ),
                 {"id": uid},
             )
         ).scalar_one_or_none()
@@ -325,6 +330,7 @@ async def update_user(
             admins = await conn.execute(
                 text(
                     "select id from app.users where is_client_admin and status = 'active'"
+                    " and not is_system"
                     " order by id for update"
                 )
             )

@@ -49,6 +49,8 @@ assigns people to them on People, never you.
 Who may repair, reassign, delegate or correct in a flow is its policy (`set_flow_policy`; unset
 keys keep their defaults). `set_delegable` forbids asking a colleague about one task.
 
+A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
+
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
 `remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's

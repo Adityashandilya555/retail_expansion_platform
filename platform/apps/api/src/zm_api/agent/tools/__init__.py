@@ -109,6 +109,40 @@ class RoleRef(_Edit):
     role: str
 
 
+class NewDateRule(_Edit):
+    key: str
+    """Short id, e.g. `renewal`; it never changes."""
+    flow: str
+    """The flow whose cases the rule watches."""
+    field: str
+    """A `date` field filled in that flow."""
+    offset: str
+    """`P0D` (the day itself), or `[-]P<n>D|W|M|Y` with one unit: `-P30D` is 30 days before."""
+    start_flow: str
+    """The flow to start a case of when the date comes."""
+    copy_fields: list[str]
+    """Fields copied from the case, under the same ids; every required field of the new flow's
+    start form must be here (nobody fills it in)."""
+    link: bool
+    """True: the new case shows the case it came from."""
+
+
+class DateRuleChanges(NewDateRule):
+    """Every value is set, the key names the rule."""
+
+
+class DateRuleRef(_Edit):
+    key: str
+
+
+class FlowSchedule(_Edit):
+    flow: str
+    schedule: dict[str, Any] | None
+    """`{"every": "P1M", "starts": "2026-01-01" (optional), "for_each": {"flow": <flow>,
+    "status": "completed"|"open"|"any"} (optional), "copy_fields": [<field>, ...] (optional)}`;
+    null removes the schedule."""
+
+
 class LevelIn(_Args):
     name: str
     scope: Literal["own", "department", "all"] | None
@@ -680,6 +714,36 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
     return out
 
 
+def _flow_uses(doc: Doc, flow: str) -> list[str]:
+    """What names flow `flow`: `date rule <key>`, `schedule of <flow>` (another flow's)."""
+    out = [
+        f"date rule {r['key']}"
+        for r in doc.get("date_rules", [])
+        if flow in (r["flow"], r["start_flow"])
+    ]
+    out += [
+        f"schedule of {f['key']}"
+        for f in doc["flows"]
+        if f["key"] != flow and (f.get("schedule") or {}).get("for_each", {}).get("flow") == flow
+    ]
+    return out
+
+
+def _field_uses(doc: Doc, field: str) -> list[str]:
+    """What copies or watches a field: `date rule <key>`, `schedule of <flow>`."""
+    out = [
+        f"date rule {r['key']}"
+        for r in doc.get("date_rules", [])
+        if field == r["field"] or field in r.get("copy_fields", [])
+    ]
+    out += [
+        f"schedule of {f['key']}"
+        for f in doc["flows"]
+        if field in (f.get("schedule") or {}).get("copy_fields", [])
+    ]
+    return out
+
+
 def _role(doc: Doc, key: str) -> str:
     return _ptr("org", "roles", _index(doc["org"].get("roles", []), key, "role"))
 
@@ -891,6 +955,36 @@ def remove_role(doc: Doc, a: RoleRef) -> Patch:
     return [{"op": "remove", "path": at}]
 
 
+def add_date_rule(doc: Doc, a: NewDateRule) -> Patch:
+    if any(r["key"] == a.key for r in doc.get("date_rules", [])):
+        raise Conflict(f"Date rule '{a.key}' already exists")
+    value = a.model_dump()
+    if "date_rules" in doc:
+        return [{"op": "add", "path": "/date_rules/-", "value": value}]
+    return [{"op": "add", "path": "/date_rules", "value": [value]}]
+
+
+def _date_rule(doc: Doc, key: str) -> str:
+    return _ptr("date_rules", _index(doc.get("date_rules", []), key, "date rule"))
+
+
+def update_date_rule(doc: Doc, a: DateRuleChanges) -> Patch:
+    return [{"op": "replace", "path": _date_rule(doc, a.key), "value": a.model_dump()}]
+
+
+def remove_date_rule(doc: Doc, a: DateRuleRef) -> Patch:
+    return [{"op": "remove", "path": _date_rule(doc, a.key)}]
+
+
+def set_schedule(doc: Doc, a: FlowSchedule) -> Patch:
+    at = _ptr("flows", _flow(doc, a.flow), "schedule")
+    if a.schedule is None:
+        return (
+            [{"op": "remove", "path": at}] if "schedule" in doc["flows"][_flow(doc, a.flow)] else []
+        )
+    return [{"op": "add", "path": at, "value": a.schedule}]
+
+
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
     dept = _dept(doc, a.department)
@@ -992,6 +1086,8 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     """The flow, every page bound to it (case or standard; no `remove_page` could clear one left
     behind) and their menu items; each list's removes run last index first so the pointers hold."""
     i = _flow(doc, a.flow)
+    if used := _flow_uses(doc, a.flow):
+        raise Conflict(f"Flow '{a.flow}' is used by: {', '.join(used)}")
     apps = doc.get("apps", {})
     pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
     gone = {key for _, key in pages}
@@ -1464,6 +1560,8 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
     """Hides it from new forms (S2-25): the key and every stored value stay, so it is safe for
     fields running cases have filled."""
+    if used := _field_uses(doc, a.key):
+        raise Conflict(f"Field '{a.key}' is used by: {', '.join(used)}")
     return [{"op": "add", "path": f"{_field(doc, a.key)}/hidden", "value": True}]
 
 
@@ -1892,6 +1990,42 @@ TOOLS: dict[str, Tool] = {
         RoleRef,
         edit=remove_role,
         summary=lambda a: f"Removed role: {a.role}",
+        strict=False,
+    ),
+    "add_date_rule": Tool(
+        "Add a date rule: when a case's date field plus an offset comes due, the platform starts"
+        " a case of another flow by itself, once per date, copying the fields you name. A due"
+        " date more than 30 days past is skipped. The new flow can't give a step to its"
+        " initiator: nobody signs in as the system.",
+        NewDateRule,
+        edit=add_date_rule,
+        summary=lambda a: f"Added date rule: {a.key}",
+        strict=False,
+    ),
+    "update_date_rule": Tool(
+        "Set every value of a date rule (its key stays).",
+        DateRuleChanges,
+        edit=update_date_rule,
+        summary=lambda a: f"Updated date rule: {a.key}",
+        strict=False,
+    ),
+    "remove_date_rule": Tool(
+        "Remove a date rule; cases it already started stay.",
+        DateRuleRef,
+        edit=remove_date_rule,
+        summary=lambda a: f"Removed date rule: {a.key}",
+        strict=False,
+    ),
+    "set_schedule": Tool(
+        "Make a flow start a case by itself every period (a recurring case), or with `for_each`"
+        " one per case of another flow (e.g. a quarterly audit of each completed store); null"
+        " removes the schedule. Only the current period runs, nothing is made up for missed"
+        " ones.",
+        FlowSchedule,
+        edit=set_schedule,
+        summary=lambda a: (
+            f"Removed the schedule of {a.flow}" if a.schedule is None else f"Scheduled {a.flow}"
+        ),
         strict=False,
     ),
     "set_levels": Tool(
