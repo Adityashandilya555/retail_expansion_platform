@@ -707,6 +707,30 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ("list_templates", {}, lambda r: [t["key"] for t in r["data"]], ["matrix-retail", "qsr"]),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
+    # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
+    ("check_publish", {}, lambda r: r["ok"] or r["summary"] == tools.NO_SANDBOX, True),
+    (
+        "simulate_case",
+        {
+            "flow": "store_launch",
+            "script": {"start": {}, "initiator_groups": ["bd__L1"], "steps": []},
+        },
+        lambda r: (
+            r["summary"] == tools.NO_SANDBOX
+            or [t["task"] for t in r["data"]["open_tasks"]] == ["bd_review_draft"]
+        ),
+        True,
+    ),
+    (
+        "explain_flow",
+        {"flow": "store_launch"},
+        lambda r: r["data"].splitlines()[:3],
+        [
+            "Matrix BD - Site lifecycle: started by Business development L1 or above.",
+            "Stage BD - Site qualification (Business development), from the start:",
+            "  - Review site draft: Business development L2",
+        ],
+    ),
     (
         "list_blocks",  # #37: the block manifests' names and versions; where a block goes is the
         {},  # layouts' `allowed_blocks`, as validation reads them
