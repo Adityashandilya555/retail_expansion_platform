@@ -59,6 +59,37 @@ test("a case without start values says so", async () => {
   expect(await screen.findByText("No details yet")).toBeDefined();
 });
 
+// S3-55: each of the new types reads as people say it, by its `property` (or its `type` alone)
+test("a multi-select as chips, a range with its length, a percent, a rating, an address with its PIN", async () => {
+  const facilities = { type: "array", "x-zm-type": "multi_select", "x-zm-options": [{ id: "parking", label: "Parking" }, { id: "signage", label: "Signage" }] };
+  const typed = () =>
+    sampleCase({
+      sections: [
+        {
+          key: "site",
+          title: "Site",
+          fields: [
+            { key: "facilities", label: "Facilities", type: "multi_select", value: ["parking", "signage"], since: null, property: facilities },
+            { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-04-01", to: "2030-03-31" }, since: null },
+            { key: "escalation", label: "Rent escalation", type: "percent", value: 5, since: null },
+            { key: "footfall", label: "Footfall potential", type: "rating", value: 4, since: null },
+            { key: "addr", label: "Site address", type: "address", value: { text: "12 SV Road, Mumbai, Maharashtra 400058", pin: "400058" }, since: null },
+            { key: "old_addr", label: "Old address", type: "address", value: { text: "12th Main, Indiranagar" }, since: null },
+          ],
+        },
+      ],
+    });
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": typed } });
+  await screen.findByText("Facilities");
+  const chips = screen.getByText("Parking").parentElement?.parentElement as HTMLElement;
+  expect(within(chips).getAllByText(/^(Parking|Signage)$/).map((c) => c.textContent)).toEqual(["Parking", "Signage"]);
+  expect(value("Lease lock-in")).toBe("1 Apr 2027 – 31 Mar 2030 (3 yrs)");
+  expect(value("Rent escalation")).toBe("5 %");
+  expect(value("Footfall potential")).toBe("★ 4/5");
+  expect(value("Site address")).toBe("12 SV Road, Mumbai, Maharashtra 400058");
+  expect(value("Old address")).toBe("12th Main, Indiranagar"); // stored as {text} before S3-55: still shows
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": withDocuments }, scheme });
   await screen.findByText("Signed LOI");

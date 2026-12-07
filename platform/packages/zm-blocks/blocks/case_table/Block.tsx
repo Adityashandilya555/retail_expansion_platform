@@ -2,7 +2,7 @@ import { Chip, Code, Group, Select, Stack, Text, TextInput } from "@mantine/core
 import { DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { ageStage, currentStage, daysSince, flowOf, inTableScope, inTile, overdueStage, startFieldText, STATUS, tileOf, trackerStages, useCases, type CaseRow } from "../../src/cases";
+import { ageStage, currentStage, daysSince, FieldValue, flowOf, inTableScope, inTile, overdueStage, startFieldText, STATUS, tileOf, trackerStages, useCases, type CaseRow } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
@@ -85,7 +85,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       known[key] ?? {
         key,
         header: flow.start_fields.find((f) => f.key === key)?.label ?? key,
-        render: (c) => startFieldText(flow, key, c.fields[key]),
+        render: (c) => <FieldValue flow={flow} field={key} value={c.fields[key]} />,
         sortValue: (c) => startFieldText(flow, key, c.fields[key]),
       },
   );
