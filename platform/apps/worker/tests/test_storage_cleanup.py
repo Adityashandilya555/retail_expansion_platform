@@ -64,6 +64,8 @@ class Vault:
         if sql.startswith("delete from app.files"):
             assert params is not None
             gone = [r for r in self.rows if r.version is None and r.created_at < params["cutoff"]]
+            if "app.comments" in sql:  # a file a comment attaches is kept
+                gone = [r for r in gone if not getattr(r, "commented", False)]
             self.rows = [r for r in self.rows if r not in gone]
             return Result(gone)
         assert sql == "select key from app.files"
@@ -116,6 +118,16 @@ def test_a_committed_version_of_any_age_is_untouched() -> None:
     done, ctx = clean(rows, dict.fromkeys(keys, ancient))
     assert done == counts()
     assert ctx.db.rows == rows and list(ctx.storage.objects) == keys
+
+
+def test_a_file_a_comment_attaches_is_kept_though_it_has_no_version() -> None:
+    """#250: comment files are never versioned; `app.comments.file_ids` keeps them."""
+    kept, lost = "cases/MX-0001/comment/comment/1-note.pdf", "cases/MX-0001/comment/comment/2-x.pdf"
+    attached = row(kept, "confirmed", OLD)
+    attached.commented = True
+    done, ctx = clean([attached, row(lost, "confirmed", OLD)], {kept: OLD, lost: OLD})
+    assert done == counts(unclaimed=1, objects=1)
+    assert [r.key for r in ctx.db.rows] == [kept] and list(ctx.storage.objects) == [kept]
 
 
 def test_rejected_and_unclaimed_rows_older_than_a_day_go_with_their_objects() -> None:

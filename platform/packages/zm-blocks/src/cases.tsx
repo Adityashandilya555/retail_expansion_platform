@@ -72,12 +72,12 @@ export function startFieldText(flow: Flow | undefined, key: string, value: unkno
 
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.
  * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums. */
-export function useCases(flow: string | undefined) {
+export function useCases(flow: string | undefined, status?: string | null) {
   const api = useBlocksApi();
   return useQuery({
-    queryKey: ["app", "cases", flow ?? null],
+    queryKey: ["app", "cases", flow ?? null, status ?? null],
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/cases", { params: { query: { flow } } });
+      const { data, response } = await api.GET("/app/cases", { params: { query: { flow, status_key: status ?? undefined } } });
       if (!data) throw new Error(`GET /app/cases answered ${response.status}`);
       return { rows: data, truncated: response.headers.get("X-Truncated") === "true" };
     },

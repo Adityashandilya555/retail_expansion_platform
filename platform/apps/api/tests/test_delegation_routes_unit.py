@@ -205,6 +205,7 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
         release=SimpleNamespace(workflow={"fields": {}, "org": {"departments": []}, "flows": []}),  # type: ignore[arg-type]
         me=tasks.Person(uuid.uuid4(), {}),
         editable=True,
+        read_only_reason=None,
         form_key="fin_check",
         form={"schema": {"properties": props}, "layout": []},
         hidden=frozenset({"secret"}),

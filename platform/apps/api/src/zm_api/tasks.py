@@ -19,8 +19,8 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Container, Iterable, Iterator, Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -42,12 +42,12 @@ from zm_api.errors import (
     Unauthorized,
     UnprocessableContent,
 )
-from zm_api.operaton import Json, OperatonError, time_of
+from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import steps_in, tasks_in
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
@@ -112,9 +112,10 @@ def initiator_up(
     workflow: Mapping[str, Any], flow: Mapping[str, Any], groups: Iterable[str]
 ) -> dict[str, str]:
     """`initiator_up_<n>`: the group n levels above the initiator, for each relative approver of
-    the flow (#217). 422 when there's no such level for a step without a condition: the case
-    would wait for nobody. A conditional one may never be needed, so it goes to the department's
-    top level instead."""
+    the flow (#217). 422 when there's no such level for a step that will certainly run (see
+    `policy.relative_ups`): the case would wait for nobody. One that may be skipped goes to the
+    department's top level instead, and `barred_approvers` keeps the initiator, who may be in it,
+    from approving their own case."""
     ups = policy.relative_ups(workflow, flow)
     if not ups:
         return {}
@@ -130,8 +131,7 @@ def initiator_up(
         except ValueError as e:
             if up in sure or not found:
                 raise UnprocessableContent(f"This case needs an approver above you: {e}") from None
-            top = max(lv["n"] for lv in found[0]["levels"])
-            out[policy.up_var(up)] = f"{key}__L{top}"
+            out[policy.up_var(up)] = policy.top_group(found[0])  # the initiator is barred (#217)
     return out
 
 
@@ -175,19 +175,22 @@ def _flow(workflow: Mapping[str, Any], flow_key: str) -> dict[str, Any] | None:
     return None if flow is None else flat_flow(workflow, flow)
 
 
-def startable_flow(release: ReleaseRow, flow_key: str, groups: set[str]) -> dict[str, Any]:
+def startable_flow(
+    release: ReleaseRow, flow_key: str, groups: set[str], *, check_starter: bool = True
+) -> dict[str, Any]:
     """The flow a user in `groups` may start on `release`: 404 when the release has no such flow
     or never deployed it, 403 when the groups aren't among its starter groups. `GET /app/ui`
-    offers a start form by the same rule (#170)."""
+    offers a start form by the same rule (#170). `check_starter=False`: a linked start (#223)."""
     flow = _flow(release.workflow, flow_key)
     if flow is None or flow_key not in release.process_keys:
         raise NotFound("No such flow")
-    if not starter_groups(release.workflow, flow) & groups:
+    if check_starter and not starter_groups(release.workflow, flow) & groups:
         raise Forbidden("You can't start this flow")
     return flow
 
 
 def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """Every task of the flow; a start-case step (#223) has no performer and isn't one."""
     for stage in flow["stages"]:
         yield from tasks_in(stage["tasks"])
 
@@ -197,6 +200,7 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     them set to null, so a rule reading one that no form has filled yet sees null instead of
     failing, and a later form that leaves it out doesn't overwrite it."""
     ids = {t["id"] for t in _flow_tasks(flow)}
+    ids |= {i["id"] for st in flow["stages"] for i in steps_in(st["tasks"]) if "start_case" in i}
     names: set[str] = set()
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
@@ -208,7 +212,10 @@ def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
     """`user` fields that assign a later step (`performer: {from_field}`): a form that shows one
     must fill it, or that step would have nobody."""
     performers = {
-        t["performer"]["from_field"] for t in _flow_tasks(flow) if "from_field" in t["performer"]
+        t["performer"][key]
+        for t in _flow_tasks(flow)
+        for key in ("from_field", "people_from_field")
+        if key in t["performer"]
     }
     # and the approvers named by a field (#217)
     return performers | {
@@ -242,13 +249,16 @@ def refuse_naming_self(
 
 def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
     """Whose members a `user` field may pick: the department of the earliest stage, in the
-    flow's order, holding a step it assigns (`performer: {from_field}`). `project_exec` is
-    Project's, though `fc_actuals` (also its) sits in the later Management stage. None when it
-    assigns no step: anyone active."""
+    flow's order, holding a step it assigns (`performer: {from_field}` or `{people_from_field}`).
+    `project_exec` is Project's, though `fc_actuals` (also its) sits in the later Management
+    stage. None when it assigns no step: anyone active."""
     # ponytail: one department per field, from its first stage; add a per-field constraint if a
     # client needs another list
     for stage in flow["stages"]:
-        if any(t["performer"].get("from_field") == field for t in tasks_in(stage["tasks"])):
+        if any(
+            field in (t["performer"].get("from_field"), t["performer"].get("people_from_field"))
+            for t in tasks_in(stage["tasks"])
+        ):
             return stage["department"]
     return None
 
@@ -299,7 +309,8 @@ async def people_for(
                 "select u.id, u.name, u.email,"
                 " array_remove(array_agg(m.department), null) as departments"
                 " from app.users u left join app.memberships m on m.user_id = u.id"
-                " where u.status = 'active' group by u.id order by u.name, u.email"
+                " where u.status = 'active' and not u.is_system"
+                " group by u.id order by u.name, u.email"
             )
         )
         people = [(r.id, r.name, str(r.email), r.departments) for r in rows]
@@ -443,7 +454,7 @@ def _validate(
     errors = submission_errors(form["schema"], dict(values))
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
-        empty = values.get(field) in (None, "")
+        empty = values.get(field) in (None, "", [])
         if field in form["schema"].get("properties", {}) and empty and f"/{field}" not in paths:
             errors.append({"path": f"/{field}", "message": "Required: it assigns a later step"})
     for field in document_fields(form):
@@ -452,9 +463,14 @@ def _validate(
         if value is not None and not failed and value not in (documents or {}).get(field, []):
             errors.append({"path": f"/{field}", "message": "Not a file uploaded to this field"})
     for field, allowed in (people or {}).items():
-        value = values.get(field)  # a string, or the schema has already said so
-        if f"/{field}" not in paths and value not in (None, "") and value not in allowed:
-            errors.append({"path": f"/{field}", "message": "Pick someone from the list"})
+        value = values.get(field)  # a string or a list of strings, or the schema has said so
+        if f"/{field}" in paths or value in (None, "", []):
+            continue
+        # a `multiple` field holds a list: each id is checked as a single one is (#250)
+        for i, one in enumerate(value if isinstance(value, list) else [value]):
+            if one not in allowed:
+                where = f"/{field}/{i}" if isinstance(value, list) else f"/{field}"
+                errors.append({"path": where, "message": "Pick someone from the list"})
     if errors:
         errors.sort(key=lambda e: e["path"])
         raise FormInvalid([FieldError(**e) for e in errors])
@@ -497,6 +513,17 @@ async def _documents(
         return out
 
 
+def _joined_ids(value: Any) -> str | None:
+    """A non-empty list of user ids as `id,id` (within the text column); None for anything
+    else."""
+    if not isinstance(value, list) or not value:
+        return None
+    if not all(isinstance(v, str) and _person_uuid(v) is not None for v in value):
+        return None
+    joined = ",".join(value)
+    return joined if len(joined) <= MAX_ENGINE_TEXT else None
+
+
 def encodes_lists(workflow: Mapping[str, Any]) -> bool:
     """Whether a release's cases send lists, checklists and documents to the engine (#214):
     a release published at schema v2 or later. A v1 release's rules (legacy) were written for
@@ -512,13 +539,19 @@ def routing_values(
     what an earlier form set (every one starts as null with the case). With `encode` (a v2
     release, `encodes_lists`), options and checklists go comma-wrapped and a document as its key
     (`engine_value`, #214); other objects and lists, and a string longer than Operaton's text
-    column, go as null: the full value stays with us."""
+    column, go as null: the full value stays with us. A list of user ids (a `multiple` user
+    field, #250) goes comma-joined, as `operaton:candidateUsers` reads it."""
     out: dict[str, Any] = {}
     for name in names:
         if name not in values:
             continue
         value = values[name]
-        value = engine_value(value) if encode else None if isinstance(value, dict | list) else value
+        if (ids := _joined_ids(value)) is not None:
+            value = ids
+        else:
+            value = (
+                engine_value(value) if encode else None if isinstance(value, dict | list) else value
+            )
         if isinstance(value, str) and len(value) > MAX_ENGINE_TEXT:
             # shortcut: the engine reads such a value as unset; anything evaluating rules on our
             # side (`evaluate`, once something calls it) must drop it the same way
@@ -541,10 +574,14 @@ class Case:
     started_version: int | None = None
     """The release the case started on (0018); `release_version` moves when it is migrated (#66).
     None where a caller built the case itself (preview)."""
+    status_key: str | None = None
+    status_label: str | None = None
+    """The business status (#231, 0026): what `sets_status` last set, as the release labelled it."""
 
 
 _CASE_COLUMNS = (
-    "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version"
+    "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
+    " status_key, status_label"
 )
 
 
@@ -677,21 +714,25 @@ async def start_case(
     flow_key: str,
     values: Mapping[str, Any],
     start_key: str | None = None,
+    *,
+    check_starter: bool = True,
 ) -> tuple[Case, bool]:
-    """Start a case of `flow_key` on the active release, as its initiator. With `start_key` (the
+    """Start a case of `flow_key` on the active release, as its initiator. `check_starter=False`
+    skips the starter-group check: a linked start (#223), where the parent flow's step is the
+    permission. With `start_key` (the
     request's Idempotency-Key, #184), a repeat by the same user with the same values returns the
     case the first one started (other values: 409); the bool says whether this call started it.
     Requests with one key run one at a time: a retry sent while the first is still running (a
     server slower than the browser's wait) waits for it, so it never starts a second process."""
     if start_key is None:
-        return await _start_case(ctx, user_id, flow_key, values, None)
+        return await _start_case(ctx, user_id, flow_key, values, None, check_starter)
     async with ctx.db.begin() as conn:
         # held until the first request's case is committed (its own transaction, below)
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"zm_start:{user_id}:{start_key}"},
         )
-        return await _start_case(ctx, user_id, flow_key, values, start_key)
+        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter)
 
 
 async def _start_case(
@@ -700,6 +741,7 @@ async def _start_case(
     flow_key: str,
     values: Mapping[str, Any],
     start_key: str | None,
+    check_starter: bool = True,
 ) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
@@ -708,7 +750,7 @@ async def _start_case(
             return _same_start(first, flow_key, values), False
         me = await person(conn, user_id)
         release = await _active(conn)
-    flow = startable_flow(release, flow_key, me.groups)
+    flow = startable_flow(release, flow_key, me.groups, check_starter=check_starter)
     ups = initiator_up(release.workflow, flow, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
@@ -841,8 +883,23 @@ class TaskItem:
     created: datetime
     assignee: str | None
     form_key: str | None
+    due: datetime | None = None
+    """When the task is due (its SLA, #219); None without one."""
     assignee_name: str | None = None
     """Who holds it, by name: "With <name>" for anyone else (#232)."""
+    priority: int = 50
+    """Operaton's task priority (#250): 25 low, 50 normal (the default), 75 high, 100 urgent."""
+    follow_up: datetime | None = None
+    """Until when the holder put it aside (#250); None: no follow-up."""
+
+
+def priority_label(priority: int) -> str:
+    """The inbox's word for a priority (#250)."""
+    if priority >= 100:
+        return "Urgent"
+    if priority >= 75:
+        return "High"
+    return "Low" if priority <= 25 else "Normal"
 
 
 def _form_key(task: Mapping[str, Any]) -> str:
@@ -882,7 +939,10 @@ async def _items(
             created=time_of(t["created"]),
             assignee=t.get("assignee"),
             form_key=t.get("formKey"),
+            due=time_or_none(t.get("due")),
             assignee_name=holders.get(t["assignee"]) if t.get("assignee") else None,
+            priority=t.get("priority", 50),
+            follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
         )
         out.append((item, case, stage))
     return out
@@ -899,6 +959,22 @@ def team_groups(workflow: Mapping[str, Any] | None, me: Person) -> set[str]:
     return out
 
 
+async def team_members(conn: AsyncConnection, departments: Iterable[str]) -> list[UUID]:
+    """The active people with a membership in one of `departments`, whose named-candidate steps
+    (`candidateUser`) a lead sees under `team` (#250)."""
+    found = sorted(set(departments))
+    if not found:
+        return []
+    rows = await conn.execute(
+        text(
+            "select distinct m.user_id from app.memberships m join app.users u on u.id = m.user_id"
+            " where u.status = 'active' and m.department = any(:d)"
+        ),
+        {"d": found},
+    )
+    return sorted(r.user_id for r in rows)
+
+
 async def list_tasks(
     ctx: ClientContext,
     user_id: UUID,
@@ -908,20 +984,26 @@ async def list_tasks(
 ) -> list[TaskItem]:
     """`mine`: assigned to the user, or unassigned and offered to one of their groups. `team`
     (level 2 and above): every task of their departments' groups, assigned or not."""
+    members: list[UUID] = []
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
         if scope == "team":
             if not any(n >= 2 for n in me.levels.values()):
                 raise Forbidden("Team tasks are for level 2 and above")
             release = await releases.active_release(conn)
+            members = await team_members(conn, {d for d, n in me.levels.items() if n >= 2})
     queries: list[dict[str, Any]] = []
     if scope == "team":
         groups = team_groups(release.workflow if release else None, me)
         queries.append({"candidateGroups": sorted(groups), "includeAssignedTasks": True})
+        # named candidates (#250) belong to people, not groups: one query per team member
+        queries += [{"candidateUser": str(m), "includeAssignedTasks": True} for m in members]
     else:
         queries.append({"assignee": str(user_id)})
         if me.groups:  # an empty candidateGroups list is an error in Operaton
             queries.append({"candidateGroups": sorted(me.groups), "unassigned": True})
+        # named candidates (`people_from_field`, #250): offered to the person, not a group
+        queries.append({"candidateUser": str(user_id), "unassigned": True})
     for q in queries:
         if case is not None:
             q["processInstanceBusinessKey"] = case
@@ -931,7 +1013,10 @@ async def list_tasks(
         for t in result:
             found.setdefault(t["id"], t)
     ordered = sorted(found.values(), key=lambda t: (t["created"], t["id"]))
-    return [item for item, _, _ in await _items(ctx, ordered, flow)]
+    items = [item for item, _, _ in await _items(ctx, ordered, flow)]
+    # most urgent first, then the earlier due date (none last), then the oldest (#250)
+    never = datetime.max.replace(tzinfo=UTC)
+    return sorted(items, key=lambda i: (-i.priority, i.due or never, i.created, i.id))
 
 
 @dataclass(frozen=True)
@@ -950,10 +1035,16 @@ class TaskView:
     once with the task so a route needn't fetch the active release again."""
     assignee_name: str | None = None
     """Who holds the task, by name (#232)."""
+    read_only_reason: str | None = None
+    """Why a task the user is a candidate for is read-only to them: separation of duties (#217)."""
 
 
 def may_open(
-    me: Person, task: Mapping[str, Any], candidates: set[str], stage_department: str | None
+    me: Person,
+    task: Mapping[str, Any],
+    candidates: set[str],
+    stage_department: str | None,
+    candidate_users: Container[str] = (),
 ) -> bool:
     """True if the user can submit the task, False if they can only read it; NotFound (never
     403, so ids don't leak) if they may not see it at all."""
@@ -962,7 +1053,7 @@ def may_open(
         return True
     if task.get("owner") == str(me.id):  # asked a colleague: theirs again once it is resolved
         return task.get("delegationState") != "PENDING"
-    if candidates & me.groups:
+    if candidates & me.groups or str(me.id) in candidate_users:
         return assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
     if stage_department:
@@ -983,10 +1074,14 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         raise NotFound("No such task")
     item, case, stage = found[0]
     candidates: set[str] = set()
+    candidate_users: set[str] = set()
     if task.get("assignee") != str(user_id):
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
-    editable = may_open(me, task, candidates, stage["department"] if stage else None)
+        candidate_users = {link["userId"] for link in links if link.get("userId")}
+    editable = may_open(
+        me, task, candidates, stage["department"] if stage else None, candidate_users
+    )
     if not editable and task.get("owner") != str(user_id):
         # one they may submit is theirs; one they may only read needs its case in their scope
         # (#56), here so that every route opening a task (read, files, reassign) checks it
@@ -998,12 +1093,19 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
+    reason = None
+    if editable and user_id in await _barred(
+        ctx, release.workflow, task["taskDefinitionKey"], case
+    ):
+        editable, reason = False, SELF_APPROVAL  # they may read it, not claim or submit it
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
-    return TaskView(item, task, case, release, me, editable, key, form, hidden, item.assignee_name)
+    return TaskView(
+        item, task, case, release, me, editable, key, form, hidden, item.assignee_name, reason
+    )
 
 
 def binding(
@@ -1089,8 +1191,14 @@ def _person_id(defs: Mapping[str, Any], field: str, value: Any) -> UUID | None:
 
 
 def person_ids(defs: Mapping[str, Any], values: Mapping[str, Any]) -> set[UUID]:
-    """The ids the `user` fields of `values` hold (`defs`: the release's fields)."""
-    return {i for f, v in values.items() if (i := _person_id(defs, f, v)) is not None}
+    """The ids the `user` fields of `values` hold (`defs`: the release's fields); a `multiple`
+    field holds a list of them."""
+    return {
+        i
+        for f, v in values.items()
+        for one in (v if isinstance(v, list) else [v])
+        if (i := _person_id(defs, f, one)) is not None
+    }
 
 
 def _person_uuid(value: Any) -> UUID | None:
@@ -1120,9 +1228,14 @@ def named(
     `names_of`); an id nobody has (any more) reads "Unknown person". Text that is no id stays
     as it is: it was the name."""
     out = dict(values)
-    for f, v in values.items():
+
+    def one(f: str, v: Any) -> Any:
         if (i := _person_id(defs, f, v)) is not None:
-            out[f] = {"id": v, "name": names.get(str(i), UNKNOWN_PERSON)}
+            return {"id": v, "name": names.get(str(i), UNKNOWN_PERSON)}
+        return v
+
+    for f, v in values.items():
+        out[f] = [one(f, x) for x in v] if isinstance(v, list) else one(f, v)
     return out
 
 
@@ -1181,6 +1294,19 @@ _SUB_COLUMNS = (
 )
 
 
+async def latest_submitter(conn: AsyncConnection, case_id: UUID) -> UUID | None:
+    """Who submitted the case's latest step, or None when none has been submitted (#223)."""
+    return (
+        await conn.execute(
+            text(
+                "select submitted_by from app.submissions where case_id = :c"
+                " order by created_at desc, id desc limit 1"
+            ),
+            {"c": case_id},
+        )
+    ).scalar_one_or_none()
+
+
 async def _submission(conn: AsyncConnection, where: str, value: Any) -> Submission | None:
     row = (
         (
@@ -1230,6 +1356,35 @@ async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[s
         )
 
 
+async def _decided(conn: AsyncConnection, sub: Submission) -> None:
+    """#231: the status this decision sets and the events it emits, in the commit's transaction."""
+    from zm_api import notifications  # it reads the workflow through this module
+
+    row = (
+        await conn.execute(
+            text(
+                "select c.flow_key, c.release_version, s.task_def_key, r.workflow"
+                " from app.submissions s join app.cases c on c.id = s.case_id"
+                " join app.releases r on r.version = :v where s.id = :id"
+            ),
+            {"id": sub.id, "v": sub.release_version},
+        )
+    ).one_or_none()
+    if row is None:
+        return
+    await notifications.record_commit(
+        conn,
+        case_id=sub.case_id,
+        flow_key=row.flow_key,
+        workflow=row.workflow,
+        submission_id=sub.id,
+        task_id=sub.operaton_task_id,
+        task_def_key=row.task_def_key,
+        outcome=sub.outcome,
+        actor=sub.submitted_by,
+    )
+
+
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field)."""
@@ -1246,6 +1401,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"id": sub.id},
             )
+            await _decided(conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
 
@@ -1279,23 +1435,62 @@ SELF_APPROVAL = "You submitted this or approved an earlier step; someone else mu
 
 
 async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
-    """Separation of duties (#217): who may not complete this approval step: everyone who
-    submitted the task it approves in this case (any round), and whoever decided another step of
-    its chain this round. Empty for any other step, or when the approval allows it (every one
-    before schema v3)."""
-    step = approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"])
-    if step is None or policy.allows_self(
-        step.approval, view.release.workflow.get("schema_version")
-    ):
+    """Separation of duties (#217): who may not complete this approval step. The bar covers
+    everyone who submitted the task it approves in this case (any round), and also anyone who
+    decided another step of the same chain this round (so one person can't approve twice); and
+    the initiator when a relative step fell back to the department's top level, as they may be
+    in it. Empty for any other step, or when the approval allows it (every one before schema v3)."""
+    return await _barred(ctx, view.release.workflow, view.task["taskDefinitionKey"], view.case)
+
+
+async def _barred(
+    ctx: ClientContext, workflow: Mapping[str, Any], key: str, case: "Case"
+) -> set[UUID]:
+    step = approvals.step_of(workflow, key)
+    if step is None or policy.allows_self(step.approval, workflow.get("schema_version")):
         return set()
-    seen = await decisions(ctx, view.case.id)
+    seen = await decisions(ctx, case.id)
     starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
     this_round = seen[starts[-1] + 1 :] if starts else seen
-    return {seen[i]["submitted_by"] for i in starts} | {
+    barred = {seen[i]["submitted_by"] for i in starts} | {
         d["submitted_by"]
         for d in this_round
-        if d["task_def_key"] in step.ids and d["task_def_key"] != view.task["taskDefinitionKey"]
+        if d["task_def_key"] in step.ids and d["task_def_key"] != key
     }
+    initiator = await _fallen_back_to(ctx, workflow, step, key, case)
+    return barred | ({initiator} if initiator else set())
+
+
+async def _fallen_back_to(
+    ctx: ClientContext, workflow: Mapping[str, Any], step: Any, key: str, case: "Case"
+) -> UUID | None:
+    """The initiator, when this is a relative step with nobody above them (so it went to the
+    department's top level at start); else None."""
+    a = policy.approver(step.approval["chain"][step.ids.index(key)])
+    if "relative" not in a:
+        return None
+    flow = _flow(workflow, case.flow)
+    dept = policy.start_department(flow) if flow else None
+    found = [d for d in workflow["org"]["departments"] if d["key"] == dept]
+    if not found:
+        return None
+    async with ctx.db.connect() as conn:
+        who = (
+            await conn.execute(
+                text("select created_by from app.cases where id = :c"), {"c": case.id}
+            )
+        ).scalar_one_or_none()
+        if who is None:
+            return None
+        try:
+            groups = (await person(conn, who)).groups
+        except Unauthorized:
+            return None
+    try:
+        policy.initiator_ups(found[0], groups, [int(a["up"])])
+    except ValueError:
+        return who
+    return None
 
 
 async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UUID) -> None:
@@ -1324,6 +1519,8 @@ async def submit(
 
     view = await open_task(ctx, user_id, task_id)
     refuse_if_with_another(view, user_id)
+    if view.read_only_reason:  # separation of duties (#217): readable, not theirs to do
+        raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
@@ -1417,6 +1614,23 @@ def refuse_if_with_another(view: TaskView, user_id: UUID) -> None:
     holder = view.task.get("assignee")
     if holder is not None and holder != str(user_id):
         raise Conflict(f"With {view.assignee_name or UNKNOWN_PERSON}")
+
+
+async def set_follow_up(
+    ctx: ClientContext, user_id: UUID, task_id: str, at: datetime | None
+) -> TaskItem:
+    """Put the task aside until `at` (or back with None): only for the one who holds it. 404
+    for a task the user can't open, 409 "Take it first" for an unassigned one and "With <name>"
+    for another person's, 422 for a time that is not in the future."""
+    view = await open_task(ctx, user_id, task_id)
+    if view.task.get("assignee") is None:
+        raise Conflict("Take it first")
+    refuse_if_with_another(view, user_id)
+    if at is not None and at <= datetime.now(UTC):
+        raise FormInvalid([FieldError(path="/at", message="Pick a time in the future")])
+    await ctx.operaton.set_follow_up(task_id, at)
+    # the holder hears when it returns: the worker emits `follow_up_due` (zm_worker.notify)
+    return replace(view.item, follow_up=at)
 
 
 async def check(

@@ -180,3 +180,28 @@ def test_a_parallel_group_becomes_lanes() -> None:
     }
     tasks = upgrade(doc)["flows"][0]["stages"][0]["tasks"]
     assert tasks[1] == {"key": "two_lanes", "lanes": [[step("two")], [step("three")]]}
+
+
+def test_a_start_case_step_in_a_lane_reads_only_what_came_before_its_block(
+    two_flows: dict[str, Any],
+) -> None:
+    """#215 with #223: a start-case step may sit in a lane; its map reads what is filled before
+    the block (not a field the other lane fills), and a block key can't take its wait's name."""
+    step = {
+        "id": "open_closure",
+        "name": "Open a closure",
+        "start_case": {"flow": "store_closure", "map": {"site_name": "site_name"}, "wait": True},
+    }
+    stage = two_flows["flows"][0]["stages"][0]
+    stage["tasks"] = [{"key": "side", "lanes": [[step], [stage["tasks"][0]]]}]
+    assert validate(two_flows) == []
+    late = copy.deepcopy(two_flows)
+    late["flows"][0]["stages"][0]["tasks"][0]["lanes"][0][0]["start_case"]["map"] = {
+        "site_name": "monthly_rent"
+    }
+    assert [e.path for e in validate(late)] == [
+        "flows[0].stages[0].tasks[0].lanes[0][0].start_case.map.site_name"
+    ]
+    clash = copy.deepcopy(two_flows)
+    clash["flows"][0]["stages"][0]["tasks"][0]["key"] = "open_closure_wait"
+    assert [e.path for e in validate(clash)] == ["flows[0].stages[0].tasks[0].key"]

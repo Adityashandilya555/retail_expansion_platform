@@ -47,8 +47,14 @@ class TaskItem(_Model):
     assignee: str | None
     form_key: str | None
     """Operaton's form key, `zm:<task id>`."""
+    due: datetime | None = None
+    """When the task is due (its SLA); null without one."""
     assignee_name: str | None = None
     """Who holds it, by name (S3-34)."""
+    priority: int = 50
+    """Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent."""
+    follow_up: datetime | None = None
+    """Until when the holder put it aside; null: no follow-up."""
 
 
 class FormOut(_Model):
@@ -95,6 +101,8 @@ class TaskDetail(_Model):
     case: CaseOut
     editable: bool
     """False when the user may only read the task (level 2+ in its department)."""
+    read_only_reason: str | None = None
+    """Why a step the user is a candidate for is read-only to them: separation of duties."""
     form: FormOut
     show: dict[str, Any]
     """Read-only values from earlier steps, by field key."""
@@ -277,6 +285,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
         editable=view.editable,
+        read_only_reason=view.read_only_reason,
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
@@ -412,6 +421,18 @@ async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: Use
         assignee=UUID(done.assignee) if done.assignee else None,
         assignee_name=done.assignee_name,
     )
+
+
+class FollowUpIn(_Model):
+    at: datetime | None
+    """When the task returns to the holder's Now list: in the future; null clears it."""
+
+
+@routes.put("/tasks/{task_id}/follow-up")
+async def set_follow_up(task_id: str, body: FollowUpIn, ctx: ClientCtx, uid: UserId) -> TaskItem:
+    """Put a step I hold aside until `at` (or back with null). 409 "Take it first" when nobody
+    holds it and "With <name>" for another person's; 422 for a time that isn't in the future."""
+    return _task(await tasks.set_follow_up(ctx, uid, task_id, body.at))
 
 
 class HeldOut(_Model):
