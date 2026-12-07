@@ -47,6 +47,22 @@ test("the registry and the manifest files match one to one", () => {
   expect(registeredBlocks(testBlocks)).not.toEqual(files(blockFiles));
 });
 
+test("S3-36: case_table v2 adds `tabs`; a page without tabs still validates against v1 (D14)", () => {
+  const { 1: v1, 2: v2 } = blocks.case_table ?? {};
+  if (!v1 || !v2) throw new Error("case_table keeps v1 and adds v2");
+  const props = (m: BlockManifest) => ajv.compile(m.props);
+  const plain = { flow: "store_launch", columns: ["code", "stage"], stages: ["legal"] };
+  const tabbed = { ...plain, tabs: [{ kind: "in_stage", stage: "launch", label: "Launching" }, { kind: "closed" }] };
+  expect(props(v1.manifest)(plain)).toBe(true);
+  expect(props(v2.manifest)(plain)).toBe(true);
+  expect(props(v1.manifest)(tabbed)).toBe(false);
+  expect(props(v2.manifest)(tabbed)).toBe(true);
+  // an in_stage tab needs its stage; kinds are kpi_strip's and `closed`
+  expect(props(v2.manifest)({ tabs: [{ kind: "in_stage" }] })).toBe(false);
+  expect(props(v2.manifest)({ tabs: [{ kind: "rejected" }] })).toBe(false);
+  expect(props(v2.manifest)({ tabs: [] })).toBe(false);
+});
+
 test("no two layouts share a region key", () => {
   // A block lists the region keys it fits, so a key two layouts shared would take the same blocks in
   // both. A new layout picks keys of its own, or block manifests move to `<layout>.<region>`.
