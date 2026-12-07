@@ -25,16 +25,24 @@ from uuid import UUID
 
 import jsonpatch
 from jsonpointer import JsonPointer
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import text
 
-from zm_api import drafts, templates
+from zm_api import drafts, releases, templates
+from zm_api.agent import fragments
 from zm_api.context import ClientContext
-from zm_api.errors import ApiError, Conflict, FieldError, NotFound, UnprocessableContent
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    UnprocessableContent,
+)
 from zm_compiler import process_key
 from zm_schema import audience, catalogue, flat_stages
 from zm_schema.errors import loc_to_path
-from zm_schema.models import FieldType, NotifyRule, StatusDef
+from zm_schema.models import FieldType, Id, NotifyRule, StatusDef
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -74,6 +82,84 @@ class FormRef(_Args):
 class TemplateRef(_Edit):
     template: str
     """Template key from list_templates."""
+
+
+class ResetSource(_Args):
+    template: str | None
+    """A template key from list_templates."""
+    client: str | None
+    """Another client's slug; with `version`."""
+    version: int | None
+    """That client's published release number."""
+
+    @model_validator(mode="after")
+    def _one(self) -> "ResetSource":
+        if (self.template is None) == (self.client is None) or (self.client is None) != (
+            self.version is None
+        ):
+            raise ValueError("give a template, or a client with its version, not both")
+        return self
+
+
+class ResetDraft(_Args):
+    source: ResetSource
+    confirmed: bool
+    """True only after the owner agreed to replace the whole draft."""
+    draft_sha256: str | None = Field(exclude=True)
+    """The `draft_sha256` your last read or edit returned; if the draft has changed since, the
+    reset is refused and you read it again. Null skips the check."""
+
+
+class FragmentSource(_Args):
+    draft: bool
+    """True: this client's draft."""
+    template: str | None
+    client: str | None
+    version: int | None
+
+    @model_validator(mode="after")
+    def _one(self) -> "FragmentSource":
+        kinds = [self.draft, self.template is not None, self.client is not None]
+        if sum(kinds) != 1 or (self.client is None) != (self.version is None):
+            raise ValueError("give exactly one of draft, template, or client with its version")
+        return self
+
+
+class StagePick(_Args):
+    flow: str
+    key: str
+    """A stage key, or a sub-flow use's key."""
+
+
+class Pick(_Args):
+    flow: str | None
+    """Copy a whole flow."""
+    stage: StagePick | None
+    """Copy one stage."""
+
+    @model_validator(mode="after")
+    def _one(self) -> "Pick":
+        if (self.flow is None) == (self.stage is None):
+            raise ValueError("pick a flow or a stage, not both")
+        return self
+
+
+class Into(_Args):
+    flow: str
+    """A flow: the new flow's key when copying a flow, else an existing flow."""
+    after: list[str]
+    """A copied stage's `after` (stage keys of that flow)."""
+
+
+class ImportFragment(_Args):
+    source: FragmentSource
+    pick: Pick
+    into: Into
+    prefix: Id | None
+    """Colliding ids become `<prefix>_<id>`; needed only when some collide."""
+    draft_sha256: str | None = Field(exclude=True)
+    """The `draft_sha256` your last read or edit returned; if the draft has changed since, the
+    import is refused and you read it again. Null skips the check."""
 
 
 class NewDepartment(_Edit):
@@ -1264,10 +1350,10 @@ def remove_task(doc: Doc, a: TaskRef) -> Patch:
     return _take(doc, a.task_id)
 
 
-def apply_batch(doc: Doc, a: Batch) -> Patch:
-    """Each op's own edit on a working copy; the patches concatenated. An op that doesn't fit or
-    is refused aborts the batch, named by its 0-based index."""
-    work, out = doc, []
+def _batch_steps(doc: Doc, a: Batch):
+    """Yield (i, op, tool, args, work, patch) per op: `work` is the copy before its patch, which
+    is applied before the next. An op that doesn't fit or is refused raises, named by its index."""
+    work = doc
     for i, op in enumerate(a.ops):
         who = f"op {i} ({op.tool})"
         t = TOOLS.get(op.tool)
@@ -1292,9 +1378,30 @@ def apply_batch(doc: Doc, a: Batch) -> Patch:
         except ApiError as e:
             errors = [FieldError(path=at + x.path, message=x.message) for x in e.errors or []]
             raise UnprocessableContent(f"{who}: {e.detail}", errors=errors) from None
+        yield i, op, t, args, work, patch
         work = jsonpatch.apply_patch(work, patch)
+
+
+def apply_batch(doc: Doc, a: Batch) -> Patch:
+    """Each op's own edit on a working copy; the patches concatenated. An op that doesn't fit or
+    is refused aborts the batch, named by its 0-based index."""
+    out: Patch = []
+    for *_, patch in _batch_steps(doc, a):
         out += patch
     return out
+
+
+def explain_batch(doc: Doc, a: Batch) -> str:
+    """Each op's own explanation, taken on the working copy just before its edit. A failing op
+    stops the walk; apply_batch reports the error."""
+    notes = []
+    try:
+        for i, op, t, args, work, _ in _batch_steps(doc, a):
+            if t.explain is not None and (text := t.explain(work, args)):
+                notes.append(f"op {i} ({op.tool}): {text}")
+    except ApiError:
+        pass
+    return "; ".join(notes)
 
 
 def update_stage(doc: Doc, a: StageChanges) -> Patch:
@@ -1869,6 +1976,106 @@ async def undo_change(ctx: ClientContext, author: UUID, _: NoArgs) -> Result:
     }
 
 
+NEEDS_OWNER = "Another client's release can only be read by an owner"
+
+
+async def _release_of(ctx: ClientContext, client: str, version: int) -> Doc:
+    if ctx.sources is None:
+        raise Forbidden(NEEDS_OWNER)
+    return await ctx.sources.release(client, version)
+
+
+async def _template_of(ctx: ClientContext, key: str) -> tuple[Doc, bool]:
+    """A template's workflow, and whether it is another client's (a saved one)."""
+    found = {t.key: t.workflow for t in templates.load_templates()}
+    if key in found:
+        return found[key], False
+    if ctx.sources is not None:
+        for row in await ctx.sources.templates():
+            if row.key == key:
+                return row.workflow, True
+    raise NotFound(f"No template '{key}'")
+
+
+async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result:
+    if not a.confirmed:
+        raise Conflict(
+            "This replaces the whole draft. Ask the owner, then call again with confirmed: true"
+            " (undo_change restores it)"
+        )
+    s = a.source
+    other = True
+    if s.template is not None:
+        src, other = await _template_of(ctx, s.template)
+        summary = f"Reset the draft to template {s.template}"
+    else:
+        assert s.client is not None and s.version is not None
+        src = await _release_of(ctx, s.client, s.version)
+        summary = f"Reset the draft: copied from {s.client} v{s.version}"
+    async with ctx.db.connect() as conn:
+        published = await releases.published_fields(conn)
+    current = (await _draft(ctx))[0]
+    doc, notes = fragments.reset_doc(src, current, published, keep_look=other)
+    if notes:
+        summary += "; " + "; ".join(notes)
+    change = await drafts.apply_change(
+        ctx,
+        author,
+        "reset_draft",
+        [{"op": "replace", "path": "", "value": doc}],
+        summary,
+        draft_sha256=a.draft_sha256,
+    )
+    if change is None:
+        return {"ok": True, "summary": "Nothing changed"}
+    diff = (await drafts.diff_vs_live(ctx)).model_dump()
+    return {
+        "ok": True,
+        "summary": summary,
+        "draft_sha256": change.after_sha256,
+        "change_id": change.id,
+        "diff": diff,
+    }
+
+
+async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -> Result:
+    s = a.source
+    draft = (await _draft(ctx))[0]
+    if s.draft:
+        src, name = draft, "this draft"
+    elif s.template is not None:
+        src, name = (await _template_of(ctx, s.template))[0], f"template {s.template}"
+    else:
+        assert s.client is not None and s.version is not None
+        src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
+    what = f"flow {a.pick.flow}" if a.pick.flow else f"stage {a.pick.stage.key}"  # type: ignore[union-attr]
+    first = fragments.plan(draft, src, a.pick, a.into, a.prefix)
+    detail = "added " + (", ".join(first.added) if first.added else "nothing else")
+    if first.remaps:
+        detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
+    if first.dropped:
+        detail += "; dropped show: " + ", ".join(first.dropped)
+    summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
+    change = await drafts.apply_change(
+        ctx,
+        author,
+        "import_fragment",
+        lambda doc: (
+            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch
+        ),
+        summary,
+        draft_sha256=a.draft_sha256,
+    )
+    if change is None:
+        return {"ok": True, "summary": "Nothing changed"}
+    return {
+        "ok": True,
+        "summary": summary,
+        "draft_sha256": change.after_sha256,
+        "change_id": change.id,
+    }
+
+
 async def get_form(ctx: ClientContext, a: FormRef) -> Result:
     doc, sha = await _draft(ctx)
     form = _form(doc, a.form)
@@ -1887,8 +2094,15 @@ async def list_field_types(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Field types", types)
 
 
-async def list_templates(_ctx: ClientContext, _: NoArgs) -> Result:
-    found = [{"key": t.key, "name": t.name} for t in templates.load_templates()]
+async def list_templates(ctx: ClientContext, _: NoArgs) -> Result:
+    found = [
+        {"key": t.key, "name": t.name, "origin": "disk", "source": None}
+        for t in templates.load_templates()
+    ]
+    if ctx.sources is not None:
+        for row in await ctx.sources.templates():
+            source = f"{row.source_client} v{row.source_version}" if row.source_client else None
+            found.append({"key": row.key, "name": row.name, "origin": row.origin, "source": source})
     return _ok("Templates", found)
 
 
@@ -2526,6 +2740,7 @@ TOOLS: dict[str, Tool] = {
         " batched. An error names the op's 0-based index.",
         Batch,
         edit=apply_batch,
+        explain=explain_batch,
         summary=lambda a: a.label,
         strict=False,
     ),
@@ -2534,6 +2749,21 @@ TOOLS: dict[str, Tool] = {
         " is someone else's.",
         NoArgs,
         act=undo_change,
+    ),
+    "reset_draft": Tool(
+        "Replace the whole draft with a template or another client's published release"
+        " (owner-confirmed; logged; undo_change restores it).",
+        ResetDraft,
+        act=reset_draft,
+        strict=False,
+    ),
+    "import_fragment": Tool(
+        "Copy a flow or one stage, with the fields, forms, departments and sub-flows it needs,"
+        " from this draft, a template or another client's published release. Colliding ids get"
+        " your prefix.",
+        ImportFragment,
+        act=import_fragment,
+        strict=False,
     ),
     # checks
     "validate_draft": Tool(
