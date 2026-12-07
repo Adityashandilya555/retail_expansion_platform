@@ -61,3 +61,37 @@ def test_a_non_object_is_a_version_error_not_a_crash(doc: Any) -> None:
     # #187: publishing such a draft answered 500 from an AttributeError
     with pytest.raises(SchemaVersionError, match="JSON object"):
         migrate(doc)
+
+
+def test_the_v2_to_v3_step_keeps_every_other_construct_and_the_old_behaviour() -> None:
+    """#217: a document with the later constructs (SLAs, priorities, start-case steps, statuses)
+    migrates to v3 (from v1, through v2) with its approvals in the new step shape and
+    `allow_self: true`."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "compiler" / "tests" / "fixtures" / "every_construct.json"
+    raw = json.loads(path.read_text())
+    sla = {"due": "P2D", "escalate": [{"after": "P1D", "to": "initiator"}]}
+    approval = next(
+        t["approval"]
+        for flow in raw["flows"]
+        for stage in flow["stages"]
+        for t in stage.get("tasks", [])
+        if t.get("approval")
+    )
+    approval["sla"] = sla
+    out = migrate(raw).model_dump(mode="json")  # validated by the migration
+    assert out["schema_version"] == CURRENT_VERSION
+    approvals = [
+        t["approval"]
+        for flow in out["flows"]
+        for stage in flow["stages"]
+        for t in stage.get("tasks", [])
+        if t.get("approval")
+    ]
+    assert approvals
+    for a in approvals:
+        assert a["allow_self"] is True
+        assert all(set(step) == {"approver", "when"} for step in a["chain"])
+    assert any(a.get("sla") and a["sla"]["due"] == "P2D" for a in approvals)

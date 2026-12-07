@@ -76,7 +76,27 @@ test("a task opens from the list and its id goes into the URL", async () => {
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
   expect(location()).toBe(`${PATH}?tab=tasks&task=t-dd`);
   // the form's document slot then lists the case's versions of its field
-  await waitFor(() => expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/app/cases/MX-0001", "/app/tasks/t-dd", "/app/cases/MX-0001/files"]));
+  await waitFor(() =>
+    expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual(
+      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/tasks/t-dd"].sort(),
+    ),
+  );
+});
+
+test("a task's panel opens at full height, with no height animation to clip its fields", async () => {
+  // its comments, form and people load after it opens: an animated height measured on open clipped
+  // them (overflow hidden), and a person picker's dropdown hid while its input was out of view
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => sampleTask },
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: /Fill DD checklist/ }));
+  await screen.findByRole("group", { name: "Fill DD checklist" });
+  const panel = screen.getByRole("region", { name: /Fill DD checklist/ });
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  expect(panel.style.transition).toBe("");
+  expect(panel.style.overflow).toBe("");
+  expect(panel.style.height).toBe("");
 });
 
 test("the API's 422 shows on the field", async () => {
@@ -172,7 +192,8 @@ test("a document slot uploads for the task, lists the case's versions and submit
   });
   await screen.findByRole("group", { name: "Fill DD checklist" });
   const user = userEvent.setup();
-  const input = document.querySelector("input[type=file]") as HTMLInputElement;
+  // the form's own file input: the comment thread above it has one too
+  const input = screen.getByRole("group", { name: "Fill DD checklist" }).querySelector("input[type=file]") as HTMLInputElement;
   await user.upload(input, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
 
   expect(await screen.findByRole("button", { name: "Download dd.pdf v1" })).toBeDefined();
@@ -406,6 +427,19 @@ test("a step held by someone else reads With <name>, with no actions", async () 
   expect(await screen.findByText("With Asha Rao")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+});
+
+test("a step barred by separation of duties reads its reason, with no actions", async () => {
+  const reason = "You submitted this or approved an earlier step; someone else must approve";
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: false, can_reassign: false }] }),
+      "GET /app/tasks/t-dd": () => dd({ editable: false, read_only_reason: reason }),
+    },
+  });
+  expect(await screen.findByText(reason)).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
 });
 
 test("Release gives a held step back, and an error from the API shows", async () => {

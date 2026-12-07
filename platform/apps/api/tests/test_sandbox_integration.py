@@ -2,12 +2,16 @@
 meet, and none leaves a deployment behind."""
 
 import asyncio
+import dataclasses
 import os
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from zm_api import sandbox
+from zm_api.agent import tools
+from zm_api.operaton import OperatonError
 from zm_compiler import compile
 from zm_schema import migrate
 
@@ -70,3 +74,67 @@ def test_simulations_at_once_stay_apart_and_leave_nothing() -> None:
 def test_check_release_takes_the_template() -> None:
     release = compile(migrate(matrix_retail()), "pilot")
     assert asyncio.run(sandbox.check_release("pilot", release)) == []
+
+
+# One conditional flow out of an exclusive gateway: the engine refuses it (ENGINE-09005), as it
+# did the one-button tasks before issue 213. The compiler no longer emits it, so the release
+# is spoiled by hand.
+REFUSED = b"""<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    targetNamespace="http://zm.test/refused">
+  <process id="zm_pilot__store_launch__legal" isExecutable="true">
+    <startEvent id="s"/>
+    <sequenceFlow id="f1" sourceRef="s" targetRef="ma_note_gw"/>
+    <exclusiveGateway id="ma_note_gw"/>
+    <sequenceFlow id="f3" sourceRef="ma_note_gw" targetRef="e">
+      <conditionExpression xsi:type="tFormalExpression">${true}</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="e"/>
+  </process>
+</definitions>
+"""
+
+
+def refused_release() -> object:
+    """The compiled release with a legal.bpmn the engine will not parse."""
+    good = compile(migrate(matrix_retail()), "pilot")
+    return dataclasses.replace(good, bpmn={"zm_pilot__store_launch__legal.bpmn": REFUSED})
+
+
+def deployments_left() -> list:
+    found = sandbox.settings.sandbox_operaton()
+    assert found is not None
+    url, auth = found
+    return httpx.get(f"{url}/deployment", params={"source": sandbox.SOURCE}, auth=auth).json()
+
+
+def test_b10_check_publish_names_the_refused_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine's own refusal (ENGINE-09005) reaches the agent with the element it names."""
+
+    async def compiled(_ctx: object) -> tuple[dict, object]:
+        return {}, refused_release()
+
+    monkeypatch.setattr(tools, "_compiled", compiled)
+    ctx = SimpleNamespace(client=SimpleNamespace(slug="pilot"))
+    result = asyncio.run(tools.check_publish(ctx, tools.NoArgs()))  # type: ignore[arg-type]
+    assert result["ok"] is False and result["summary"] == "The process engine refused the draft"
+    (found,) = result["engine"]
+    assert found["resource"] == "zm_pilot__store_launch__legal.bpmn"
+    assert found["elements"] == ["ma_note_gw"]
+    assert "only one outgoing sequence flow" in found["message"]
+
+    # the same refusal's headline is the engine's ENGINE-09005
+    async def raw() -> OperatonError:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            await engine.deploy("sandbox-b10", {"x.bpmn": REFUSED}, source=sandbox.SOURCE)
+        except OperatonError as e:
+            return e
+        finally:
+            await engine.aclose()
+        raise AssertionError("the engine took a gateway with one conditional flow")
+
+    assert "ENGINE-09005" in (asyncio.run(raw()).upstream_message or "")
+    assert deployments_left() == []  # a refused deploy persists nothing

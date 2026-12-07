@@ -122,6 +122,7 @@ def view(
     levels: dict[str, int] | None = None,
     editable: bool = True,
     name: str | None = None,
+    reason: str | None = None,
 ) -> Any:
     return SimpleNamespace(
         task={
@@ -133,6 +134,7 @@ def view(
         release=SimpleNamespace(workflow=approval_workflow()),
         me=SimpleNamespace(id=me, levels=levels or {"finance": 1}, roles=frozenset()),
         editable=editable,
+        read_only_reason=reason,
         assignee_name=name,
         form_key=key,
         form={"schema": {"properties": {"note": {}}}},
@@ -147,7 +149,7 @@ def approval_workflow() -> dict[str, Any]:
         {
             "id": "fin_appr",
             "performer": {"department": "finance", "level": 1},
-            "approval": {"chain": [{"department": "finance", "level": 2}]},
+            "approval": {"chain": [{"approver": {"department": "finance", "level": 2}}]},
         }
     )
     tasks_.append(
@@ -284,6 +286,17 @@ def test_claim_is_409_with_another_403_when_unable_and_a_no_op_for_the_holder(
     opens(monkeypatch, view(assignee=ASHA, name="Asha"))
     assert run(delegation.claim(ctx, ASHA, "t1")).assignee == str(ASHA)
     assert engine.calls == [] and db.log == []
+
+
+def test_a_barred_approver_cannot_claim_the_step(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#217: read-only for them, with the separation-of-duties message; the engine is not called."""
+    engine = Engine()
+    opens(monkeypatch, view(editable=False, reason=tasks.SELF_APPROVAL))
+    with pytest.raises(Forbidden, match="someone else must approve"):
+        run(delegation.claim(ctx_of(Db(), engine), ASHA, "t1"))
+    assert engine.calls == []
 
 
 def test_a_claim_lost_to_someone_else_is_409(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
@@ -547,7 +560,16 @@ def test_an_away_window_is_read_and_removed(people: dict) -> None:
 
 
 def task_row(task_id: str) -> dict[str, Any]:
-    return {"id": task_id, "taskDefinitionKey": "fin_check", "assignee": str(ASHA)}
+    return {
+        "id": task_id,
+        "taskDefinitionKey": "fin_check",
+        "assignee": str(ASHA),
+        "processDefinitionId": "p1",
+    }
+
+
+BARRED: set[uuid.UUID] = set()
+"""Who `sweep_world`'s steps bar (separation of duties, #217)."""
 
 
 def sweep_world(monkeypatch: pytest.MonkeyPatch, db: Db, engine: Engine, ids: list[str]) -> Any:
@@ -556,7 +578,16 @@ def sweep_world(monkeypatch: pytest.MonkeyPatch, db: Db, engine: Engine, ids: li
     async def items(ctx: Any, found: list, flow: Any) -> list:
         return [(SimpleNamespace(id=t["id"]), case, None) for t in found]
 
+    async def release_for_task(ctx: Any, definition: str) -> Any:
+        return SimpleNamespace(workflow=approval_workflow())
+
+    async def barred(*_: Any) -> set[uuid.UUID]:
+        return set(BARRED)
+
     monkeypatch.setattr(tasks, "_items", items)
+    monkeypatch.setattr(delegation.releases, "release_for_task", release_for_task)
+    monkeypatch.setattr(tasks, "_barred", barred)
+    BARRED.clear()
     engine.held = [task_row(i) for i in ids]
     return ctx_of(db, engine)
 
@@ -590,6 +621,27 @@ def test_away_sweep_delegates_then_returns(monkeypatch: pytest.MonkeyPatch) -> N
     out = run(delegation.sweep_away(ctx_of(db2, engine2)))
     assert out == {"returned": 1} and engine2.calls == [("resolve", "t1")]
     assert db2.ran("set resolved_at = now()") == [{"id": 5}]
+
+
+def test_the_sweep_leaves_a_step_with_its_holder_when_the_cover_is_barred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#217: a cover who submitted what the step approves can't be handed it."""
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db = Db({"select user_id, cover, by_user": [window]})
+    engine = Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1"])
+    BARRED.add(CAT)
+
+    class NoneSeen(Conn):
+        async def execute(self, sql: Any, params: Any = None) -> Result:
+            if "select 1 from app.task_delegations" in str(sql):
+                return Result([])
+            return await super().execute(sql, params)
+
+    db.connect = lambda: _conn(NoneSeen(db))  # type: ignore[method-assign]
+    assert run(delegation.sweep_away(ctx)) == {"skipped": 1}
+    assert engine.calls == [] and db.ran("insert into app.task_delegations") == []
 
 
 @asynccontextmanager

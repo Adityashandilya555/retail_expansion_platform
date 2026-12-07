@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.registry import Client
 from zm_api.templates import load_templates
 from zm_compiler import compile
+from zm_schema import approvals as policy
 from zm_schema import migrate
 
 from .conftest import bearer, token
@@ -616,14 +618,19 @@ def test_starter_groups_include_role_starters() -> None:
     assert tasks.starter_groups(doc, flow) == {"legal__L1", "role__cfo"}
 
 
-def _with_approval(chain: list[dict[str, Any]], **extra: Any) -> tuple[dict[str, Any], str]:
-    """matrix-retail with an approval on its first task: (the workflow, that task's id)."""
+def _with_approval(
+    chain: list[dict[str, Any]], *, skippable: bool = False, **extra: Any
+) -> tuple[dict[str, Any], str]:
+    """matrix-retail with an approval on its first task: (the workflow, that task's id). The task
+    comes with its `skip_if` (initiator_at_least bd L2) only when `skippable`."""
     from zm_schema import flat_stages
 
     wf = matrix_retail()
     first = flat_stages(wf, wf["flows"][0])[0]["tasks"][0]
     first = first.get("parallel", [first])[0]
     first["approval"] = {"chain": chain, **extra}
+    if not skippable:
+        first.pop("skip_if", None)
     return wf, first["id"]
 
 
@@ -640,6 +647,29 @@ def test_initiator_up_is_the_group_one_level_above_the_initiator() -> None:
 def test_a_conditional_step_nobody_is_above_goes_to_the_top_level() -> None:
     wf, _ = _with_approval([{**UP1[0], "when": {"field": "city", "op": "eq", "value": "Pune"}}])
     assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L2"]) == {"initiator_up_1": "bd__L2"}
+
+
+def test_a_top_level_starter_on_a_task_that_may_be_skipped_starts_fine() -> None:
+    """The task's own `skip_if` (the matrix-retail pattern) means the step may never run: no
+    refusal at start, the step falls back to the department's top level."""
+    wf, tid = _with_approval(UP1, skippable=True)
+    assert wf["flows"][0]["stages"][0]["tasks"][0]["skip_if"]
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L2"]) == {"initiator_up_1": "bd__L2"}
+    wf, _ = _with_approval(UP1, skippable=True)
+    first = wf["flows"][0]["stages"][0]["tasks"][0]
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == []
+    first.pop("skip_if")
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == [1]
+
+
+def test_a_route_or_an_outcome_jump_in_the_stage_makes_a_step_unsure() -> None:
+    wf, _ = _with_approval(UP1)
+    stage = wf["flows"][0]["stages"][0]
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == [1]
+    stage["tasks"][-1].setdefault("outcomes", []).append(
+        {"id": "skip", "label": "Skip", "to": "@end"}
+    )
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == []
 
 
 @pytest.mark.parametrize(
@@ -817,3 +847,451 @@ def test_a_submit_clears_a_hidden_field_and_refuses_a_rule_at_its_field(
     stored = submit({**base, "msme_registered": False, "udyam_no": "U-1"})
     assert stored["udyam_no"] is None and stored["msme_certificate"] is None
     assert stored["msme_registered"] is False
+
+
+def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#223: the parent flow's step is the permission, so a worker's linked start passes
+    `check_starter=False`; a person's start still needs a starter group."""
+    from contextlib import asynccontextmanager
+
+    from zm_api.errors import Forbidden
+    from zm_api.releases import ReleaseRow
+
+    release = ReleaseRow(
+        version=1,
+        deployment_id="d",
+        workflow=matrix_retail(),
+        forms={},
+        ui={},
+        routing_vars={},
+        process_keys={"store_launch": "p"},
+        blocks_used={},
+        sha256="x",
+        published_by=None,
+        published_at=None,  # type: ignore[arg-type]
+        active=True,
+    )
+    outsider = SimpleNamespace(groups={"legal__L1"}, levels={"legal": 1})
+
+    async def person(conn: Any, user_id: Any) -> Any:
+        return outsider
+
+    async def active(conn: Any) -> ReleaseRow:
+        return release
+
+    class Stop(Exception):
+        pass
+
+    real = tasks.startable_flow
+
+    def startable(rel: Any, key: str, groups: Any, **kw: Any) -> Any:
+        found = real(rel, key, groups, **kw)  # raises Forbidden for a person who may not start
+        raise Stop(found["key"])
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "_active", active)
+    monkeypatch.setattr(tasks, "startable_flow", startable)
+    ctx = SimpleNamespace(db=SimpleNamespace(connect=connect))
+
+    with pytest.raises(Forbidden):
+        asyncio.run(tasks.start_case(ctx, uuid.uuid4(), "store_launch", START))  # type: ignore[arg-type]
+    with pytest.raises(Stop, match="store_launch"):  # past the check: only the stub stops it
+        asyncio.run(
+            tasks.start_case(
+                ctx,  # type: ignore[arg-type]
+                uuid.uuid4(),
+                "store_launch",
+                START,
+                start_key=None,
+                check_starter=False,
+            )
+        )
+
+
+def test_task_items_carry_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#219: the Operaton task's `due` reaches the item as an aware UTC time; no SLA, no due."""
+    flow = {"key": "f", "stages": []}
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+
+    class Engine:
+        async def process_instances(self, ids: list[str]) -> list[dict]:
+            return [{"id": "p1", "businessKey": "C-1"}]
+
+    class Db:
+        def connect(self) -> "Db":
+            return self
+
+        async def __aenter__(self) -> "Db":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    async def cases_by_code(conn: Any, codes: list[str]) -> dict:
+        return {"C-1": case}
+
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: {"flows": [flow]}}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    base = {
+        "processInstanceId": "p1",
+        "taskDefinitionKey": "x",
+        "created": "2026-12-05T09:00:00.000+0000",
+    }
+    found = [
+        {**base, "id": "t1", "due": "2026-12-07T09:30:00.000+0000"},
+        {**base, "id": "t2"},
+    ]
+    ctx: Any = SimpleNamespace(operaton=Engine(), db=Db())
+    items = [i for i, _, _ in asyncio.run(tasks._items(ctx, found, None))]
+    assert [i.due.isoformat() if i.due else None for i in items] == [
+        "2026-12-07T09:30:00+00:00",
+        None,
+    ]
+
+
+# ── richer tasks (#250) ──
+
+
+class _Db:
+    def connect(self) -> "_Db":
+        return self
+
+    async def __aenter__(self) -> "_Db":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+
+class InboxEngine:
+    """Operaton's task queries over a fixed set of tasks: assignee, candidate groups, and
+    candidate users (a task's `candidates`), with `unassigned`."""
+
+    def __init__(self, found: list[dict]) -> None:
+        self.found = found
+        self.queries: list[dict] = []
+        self.follow_ups: list[tuple[str, Any]] = []
+
+    async def all_tasks(self, query: dict) -> list[dict]:
+        self.queries.append(query)
+        out = []
+        for t in self.found:
+            if "assignee" in query and t.get("assignee") == query["assignee"]:
+                out.append(t)
+            elif query.get("unassigned") and t.get("assignee") is None:
+                if query.get("candidateUser") in t.get("candidates", []):
+                    out.append(t)
+                elif set(query.get("candidateGroups", [])) & set(t.get("groups", [])):
+                    out.append(t)
+        return out
+
+    async def process_instances(self, ids: list[str]) -> list[dict]:
+        return [{"id": "p1", "businessKey": "C-1"}]
+
+    async def set_follow_up(self, task_id: str, at: Any) -> None:
+        self.follow_ups.append((task_id, at))
+
+
+def inbox(
+    monkeypatch: pytest.MonkeyPatch, engine: InboxEngine, people: dict[uuid.UUID, tasks.Person]
+) -> Any:
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+
+    async def cases_by_code(conn: Any, codes: Any) -> dict:
+        return {"C-1": case}
+
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: {"flows": [{"key": "f", "stages": []}]}}
+
+    async def person(conn: Any, user_id: uuid.UUID) -> tasks.Person:
+        return people[user_id]
+
+    monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+
+    async def names_of(conn: Any, ids: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "names_of", names_of)
+    return SimpleNamespace(operaton=engine, db=_Db())
+
+
+def op_task(tid: str, **fields: Any) -> dict:
+    return {
+        "id": tid,
+        "processInstanceId": "p1",
+        "taskDefinitionKey": tid,
+        "created": "2026-12-05T09:00:00.000+0000",
+        **fields,
+    }
+
+
+def test_urgent_task_sorts_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC1: priority first, then the earlier due date (none last), then age, then id."""
+    me = tasks.Person(uuid.uuid4(), {"bd": 1})
+    found = [
+        op_task(
+            "normal_soon", assignee=str(me.id), priority=50, due="2026-12-06T09:00:00.000+0000"
+        ),
+        op_task("low", assignee=str(me.id), priority=25, due="2026-12-01T09:00:00.000+0000"),
+        op_task("urgent_no_due", assignee=str(me.id), priority=100),
+        op_task(
+            "normal_later", assignee=str(me.id), priority=50, due="2026-12-09T09:00:00.000+0000"
+        ),
+        op_task("normal_no_due", assignee=str(me.id), priority=50),
+        op_task("high", assignee=str(me.id), priority=75, followUp="2026-12-20T09:00:00.000+0000"),
+    ]
+    ctx = inbox(monkeypatch, InboxEngine(found), {me.id: me})
+    got = asyncio.run(tasks.list_tasks(ctx, me.id))
+    assert [t.id for t in got] == [
+        "urgent_no_due",
+        "high",
+        "normal_soon",
+        "normal_later",
+        "normal_no_due",
+        "low",
+    ]
+    assert [t.priority for t in got] == [100, 75, 50, 50, 50, 25]
+    assert (
+        got[1].follow_up is not None and got[1].follow_up.isoformat() == "2026-12-20T09:00:00+00:00"
+    )
+    assert got[0].follow_up is None
+    assert [tasks.priority_label(t.priority) for t in got] == [
+        "Urgent",
+        "High",
+        "Normal",
+        "Normal",
+        "Normal",
+        "Low",
+    ]
+
+
+def held_view(me: tasks.Person, assignee: str | None, holder_name: str | None = None) -> Any:
+    item = tasks.TaskItem(
+        id="t1",
+        name="Check",
+        flow="f",
+        case_code="C-1",
+        stage=None,
+        created=datetime(2026, 12, 5, 9, 0, tzinfo=UTC),
+        assignee=assignee,
+        form_key=None,
+    )
+    return SimpleNamespace(
+        item=item, task={"id": "t1", "assignee": assignee}, assignee_name=holder_name, me=me
+    )
+
+
+def test_follow_up_only_by_the_assignee_and_moves_to_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC2: the holder sets a future follow-up (the item carries it, so the inbox files it under
+    Later); an unassigned task is 409 "Take it first", another's "With <name>", a past date 422,
+    and a task the user can't open stays 404 (`open_task`)."""
+    me = tasks.Person(uuid.uuid4(), {"bd": 1})
+    engine = InboxEngine([])
+    ctx: Any = SimpleNamespace(operaton=engine, db=_Db())
+    now = datetime.now(UTC)
+    later = now + timedelta(days=3)
+    views: dict[str, Any] = {}
+
+    async def open_task(ctx: Any, user_id: uuid.UUID, task_id: str) -> Any:
+        if task_id not in views:
+            raise NotFound("No such task")
+        return views[task_id]
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    views["mine"] = held_view(me, str(me.id))
+    views["free"] = held_view(me, None)
+    views["theirs"] = held_view(me, str(uuid.uuid4()), "Ravi")
+
+    item = asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
+    assert item.follow_up == later and engine.follow_ups == [("mine", later)]
+    assert item.follow_up > now  # Later, not Now
+    asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", None))
+    assert engine.follow_ups[-1] == ("mine", None)
+
+    with pytest.raises(errors.Conflict, match="Take it first"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "free", later))
+    with pytest.raises(errors.Conflict, match="With Ravi"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "theirs", later))
+    with pytest.raises(errors.FormInvalid) as e:
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", now - timedelta(minutes=1)))
+    assert e.value.errors[0].path == "/at"
+    with pytest.raises(NotFound):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "elsewhere", later))
+    assert len(engine.follow_ups) == 2  # none of the refusals reached Operaton
+
+
+def test_both_candidates_see_it_until_one_takes_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC3: a task naming two candidate users is in both inboxes (the third query), and once one
+    takes it, it is only in theirs. Both may open it; once taken, only the holder may submit."""
+    ana = tasks.Person(uuid.uuid4(), {})
+    raj = tasks.Person(uuid.uuid4(), {})
+    other = tasks.Person(uuid.uuid4(), {})
+    t = op_task("review", candidates=[str(ana.id), str(raj.id)])
+    engine = InboxEngine([t])
+    ctx = inbox(monkeypatch, engine, {p.id: p for p in (ana, raj, other)})
+
+    def listed(p: tasks.Person) -> list[str]:
+        return [i.id for i in asyncio.run(tasks.list_tasks(ctx, p.id))]
+
+    assert listed(ana) == ["review"] and listed(raj) == ["review"] and listed(other) == []
+    asked = [{k: v for k, v in q.items() if k != "sorting"} for q in engine.queries]
+    assert {"candidateUser": str(ana.id), "unassigned": True} in asked
+    assert tasks.may_open(raj, t, set(), None, {str(ana.id), str(raj.id)}) is True
+    with pytest.raises(NotFound):
+        tasks.may_open(other, t, set(), None, {str(ana.id), str(raj.id)})
+
+    t["assignee"] = str(ana.id)  # Ana takes it
+    assert listed(ana) == ["review"] and listed(raj) == []
+    assert tasks.may_open(raj, t, set(), None, {str(ana.id), str(raj.id)}) is False
+    assert tasks.may_open(ana, t, set(), None, {str(ana.id), str(raj.id)}) is True
+
+
+def test_a_multiple_user_field_is_sent_to_the_engine_as_a_comma_list() -> None:
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert tasks.routing_values(["reviewers", "tags"], {"reviewers": [a, b], "tags": ["x"]}) == {
+        "reviewers": f"{a},{b}",  # plain: `candidateUsers` reads it as it is
+        "tags": ",x,",  # a list of options, comma-wrapped (#214)
+    }
+
+
+def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#250: `team` also asks Operaton for each team member's `candidateUser` tasks, so a step
+    naming people (not a group) shows to the lead."""
+    lead = tasks.Person(uuid.uuid4(), {"bd": 2})
+    ana, raj = uuid.uuid4(), uuid.uuid4()
+    t = op_task("review", candidates=[str(ana)])
+    engine = InboxEngine([t])
+    ctx = inbox(monkeypatch, engine, {lead.id: lead})
+
+    async def active(conn: Any) -> None:
+        return None
+
+    async def members(conn: Any, departments: Any) -> list[uuid.UUID]:
+        assert set(departments) == {"bd"}
+        return [ana, raj]
+
+    monkeypatch.setattr(tasks.releases, "active_release", active)
+    monkeypatch.setattr(tasks, "team_members", members)
+    asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
+    asked = {q.get("candidateUser") for q in engine.queries}
+    assert {str(ana), str(raj)} <= asked
+
+
+class _Created:
+    """`select created_by from app.cases`: the starter of the case."""
+
+    def __init__(self, who: uuid.UUID) -> None:
+        self.who = who
+
+    async def __aenter__(self) -> "_Created":
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+    async def execute(self, *_: Any, **__: Any) -> Any:
+        return SimpleNamespace(scalar_one_or_none=lambda: self.who)
+
+
+@pytest.mark.parametrize(
+    ("starter_level", "barred"),
+    [
+        (2, True),  # the top level: nobody is above, the step fell back to bd L2: barred
+        (1, False),  # BD L2 is above them, and is not them
+    ],
+)
+def test_the_initiator_is_barred_from_a_relative_step_that_fell_back(
+    monkeypatch: pytest.MonkeyPatch, starter_level: int, barred: bool
+) -> None:
+    """A top-level starter's case has a relative `up: 1` step: it goes to the department's top
+    level at start (no refusal), and the initiator, who is in that group, can't approve it."""
+    me = uuid.uuid4()
+    wf, tid = _with_approval(UP1, skippable=True)
+    step = f"{tid}__appr_up1"
+
+    async def decisions(_ctx: Any, _case: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def person(_conn: Any, who: uuid.UUID) -> tasks.Person:
+        return tasks.Person(who, {"bd": starter_level})
+
+    monkeypatch.setattr(tasks, "decisions", decisions)
+    monkeypatch.setattr(tasks, "person", person)
+    ctx = SimpleNamespace(db=SimpleNamespace(connect=lambda: _Created(me)))
+    view = SimpleNamespace(
+        release=SimpleNamespace(workflow=wf),
+        task={"taskDefinitionKey": step},
+        case=SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"]),
+    )
+    got = asyncio.run(tasks.barred_approvers(ctx, view))  # type: ignore[arg-type]
+    assert (me in got) is barred
+    if barred:
+        with pytest.raises(errors.Forbidden, match="someone else must approve"):
+            asyncio.run(tasks.refuse_self_approval(ctx, view, me))  # type: ignore[arg-type]
+
+
+def test_a_barred_user_reads_the_step_but_may_not_claim_or_submit_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step opens read-only with the separation-of-duties message."""
+    me = uuid.uuid4()
+    wf, tid = _with_approval([{"approver": {"department": "bd", "level": 2}}])
+    step = f"{tid}__appr_bd_L2"
+
+    async def barred(*_: Any) -> set[uuid.UUID]:
+        return {me}
+
+    monkeypatch.setattr(tasks, "_barred", barred)
+    task = {"id": "t", "taskDefinitionKey": step, "processDefinitionId": "p", "assignee": None}
+    case = SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"], started_version=1)
+    release = SimpleNamespace(workflow=wf, forms={f"zm:{step}": {"schema": {}, "layout": []}})
+
+    async def _items(*_: Any) -> list[Any]:
+        return [(SimpleNamespace(assignee_name=None), case, {"department": "bd"})]
+
+    async def release_for_task(*_: Any) -> Any:
+        return release
+
+    async def person(*_: Any) -> tasks.Person:
+        return tasks.Person(me, {"bd": 2})
+
+    class Engine:
+        async def get_task(self, _id: str) -> dict[str, Any]:
+            return task
+
+        async def identity_links(self, _id: str) -> list[dict[str, str]]:
+            return [{"groupId": "bd__L2"}]
+
+    class Conn:
+        async def __aenter__(self) -> "Conn":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+    monkeypatch.setattr(tasks, "_items", _items)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "_form_key", lambda t: f"zm:{step}")
+    monkeypatch.setattr(tasks.releases, "release_for_task", release_for_task)
+    monkeypatch.setattr(tasks, "binding", lambda form, *_: form)
+    monkeypatch.setattr(tasks, "visible_form", lambda form, *_: form)
+    monkeypatch.setattr(tasks, "hidden_fields", lambda *_: set())
+
+    async def active(_conn: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks.releases, "active_release", active)
+    ctx = SimpleNamespace(operaton=Engine(), db=SimpleNamespace(connect=lambda: Conn()))
+    view = asyncio.run(tasks.open_task(ctx, me, "t"))  # type: ignore[arg-type]
+    assert view.editable is False and view.read_only_reason == tasks.SELF_APPROVAL

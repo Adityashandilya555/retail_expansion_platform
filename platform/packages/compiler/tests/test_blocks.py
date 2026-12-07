@@ -1,12 +1,17 @@
 """Decision blocks and parallel lanes compile to matched gateways (#215)."""
 
 import copy
+import json
 import xml.etree.ElementTree as ET
 from typing import Any
 
+import pytest
+
 from zm_compiler import compile
+from zm_schema.versioning import upgrade
 
 from .conftest import TWO_STAGE, doc
+from .test_compile import EVERY
 
 NS = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
 LEGAL = {"department": "legal", "level": 1}
@@ -119,3 +124,29 @@ def test_lanes_hold_sequences_with_approvals_and_loops() -> None:
     assert ("check_gw", "setup") in [(s, t) for s, t, _ in f]  # the rework loop, in its lane
     assert sorted(s for s, t, _ in f if t == "both__join") == ["both__lane0", "both__lane1"]
     assert ("both__join", "after", None) in f
+
+
+def test_a_default_flow_from_a_gateway_that_is_not_exclusive_is_a_compile_error() -> None:
+    from zm_compiler.bpmn import CompileError, Proc
+
+    p = Proc("p", "P", startable=False)
+    p.node("a", "start", "A")
+    p.node("b", "end", "B")
+    with pytest.raises(CompileError, match="exclusive gateway"):
+        p.flow("a", "b", default=True)
+
+
+def test_a_start_case_step_in_a_lane_runs_and_waits_there() -> None:
+    """#215 with #223: a start-case step is a step of a lane like any other; its wait sits
+    between it and the lane's end."""
+    data = upgrade(json.loads(EVERY.read_text()))
+    tasks = data["flows"][0]["stages"][0]["tasks"]
+    i = next(i for i, t in enumerate(tasks) if t.get("id") == "bd_open_follow_up")
+    peers = next(t for t in tasks if t.get("id") == "bd_peers")
+    tasks[i] = {"key": "follow", "lanes": [[tasks[i]], [peers]]}
+    tasks.remove(peers)
+    root = ET.fromstring(compile(doc(data), "ec").bpmn["zm_ec__every__bd.bpmn"])
+    found = {(s, t) for s, t, _ in flows(root)}
+    assert ("follow__split", "bd_open_follow_up") in found
+    assert ("bd_open_follow_up", "bd_open_follow_up_wait") in found
+    assert ("bd_open_follow_up_wait", "follow__lane0") in found

@@ -6,6 +6,7 @@ import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, useBlocksApi } from "../../src/api";
+import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
@@ -158,6 +159,7 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
   return (
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
+      {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
       {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
       {delegation?.resolved_at && (
         <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
@@ -337,6 +339,12 @@ export function CaseTasks({ ui, page }: BlockProps) {
               ) : (
                 <Accordion
                   variant="separated"
+                  // no height animation: a panel's comments, form and people load after it opens, so
+                  // the height measured on open is too short and the panel clips its own fields
+                  // (overflow hidden) until a second animation catches up. A field focused or
+                  // clicked meanwhile scrolls the clipped panel and then jumps back, and a picker's
+                  // dropdown hides while its input is out of view.
+                  transitionDuration={0}
                   value={open}
                   onChange={(id) =>
                     setParams(
@@ -358,7 +366,15 @@ export function CaseTasks({ ui, page }: BlockProps) {
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
                       </Accordion.Control>
-                      <Accordion.Panel>{open === t.id && <TaskForm id={t.id} caseLabel={label} />}</Accordion.Panel>
+                      <Accordion.Panel>
+                        {open === t.id && (
+                          <Stack gap="lg">
+                            {/* above the form: its Submit stays the panel's last button */}
+                            <CommentThread code={c.code} taskId={t.id} title="Task comments" />
+                            <TaskForm id={t.id} caseLabel={label} />
+                          </Stack>
+                        )}
+                      </Accordion.Panel>
                     </Accordion.Item>
                   ))}
                 </Accordion>

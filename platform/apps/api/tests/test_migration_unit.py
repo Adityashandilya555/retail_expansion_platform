@@ -7,6 +7,7 @@ check (`zm_api.migration`) against a fake Operaton. `test_migration.py` runs it 
 """
 
 import asyncio
+import copy
 from types import SimpleNamespace
 from typing import Any
 
@@ -379,3 +380,90 @@ def test_a_removed_inner_stage_names_the_stage() -> None:
 
     found = assess(Gone(), release(2, SUB_DOC), old_doc=SUB_DOC)
     assert found.problems == ["Stage AML screen isn't in v2"]
+
+
+# --- parallel groups renamed in schema v4 (issue 215) -----------------------------------------
+
+NSO = f"{MAIN}__nso"
+
+
+def v3_of(doc: dict[str, Any]) -> dict[str, Any]:
+    """The release as schema v3 stored it: each parallel block back to a `parallel` group."""
+    old = copy.deepcopy(doc)
+    old["schema_version"] = 3
+    for stage in old["flows"][0]["stages"]:
+        stage["tasks"] = [
+            {"parallel": [lane[0] for lane in t["lanes"]]} if "lanes" in t else t
+            for t in stage.get("tasks", [])
+        ]
+    return old
+
+
+class LanesOperaton(FakeOperaton):
+    """The nso stage: a case with one lane done waits at the join of its parallel group."""
+
+    async def definitions_in(self, deployment_id: str) -> list[dict[str, Any]]:
+        n = deployment_id[-1]
+        return [{"id": f"{k}:{n}", "key": k} for k in (MAIN, STAGE, NSO)]
+
+    async def generate_migration(self, source: str, target: str) -> dict[str, Any]:
+        # as Operaton does: equal ids only, gateways and events that differ are not mapped
+        self.generated.append((source, target))
+        ids = {MAIN: ["call_nso"], NSO: ["nso_signoff", "nso_project_signoff"]}.get(
+            source.split(":")[0], []
+        )
+        return {
+            "sourceProcessDefinitionId": source,
+            "targetProcessDefinitionId": target,
+            "instructions": [{"sourceActivityIds": [a], "targetActivityIds": [a]} for a in ids],
+        }
+
+
+def test_a_v3_parallel_groups_gateways_map_to_the_v4_blocks() -> None:
+    new = release(2)
+    old = release(1, v3_of(new.workflow))
+    nso = next(s for s in new.workflow["flows"][0]["stages"] if s["key"] == "nso")
+    group = next(i for i, t in enumerate(nso["tasks"]) if "lanes" in t)
+    block = nso["tasks"][group]["key"]
+    assert block == "nso_signoff_lanes"
+    assert migration.parallel_renames(old, new) == {
+        NSO: {f"split{group}": f"{block}__split", f"join{group}": f"{block}__join"}
+    }
+
+    async def plan() -> migration.Plan | None:
+        plans = await migration.Plans.between(LanesOperaton(), old, new)  # type: ignore[arg-type]
+        return await plans.of(NSO)
+
+    found = asyncio.run(plan())
+    assert found is not None
+    assert {f"split{group}", f"join{group}", "nso_signoff"} <= found.mapped
+    assert {"sourceActivityIds": [f"join{group}"], "targetActivityIds": [f"{block}__join"]} in (
+        found.body["instructions"]
+    )
+
+
+def test_no_renames_between_releases_of_one_shape_or_when_the_counts_differ() -> None:
+    new = release(2)
+    assert migration.parallel_renames(release(1), new) == {}  # v4 to v4: ids are equal
+    old = release(1, v3_of(new.workflow))
+    nso = next(s for s in old.workflow["flows"][0]["stages"] if s["key"] == "nso")
+    nso["tasks"].append({"parallel": [nso["tasks"][0], nso["tasks"][0]]})  # one group more
+    assert migration.parallel_renames(old, new) == {}
+
+
+def test_a_case_at_an_unmapped_join_is_told_to_wait_for_its_other_lane() -> None:
+    class AtJoin(LanesOperaton):
+        async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": "s1", "definitionId": f"{NSO}:1"}]
+
+        async def activity_instances(self, instance: str) -> dict[str, Any]:
+            if instance == "p1":
+                return tree(act("call_nso", "callActivity", "NSO"))
+            return tree(act("join2", "parallelGateway", "join2"))
+
+    found = assess(AtJoin())  # v4 to v4: nothing renamed, so the join has no instruction
+    assert found.problems == [
+        "A step is waiting for its other lane; move it once that lane finishes"
+    ]
+    old_doc = v3_of(release(2).workflow)
+    assert assess(AtJoin(), old_doc=old_doc).problems == []  # renamed: it moves

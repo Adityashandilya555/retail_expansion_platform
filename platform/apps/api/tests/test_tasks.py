@@ -54,6 +54,7 @@ USERS = {
     "bd2": ("bd", 2),
     "legal1": ("legal", 1),
     "legal2": ("legal", 2),
+    "legal2b": ("legal", 2),  # the second Legal L2: approves what legal2 filed (#217)
     # who the user-field tests (#171) pick, and who does the steps around them
     "design1": ("design", 1),
     "design2": ("design", 2),
@@ -219,6 +220,39 @@ def workflow() -> dict[str, Any]:
             ],
         }
     )
+    # #217 separation of duties: Legal L2 files, and the approval is Legal L2's too, so whoever
+    # filed is in the approving group and must still be kept from it
+    doc["flows"].append(
+        {
+            "key": "sod",
+            "name": "Separation of duties",
+            "case_label": "Filing",
+            "case_code": {"pattern": "SD-{seq:3}"},
+            "start": {
+                "performers": [{"department": "legal", "level": 2, "or_above": True}],
+                "form": "permit_start",
+            },
+            "stages": [
+                {
+                    "key": "sod_legal",
+                    "name": "Filing",
+                    "department": "legal",
+                    "tasks": [
+                        {
+                            "id": "sod_file",
+                            "name": "File it",
+                            "performer": {"department": "legal", "level": 2},
+                            "form": "permit_work",
+                            "approval": {
+                                "chain": [{"approver": {"department": "legal", "level": 2}}],
+                                "allow_self": False,
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+    )
     return doc
 
 
@@ -351,13 +385,14 @@ def world() -> Iterator[World]:
                     next(iter(keys.values())),
                     values={"initiator": str(uuid.uuid4()), "initiator_groups": ",,"},
                 )
-                # the first task sits in a stage process an async job starts (#261): wait for it
-                found: list = []
-                for _ in range(100):
+                # #261: stage starts are async, so the first task, in a stage
+                # process, appears once the job executor runs: poll for it
+                found: list[dict[str, Any]] = []
+                for _ in range(80):
                     found = await qsr.operaton.list_tasks({"processDefinitionKeyLike": "%"})
                     if found:
                         break
-                    await asyncio.sleep(0.2)
+                    await asyncio.sleep(0.25)
                 assert released.version == 1 and found
                 return ids, slugs, users, found[0]["id"]
 
@@ -981,6 +1016,39 @@ def test_an_approval_chain_with_send_back_choices_and_reject_reasons(world: Worl
     assert case["status"] == "closed"
     rejected = next(h for h in case["history"] if h["outcome"] == "reject")
     assert (rejected["reason"], rejected["reason_label"]) == ("title", "Title not clear")
+
+
+def test_whoever_filed_a_step_may_read_but_not_claim_or_submit_its_approval(world: World) -> None:
+    """#217: the filer is in the approving group (Legal L2), so they see the approval step, but
+    it is read-only to them with the separation-of-duties message, claiming it is a 403 and so is
+    submitting it; it stays free for the other Legal L2, who approves it."""
+    started = world.start("legal2", "sod", {"permit_site": "Koramangala"})
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    world.do("legal2", "sod_file", code)
+    step = world.task("legal2b", "zm:sod_file__appr_legal_L2", code)
+    mine = world.auth("legal2")
+    detail = world.http.get(f"/app/tasks/{step['id']}", headers=mine)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["editable"] is False
+    assert "someone else must approve" in detail.json()["read_only_reason"]
+
+    claim = world.http.post(f"/app/tasks/{step['id']}/claim", headers=mine)
+    assert claim.status_code == 403, claim.text
+    assert "someone else must approve" in claim.text
+    sent = world.submit("legal2", step["id"], outcome="approve")
+    assert sent.status_code == 403, sent.text
+    assert "someone else must approve" in sent.text
+    # nothing was taken: the step is still unassigned and the other Legal L2 approves it
+    free = world.http.get(f"/app/tasks/{step['id']}", headers=world.auth("legal2b")).json()
+    assert free["editable"] is True and free["read_only_reason"] is None
+    assert free["task"]["assignee"] is None
+    world.do("legal2b", "sod_file__appr_legal_L2", code, outcome="approve")
+    status = eventually(
+        lambda: world.http.get(f"/app/cases/{code}", headers=mine).json()["status"],
+        lambda found: found == "completed",
+    )
+    assert status == "completed"
 
 
 def test_a_case_starts_with_its_flows_routing_variables_null(world: World, mx1: dict) -> None:

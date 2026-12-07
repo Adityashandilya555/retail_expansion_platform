@@ -1,0 +1,227 @@
+"""Due-soon reminders (#219): email whoever a task is waiting on before it is due.
+
+A window `w` of a task's SLA (`remind`) fires once, when `due - w <= now < due`. The pass claims
+(Operaton task id, `remind:<w>`) in `app.sla_notices` before sending, so the next pass skips it;
+a failed send deletes the claim, so the next pass retries. Escalation notices ("escalated to
+you") aren't sent here: `zm_worker.notify` reads the same identity-link history (#231), which
+also gives a claimed reminder an in-app `due_soon` event.
+"""
+
+import logging
+import os
+from collections import Counter
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy import text
+
+from zm_api import notifications, releases
+from zm_api.context import ClientContext
+from zm_api.errors import NotFound
+from zm_compiler.compile import _Compiler
+from zm_schema import WorkflowV1
+from zm_schema.semantics import LEVEL_GROUP, ROLE_GROUP, duration_seconds, stage_tasks
+from zm_schema.subflows import flat_stage_models
+from zm_schema.versioning import upgrade
+from zm_worker import invites
+
+log = logging.getLogger("zm_worker.reminders")
+
+
+def windows(wf: WorkflowV1) -> dict[str, list[int]]:
+    """Task definition key -> reminder windows in seconds, for tasks whose SLA has a due."""
+    out: dict[str, list[int]] = {}
+    for flow in wf.flows:
+        for stage in flat_stage_models(wf, flow):  # a shared sub-flow's stages too (#252)
+            for t, _, _ in stage_tasks(stage, ""):
+                if t.sla and t.sla.due is not None and t.sla.remind:
+                    out[t.id] = [duration_seconds(w) for w in t.sla.remind]
+                sla = t.approval.sla if t.approval else None
+                if sla and sla.due is not None and sla.remind:
+                    for aid in _Compiler.approval_ids(t):
+                        out[aid] = [duration_seconds(w) for w in sla.remind]
+    return out
+
+
+def _operaton_time(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+
+_ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active'"
+
+
+async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(user id, email) of the active people a target names: `{user: id}`, `{department, level}`
+    (that level's members, `app.memberships`) or `{role: key}` (`app.role_holders`). The one
+    resolution reminders (#219) and notifications (#231) share."""
+    if "user" in target:
+        where, params = "where u.id::text = :a", {"a": target["user"]}
+    elif "department" in target:
+        join = "join app.memberships m on m.user_id = u.id where m.department = :a"
+        where, params = (
+            f"{join} and m.level = :b",
+            {"a": target["department"], "b": target["level"]},
+        )
+    elif "role" in target:
+        join = "join app.role_holders h on h.user_id = u.id where h.role = :a"
+        where, params = join, {"a": target["role"]}
+    else:
+        return []
+    async with ctx.db.connect() as conn:
+        rows = (await conn.execute(text(_ACTIVE.format(where)), params)).all()
+    return [(str(uid), str(email)) for uid, email in rows]
+
+
+def group_target(group: str) -> dict[str, Any] | None:
+    """The target an Operaton candidate group stands for (`<dept>__L<n>`, `role__<key>`)."""
+    if LEVEL_GROUP.fullmatch(group):
+        dept, _, level = group.rpartition("__L")
+        return {"department": dept, "level": int(level)}
+    if ROLE_GROUP.fullmatch(group):
+        return {"role": group.removeprefix("role__")}
+    return None
+
+
+async def people(ctx: ClientContext, task: dict[str, Any]) -> list[tuple[str, str]]:
+    """The assignee, else the candidate users and the members of the candidate groups."""
+    targets: list[Mapping[str, Any]] = []
+    if task.get("assignee"):
+        targets.append({"user": task["assignee"]})
+    else:
+        for link in await ctx.operaton.identity_links(task["id"]):
+            if link.get("userId"):
+                targets.append({"user": link["userId"]})
+            elif found := group_target(link.get("groupId") or ""):
+                targets.append(found)
+    out: dict[str, str] = {}
+    for target in targets:
+        for uid, email in await recipients_for(ctx, target):
+            out.setdefault(email, uid)
+    return [(uid, email) for email, uid in out.items()]
+
+
+async def recipients(ctx: ClientContext, task: dict[str, Any]) -> list[str]:
+    """Emails of the assignee, else of the candidate users and the members of the candidate
+    groups (`<dept>__L<n>` from `app.memberships`, `role__<key>` from `app.role_holders`)."""
+    return [email for _, email in await people(ctx, task)]
+
+
+async def send(
+    ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
+) -> Counter[str]:
+    """Remind for every due task inside a window: counts `reminded`, `remind_failed`. The
+    `due_soon` event (the bell, #231) is emitted every pass, mail or not; the email claim and send
+    run only with a mail client, so a reminder missed without one goes out once there is one."""
+    now = now or datetime.now(UTC)
+    out: Counter[str] = Counter()
+    # A task is reminded by the windows of its own release (its process definition's deployment),
+    # not the active one's: a case on an older release keeps that release's SLA. Cached per
+    # release within the pass; a task with no release or no windows is left alone.
+    wins_of: dict[int, dict[str, list[int]]] = {}
+    release_of: dict[str, int | None] = {}
+
+    async def wins_for(task: dict[str, Any]) -> dict[str, list[int]]:
+        definition = task.get("processDefinitionId") or ""
+        if definition not in release_of:
+            try:
+                release = await releases.release_for_task(ctx, definition)
+            except NotFound:
+                release_of[definition] = None
+            else:
+                release_of[definition] = release.version
+                if release.version not in wins_of:
+                    doc = WorkflowV1.model_validate(
+                        upgrade(dict(release.workflow)), context={"structural_only": True}
+                    )
+                    wins_of[release.version] = windows(doc)
+        version = release_of[definition]
+        return {} if version is None else wins_of[version]
+
+    # every task with a due still ahead: which windows apply depends on its release
+    found = await ctx.operaton.all_tasks({"dueAfter": _operaton_time(now)})
+    base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
+    cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
+    for task in found:
+        if not task.get("due"):
+            continue
+        due = datetime.fromisoformat(task["due"])
+        for w in (await wins_for(task)).get(task["taskDefinitionKey"], []):
+            if not due - timedelta(seconds=w) <= now < due:
+                continue
+            kind = f"remind:{w}"
+            who = await people(ctx, task)
+            if cases is None:
+                cases = await _cases_of(ctx, found)
+            if (case := cases.get(task["id"])) is not None:  # #231: the bell hears of it too
+                async with ctx.db.begin() as conn:
+                    await notifications.emit(
+                        conn,
+                        "due_soon",
+                        case.id,
+                        f"due_soon:{task['id']}:{w}",
+                        task_id=task["id"],
+                        task_key=task["taskDefinitionKey"],
+                        payload={"users": [uid for uid, _ in who], "name": task["name"]},
+                    )
+            if mail is None:
+                continue  # nothing claimed: the email goes out once mail is configured
+            async with ctx.db.begin() as conn:
+                claimed = (
+                    await conn.execute(
+                        text(
+                            "insert into app.sla_notices (operaton_task_id, kind)"
+                            " values (:t, :k) on conflict do nothing returning 1"
+                        ),
+                        {"t": task["id"], "k": kind},
+                    )
+                ).first()
+            if claimed is None:
+                continue
+            try:
+                for _, to in who:
+                    await invites.email(
+                        mail,
+                        to,
+                        f"Due soon: {task['name']}",
+                        f"{task['name']} is due {due.astimezone(UTC):%d %b %Y %H:%M} UTC."
+                        f" Open it: {base}\n",
+                        f"{task['id']}:{kind}:{to}",
+                    )
+            except httpx.HTTPError as e:
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+                log.warning(
+                    "reminder not sent (%s)",
+                    status or type(e).__name__,
+                    extra={"client": ctx.client.slug},
+                )
+                async with ctx.db.begin() as conn:
+                    await conn.execute(
+                        text(
+                            "delete from app.sla_notices where operaton_task_id = :t and kind = :k"
+                        ),
+                        {"t": task["id"], "k": kind},
+                    )
+                out["remind_failed"] += 1
+                continue
+            out["reminded"] += 1
+    return out
+
+
+async def _cases_of(ctx: ClientContext, found: list[dict[str, Any]]) -> dict[str, Any]:
+    """Task id -> its case: a task of a stage process finds it through its instance's business
+    key; a task of no case of ours is left out."""
+    from zm_api import tasks
+
+    instances = await ctx.operaton.process_instances(
+        sorted({t["processInstanceId"] for t in found if t.get("processInstanceId")})
+    )
+    business = {i["id"]: i.get("businessKey") for i in instances}
+    async with ctx.db.connect() as conn:
+        by_code = await tasks._cases_by_code(conn, [k for k in business.values() if k])
+    return {
+        t["id"]: by_code[key]
+        for t in found
+        if (key := business.get(t.get("processInstanceId"))) in by_code
+    }

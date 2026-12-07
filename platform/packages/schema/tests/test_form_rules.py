@@ -109,6 +109,20 @@ def test_a_field_that_assigns_a_step_is_never_hidden() -> None:
     ), found
 
 
+def test_a_people_field_that_assigns_a_step_is_never_hidden() -> None:
+    """#221 with #250: `people_from_field` assigns a step as `from_field` does."""
+
+    def people(d: dict[str, Any]) -> None:
+        rule = {"field": "msme_registered", "op": "is_true"}
+        _with_reviewer(d, multiple=True, visible_if=rule)
+        d["flows"][0]["stages"][1]["tasks"][0]["performer"] = {"people_from_field": "reviewer"}
+
+    found = errors(people)
+    assert any(
+        e.startswith("fields.reviewer.visible_if: 'reviewer' assigns a step") for e in found
+    ), found
+
+
 def test_a_pattern_python_and_the_browser_both_read() -> None:
     assert pattern_problem("[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]") is None
     assert pattern_problem("(?:ab)+c") is None

@@ -23,8 +23,9 @@ steps are recorded in the same table (`kind`).
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -32,7 +33,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, tasks
+from zm_api import approvals, notifications, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
 from zm_schema import approvals as policy
@@ -182,7 +183,7 @@ async def people(ctx: ClientContext) -> Everyone:
                     "select u.id, u.name, u.email, m.department, m.level, h.role from app.users u"
                     " left join app.memberships m on m.user_id = u.id"
                     " left join app.role_holders h on h.user_id = u.id"
-                    " where u.status = 'active' order by u.name, u.email"
+                    " where u.status = 'active' and not u.is_system order by u.name, u.email"
                 )
             )
         ).all()
@@ -237,10 +238,12 @@ async def reassignable(
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
+    # separation of duties (#217): whoever may not approve the step is not offered it
+    barred = {str(u) for u in await tasks.barred_approvers(ctx, view)}
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         department = stage.get("department")
-        people = await eligible(ctx, task_id, department)
+        people = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
         return Reassignable(
             view, None, tasks.Pickable(names.get(department or "", department), people)
         )
@@ -250,7 +253,9 @@ async def reassignable(
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
-    return Reassignable(view, field, tasks._listed(workflow, flow, field, found, form))
+    listed = tasks._listed(workflow, flow, field, found, form)
+    listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
+    return Reassignable(view, field, listed)
 
 
 @dataclass(frozen=True)
@@ -290,6 +295,11 @@ async def reassign(
         if group is None:  # an approver from a field (#217) has none either
             raise Conflict(NO_GROUP)
     else:
+        if to is not None and to in await tasks.barred_approvers(ctx, view):
+            raise UnprocessableContent(
+                tasks.SELF_APPROVAL,
+                errors=[FieldError(path="/user_id", message=tasks.SELF_APPROVAL)],
+            )
         picked = {p.id: p for p in found.pickable.people}.get(str(to))
         if picked is None:
             raise UnprocessableContent(
@@ -516,7 +526,17 @@ async def record(
             "g": to_group,
         },
     )
-    # #231: notify
+    if kind == "reassign" and to_user is not None and to_user != by:  # #231
+        await notifications.emit(
+            conn,
+            "task_assigned",
+            view.case.id,
+            f"task_assigned:{task_id}:{to_user}:{int(datetime.now(UTC).timestamp() * 1000)}",
+            task_id=task_id,
+            task_key=task_def_key,
+            actor=by,
+            payload={"user": str(to_user)},
+        )
 
 
 def _uuid(value: Any) -> UUID | None:

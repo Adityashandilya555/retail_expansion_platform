@@ -1,10 +1,10 @@
 // The Publish dialog (#43, S2-09): what changes against the live release, the owner's migration decisions (#66),
 // what must be fixed first, then the confirm. Publishing itself is S1-08b's endpoint; it checks the draft again, so
 // a check that couldn't run here doesn't block it.
-import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text } from "@mantine/core";
+import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { Notice, notifyInfo } from "@zm/ui";
+import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
@@ -272,5 +272,76 @@ export function PublishDialog({
         </Group>
       </Stack>
     </Modal>
+  );
+}
+
+/** "Save as template" on a published release (#227, S3-29): the release's workflow becomes a template other
+ * clients and the agent can start from. The key can't change once saved; the owner names it here. */
+export function SaveAsTemplate({ clientId, version }: { clientId: string; version: number }) {
+  const [opened, setOpened] = useState(false);
+  const [key, setKey] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  function close() {
+    setOpened(false);
+    setFailed(null);
+  }
+
+  async function save() {
+    setBusy(true);
+    setFailed(null);
+    try {
+      await must(
+        api.POST("/owner/clients/{client_id}/templates", {
+          params: { path: { client_id: clientId } },
+          body: { key: key.trim(), name: name.trim(), version },
+        }),
+      );
+      notifyInfo("Template saved", `${name.trim()} is ready to start from.`);
+      setKey("");
+      setName("");
+      close();
+    } catch (e) {
+      const message = e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save the template.";
+      setFailed(message);
+      notifyError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Button size="compact-sm" variant="default" onClick={() => setOpened(true)} aria-label={`Save v${version} as template`}>
+        Save as template
+      </Button>
+      <Modal opened={opened} onClose={close} title={`Save v${version} as a template`}>
+        <Stack>
+          <TextInput
+            label="Key"
+            description="Letters, digits and _, starting with a letter; it can't change."
+            required
+            value={key}
+            onChange={(e) => setKey(e.currentTarget.value)}
+          />
+          <TextInput label="Name" required value={name} onChange={(e) => setName(e.currentTarget.value)} />
+          {failed && (
+            <Notice tone="error" title="Not saved">
+              <Text size="sm">{failed}</Text>
+            </Notice>
+          )}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={close}>
+              Cancel
+            </Button>
+            <Button loading={busy} disabled={!key.trim() || !name.trim()} onClick={() => void save()}>
+              Save template
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
   );
 }

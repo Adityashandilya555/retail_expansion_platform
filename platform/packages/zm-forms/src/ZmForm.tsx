@@ -1,4 +1,4 @@
-import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type SelectProps, type TextInputProps } from "@mantine/core";
+import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
@@ -28,6 +28,8 @@ export type ZmFormProps = {
   files?: FileApi;
   /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
   loadPeople?: (field: string) => Promise<People>;
+  /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
+  submitLabel?: string;
 };
 
 export type Person = { id: string; name: string; email: string };
@@ -93,7 +95,7 @@ function personOf(value: unknown): { id: string; name?: string } | null {
 /** A `user` field: a searchable list from `load`, fetched once per field; disabled without one. Each option shows
  * the person's email under their name (two people may share one). The value it holds always shows, by its name when
  * known; loading, a failed load (with Try again) and an empty list each say so. */
-function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProps, "value"> & { name: string; load?: ZmFormProps["loadPeople"]; value: unknown; editable: boolean }) {
+function PersonPicker({ name, load, value, editable, multiple = false, ...props }: Omit<SelectProps, "value" | "onChange"> & { name: string; load?: ZmFormProps["loadPeople"]; value: unknown; editable: boolean; multiple?: boolean; onChange: (v: string | string[] | null) => void }) {
   const [attempt, setAttempt] = useState(0);
   // what a load gave (null when it failed), kept with the loader and attempt it answers: a new
   // loader or a retry makes it stale, so the list and the failure reset without a setState here
@@ -120,9 +122,13 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
     found?.people.length === 0 ? `No one${found.department ? ` in ${found.department}` : ""} can be picked yet. Ask your client admin to add someone.` : undefined;
   const emails = new Map(found?.people.map((p) => [p.id, p.email]));
   const data = (found?.people ?? []).map((p) => ({ value: p.id, label: p.name }));
-  const current = personOf(value);
-  if (current && !data.some((o) => o.value === current.id)) {
-    data.unshift({ value: current.id, label: current.name ?? (found ? "Someone no longer on the list" : "Someone picked earlier") });
+  // a `multiple` field holds a list of people; a single one holds one
+  const picked = multiple ? (Array.isArray(value) ? value : []).flatMap((v) => personOf(v) ?? []) : (personOf(value) ?? []);
+  const current = (Array.isArray(picked) ? picked : [picked])[0] ?? null;
+  for (const p of Array.isArray(picked) ? picked : [picked]) {
+    if (!data.some((o) => o.value === p.id)) {
+      data.unshift({ value: p.id, label: p.name ?? (found ? "Someone no longer on the list" : "Someone picked earlier") });
+    }
   }
   const loadError = failed && (
     <>
@@ -132,9 +138,38 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
       </Anchor>
     </>
   );
+  const renderOption: SelectProps["renderOption"] = ({ option }) => (
+    <div>
+      <Text size="sm">{option.label}</Text>
+      {emails.has(option.value) && (
+        <Text size="xs" c="dimmed">
+          {emails.get(option.value)}
+        </Text>
+      )}
+    </div>
+  );
+  if (multiple) {
+    const { onChange, ...rest } = props;
+    return (
+      <MultiSelect
+        {...(rest as Omit<MultiSelectProps, "value" | "onChange" | "data">)}
+        value={(Array.isArray(picked) ? picked : [picked]).map((p) => p.id)}
+        onChange={(v) => onChange(v)}
+        error={loadError ? <>{props.error && <>{props.error}. </>}{loadError}</> : props.error}
+        description={editable && !load ? "Can't load people here" : nobody}
+        searchable
+        clearable
+        disabled={!load}
+        nothingFoundMessage={load && !settled ? "Loading people…" : failed ? "Couldn't load the people to pick from" : (nobody ?? "Nobody by that name")}
+        renderOption={renderOption}
+        data={data}
+      />
+    );
+  }
   return (
     <Select
       {...props}
+      onChange={(v) => props.onChange(v)}
       value={current?.id ?? null}
       error={loadError ? <>{props.error && <>{props.error}. </>}{loadError}</> : props.error}
       description={editable && !load ? "Can't load people here" : nobody}
@@ -142,16 +177,7 @@ function PersonPicker({ name, load, value, editable, ...props }: Omit<SelectProp
       clearable
       disabled={!load}
       nothingFoundMessage={load && !settled ? "Loading people…" : failed ? "Couldn't load the people to pick from" : (nobody ?? "Nobody by that name")}
-      renderOption={({ option }) => (
-        <div>
-          <Text size="sm">{option.label}</Text>
-          {emails.has(option.value) && (
-            <Text size="xs" c="dimmed">
-              {emails.get(option.value)}
-            </Text>
-          )}
-        </div>
-      )}
+      renderOption={renderOption}
       data={data}
     />
   );
@@ -213,7 +239,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
         </Radio.Group>
       );
     case "user":
-      return <PersonPicker {...common} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
+      return <PersonPicker {...common} multiple={field["x-zm-multiple"] === true} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
     case "checklist":
       return <ChecklistField {...common} field={field} value={value} onChange={onChange} />;
     case "line_items":
@@ -256,7 +282,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval, submitLabel = "Submit" }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -436,7 +462,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
               ))
             ) : (
               <Button type="submit" loading={pending !== null} disabled={uploading > 0}>
-                Submit
+                {submitLabel}
               </Button>
             )}
           </Group>
