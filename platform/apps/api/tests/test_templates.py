@@ -10,7 +10,7 @@ from zm_api import cli, templates
 def test_loads_the_disk_templates() -> None:
     found = templates.load_templates()
     assert [t.key for t in found] == ["blank", "matrix-retail", "qsr"]
-    assert all(t.version == 1 and t.workflow["schema_version"] == 1 for t in found)
+    assert all(t.version == 1 and t.workflow["schema_version"] == 2 for t in found)
     assert found[1].name == templates.TEMPLATE_NAMES["matrix-retail"]
 
 

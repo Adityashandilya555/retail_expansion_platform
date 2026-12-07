@@ -551,6 +551,15 @@
             "title": "Stages",
             "type": "array"
           },
+          "starting": {
+            "default": [],
+            "description": "Stages the case is moving to (issue 261): the step before them is done, and the engine starts\nthem within seconds. Show \"Moving to <name>\u2026\"; `stuck`, \"waiting for the owner\".",
+            "items": {
+              "$ref": "#/components/schemas/StartingOut"
+            },
+            "title": "Starting",
+            "type": "array"
+          },
           "status": {
             "enum": [
               "open",
@@ -4451,6 +4460,30 @@
           "ended_at"
         ],
         "title": "StageOut",
+        "type": "object"
+      },
+      "StartingOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "stuck": {
+            "default": false,
+            "description": "The stage's start failed every retry: it waits for the owner (issue 261).",
+            "title": "Stuck",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stage",
+          "name"
+        ],
+        "title": "StartingOut",
         "type": "object"
       },
       "StepOut": {

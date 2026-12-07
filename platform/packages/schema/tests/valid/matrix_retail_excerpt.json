@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "org": {
     "departments": [
       {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "BD Executive"}, {"n": 2, "name": "BD Supervisor"}]},
@@ -76,7 +76,7 @@
               "name": "Licensing",
               "performer": {"department": "legal", "level": 2, "or_above": true},
               "show": ["dd_items", "fire_noc"],
-              "route": [{"when": "!fire_noc", "to": "legal_licensing", "label": "Some pending"}]
+              "route": [{"when": { "not": { "field": "fire_noc", "op": "is_uploaded" } }, "to": "legal_licensing", "label": "Some pending"}]
             }
           ]
         },
