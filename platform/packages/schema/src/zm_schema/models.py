@@ -914,12 +914,30 @@ class Apps(_Model):
 
 
 class Kpi(_Model):
+    """A number the client app shows (blueprint §12), computed in the client's database from
+    stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
+    period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
+    `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
+    open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
+    stage."""
+
     key: Id
     label: Text
-    type: Literal["duration", "count"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
     from_: str | None = Field(default=None, alias="from")
-    """Stage key the measurement starts at."""
+    """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
+    """Stage key the measurement ends at (`count`, `duration`)."""
+    flow: str | None = None
+    """Only this flow's cases; null: every flow's."""
+    per: Literal["month", "week"] | None = None
+    """A series of one point per month or week over the range; null: the value only."""
+    compare: Literal["previous_period"] | None = None
+    """Also the value over the range just before (the tile's delta)."""
+    stat: Literal["median", "mean"] = "median"
+    """How durations are summed up."""
+    visible_to: Audience | None = Field(default=None, min_length=1)
+    """Who gets the KPI, as a nav item's (S3-41); absent: everyone who sees the page."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 

@@ -944,15 +944,46 @@ export interface BlockRef {
     [k: string]: unknown;
   };
 }
+/**
+ * A number the client app shows (blueprint §12), computed in the client's database from
+ * stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
+ * period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
+ * `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
+ * open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
+ * stage.
+ */
 export interface Kpi {
   key: string;
   label: string;
-  type: "duration" | "count";
+  type: "duration" | "count" | "open" | "overdue" | "stage_duration";
   /**
-   * Stage key the measurement starts at.
+   * Stage key the measurement starts at (`duration` only).
    */
   from?: string | null;
+  /**
+   * Stage key the measurement ends at (`count`, `duration`).
+   */
   to?: string | null;
+  /**
+   * Only this flow's cases; null: every flow's.
+   */
+  flow?: string | null;
+  /**
+   * A series of one point per month or week over the range; null: the value only.
+   */
+  per?: ("month" | "week") | null;
+  /**
+   * Also the value over the range just before (the tile's delta).
+   */
+  compare?: "previous_period" | null;
+  /**
+   * How durations are summed up.
+   */
+  stat?: "median" | "mean";
+  /**
+   * Who gets the KPI, as a nav item's (S3-41); absent: everyone who sees the page.
+   */
+  visible_to?: [string, ...string[]] | null;
 }
 /**
  * When a case's date field falls due, start a case of another flow (issue 246).
