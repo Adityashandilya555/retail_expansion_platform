@@ -188,7 +188,9 @@ def test_a_case_resumes_its_session_for_each_turn_and_sums_the_cost() -> None:
     c = case("06-template-not-named")
     qsr = ev.start_doc(case("18-approvals-remove"))
     claude = FakeClaude(answer("Which template?"), answer("Loaded QSR."))
-    result = asyncio.run(ev.run_case(c, FakeVault(qsr, ["load_template"]), claude, "pilot-local"))  # type: ignore[arg-type]
+    result = asyncio.run(
+        ev.run_case(c, FakeVault(qsr, ["load_template"]), ev.ClaudeCode(claude), "pilot-local")
+    )  # type: ignore[arg-type]
     assert result.passed, result.failures
     (first, none), (second, session) = claude.said
     assert "`pilot-local`" in first and c.turns[0] in first and none is None
@@ -199,19 +201,23 @@ def test_a_case_resumes_its_session_for_each_turn_and_sums_the_cost() -> None:
 def test_a_claude_error_fails_the_case_without_grading() -> None:
     c = case("26-ui-kpi-strip")
     claude = FakeClaude(answer("", is_error=True, subtype="error_max_turns"))
-    result = asyncio.run(ev.run_case(c, FakeVault(), claude, "pilot-local"))  # type: ignore[arg-type]
+    result = asyncio.run(ev.run_case(c, FakeVault(), ev.ClaudeCode(claude), "pilot-local"))  # type: ignore[arg-type]
     assert not result.passed and result.error and "error_max_turns" in result.error
 
 
 def test_a_draft_the_checks_cant_read_fails_that_case_only() -> None:
     c = case("22-forms-yes-no")
     vault = FakeVault({"fields": ["not", "a", "map"]}, ["add_field"])
-    result = asyncio.run(ev.run_case(c, vault, FakeClaude(answer("Done.")), "pilot-local"))  # type: ignore[arg-type]
+    result = asyncio.run(
+        ev.run_case(c, vault, ev.ClaudeCode(FakeClaude(answer("Done."))), "pilot-local")
+    )  # type: ignore[arg-type]
     assert not result.passed and result.error and result.error.startswith("grading:")
 
 
 def args(tmp_path: Path) -> argparse.Namespace:
-    return argparse.Namespace(api="http://localhost:8000", client="pilot-local", model="m")
+    return argparse.Namespace(
+        api="http://localhost:8000", client="pilot-local", model="m", driver="claude-code"
+    )
 
 
 def test_a_baseline_case_that_fails_twice_is_a_regression_and_once_is_not(
@@ -247,7 +253,7 @@ def test_a_baseline_case_that_fails_twice_is_a_regression_and_once_is_not(
 
 def test_the_run_needs_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ZM_EVAL_TOKEN", raising=False)
-    assert ev.main(["--only", "01"]) == 2
+    assert ev.main(["--driver", "claude-code", "--only", "01"]) == 2
 
 
 @pytest.mark.parametrize("only", [["0"], ["01", "99"], ["fire"]])

@@ -1,20 +1,30 @@
 """`zm-agent-eval` (S2-17, #48): owner requests run against a local stack, each draft graded.
 
 Each case (`apps/api/tests/agent_eval/cases/NN-<slug>.yaml`) starts the client's draft from a
-template or a fixture, sends its owner turns to Claude Code (`claude -p`, the person's own Claude
-plan) with only the local API's `/mcp` server (#179) as tools, then checks the draft, the change
-log since the start and the last reply. Built-in tools, settings, plugins and other MCP servers
-are off, so the model can touch nothing but the draft. Local only: the vault must be on this
-machine (the draft is reset with SQL), and there is no CI workflow yet. The draft (and its
-template) is put back as it was once the run ends; the run's changes stay in the change log,
-which only takes inserts.
+template or a fixture, sends its owner turns to an agent, then checks the draft, the change log
+since the start and the last reply. Two drivers:
 
-    scripts/local-run.sh                                  # the API on :8000, pilot-local ready
+- `dock` (the default, and CI's `.github/workflows/zm-agent-eval.yml`): the dock's own agent loop
+  (`agent.loop`, S2-05) in this process, on the client's registered vault, with its prompt, tools,
+  model (AGENT_MODEL), effort, caching and budget, called with ANTHROPIC_API_KEY. Each case is a
+  new conversation in the case's `mode`; its cost is the loop's usage at list prices (`PRICES`).
+- `claude-code`: Claude Code (`claude -p`, the person's own Claude plan) with only the local
+  API's `/mcp` server (#179) as tools. Built-in tools, settings, plugins and other MCP servers are
+  off, so the model can touch nothing but the draft; its cost is what Claude Code reports.
+
+Local only: the vault must be on this machine (the draft is reset with SQL). The draft (and its
+template) is put back as it was once the run ends; the run's changes and conversations stay in
+the vault, whose change log and conversations only take inserts.
+
+    scripts/local-run.sh --setup                          # pilot-local registered, draft seeded
+    ANTHROPIC_API_KEY=… uv run zm-agent-eval [--only 07 12 ...] [--update-baseline]
+    # or on a Claude plan, with the API on :8000:
     uv run zm-api owners token --email owner@local.demo   # once; export it as ZM_EVAL_TOKEN
-    uv run zm-agent-eval [--only 07 12 ...] [--client qsr-local] [--update-baseline]
+    uv run zm-agent-eval --driver claude-code [--client qsr-local]
 
-It prints and writes (`agent-eval-report.md`) the pass rate and the cost Claude Code reports, and
-exits 1 below `PASS_RATE`, or when a case in the baseline fails twice in a row (a regression).
+It prints and writes (`agent-eval-report.md`, and `$GITHUB_STEP_SUMMARY` in a GitHub job) the
+pass rate, cost and tokens, and exits 1 below `PASS_RATE`, or when a case in the baseline fails
+twice in a row (a regression).
 
 A case:
 
@@ -51,18 +61,24 @@ import os
 import re
 import sys
 import tempfile
-from dataclasses import dataclass, field
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+import anthropic
 import yaml
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import settings, templates
-from zm_api.agent import tools
+from zm_api.agent import loop, tools
+from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.drafts import validate
+from zm_api.sources import PlatformSources
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import tasks_in
@@ -82,6 +98,20 @@ LOCAL_VAULTS = {  # each local client's vault, as scripts/reset_local.py has the
 }
 TIMEOUT = 15 * 60  # seconds per turn
 REPORT = "agent-eval-report.md"  # in the folder it runs in
+DRIVERS = ("dock", "claude-code")
+# the report's token names, and the loop's usage keys (`done {usage}`) for each
+USAGE = {
+    "input": "input_tokens",
+    "cache_read": "cache_read_input_tokens",
+    "cache_write": "cache_creation_input_tokens",
+    "output": "output_tokens",
+}
+# list prices, USD per million tokens (cache writes at the 5-minute TTL the loop uses: 1.25x input)
+PRICES: dict[str, dict[str, float]] = {
+    "claude-opus-5-5": {"input": 4.0, "cache_write": 5.0, "cache_read": 0.2, "output": 20.0},
+}
+# the dock's conversations are an owner's: the eval's own, a fixed id no person has
+EVAL_OWNER = uuid.uuid5(uuid.NAMESPACE_URL, "zm-agent-eval")
 
 
 # --- cases ---------------------------------------------------------------------------------------
@@ -441,56 +471,175 @@ def opening(slug: str, said: str) -> str:
     )
 
 
-async def run_case(case: Case, vault: Vault, claude: Claude, slug: str) -> Result:
+def _no_tokens() -> Doc:
+    return dict.fromkeys(USAGE, 0)
+
+
+@dataclass
+class Talk:
+    """What a driver got from a case's turns."""
+
+    reply: str = ""
+    """The last turn's answer."""
+    cost: float = 0.0
+    tokens: Doc = field(default_factory=_no_tokens)
+    error: str | None = None
+    """Why the turns stopped short: the case fails without grading."""
+
+
+class Driver(Protocol):
+    async def converse(self, case: Case, slug: str) -> Talk: ...
+
+
+class ClaudeCode:
+    """The `claude-code` driver: a case's turns as one Claude Code session, resumed each turn."""
+
+    def __init__(self, claude: Claude) -> None:
+        self.claude = claude
+
+    async def converse(self, case: Case, slug: str) -> Talk:
+        talk, session = Talk(), None
+        try:
+            for i, said in enumerate(case.turns):
+                answer = await self.claude.say(opening(slug, said) if i == 0 else said, session)
+                session, talk.reply = answer.get("session_id"), answer.get("result") or ""
+                talk.cost += answer.get("total_cost_usd") or 0.0
+                usage = answer.get("usage") or {}
+                for name, key in USAGE.items():
+                    talk.tokens[name] += usage.get(key) or 0
+                if answer.get("is_error"):
+                    talk.error = f"claude: {answer.get('subtype')} {talk.reply[:200]}"
+                    break
+        except (RuntimeError, json.JSONDecodeError) as e:
+            talk.error = str(e)
+        return talk
+
+
+def price(model: str, tokens: Doc) -> float:
+    """`tokens` at `model`'s list prices (`PRICES`), in USD; 0 for a model it doesn't list."""
+    rates = PRICES.get(model, {})
+    return sum((tokens.get(k) or 0) * rates.get(k, 0.0) for k in USAGE) / 1_000_000
+
+
+class Dock:
+    """The `dock` driver: the dock's agent loop (`agent.loop`, S2-05) in this process. Each case is
+    a new conversation of the eval's owner in the case's mode; each turn is loaded and run as the
+    dock's route runs it (`loop.load`, `loop.turn`), so the prompt, tools, model, effort, caching
+    and budget are the dock's own. `client` is an `anthropic.AsyncAnthropic` (a fake in tests)."""
+
+    def __init__(
+        self,
+        client: Any,
+        ctx: ClientContext,
+        platform: PlatformRegistry | None = None,
+        owner: uuid.UUID = EVAL_OWNER,
+    ) -> None:
+        self.client, self.ctx, self.platform, self.owner = client, ctx, platform, owner
+
+    async def converse(self, case: Case, slug: str) -> Talk:
+        talk = Talk()
+        try:
+            started = await loop._create(self.ctx, self.owner, case.mode)
+            for said in case.turns:
+                await self._turn(started["id"], said, talk)
+                if talk.error:
+                    break
+        except TimeoutError:
+            talk.error = f"a turn took over {TIMEOUT}s"
+        except Exception as e:  # the vault, say: this case fails, the run goes on
+            talk.error = f"loop: {e!r}"
+        talk.cost = price(settings.agent_model(), talk.tokens)
+        return talk
+
+    async def _turn(self, conversation_id: uuid.UUID, said: str, talk: Talk) -> None:
+        """One turn: its answer (every call's text; a `retry` drops the text its call streamed
+        so far), its usage added to the talk's, and an `error` or a `refusal` as the talk's
+        error."""
+        kept: list[str] = []
+        call: list[str] = []
+        async with asyncio.timeout(TIMEOUT):
+            conversation = await loop.load(self.ctx, conversation_id, self.owner, self.platform)
+            async for name, data in loop.turn(
+                self.client, self.ctx, self.owner, conversation, said
+            ):
+                if name == "text_delta":
+                    call.append(data["text"])
+                elif name == "retry":
+                    call = []
+                elif name == "tool_call":  # the call that asked for it has finished
+                    kept, call = kept + call, []
+                elif name == "error":
+                    talk.error = f"loop: {data['message']}"
+                elif name == "refusal":
+                    talk.error = f"refused ({data['category']})"
+                elif name == "done":
+                    for k, key in USAGE.items():
+                        talk.tokens[k] += data["usage"].get(key) or 0
+        talk.reply = "".join(kept + call)
+
+
+async def run_case(case: Case, vault: Vault, driver: Driver, slug: str) -> Result:
     start = start_doc(case)
     after = await vault.reset(start)
-    session, reply, cost, tokens = (
-        None,
-        "",
-        0.0,
-        dict.fromkeys(("input", "cache_read", "cache_write", "output"), 0),
-    )
-    try:
-        for i, said in enumerate(case.turns):
-            answer = await claude.say(opening(slug, said) if i == 0 else said, session)
-            session, reply = answer.get("session_id"), answer.get("result") or ""
-            cost += answer.get("total_cost_usd") or 0.0
-            usage = answer.get("usage") or {}
-            for name, key in (
-                ("input", "input_tokens"),
-                ("cache_read", "cache_read_input_tokens"),
-                ("cache_write", "cache_creation_input_tokens"),
-                ("output", "output_tokens"),
-            ):
-                tokens[name] += usage.get(key) or 0
-            if answer.get("is_error"):
-                return Result(
-                    case, [], cost, tokens, error=f"claude: {answer.get('subtype')} {reply[:200]}"
-                )
-    except (RuntimeError, json.JSONDecodeError) as e:
-        return Result(case, [], cost, tokens, error=str(e))
+    talk = await driver.converse(case, slug)
+    if talk.error is not None:
+        return Result(case, [], talk.cost, talk.tokens, error=talk.error)
     doc, used = await vault.read(after)
     try:
-        failures = grade(case, start, Outcome(doc, used, reply))
+        failures = grade(case, start, Outcome(doc, used, talk.reply))
     except Exception as e:  # a draft of a shape the checks don't expect fails this case only
-        return Result(case, [], cost, tokens, error=f"grading: {e!r}")
-    return Result(case, failures, cost, tokens)
+        return Result(case, [], talk.cost, talk.tokens, error=f"grading: {e!r}")
+    return Result(case, failures, talk.cost, talk.tokens)
 
 
-def summary(results: list[Result], regressions: list[str]) -> str:
+@asynccontextmanager
+async def driver_for(args: argparse.Namespace, token: str | None) -> AsyncIterator[Driver]:
+    """The run's driver (`args.driver`), closed when the run ends."""
+    if args.driver == "claude-code":
+        with tempfile.TemporaryDirectory() as workdir:
+            yield ClaudeCode(Claude(args.api, token or "", args.model, Path(workdir)))
+        return
+    platform = PlatformRegistry()
+    resolver = Resolver(platform)
+    client = anthropic.AsyncAnthropic()  # ANTHROPIC_API_KEY, as the API's own
+    try:
+        ctx = await resolver.resolve(args.client)
+        if ctx is None:
+            raise SystemExit(
+                f"zm-agent-eval: no client {args.client} in the registry:"
+                " scripts/local-run.sh --setup"
+            )
+        # the loop edits the vault the registry names; the run resets and grades the local one
+        if ctx.db.url.host not in LOCAL:
+            raise SystemExit(f"zm-agent-eval: {args.client}'s vault must be local")
+        # as the dock's route: the owner's tools may read other clients' releases
+        yield Dock(client, replace(ctx, sources=PlatformSources(resolver, platform)), platform)
+    finally:
+        await client.close()
+        await resolver.aclose()
+
+
+CLAUDE_CODE_COST = (
+    "Cost reported by Claude Code: ${cost:.2f} (API rates; on a Claude plan it counts against the"
+    " plan's usage instead)."
+)
+DOCK_COST = "Cost: ${cost:.2f} ({model} list prices on the loop's usage)."
+
+
+def summary(
+    results: list[Result], regressions: list[str], cost_note: str = CLAUDE_CODE_COST
+) -> str:
+    """The report: the pass rate, the cost (`cost_note`, with `{cost}` and `{model}`), the tokens
+    and each case's result, as Markdown (stdout, the report file, the GitHub job summary)."""
     passed = sum(r.passed for r in results)
     rate = passed / len(results) if results else 0.0
     cost = sum(r.cost for r in results)
-    tokens = {
-        k: sum(r.tokens.get(k, 0) for r in results)
-        for k in ("input", "cache_read", "cache_write", "output")
-    }
+    tokens = {k: sum(r.tokens.get(k, 0) for r in results) for k in USAGE}
     lines = [
         "## Agent eval (#48)",
         "",
-        f"**{passed}/{len(results)} passed ({rate:.0%})**, threshold {PASS_RATE:.0%}."
-        f" Cost reported by Claude Code: ${cost:.2f} (API rates; on a Claude plan it counts"
-        " against the plan's usage instead).",
+        f"**{passed}/{len(results)} passed ({rate:.0%})**, threshold {PASS_RATE:.0%}. "
+        + cost_note.format(cost=cost, model=settings.agent_model()),
         f"Tokens: {tokens['input']:,} input, {tokens['cache_read']:,} cache reads,"
         f" {tokens['cache_write']:,} cache writes, {tokens['output']:,} output.",
     ]
@@ -507,7 +656,7 @@ def summary(results: list[Result], regressions: list[str]) -> str:
 
 
 async def run_all(
-    cases: list[Case], baseline: set[str], args: argparse.Namespace, token: str
+    cases: list[Case], baseline: set[str], args: argparse.Namespace, token: str | None
 ) -> tuple[list[Result], list[str]]:
     """Each case in turn; one in the baseline that fails runs once more (the model varies), and
     fails as a regression only if it fails again. The client's draft is put back as it was."""
@@ -516,16 +665,15 @@ async def run_all(
     try:
         saved = await vault.saved()
         try:
-            with tempfile.TemporaryDirectory() as workdir:
-                claude = Claude(args.api, token, args.model, Path(workdir))
+            async with driver_for(args, token) as driver:
                 for case in cases:
-                    result = await run_case(case, vault, claude, args.client)
+                    result = await run_case(case, vault, driver, args.client)
                     if not result.passed and case.id in baseline:
                         print(
                             f"{case.id}: failed, in the baseline: running it again",
                             file=sys.stderr,
                         )
-                        again = await run_case(case, vault, claude, args.client)
+                        again = await run_case(case, vault, driver, args.client)
                         again.cost += result.cost
                         for k, n in result.tokens.items():
                             again.tokens[k] = again.tokens.get(k, 0) + n
@@ -543,7 +691,7 @@ async def run_all(
 
 def run(args: argparse.Namespace) -> int:
     token = os.environ.get("ZM_EVAL_TOKEN")
-    if not token:
+    if args.driver == "claude-code" and not token:
         print(
             "zm-agent-eval: set ZM_EVAL_TOKEN (uv run zm-api owners token --email …)",
             file=sys.stderr,
@@ -557,9 +705,12 @@ def run(args: argparse.Namespace) -> int:
     baseline_path = args.cases.parent / "baseline.json"
     baseline = set(json.loads(baseline_path.read_text())) if baseline_path.exists() else set()
     results, regressions = asyncio.run(run_all(cases, baseline, args, token))
-    report = summary(results, regressions)
+    report = summary(results, regressions, DOCK_COST if args.driver == "dock" else CLAUDE_CODE_COST)
     print(report)
     Path(REPORT).write_text(report)
+    if job := os.environ.get("GITHUB_STEP_SUMMARY"):  # a GitHub Actions job's summary page
+        with Path(job).open("a") as f:
+            f.write(report)
     if args.update_baseline:
         kept = baseline - {r.case.id for r in results}  # cases this run didn't try stay listed
         passing = sorted(kept | {r.case.id for r in results if r.passed})
@@ -570,7 +721,15 @@ def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zm-agent-eval", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--api", default="http://localhost:8000", help="the local API")
+    parser.add_argument(
+        "--driver",
+        default="dock",
+        choices=DRIVERS,
+        help="dock: the dock's agent loop (ANTHROPIC_API_KEY); claude-code: Claude Code over /mcp",
+    )
+    parser.add_argument(
+        "--api", default="http://localhost:8000", help="the local API (claude-code)"
+    )
     parser.add_argument(
         "--client",
         default="pilot-local",
@@ -578,7 +737,9 @@ def main(argv: list[str] | None = None) -> int:
         help="the local client; its vault comes with it",
     )
     parser.add_argument(
-        "--model", default=settings.agent_model(), help="the model Claude Code uses"
+        "--model",
+        default=settings.agent_model(),
+        help="the model Claude Code uses (claude-code; the dock's loop uses AGENT_MODEL)",
     )
     parser.add_argument("--cases", type=Path, default=CASES, help="the folder of case files")
     parser.add_argument(
