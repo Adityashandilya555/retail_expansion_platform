@@ -463,6 +463,19 @@ class ApprovalChain(_Edit):
     Needs allow_reject."""
 
 
+class SlaIn(_Edit):
+    task_id: str
+    on: Literal["task", "approval"]
+    """`task`: the performer's step. `approval`: every approval step of the task's chain."""
+    sla: dict[str, Any] | None
+    """`{due, remind, escalate, on_breach}` (zm_schema's Sla; the draft's validation checks it);
+    null removes it. `due`: a duration like "P2D" (from the task's creation) or `{field}` of a date
+    field. `remind`: durations before due. `escalate`: `[{after, to, action}]`, `to` being
+    "next_level", "initiator", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
+    (default) or `reassign`. `on_breach`: `{after, do}`, `do` being `close_case` (the only one on a
+    task) or, on an approval, `approve`, `reject` or `send_back`."""
+
+
 class DocumentSlot(_Edit):
     task_id: str
     """The task whose form gets the slot (the task needs a form)."""
@@ -873,6 +886,15 @@ def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
     return False
 
 
+def _escalations(t: Doc) -> Iterator[tuple[Doc, Doc]]:
+    """(escalation, its `to` as a dict) for each of a task's and its approval's SLA (#219):
+    `next_level`, `initiator` and the other string targets name no level, so they're left out."""
+    for sla in (t.get("sla"), t.get("approval", {}).get("sla")):
+        for e in (sla or {}).get("escalate", []):
+            if isinstance(e["to"], dict):
+                yield e, e["to"]
+
+
 def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     """Everything in the draft that names department `key` (its level `n`, when given), each as
     a phrase the agent can read out: performers, approval chains, skip rules, section and page
@@ -898,6 +920,8 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             for c in t.get("approval", {}).get("chain", [])
         ):
             uses.append(f"approval chain of {t['id']}")
+        if any(_hit(to.get("department"), to.get("level"), key, n) for _, to in _escalations(t)):
+            uses.append(f"escalation of {t['id']}")
         rule = t.get("skip_if")
         if isinstance(rule, dict):
             at = rule["initiator_at_least"]
@@ -1464,6 +1488,8 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
         level(t["performer"])
         for c in t.get("approval", {}).get("chain", []):
             level(c)
+        for _, to in _escalations(t):
+            level(to)
         if isinstance(t.get("skip_if"), dict):
             level(t["skip_if"]["initiator_at_least"])
     for form in doc.get("forms", {}).values():
@@ -1528,6 +1554,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:
             value["send_back_to"] = a.send_back_to
+        if sla := task.get("approval", {}).get("sla"):
+            value["sla"] = sla  # replacing the chain keeps its SLA (#219)
         if a.reject_reasons:
             for x in a.reject_reasons:  # as zm_schema's Option (the strict schema can't say it)
                 if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
@@ -1537,6 +1565,18 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["reject_reasons"] = [x.model_dump() for x in a.reject_reasons]
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
+
+
+def set_sla(doc: Doc, a: SlaIn) -> Patch:
+    at, task = _task(doc, a.task_id)
+    holder = task
+    if a.on == "approval":
+        if "approval" not in task:
+            raise NotFound(f"Task {a.task_id} has no approval")
+        at, holder = f"{at}/approval", task["approval"]
+    if a.sla is not None:
+        return [{"op": "add", "path": f"{at}/sla", "value": a.sla}]
+    return [{"op": "remove", "path": f"{at}/sla"}] if "sla" in holder else []
 
 
 def _slot_section(doc: Doc, task: Doc, a: DocumentSlot) -> tuple[int | None, Doc]:
@@ -1787,6 +1827,7 @@ def brief(t: Doc) -> Doc:
         f"out:{len(t['outcomes'])}" if t.get("outcomes") else "",
         "skip" if "skip_if" in t else "",
         "route" if t.get("route") else "",
+        "sla" if t.get("sla") or t.get("approval", {}).get("sla") else "",
     ]
     flags = ",".join(p for p in parts if p)
     return {"id": t["id"], "name": t["name"], **({"flags": flags} if flags else {})}
@@ -2430,6 +2471,17 @@ TOOLS: dict[str, Tool] = {
             f"Approval of {a.task_id}: "
             + (" → ".join(f"{c.department} L{c.level}" for c in a.chain) or "none")
         ),
+    ),
+    "set_sla": Tool(
+        "Set or clear (sla null) a task's SLA: a due date, due-soon reminders, escalation to"
+        " another level, role or person, and what happens on breach. `on` picks the performer's"
+        " step or the task's approval steps.",
+        SlaIn,
+        edit=set_sla,
+        summary=lambda a: (
+            f"SLA set on {a.task_id}" if a.sla is not None else f"SLA cleared on {a.task_id}"
+        ),
+        strict=False,
     ),
     "add_document_slot": Tool(
         "Ask for a file at a task: a new document field with its rule, added as a row at the end"
