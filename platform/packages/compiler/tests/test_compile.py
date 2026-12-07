@@ -305,6 +305,7 @@ def test_due_date_from_a_duration_and_from_a_date_field() -> None:
     assert t.get(OP + "dueDate") == "P2D"
     raw = json.loads(EVERY.read_text())
     raw["fields"]["visit"] = {"type": "date", "label": "Visit"}
+    raw["forms"]["start"]["sections"][0]["rows"].append([{"field": "visit"}])  # known at the start
     small = raw["flows"][0]["stages"][0]["tasks"][1]
     assert small["id"] == "bd_route"
     small["sla"] = {"due": {"field": "visit"}}

@@ -352,6 +352,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(sla.due.field)
             if f is None or f.type != "date":
                 err(join(path, "due.field"), f"'{sla.due.field}' is not a date field")
+            elif rules and sla.due.field not in before:
+                # the timers are set when the user task is created, so the date must exist by then
+                err(
+                    join(path, "due.field"),
+                    f"'{sla.due.field}' is not filled before task '{task.id}' starts: collect it "
+                    "on the start form or an earlier task",
+                )
         for ei, e in enumerate(sla.escalate):
             to, ep = e.to, join(path, "escalate", ei, "to")
             if to == "next_level":

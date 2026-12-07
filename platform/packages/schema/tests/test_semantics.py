@@ -284,6 +284,7 @@ def _levelled(minimal: dict[str, Any]) -> dict[str, Any]:
     minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
     minimal["fields"]["visit"] = {"type": "date", "label": "Visit"}
     minimal["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    minimal["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "visit"}])
     _task(minimal)["performer"] = {"department": "bd", "level": 1}
     return minimal
 
@@ -335,6 +336,53 @@ def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) ->
     assert validate(minimal) == []
     t["sla"]["due"] = None
     assert [e.path for e in validate(minimal)] == [f"{base}.remind"]
+
+
+def _due_on_visit(minimal: dict[str, Any]) -> list[str]:
+    _task(minimal)["sla"] = {"due": {"field": "visit"}}
+    return [f"{e.path}: {e.message}" for e in validate(minimal)]
+
+
+def _visit_form(minimal: dict[str, Any], task_id: str) -> dict[str, Any]:
+    """A task, done by the initiator, whose form collects `visit`."""
+    minimal["forms"]["visit_form"] = {
+        "sections": [{"key": "v", "title": "V", "rows": [[{"field": "visit"}]]}]
+    }
+    return {
+        "id": task_id,
+        "name": task_id,
+        "performer": {"initiator": True},
+        "form": "visit_form",
+    }
+
+
+def test_the_due_field_is_known_before_the_task_starts(minimal: dict[str, Any]) -> None:
+    """The timers are set when the task is created: the date comes from the start form or
+    from a task strictly before this one (#219)."""
+    base = "flows[0].stages[0].tasks"
+    tasks = minimal["flows"][0]["stages"][0]["tasks"]
+    _levelled(minimal)
+    assert _due_on_visit(minimal) == []  # on the start form
+
+    start_rows = minimal["forms"]["site_start"]["sections"][0]["rows"]
+    start_rows.pop()  # no longer on the start form
+    # collected by the task's own form: too late
+    minimal["forms"]["qualify"]["sections"][0]["rows"].append([{"field": "visit"}])
+    (err,) = _due_on_visit(minimal)
+    assert err.startswith(f"{base}[0].sla.due.field:")
+    assert "'visit'" in err and "'bd_qualify'" in err
+    minimal["forms"]["qualify"]["sections"][0]["rows"].pop()
+
+    # collected by a later task: too late
+    tasks.append(_visit_form(minimal, "bd_later"))
+    (err,) = _due_on_visit(minimal)
+    assert err.startswith(f"{base}[0].sla.due.field:") and "'bd_qualify'" in err
+
+    # collected by an earlier task: fine
+    tasks.insert(0, _visit_form(minimal, "bd_early"))
+    tasks.pop()
+    assert tasks[1]["id"] == "bd_qualify" and tasks[1]["sla"]
+    assert validate(minimal) == []
 
 
 def test_a_task_breach_may_only_close_the_case(minimal: dict[str, Any]) -> None:
