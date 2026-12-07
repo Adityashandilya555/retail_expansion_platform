@@ -20,6 +20,7 @@ from zm_compiler.compile import _Compiler
 from zm_schema import WorkflowV1
 from zm_schema.semantics import LEVEL_GROUP, ROLE_GROUP, duration_seconds, stage_tasks
 from zm_schema.subflows import flat_stage_models
+from zm_schema.versioning import upgrade
 from zm_worker import invites
 
 log = logging.getLogger("zm_worker.reminders")
@@ -86,7 +87,7 @@ async def send(
         return out
     # ponytail: a case on an older release is reminded by the active release's windows; per-case
     # release lookup if clients start changing `remind` between releases.
-    wins = windows(WorkflowV1.model_validate(raw, context={"structural_only": True}))
+    wins = windows(WorkflowV1.model_validate(upgrade(raw), context={"structural_only": True}))
     if not wins:
         return out
     horizon = now + timedelta(seconds=max(max(w) for w in wins.values()))

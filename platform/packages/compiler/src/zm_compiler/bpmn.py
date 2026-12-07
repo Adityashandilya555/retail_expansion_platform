@@ -14,6 +14,8 @@ from xml.sax.saxutils import escape, quoteattr
 from zm_schema.semantics import EXPRESSION
 
 NAMESPACE = "https://z-matrix/workflow"
+RETRY_CYCLE = "R3/PT1M"
+"""An async point's job (#261): three tries a minute apart, then an incident for the owner."""
 
 
 class CompileError(ValueError):
@@ -159,6 +161,9 @@ class Proc:
                 f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
                 "</bpmn:timerEventDefinition></operaton:taskListener>"
             )
+        if n.get("async_before"):
+            cycle = "operaton:failedJobRetryTimeCycle"
+            inner += f"<{cycle}>{RETRY_CYCLE}</{cycle}>"
         if n["kind"] == "call":
             inner += (
                 '<operaton:in businessKey="#{execution.processBusinessKey}" />'
@@ -198,9 +203,10 @@ class Proc:
         if k == "par":
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":
+            wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""
             return (
                 f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
-                f'operaton:calledElementBinding="deployment">{ext}</bpmn:callActivity>'
+                f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
             )
         if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
             return (

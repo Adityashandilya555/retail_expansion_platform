@@ -1,6 +1,6 @@
 import { Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill } from "@zm/ui";
+import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
@@ -94,7 +94,8 @@ function Repair({ c }: { c: CaseDetail }) {
   );
 }
 
-/** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker. */
+/** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker,
+ * and the stages the case is moving to (issue 261). */
 export function CaseHeader({ props, ui, page }: BlockProps) {
   const { title_field, fields = [] } = props as Props;
   const flow = flowOf(ui, page.flow);
@@ -129,6 +130,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 })}
               </Group>
             )}
+            {c.starting.map((s) => (
+              <Text key={s.stage} size="sm" c={s.stuck ? TONE_COLORS.warning : "dimmed"} role="status">
+                {s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`}
+              </Text>
+            ))}
             {c.stages.some((s) => s.via_name) ? (
               // a sub-flow's stages group under its name (S3-54)
               <Group gap="md" align="flex-start">

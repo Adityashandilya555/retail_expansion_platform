@@ -143,9 +143,9 @@ def test_move_cancels_every_running_stage_and_starts_the_target() -> None:
     found = plan(Engine(), "move", "design")
     assert found.starts == ["design"]
     assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_design"},  # first: see repair.plan
         {"type": "cancel", "activityInstanceId": "call_legal:1"},
         {"type": "cancel", "activityInstanceId": "call_finance:1"},
-        {"type": "startBeforeActivity", "activityId": "call_design"},
     ]
     assert {(c.task_id, c.stage) for c in found.cancels} == {("t-dd", "legal"), ("t-ca", "finance")}
     assert found.cancelled[0]["task_ids"] == ["t-dd"]
@@ -153,7 +153,7 @@ def test_move_cancels_every_running_stage_and_starts_the_target() -> None:
 
 def test_move_with_branches_cancels_only_those() -> None:
     found = plan(Engine(), "move", "design", ["legal"])
-    assert [i.get("activityInstanceId") for i in found.instructions[:-1]] == ["call_legal:1"]
+    assert [i.get("activityInstanceId") for i in found.instructions[1:]] == ["call_legal:1"]
     assert [c.stage for c in found.cancels] == ["legal"]
 
 
@@ -175,8 +175,8 @@ def test_move_guards() -> None:
 def test_skip_cancels_the_stage_and_continues_after_it() -> None:
     found = plan(Engine(), "skip", "legal")
     assert found.instructions == [
-        {"type": "cancel", "activityInstanceId": "call_legal:1"},
         {"type": "startAfterActivity", "activityId": "call_legal"},
+        {"type": "cancel", "activityInstanceId": "call_legal:1"},
     ]
     assert found.starts == ["design"]
     with pytest.raises(Conflict):
@@ -354,8 +354,8 @@ def test_a_move_back_gives_the_join_the_token_of_a_branch_that_is_done() -> None
     history = [done("bd_loi", "h0"), done("legal", "h1"), done("finance", "h2")]
     found = plan(Engine(running=("design",), history=history), "move", "legal")
     assert found.instructions == [
-        {"type": "cancel", "activityInstanceId": "call_design:1"},
         {"type": "startBeforeActivity", "activityId": "call_legal"},
+        {"type": "cancel", "activityInstanceId": "call_design:1"},
         start_join(),
     ]
     # finance still running: it sends its own token
@@ -435,3 +435,18 @@ def test_the_repair_lock_binds_the_case_id_as_text() -> None:
     LOCK_PARAMS.clear()
     do(Engine(), "skip", "legal")
     assert [type(p["c"]) for p in LOCK_PARAMS] == [str]
+
+
+def test_a_stage_stuck_before_it_started_is_moved_by_its_transition_instance() -> None:
+    """#261: a stage whose start is a job (waiting, or an incident) is a transition instance in
+    the tree: the owner can still move the case off it, cancelling it by `transitionInstanceId`."""
+
+    class Waiting(Engine):
+        async def activity_instances(self, pid: str) -> dict:
+            return {"childTransitionInstances": [{"id": "tr-1", "activityId": "call_legal"}]}
+
+    found = plan(Waiting(), "move", "design")
+    assert found.instructions[:2] == [
+        {"type": "startBeforeActivity", "activityId": "call_design"},
+        {"type": "cancel", "transitionInstanceId": "tr-1"},
+    ]

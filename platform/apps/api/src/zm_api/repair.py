@@ -131,13 +131,30 @@ def _stage_key(activity_id: str) -> str:
 
 
 def _running(node: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """(activity instance id, stage) of the running stage call activities in an activity tree."""
+    """(instance id, stage) of the running stage call activities in an activity tree, and of the
+    stages waiting to start (#261: a transition instance before `call_<k>`, stuck or not)."""
     out: list[tuple[str, str]] = []
+    for child in node.get("childTransitionInstances", []):
+        if str(child.get("activityId", "")).startswith("call_"):
+            out.append((child["id"], _stage_key(child["activityId"])))
     for child in node.get("childActivityInstances", []):
         if str(child.get("activityId", "")).startswith("call_"):
             out.append((child["id"], _stage_key(child["activityId"])))
         out += _running(child)
     return out
+
+
+def _waiting(node: Mapping[str, Any]) -> set[str]:
+    """The ids of the tree's transition instances: they're cancelled by `transitionInstanceId`."""
+    out = {str(t.get("id")) for t in node.get("childTransitionInstances", [])}
+    for child in node.get("childActivityInstances", []):
+        out |= _waiting(child)
+    return out
+
+
+def _cancel(instance_id: str, waiting: set[str]) -> Json:
+    kind = "transitionInstanceId" if instance_id in waiting else "activityInstanceId"
+    return {"type": "cancel", kind: instance_id}
 
 
 def _before(stages: list[Mapping[str, Any]], key: str) -> set[str]:
@@ -215,7 +232,7 @@ async def plan(
     if status != "open":
         raise Conflict("Only an open case can be moved or have a stage skipped")
     tree = await ctx.operaton.activity_instances(case.process_instance_id)
-    running = _running(tree)
+    running, waiting = _running(tree), _waiting(tree)
     on = {k for _, k in running}
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
     if action == "skip":
@@ -223,9 +240,11 @@ async def plan(
             raise Conflict("That stage isn't running, so it can't be skipped")
         cut = [r for r in running if r[1] == stage]
         starts = [s["key"] for s in stages if stage in s.get("after", [])]
+        # start first (#261): a stage start is async, and starting it after the last running stage
+        # was cancelled makes the engine reuse the bare process instance, which has no parent (NPE)
         instructions: list[Json] = [
-            *[{"type": "cancel", "activityInstanceId": i} for i, _ in cut],
             {"type": "startAfterActivity", "activityId": f"call_{stage}"},
+            *[_cancel(i, waiting) for i, _ in cut],
         ]
     else:
         if not running:
@@ -244,10 +263,7 @@ async def plan(
         if stage in on and stage not in {k for _, k in cut}:
             raise Conflict("That stage is running and isn't among the ones to cancel")
         starts = [stage]
-        instructions = [
-            *[{"type": "cancel", "activityInstanceId": i} for i, _ in cut],
-            _start(stage),
-        ]
+        instructions = [_start(stage), *[_cancel(i, waiting) for i, _ in cut]]  # start first: above
     cut_stages = {k for _, k in cut}
     if action == "move":  # a skip continues through the join itself, as the stage finishing does
         instructions += _joins(stages, {stage}, on - cut_stages, await _done(ctx, case))

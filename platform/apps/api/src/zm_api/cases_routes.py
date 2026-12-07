@@ -115,6 +115,13 @@ class EventOut(_Model):
     """`sla_breach`: what the breach did."""
 
 
+class StartingOut(_Model):
+    stage: str
+    name: str
+    stuck: bool = False
+    """The stage's start failed every retry: it waits for the owner (issue 261)."""
+
+
 class CaseDetail(CaseRow):
     can_repair: bool = False
     """The user may repair the case: move it to a stage, skip one, reopen it. `POST
@@ -129,6 +136,9 @@ class CaseDetail(CaseRow):
     events: list[EventOut]
     """The case's activity (S2-29): created first, then each stage run's start and end and each
     submission, oldest first. No values: only what, which stage or task, who and when."""
+    starting: list[StartingOut] = []
+    """Stages the case is moving to (issue 261): the step before them is done, and the engine starts
+    them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner"."""
 
 
 def _row(row: cases.CaseRow) -> dict[str, Any]:
@@ -173,6 +183,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
+        starting=[s.__dict__ for s in detail.starting],
     )
 
 

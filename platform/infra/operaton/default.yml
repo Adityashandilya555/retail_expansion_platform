@@ -18,9 +18,9 @@ operaton.bpm:
     auth.enabled: true
     example.enabled: false
   webapp.enabled: false
-  # Timers (#219): SLA escalation listeners and breach boundary events on user tasks inside stage processes. The default is
-  # on; stated here per #261. deployment-aware false: one engine, so its job executor runs every deployment's jobs.
-  # Call activities, asyncBefore and retries are #261's.
+  # Stage starts are async jobs (#261) and SLA timers (#219) are jobs too: the executor runs them seconds after a
+  # step commits. On by default; stated so nobody turns it off as unused. deployment-aware false: one engine, so its
+  # job executor runs every deployment's jobs.
   job-execution:
     enabled: true
     deployment-aware: false

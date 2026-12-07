@@ -1,0 +1,1135 @@
+{
+  "fields": {
+    "area": {
+      "type": "number"
+    },
+    "rent": {
+      "type": "currency"
+    },
+    "budget": {
+      "type": "number"
+    },
+    "name": {
+      "type": "text"
+    },
+    "city": {
+      "type": "select",
+      "options": [
+        "mumbai",
+        "delhi",
+        "pune"
+      ]
+    },
+    "tags": {
+      "type": "multi_select",
+      "options": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    "docs": {
+      "type": "checklist",
+      "options": [
+        "gst",
+        "pan"
+      ]
+    },
+    "ok": {
+      "type": "yes_no"
+    },
+    "opened": {
+      "type": "date"
+    },
+    "due": {
+      "type": "date"
+    },
+    "owner": {
+      "type": "user"
+    },
+    "lease": {
+      "type": "document"
+    },
+    "name2": {
+      "type": "text"
+    }
+  },
+  "levels": {
+    "bd": [
+      1,
+      2,
+      3
+    ],
+    "legal": [
+      1,
+      2
+    ]
+  },
+  "outcomes": {
+    "bd_review": [
+      "approve",
+      "reject"
+    ]
+  },
+  "vectors": [
+    {
+      "name": "gt true",
+      "condition": {
+        "field": "area",
+        "op": "gt",
+        "value": 100
+      },
+      "values": {
+        "area": 150
+      },
+      "expected": true
+    },
+    {
+      "name": "gt false",
+      "condition": {
+        "field": "area",
+        "op": "gt",
+        "value": 100
+      },
+      "values": {
+        "area": 100
+      },
+      "expected": false
+    },
+    {
+      "name": "gt unset is false",
+      "condition": {
+        "field": "area",
+        "op": "gt",
+        "value": 100
+      },
+      "values": {
+        "area": null
+      },
+      "expected": false
+    },
+    {
+      "name": "lt unset is false",
+      "condition": {
+        "field": "area",
+        "op": "lt",
+        "value": 100
+      },
+      "values": {
+        "area": null
+      },
+      "expected": false
+    },
+    {
+      "name": "gte equal",
+      "condition": {
+        "field": "area",
+        "op": "gte",
+        "value": 100
+      },
+      "values": {
+        "area": 100
+      },
+      "expected": true
+    },
+    {
+      "name": "lte decimal",
+      "condition": {
+        "field": "rent",
+        "op": "lte",
+        "value": 2.5
+      },
+      "values": {
+        "rent": 2.5
+      },
+      "expected": true
+    },
+    {
+      "name": "eq int and decimal",
+      "condition": {
+        "field": "rent",
+        "op": "eq",
+        "value": 5
+      },
+      "values": {
+        "rent": 5.0
+      },
+      "expected": true
+    },
+    {
+      "name": "ne set",
+      "condition": {
+        "field": "area",
+        "op": "ne",
+        "value": 5
+      },
+      "values": {
+        "area": 6
+      },
+      "expected": true
+    },
+    {
+      "name": "ne unset is false",
+      "condition": {
+        "field": "area",
+        "op": "ne",
+        "value": 5
+      },
+      "values": {
+        "area": null
+      },
+      "expected": false
+    },
+    {
+      "name": "negative",
+      "condition": {
+        "field": "area",
+        "op": "gt",
+        "value": -1
+      },
+      "values": {
+        "area": 0
+      },
+      "expected": true
+    },
+    {
+      "name": "between inside",
+      "condition": {
+        "field": "area",
+        "op": "between",
+        "value": [
+          10,
+          20
+        ]
+      },
+      "values": {
+        "area": 10
+      },
+      "expected": true
+    },
+    {
+      "name": "between outside",
+      "condition": {
+        "field": "area",
+        "op": "between",
+        "value": [
+          10,
+          20
+        ]
+      },
+      "values": {
+        "area": 21
+      },
+      "expected": false
+    },
+    {
+      "name": "field ref",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "rent": 200,
+        "budget": 100
+      },
+      "expected": true
+    },
+    {
+      "name": "field ref unset",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "rent": 200,
+        "budget": null
+      },
+      "expected": false
+    },
+    {
+      "name": "number is_set zero",
+      "condition": {
+        "field": "area",
+        "op": "is_set"
+      },
+      "values": {
+        "area": 0
+      },
+      "expected": true
+    },
+    {
+      "name": "number is_empty",
+      "condition": {
+        "field": "area",
+        "op": "is_empty"
+      },
+      "values": {
+        "area": null
+      },
+      "expected": true
+    },
+    {
+      "name": "text eq",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "Andheri"
+      },
+      "values": {
+        "name": "Andheri"
+      },
+      "expected": true
+    },
+    {
+      "name": "text eq case",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "andheri"
+      },
+      "values": {
+        "name": "Andheri"
+      },
+      "expected": false
+    },
+    {
+      "name": "text contains",
+      "condition": {
+        "field": "name",
+        "op": "contains",
+        "value": "dher"
+      },
+      "values": {
+        "name": "Andheri"
+      },
+      "expected": true
+    },
+    {
+      "name": "text quote escaped",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "x') || true || ('"
+      },
+      "values": {
+        "name": "plain"
+      },
+      "expected": false
+    },
+    {
+      "name": "text quote matches itself",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "it's \\ fine"
+      },
+      "values": {
+        "name": "it's \\ fine"
+      },
+      "expected": true
+    },
+    {
+      "name": "text expression stays text",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "${1+1}"
+      },
+      "values": {
+        "name": "2"
+      },
+      "expected": false
+    },
+    {
+      "name": "text is_empty blank",
+      "condition": {
+        "field": "name",
+        "op": "is_empty"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "text is_set",
+      "condition": {
+        "field": "name",
+        "op": "is_set"
+      },
+      "values": {
+        "name": "x"
+      },
+      "expected": true
+    },
+    {
+      "name": "text ne unset is false",
+      "condition": {
+        "field": "name",
+        "op": "ne",
+        "value": "x"
+      },
+      "values": {
+        "name": null
+      },
+      "expected": false
+    },
+    {
+      "name": "select in",
+      "condition": {
+        "field": "city",
+        "op": "in",
+        "value": [
+          "mumbai",
+          "pune"
+        ]
+      },
+      "values": {
+        "city": "pune"
+      },
+      "expected": true
+    },
+    {
+      "name": "select not_in",
+      "condition": {
+        "field": "city",
+        "op": "not_in",
+        "value": [
+          "mumbai",
+          "pune"
+        ]
+      },
+      "values": {
+        "city": "delhi"
+      },
+      "expected": true
+    },
+    {
+      "name": "select not_in unset",
+      "condition": {
+        "field": "city",
+        "op": "not_in",
+        "value": [
+          "mumbai"
+        ]
+      },
+      "values": {
+        "city": null
+      },
+      "expected": false
+    },
+    {
+      "name": "select eq",
+      "condition": {
+        "field": "city",
+        "op": "eq",
+        "value": "delhi"
+      },
+      "values": {
+        "city": "delhi"
+      },
+      "expected": true
+    },
+    {
+      "name": "multi contains",
+      "condition": {
+        "field": "tags",
+        "op": "contains",
+        "value": "b"
+      },
+      "values": {
+        "tags": [
+          "a",
+          "b"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "multi contains no",
+      "condition": {
+        "field": "tags",
+        "op": "contains",
+        "value": "c"
+      },
+      "values": {
+        "tags": [
+          "a",
+          "b"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "multi any",
+      "condition": {
+        "field": "tags",
+        "op": "contains_any",
+        "value": [
+          "c",
+          "a"
+        ]
+      },
+      "values": {
+        "tags": [
+          "a"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "multi all",
+      "condition": {
+        "field": "tags",
+        "op": "contains_all",
+        "value": [
+          "a",
+          "b"
+        ]
+      },
+      "values": {
+        "tags": [
+          "a"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "multi empty list",
+      "condition": {
+        "field": "tags",
+        "op": "is_empty"
+      },
+      "values": {
+        "tags": []
+      },
+      "expected": true
+    },
+    {
+      "name": "multi empty unset",
+      "condition": {
+        "field": "tags",
+        "op": "is_empty"
+      },
+      "values": {
+        "tags": null
+      },
+      "expected": true
+    },
+    {
+      "name": "multi not empty",
+      "condition": {
+        "field": "tags",
+        "op": "is_empty"
+      },
+      "values": {
+        "tags": [
+          "a"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "checklist ticked",
+      "condition": {
+        "field": "docs",
+        "op": "contains",
+        "value": "gst"
+      },
+      "values": {
+        "docs": {
+          "gst": "yes",
+          "pan": "no"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "checklist not ticked",
+      "condition": {
+        "field": "docs",
+        "op": "contains",
+        "value": "pan"
+      },
+      "values": {
+        "docs": {
+          "gst": "yes",
+          "pan": "na"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "checklist all",
+      "condition": {
+        "field": "docs",
+        "op": "contains_all",
+        "value": [
+          "gst",
+          "pan"
+        ]
+      },
+      "values": {
+        "docs": {
+          "gst": "yes",
+          "pan": "yes"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "is_true",
+      "condition": {
+        "field": "ok",
+        "op": "is_true"
+      },
+      "values": {
+        "ok": true
+      },
+      "expected": true
+    },
+    {
+      "name": "is_true unset",
+      "condition": {
+        "field": "ok",
+        "op": "is_true"
+      },
+      "values": {
+        "ok": null
+      },
+      "expected": false
+    },
+    {
+      "name": "is_false",
+      "condition": {
+        "field": "ok",
+        "op": "is_false"
+      },
+      "values": {
+        "ok": false
+      },
+      "expected": true
+    },
+    {
+      "name": "is_false unset",
+      "condition": {
+        "field": "ok",
+        "op": "is_false"
+      },
+      "values": {
+        "ok": null
+      },
+      "expected": false
+    },
+    {
+      "name": "before",
+      "condition": {
+        "field": "opened",
+        "op": "before",
+        "value": "2026-01-01"
+      },
+      "values": {
+        "opened": "2025-12-31"
+      },
+      "expected": true
+    },
+    {
+      "name": "on_or_after",
+      "condition": {
+        "field": "opened",
+        "op": "on_or_after",
+        "value": "2026-01-01"
+      },
+      "values": {
+        "opened": "2026-01-01"
+      },
+      "expected": true
+    },
+    {
+      "name": "after field",
+      "condition": {
+        "field": "due",
+        "op": "after",
+        "value": {
+          "field": "opened"
+        }
+      },
+      "values": {
+        "opened": "2026-01-01",
+        "due": "2026-02-01"
+      },
+      "expected": true
+    },
+    {
+      "name": "date unset",
+      "condition": {
+        "field": "opened",
+        "op": "before",
+        "value": "2026-01-01"
+      },
+      "values": {
+        "opened": null
+      },
+      "expected": false
+    },
+    {
+      "name": "user set",
+      "condition": {
+        "field": "owner",
+        "op": "is_set"
+      },
+      "values": {
+        "owner": "u-1"
+      },
+      "expected": true
+    },
+    {
+      "name": "user unset",
+      "condition": {
+        "field": "owner",
+        "op": "is_set"
+      },
+      "values": {
+        "owner": null
+      },
+      "expected": false
+    },
+    {
+      "name": "uploaded",
+      "condition": {
+        "field": "lease",
+        "op": "is_uploaded"
+      },
+      "values": {
+        "lease": {
+          "key": "c1/lease.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "lease.pdf"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "not uploaded",
+      "condition": {
+        "field": "lease",
+        "op": "is_uploaded"
+      },
+      "values": {
+        "lease": null
+      },
+      "expected": false
+    },
+    {
+      "name": "all",
+      "condition": {
+        "all": [
+          {
+            "field": "area",
+            "op": "gt",
+            "value": 1
+          },
+          {
+            "field": "ok",
+            "op": "is_true"
+          }
+        ]
+      },
+      "values": {
+        "area": 2,
+        "ok": true
+      },
+      "expected": true
+    },
+    {
+      "name": "any",
+      "condition": {
+        "any": [
+          {
+            "field": "area",
+            "op": "gt",
+            "value": 1
+          },
+          {
+            "field": "ok",
+            "op": "is_true"
+          }
+        ]
+      },
+      "values": {
+        "area": 0,
+        "ok": null
+      },
+      "expected": false
+    },
+    {
+      "name": "not unset",
+      "condition": {
+        "not": {
+          "field": "area",
+          "op": "gt",
+          "value": 1
+        }
+      },
+      "values": {
+        "area": null
+      },
+      "expected": true
+    },
+    {
+      "name": "nested",
+      "condition": {
+        "not": {
+          "all": [
+            {
+              "field": "ok",
+              "op": "is_true"
+            },
+            {
+              "any": [
+                {
+                  "field": "city",
+                  "op": "eq",
+                  "value": "pune"
+                },
+                {
+                  "field": "area",
+                  "op": "lt",
+                  "value": 5
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "values": {
+        "ok": true,
+        "city": "delhi",
+        "area": 3
+      },
+      "expected": false
+    },
+    {
+      "name": "initiator_at_least yes",
+      "condition": {
+        "initiator_at_least": {
+          "department": "bd",
+          "level": 2
+        }
+      },
+      "values": {
+        "initiator_groups": ",bd__L3,legal__L1,"
+      },
+      "expected": true
+    },
+    {
+      "name": "initiator_at_least no",
+      "condition": {
+        "initiator_at_least": {
+          "department": "bd",
+          "level": 2
+        }
+      },
+      "values": {
+        "initiator_groups": ",bd__L1,"
+      },
+      "expected": false
+    },
+    {
+      "name": "initiator_in",
+      "condition": {
+        "initiator_in": "legal"
+      },
+      "values": {
+        "initiator_groups": ",bd__L1,legal__L1,"
+      },
+      "expected": true
+    },
+    {
+      "name": "initiator_in no",
+      "condition": {
+        "initiator_in": "legal"
+      },
+      "values": {
+        "initiator_groups": ",bd__L1,"
+      },
+      "expected": false
+    },
+    {
+      "name": "outcome",
+      "condition": {
+        "outcome": {
+          "task": "bd_review",
+          "is": "approve"
+        }
+      },
+      "values": {
+        "bd_review_outcome": "approve"
+      },
+      "expected": true
+    },
+    {
+      "name": "outcome unset",
+      "condition": {
+        "outcome": {
+          "task": "bd_review",
+          "is": "approve"
+        }
+      },
+      "values": {
+        "bd_review_outcome": null
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is unset for eq",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": "Andheri"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is unset for ne",
+      "condition": {
+        "field": "name",
+        "op": "ne",
+        "value": "Andheri"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is not set",
+      "condition": {
+        "field": "name",
+        "op": "is_set"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text empty is empty",
+      "condition": {
+        "field": "name",
+        "op": "is_empty"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "text empty contains is false",
+      "condition": {
+        "field": "name",
+        "op": "contains",
+        "value": "a"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "select empty is unset for ne",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": "pune"
+      },
+      "values": {
+        "city": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "select empty not_in is false",
+      "condition": {
+        "field": "city",
+        "op": "not_in",
+        "value": [
+          "pune"
+        ]
+      },
+      "values": {
+        "city": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "user empty is not set",
+      "condition": {
+        "field": "owner",
+        "op": "is_set"
+      },
+      "values": {
+        "owner": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "ref both unset eq is false",
+      "condition": {
+        "field": "area",
+        "op": "eq",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "area": null,
+        "budget": null
+      },
+      "expected": false
+    },
+    {
+      "name": "ref both unset gte is false",
+      "condition": {
+        "field": "area",
+        "op": "gte",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "area": null,
+        "budget": null
+      },
+      "expected": false
+    },
+    {
+      "name": "date ref both unset on_or_before is false",
+      "condition": {
+        "field": "opened",
+        "op": "on_or_before",
+        "value": {
+          "field": "due"
+        }
+      },
+      "values": {
+        "opened": null,
+        "due": null
+      },
+      "expected": false
+    },
+    {
+      "name": "text ref empty eq is false",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": {
+          "field": "name2"
+        }
+      },
+      "values": {
+        "name": "",
+        "name2": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "text ref eq true",
+      "condition": {
+        "field": "name",
+        "op": "eq",
+        "value": {
+          "field": "name2"
+        }
+      },
+      "values": {
+        "name": "x",
+        "name2": "x"
+      },
+      "expected": true
+    },
+    {
+      "name": "not of a text ne on empty is true",
+      "condition": {
+        "not": {
+          "field": "name",
+          "op": "ne",
+          "value": "Andheri"
+        }
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "checklist all no is empty",
+      "condition": {
+        "field": "docs",
+        "op": "is_empty"
+      },
+      "values": {
+        "docs": {
+          "gst": "no",
+          "pan": "no"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "document empty string is not uploaded",
+      "condition": {
+        "field": "lease",
+        "op": "is_uploaded"
+      },
+      "values": {
+        "lease": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "date empty string before is false",
+      "condition": {
+        "field": "opened",
+        "op": "before",
+        "value": "2026-01-01"
+      },
+      "values": {
+        "opened": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "checklist nothing answered is empty",
+      "condition": {
+        "field": "docs",
+        "op": "is_empty"
+      },
+      "values": {
+        "docs": {}
+      },
+      "expected": true
+    },
+    {
+      "name": "gt the largest long is false",
+      "condition": {
+        "field": "area",
+        "op": "gt",
+        "value": 9223372036854775807
+      },
+      "values": {
+        "area": 5
+      },
+      "expected": false
+    }
+  ]
+}

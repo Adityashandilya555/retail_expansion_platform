@@ -94,7 +94,8 @@ def test_route_has_an_otherwise_flow() -> None:
     r = compile(template("matrix-retail"), "matrix-retail")
     xml = r.bpmn["zm_matrix_retail__store_launch__legal.bpmn"].decode()
     assert 'name="Some pending"' in xml and 'name="Otherwise"' in xml
-    assert "!(!(lic_fssai &amp;&amp; lic_health_trade" in xml
+    pending = "!(((lic_fssai == true) &amp;&amp; (lic_health_trade == true)"
+    assert f"${{{pending}" in xml and f"${{!({pending}" in xml  # the route, then Otherwise
     assert {"lic_fssai", "lic_fire_noc"} <= set(r.routing_vars["legal_licensing"])
 
 
@@ -192,16 +193,6 @@ def test_stage_names_stay_inside_their_string_literal() -> None:
     assert set_var("stage", "it's") == "${execution.setVariable('stage', 'it\\'s')}"
 
 
-def test_a_rule_that_slips_past_validation_still_cannot_be_compiled() -> None:
-    from zm_compiler.compile import _Compiler
-
-    wf = every_construct()
-    c = _Compiler(wf, "ec")
-    assert c.cond("area > 100") == "area > 100"
-    with pytest.raises(CompileError, match="is not a field key"):
-        c.cond("execution.getProcessEngineServices()")
-
-
 def test_a_route_to_a_task_with_a_skip_rule_goes_through_its_skip_gateway() -> None:
     # without it, a task reached by a route ignored its skip_if (found in #213's review)
     root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
@@ -238,6 +229,24 @@ def test_a_lane_task_with_a_skip_rule_enters_and_leaves_through_gateways() -> No
         "bd_lane_a",
         "bd_lane_a_skip",
     ]
+
+
+def test_only_a_stage_start_is_asynchronous() -> None:
+    """#261: finishing a stage commits the user's step before the next stage starts. The job runs
+    the stage up to its first task, so the first step's `skip_if` and assignee fail as an incident;
+    every later step's branches still run in the user's request, so a bad condition fails there."""
+    import re
+
+    r = compile(template("matrix-retail"), "matrix-retail")
+    for name, blob in r.bpmn.items():
+        xml = blob.decode()
+        asyncs = re.findall(r'<bpmn:(\w+) id="([^"]+)"[^>]*operaton:asyncBefore="true"', xml)
+        calls = re.findall(r'<bpmn:callActivity id="([^"]+)"', xml)
+        assert sorted(i for _, i in asyncs) == sorted(calls), name
+        assert {k for k, _ in asyncs} <= {"callActivity"}
+        assert xml.count("<operaton:failedJobRetryTimeCycle>R3/PT1M<") == len(calls)
+    main = r.bpmn["zm_matrix_retail__store_launch.bpmn"].decode()
+    assert 'id="call_legal"' in main and main.count('operaton:asyncBefore="true"') >= 2
 
 
 def _with_cfo(two_stage: dict[str, Any]) -> dict[str, Any]:

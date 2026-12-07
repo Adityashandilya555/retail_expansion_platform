@@ -34,7 +34,7 @@ from zm_api.releases import cache_clear, seed_draft
 from zm_api.users import seed_users
 from zm_worker.reconcile import reconcile_all
 
-from .conftest import JWT_SECRET, bearer, token
+from .conftest import JWT_SECRET, bearer, eventually, token
 from .test_publish import (
     INI,
     PLATFORM_URL,
@@ -250,7 +250,11 @@ class World:
         return response.json()
 
     def task(self, user: str, form_key: str, case: str, scope: str = "mine") -> dict[str, Any]:
-        found = [t for t in self.tasks(user, scope=scope, case=case) if t["form_key"] == form_key]
+        found = eventually(
+            lambda: [
+                t for t in self.tasks(user, scope=scope, case=case) if t["form_key"] == form_key
+            ]
+        )
         assert len(found) == 1, (user, form_key, found)
         return found[0]
 
@@ -412,6 +416,7 @@ def mx1(world: World) -> dict[str, Any]:
     world.do("bd2", "bd_approve_details", "MX-0001", outcome="approve")
     world.do("bd1", "bd_upload_loi", "MX-0001", values={"loi_signed_on": "2026-10-01"})
     world.do("bd2", "bd_send_legal", "MX-0001", outcome="send")
+    world.task("legal1", "zm:legal_dd_checklist", "MX-0001")  # Legal starts as a job (#261)
     return case
 
 
@@ -624,7 +629,7 @@ def test_two_flows_run_their_own_processes_and_filter(world: World, mx1: dict) -
         key = client.get(f"process-definition/{definition['definitionId']}").json()["key"]
     assert key.endswith("__audit")
 
-    audits = world.tasks("bd1", flow="audit")
+    audits = eventually(lambda: world.tasks("bd1", flow="audit"))
     assert [(t["form_key"], t["case_code"], t["stage"]) for t in audits] == [
         ("zm:audit_check", "AU-001", "audit_visit")
     ]
@@ -634,7 +639,7 @@ def test_two_flows_run_their_own_processes_and_filter(world: World, mx1: dict) -
     )
 
     # per case: only that case's tasks, each with its code
-    only = world.tasks("bd2", scope="team", case="MX-0002")
+    only = eventually(lambda: world.tasks("bd2", scope="team", case="MX-0002"))
     assert only and {t["case_code"] for t in only} == {"MX-0002"}
     assert "MX-0002" not in {
         t["case_code"] for t in world.tasks("bd2", scope="team", case="MX-0001")
@@ -1007,7 +1012,9 @@ def test_the_start_form_in_app_ui_starts_a_case_for_starters_only(world: World, 
     code = started.json()["code"]
     sites = world.http.get("/app/cases", params={"flow": "store_launch"}, headers=world.auth("bd1"))
     assert code in [c["code"] for c in sites.json()]
-    assert [t["form_key"] for t in world.tasks("bd2", case=code)] == ["zm:bd_review_draft"]
+    assert [t["form_key"] for t in eventually(lambda: world.tasks("bd2", case=code))] == [
+        "zm:bd_review_draft"
+    ]
 
 
 # --- user fields (#171): who can be picked, and names instead of ids -------------------------
@@ -1057,15 +1064,19 @@ def drive(world: World, code: str, until: str) -> None:
             who[t["id"]] = PICKS[p["from_field"]]
         else:
             who[t["id"]] = f"{p['department']}{p['level']}"
-    for _ in range(60):
+
+    def open_steps() -> list[dict[str, Any]]:
         with op("pilot") as client:
-            found = client.post(
+            return client.post(
                 "task",
                 json={
                     "processInstanceBusinessKey": code,
                     "sorting": [{"sortBy": "created", "sortOrder": "asc"}],
                 },
             ).json()
+
+    for _ in range(60):
+        found = eventually(open_steps)  # the next stage starts as a job (#261)
         assert found, f"{code} has no open step"
         key = found[0]["taskDefinitionKey"]
         if tasks.stage_of(doc, key)["key"] == until:

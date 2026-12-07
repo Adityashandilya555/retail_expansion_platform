@@ -14,6 +14,7 @@ from GitHub at the tag, and probed against the operaton/operaton:2.1.5 image):
   `TaskAlreadyClaimedException` (also a 500), for callers that handle it.
 """
 
+import asyncio
 import logging
 import re
 import time
@@ -263,7 +264,15 @@ class OperatonClient:
     async def delete_process_instance(self, instance_id: str) -> None:
         path = f"process-instance/{_id(instance_id)}"
         params = {"skipCustomListeners": "true"}
-        await self._call("delete_process_instance", "DELETE", path, params=params)
+        for attempt in range(5):
+            try:
+                await self._call("delete_process_instance", "DELETE", path, params=params)
+                return
+            except OperatonError as e:
+                # a stage start runs as a job (#261): the job executor may hold the instance's row
+                if e.upstream_type != "OptimisticLockingException" or attempt == 4:
+                    raise
+                await asyncio.sleep(0.2 * (attempt + 1))
 
     async def list_tasks(
         self, query: Mapping[str, Any], *, first: int = 0, max_results: int = 200
@@ -380,6 +389,12 @@ class OperatonClient:
         `childTransitionInstances`."""
         path = f"process-instance/{_id(instance_id)}/activity-instances"
         return await self._call("activity_instances", "GET", path)
+
+    async def incidents(self, instance_id: str) -> list[Json]:
+        """`GET /incident` of one process instance: a job that ran out of retries (#261), with
+        its `activityId` and `incidentMessage`."""
+        params = {"processInstanceId": instance_id}
+        return await self._call("incidents", "GET", "incident", params=params)
 
     # Migration (#66): MigrationRestService.java:33-56, MigrationRestServiceImpl.java:51-138
     async def definitions_in(self, deployment_id: str) -> list[Json]:
