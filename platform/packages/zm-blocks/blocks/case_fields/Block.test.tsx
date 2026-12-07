@@ -152,7 +152,7 @@ test("S3-61: Correct value needs a reason and shows the routing warning", async 
   await user.click(await screen.findByRole("button", { name: "Options for City" }));
   await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
   const dialog = await screen.findByRole("dialog", { name: "Correct value: City" });
-  const city = within(dialog).getByRole("textbox", { name: /City/ });
+  const city = await within(dialog).findByRole("textbox", { name: /City/ }); // the form loads when first shown
   await user.clear(city);
   await user.type(city, "Pune");
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));

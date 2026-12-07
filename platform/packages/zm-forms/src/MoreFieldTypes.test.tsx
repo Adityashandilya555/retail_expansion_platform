@@ -180,20 +180,20 @@ describe("info and help", () => {
     expect(onSubmit).toHaveBeenCalledWith(BASE);
   });
 
-  test("a field's help shows under its input", async () => {
+  test("a field's help shows under its input", () => {
     renderForm({ values: BASE });
     const input = screen.getByLabelText(/Site name/);
-    const help = await screen.findByText("lease", { selector: "strong" });
+    const help = screen.getByText("lease", { selector: "strong" });
     expect(input.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  test("a link in help is a link; anything else stays text", async () => {
+  test("a link in help is a link; anything else stays text", () => {
     const schema: FormSchema = {
       type: "object",
       properties: { a: { type: "string", title: "A", "x-zm-type": "text", description: "See [the guide](https://example.com/guide) or [this](javascript:alert(1))." } },
     };
     renderWithZm(<ZmForm schema={schema} layout={[{ key: "s", title: "S", rows: [[{ field: "a" }]] }]} onSubmit={vi.fn()} />);
-    expect((await screen.findByRole("link", { name: "the guide" })).getAttribute("href")).toBe("https://example.com/guide");
+    expect(screen.getByRole("link", { name: "the guide" }).getAttribute("href")).toBe("https://example.com/guide");
     expect(screen.queryByRole("link", { name: "this" })).toBeNull();
   });
 });

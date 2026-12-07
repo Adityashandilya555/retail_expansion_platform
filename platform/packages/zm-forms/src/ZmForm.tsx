@@ -4,21 +4,13 @@ import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } fr
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { addressText, rangeText, type Address } from "./format";
+import { Guidance } from "./Guidance";
 // address, date range and rating load with the first form that places one (S3-55): the client
 // app's initial JS stays within its budget (apps/web check-build)
 const more = () => import("./MoreFieldTypes");
 const DateRangeField = lazy(() => more().then((m) => ({ default: m.DateRangeField })));
 const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })));
 const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
-// help text's bold and links (S3-55) load only for a form that has help; until then it shows as plain text
-const LazyGuidance = lazy(() => import("./Guidance").then((m) => ({ default: m.Guidance })));
-function Guidance({ text, size = "xs", dimmed = true }: { text: string; size?: "xs" | "sm"; dimmed?: boolean }) {
-  return (
-    <Suspense fallback={<Text size={size} c={dimmed ? "dimmed" : undefined}>{text}</Text>}>
-      <LazyGuidance text={text} size={size} dimmed={dimmed} />
-    </Suspense>
-  );
-}
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
 import { formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
