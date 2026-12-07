@@ -1,11 +1,16 @@
-import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
+import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Skeleton, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { addressText, rangeText, type Address } from "./format";
 import { Guidance } from "./Guidance";
-import { AddressField, DateRangeField, RatingField } from "./MoreFieldTypes";
+// address, date range and rating load with the first form that places one (S3-55): the client
+// app's initial JS stays within its budget (apps/web check-build)
+const more = () => import("./MoreFieldTypes");
+const DateRangeField = lazy(() => more().then((m) => ({ default: m.DateRangeField })));
+const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })));
+const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
 import { formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
@@ -248,11 +253,23 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
         />
       );
     case "date_range":
-      return <DateRangeField {...common} value={value} onChange={onChange} />;
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <DateRangeField {...common} value={value} onChange={onChange} />
+        </Suspense>
+      );
     case "rating":
-      return <RatingField {...common} value={value} onChange={onChange} />;
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <RatingField {...common} value={value} onChange={onChange} />
+        </Suspense>
+      );
     case "address":
-      return <AddressField {...common} field={field} value={value} onChange={onChange} />;
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <AddressField {...common} field={field} value={value} onChange={onChange} />
+        </Suspense>
+      );
     case "yes_no":
       return (
         <Radio.Group {...common} value={value === true ? "yes" : value === false ? "no" : null} onChange={(v) => onChange(v === "yes")}>
