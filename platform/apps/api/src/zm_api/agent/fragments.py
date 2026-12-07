@@ -18,6 +18,7 @@ from typing import Any
 
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_compiler.compile import IDENT
+from zm_schema import approvals as policy
 from zm_schema import flat_stages
 
 Doc = dict[str, Any]
@@ -141,7 +142,10 @@ class _Needs:
             for r in [t.get("skip_if"), *(r["when"] for r in t.get("route", []))]:
                 self.rule(r)
             for step in (t.get("approval") or {}).get("chain", []):
-                self.level(step)
+                approver = policy.approver(step)  # #217: a step is {approver, when}
+                self.level(approver)
+                self.field(approver.get("from_field"))
+                self.rule(step.get("when"))
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -190,6 +194,10 @@ def _rename_task(t: Doc, m: _Maps) -> None:
         if o.get("to") is not None:
             o["to"] = m.tasks.get(o["to"], o["to"])
     approval = t.get("approval")
+    for step in (approval or {}).get("chain", []):
+        _rename_performer(policy.approver(step), m)
+        if step.get("when") is not None:
+            step["when"] = _sub(step["when"], m.fields)
     if approval and approval.get("send_back_to") is not None:
         back = approval["send_back_to"]
         approval["send_back_to"] = (

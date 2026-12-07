@@ -336,8 +336,8 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
     show_labels: {},
     approval: {
       chain: [
-        { department: "legal", department_name: "Legal", level: 2, status: "approved" as const, by: "u-l2", by_name: "Legal Supervisor", at: "2026-10-21T10:00:00Z" },
-        { department: "legal", department_name: "Legal", level: 3, status: "pending" as const, by: null, by_name: null, at: null },
+        { name: "Legal L2", department: "legal", department_name: "Legal", level: 2, status: "approved" as const, by: "u-l2", by_name: "Legal Supervisor", at: "2026-10-21T10:00:00Z" },
+        { name: "Legal L3", department: "legal", department_name: "Legal", level: 3, status: "pending" as const, by: null, by_name: null, at: null },
       ],
       reasons: [{ id: "title", label: "Title not clear" }],
       send_back_targets: [{ task_id: "qsr_licences", name: "Statutory licences" }],
@@ -427,6 +427,19 @@ test("a step held by someone else reads With <name>, with no actions", async () 
   expect(await screen.findByText("With Asha Rao")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+});
+
+test("a step barred by separation of duties reads its reason, with no actions", async () => {
+  const reason = "You submitted this or approved an earlier step; someone else must approve";
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: false, can_reassign: false }] }),
+      "GET /app/tasks/t-dd": () => dd({ editable: false, read_only_reason: reason }),
+    },
+  });
+  expect(await screen.findByText(reason)).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
 });
 
 test("Release gives a held step back, and an error from the API shows", async () => {

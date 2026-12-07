@@ -23,7 +23,7 @@ steps are recorded in the same table (`kind`).
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -36,8 +36,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, notifications, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
+from zm_schema import approvals as policy
 
 _log = logging.getLogger(__name__)
+NO_GROUP = "This step is assigned from a person field, so it has no group"
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -79,8 +81,8 @@ def _performer(
     """The `{department, level}` a step names: its performer's, or an approval step's chain link.
     None for a field, role or initiator step."""
     step = approvals.step_of(workflow, task_def_key)
-    if step is not None:
-        return dict(step.approval["chain"][step.ids.index(task_def_key)])
+    if step is not None:  # a relative or field approver (#217) names no level: None
+        return policy.dept_level(step.approval["chain"][step.ids.index(task_def_key)])
     found = _step_def(flow, task_def_key)
     performer = found["performer"] if found else {}
     return performer if "department" in performer else None
@@ -236,10 +238,12 @@ async def reassignable(
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
+    # separation of duties (#217): whoever may not approve the step is not offered it
+    barred = {str(u) for u in await tasks.barred_approvers(ctx, view)}
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         department = stage.get("department")
-        people = await eligible(ctx, task_id, department)
+        people = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
         return Reassignable(
             view, None, tasks.Pickable(names.get(department or "", department), people)
         )
@@ -249,7 +253,9 @@ async def reassignable(
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
-    return Reassignable(view, field, tasks._listed(workflow, flow, field, found))
+    listed = tasks._listed(workflow, flow, field, found)
+    listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
+    return Reassignable(view, field, listed)
 
 
 @dataclass(frozen=True)
@@ -284,9 +290,16 @@ async def reassign(
     group = None
     if to_group:
         if name is not None:
-            raise Conflict("This step is assigned from a person field, so it has no group")
+            raise Conflict(NO_GROUP)
         group = ",".join(await groups_of(ctx, task_id)) or None
+        if group is None:  # an approver from a field (#217) has none either
+            raise Conflict(NO_GROUP)
     else:
+        if to is not None and to in await tasks.barred_approvers(ctx, view):
+            raise UnprocessableContent(
+                tasks.SELF_APPROVAL,
+                errors=[FieldError(path="/user_id", message=tasks.SELF_APPROVAL)],
+            )
         picked = {p.id: p for p in found.pickable.people}.get(str(to))
         if picked is None:
             raise UnprocessableContent(

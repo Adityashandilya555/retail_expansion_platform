@@ -159,6 +159,7 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
   return (
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
+      {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
       {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
       {delegation?.resolved_at && (
         <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
@@ -284,6 +285,7 @@ const STATUS: Record<Link["status"], { word: string; tone: "done" | "open" | "qu
   pending: { word: "pending", tone: "queued" },
   sent_back: { word: "sent back", tone: "open" },
   rejected: { word: "rejected", tone: "closed" },
+  skipped: { word: "not needed", tone: "queued" },
 };
 
 /** An approval's progress in this round, e.g. "Legal L2 approved · Legal L3 pending" (S2-11). */
@@ -298,7 +300,7 @@ function ChainProgress({ chain }: { chain: Link[] }) {
             </Text>
           )}
           <StatusPill tone={STATUS[link.status].tone}>
-            {link.department_name} L{link.level} {STATUS[link.status].word}
+            {link.name} {STATUS[link.status].word}
           </StatusPill>
           {link.by_name && (
             <Text size="xs" c="dimmed">

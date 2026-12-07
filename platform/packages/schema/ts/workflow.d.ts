@@ -4,7 +4,7 @@
  * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
  */
 export interface WorkflowV1 {
-  schema_version: 2;
+  schema_version: 3;
   org: Org;
   /**
    * @minItems 1
@@ -222,7 +222,11 @@ export interface Approval {
    *
    * @minItems 1
    */
-  chain: [DeptLevel, ...DeptLevel[]];
+  chain: [ApprovalStep, ...ApprovalStep[]];
+  /**
+   * Whoever submitted the task may approve it too (#217); off: separation of duties.
+   */
+  allow_self?: boolean;
   /**
    * Where Send back goes: a task of the stage (default: the approved task itself), or several
    * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
@@ -239,63 +243,30 @@ export interface Approval {
   sla?: Sla | null;
   sets_status?: ApprovalStatuses | null;
 }
+export interface ApprovalStep {
+  approver: DeptLevel | RelativeApprover | FieldApprover;
+  /**
+   * The step runs only when this holds (#217); null: always.
+   */
+  when?:
+    (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
+}
 export interface DeptLevel {
   department: string;
   level: number;
 }
-export interface Option {
-  id: string;
-  label: string;
+export interface RelativeApprover {
+  relative: "initiator";
+  /**
+   * Levels above the initiator's, in the flow's starting department (#217).
+   */
+  up: number;
 }
-export interface Sla {
+export interface FieldApprover {
   /**
-   * A duration from the task's creation, or a date field.
+   * A `user`-type field filled by the approved task or earlier.
    */
-  due?: string | DueField | null;
-  /**
-   * Due-soon reminders: how long before `due` the worker sends each.
-   */
-  remind?: string[];
-  escalate?: Escalation[];
-  on_breach?: Breach | null;
-}
-export interface DueField {
-  /**
-   * A `date` field: the task is due on that date.
-   */
-  field: string;
-}
-export interface Escalation {
-  /**
-   * Time since the task was created.
-   */
-  after: string;
-  /**
-   * `next_level`: the level above the performer's (each chain link's, for an approval).
-   */
-  to: "next_level" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
-  /**
-   * `add`: the target may also do the task. `reassign`: only the target may.
-   */
-  action?: "add" | "reassign";
-}
-export interface Breach {
-  after: string;
-  /**
-   * On a task only `close_case`; on an approval, the outcome it takes.
-   */
-  do: "approve" | "reject" | "send_back" | "close_case";
-}
-/**
- * Each a key of the flow's `statuses` (#231).
- */
-export interface ApprovalStatuses {
-  /**
-   * Set by the last approval of the chain.
-   */
-  approved?: string | null;
-  rejected?: string | null;
-  sent_back?: string | null;
+  from_field: string;
 }
 export interface FieldCondition {
   field: string;
@@ -380,6 +351,60 @@ export interface LegacyRule {
    * releases keep working. A draft or Publish refuses it: the next release rewrites it.
    */
   legacy: string;
+}
+export interface Option {
+  id: string;
+  label: string;
+}
+export interface Sla {
+  /**
+   * A duration from the task's creation, or a date field.
+   */
+  due?: string | DueField | null;
+  /**
+   * Due-soon reminders: how long before `due` the worker sends each.
+   */
+  remind?: string[];
+  escalate?: Escalation[];
+  on_breach?: Breach | null;
+}
+export interface DueField {
+  /**
+   * A `date` field: the task is due on that date.
+   */
+  field: string;
+}
+export interface Escalation {
+  /**
+   * Time since the task was created.
+   */
+  after: string;
+  /**
+   * `next_level`: the level above the performer's (each chain link's, for an approval).
+   */
+  to: "next_level" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  /**
+   * `add`: the target may also do the task. `reassign`: only the target may.
+   */
+  action?: "add" | "reassign";
+}
+export interface Breach {
+  after: string;
+  /**
+   * On a task only `close_case`; on an approval, the outcome it takes.
+   */
+  do: "approve" | "reject" | "send_back" | "close_case";
+}
+/**
+ * Each a key of the flow's `statuses` (#231).
+ */
+export interface ApprovalStatuses {
+  /**
+   * Set by the last approval of the chain.
+   */
+  approved?: string | null;
+  rejected?: string | null;
+  sent_back?: string | null;
 }
 export interface Route {
   when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;

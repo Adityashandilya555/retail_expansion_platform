@@ -9,7 +9,7 @@ from zm_schema import versioning as migrate_module
 @pytest.mark.parametrize(
     ("version", "message"),
     [
-        (3, "unknown schema_version 3 (supported: 1..2)"),
+        (4, "unknown schema_version 4 (supported: 1..3)"),
         (0, "unknown schema_version 0"),
         ("1", "must be an integer"),
         (None, "is required"),
@@ -28,26 +28,26 @@ def test_unknown_or_missing_version(minimal: dict[str, Any], version: Any, messa
 
 
 def test_current_version_passes(minimal: dict[str, Any]) -> None:
-    assert CURRENT_VERSION == 2
+    assert CURRENT_VERSION == 3
     assert isinstance(migrate(minimal), WorkflowV1)
 
 
 def test_registered_steps_run(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    # Pretend v3 is current and v2 documents need their flow names upper-cased.
-    def v2_to_v3(doc: dict[str, Any]) -> dict[str, Any]:
+    # Pretend v4 is current and v3 documents need their flow names upper-cased.
+    def v3_to_v4(doc: dict[str, Any]) -> dict[str, Any]:
         for f in doc["flows"]:
             f["name"] = f["name"].upper()
         return doc
 
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 3)
-    monkeypatch.setitem(migrate_module.MIGRATIONS, 2, v2_to_v3)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 4)
+    monkeypatch.setitem(migrate_module.MIGRATIONS, 3, v3_to_v4)
     upgraded = migrate_module.upgrade(minimal)
-    assert upgraded["schema_version"] == 3
+    assert upgraded["schema_version"] == 4
     assert upgraded["flows"][0]["name"] == "SITE LAUNCH"
 
 
 def test_missing_step_is_an_error(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 3)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 4)
     with pytest.raises(SchemaVersionError, match="no migration registered"):
         migrate_module.upgrade(minimal)
 
@@ -61,3 +61,37 @@ def test_a_non_object_is_a_version_error_not_a_crash(doc: Any) -> None:
     # #187: publishing such a draft answered 500 from an AttributeError
     with pytest.raises(SchemaVersionError, match="JSON object"):
         migrate(doc)
+
+
+def test_the_v2_to_v3_step_keeps_every_other_construct_and_the_old_behaviour() -> None:
+    """#217: a document with the later constructs (SLAs, priorities, start-case steps, statuses)
+    migrates to v3 (from v1, through v2) with its approvals in the new step shape and
+    `allow_self: true`."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parents[2] / "compiler" / "tests" / "fixtures" / "every_construct.json"
+    raw = json.loads(path.read_text())
+    sla = {"due": "P2D", "escalate": [{"after": "P1D", "to": "initiator"}]}
+    approval = next(
+        t["approval"]
+        for flow in raw["flows"]
+        for stage in flow["stages"]
+        for t in stage.get("tasks", [])
+        if t.get("approval")
+    )
+    approval["sla"] = sla
+    out = migrate(raw).model_dump(mode="json")  # validated by the migration
+    assert out["schema_version"] == CURRENT_VERSION
+    approvals = [
+        t["approval"]
+        for flow in out["flows"]
+        for stage in flow["stages"]
+        for t in stage.get("tasks", [])
+        if t.get("approval")
+    ]
+    assert approvals
+    for a in approvals:
+        assert a["allow_self"] is True
+        assert all(set(step) == {"approver", "when"} for step in a["chain"])
+    assert any(a.get("sla") and a["sla"]["due"] == "P2D" for a in approvals)

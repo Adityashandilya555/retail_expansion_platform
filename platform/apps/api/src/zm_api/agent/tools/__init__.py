@@ -40,6 +40,7 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_compiler import process_key
+from zm_schema import approvals as policy
 from zm_schema import audience, catalogue, flat_stages
 from zm_schema.errors import loc_to_path
 from zm_schema.models import FieldType, Id, NotifyRule, StatusDef
@@ -516,7 +517,7 @@ class ReasonIn(_Args):
 class ApprovalChain(_Edit):
     task_id: str
     chain: list[DeptLevel]
-    """Approvers in order; empty removes the task's approval."""
+    """Approvers in order, each one step after the task; empty removes the task's approval."""
     send_back_to: list[str]
     """Tasks of the same stage an approver can send it back to: [] = the task itself, one = that
     task, several = the approver picks one (#52)."""
@@ -1011,7 +1012,7 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
         if _hit(p.get("department"), p.get("level"), key, n):
             uses.append(f"task {t['id']} (performer)")
         if any(
-            _hit(c["department"], c["level"], key, n)
+            (d := policy.dept_level(c)) and _hit(d["department"], d["level"], key, n)
             for c in t.get("approval", {}).get("chain", [])
         ):
             uses.append(f"approval chain of {t['id']}")
@@ -1694,7 +1695,7 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
     for _, t in _tasks(doc):
         level(t["performer"])
         for c in t.get("approval", {}).get("chain", []):
-            level(c)
+            level(policy.approver(c))
         for _, to in _escalations(t):
             level(to)
         if isinstance(t.get("skip_if"), dict):
@@ -1760,7 +1761,18 @@ def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
 def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
+        old = task.get("approval") or {}
+        # #217: what this tool can't say, it mustn't drop
+        if any(c.get("when") or policy.dept_level(c) is None for c in old.get("chain", [])):
+            raise UnprocessableContent(
+                f"The approval of {a.task_id} has conditional, relative or by-field steps; change"
+                " it in the editor"
+            )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons"})
+        value["chain"] = [{"approver": c} for c in value["chain"]]
+        # written always: a draft still at schema v2 migrates at publish, and a missing key would
+        # become `allow_self: true` there (#217); only the owner turns separation of duties off
+        value["allow_self"] = bool(old.get("allow_self", False))
         if len(a.send_back_to) == 1:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:
@@ -2748,7 +2760,10 @@ TOOLS: dict[str, Tool] = {
         ),
     ),
     "set_approval_chain": Tool(
-        "Set the levels that approve a task, in order; each can approve, reject or send back.",
+        "Set the levels that approve a task, in order; each can approve, reject or send back."
+        " The approval steps run right after the task, so don't add a separate review task for"
+        " the same levels: it would be approved twice. Whoever submitted the task can't"
+        " approve it.",
         ApprovalChain,
         edit=set_approval_chain,
         summary=lambda a: (

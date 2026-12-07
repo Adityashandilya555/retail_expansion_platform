@@ -404,7 +404,7 @@ def test_an_approval_step_takes_its_chain_links_level() -> None:
         {
             "id": "fin_appr",
             "performer": {"department": "finance", "level": 1},
-            "approval": {"chain": [{"department": "finance", "level": 2}]},
+            "approval": {"chain": [{"approver": {"department": "finance", "level": 2}}]},
         }
     )
     key = "fin_appr__appr_finance_L2"
@@ -465,6 +465,22 @@ def test_finance_l3_reassigns_an_l1_group_step_with_a_reason(
     assert row["k"] == "reassign" and row["r"] == "Asha is on leave"
     assert row["f"] == "" and row["to"] == uuid.UUID(BOB) and row["g"] is None
     assert not db.transaction_open()
+
+
+def test_a_step_is_not_reassigned_to_someone_barred_from_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#217: separation of duties: 422, and the engine is not called."""
+
+    async def barred(*_: Any) -> set[uuid.UUID]:
+        return {uuid.UUID(BOB)}
+
+    monkeypatch.setattr(tasks, "barred_approvers", barred)
+    db = FakeDb()
+    engine = RecordingEngine(db, {"fin_check": None})
+    with pytest.raises(UnprocessableContent, match="someone else must approve"):
+        hand(monkeypatch, db, engine, {"finance": 3}, reason="cover")
+    assert [c for c in engine.calls if c[0] == "assignee"] == []
 
 
 def test_a_reason_is_required_unless_the_policy_waives_it(monkeypatch: pytest.MonkeyPatch) -> None:

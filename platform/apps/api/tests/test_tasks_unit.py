@@ -24,6 +24,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.registry import Client
 from zm_api.templates import load_templates
 from zm_compiler import compile
+from zm_schema import approvals as policy
 from zm_schema import migrate
 
 from .conftest import bearer, token
@@ -616,6 +617,116 @@ def test_starter_groups_include_role_starters() -> None:
     assert tasks.starter_groups(doc, flow) == {"legal__L1", "role__cfo"}
 
 
+def _with_approval(
+    chain: list[dict[str, Any]], *, skippable: bool = False, **extra: Any
+) -> tuple[dict[str, Any], str]:
+    """matrix-retail with an approval on its first task: (the workflow, that task's id). The task
+    comes with its `skip_if` (initiator_at_least bd L2) only when `skippable`."""
+    from zm_schema import flat_stages
+
+    wf = matrix_retail()
+    first = flat_stages(wf, wf["flows"][0])[0]["tasks"][0]
+    first = first.get("parallel", [first])[0]
+    first["approval"] = {"chain": chain, **extra}
+    if not skippable:
+        first.pop("skip_if", None)
+    return wf, first["id"]
+
+
+UP1 = [{"approver": {"relative": "initiator", "up": 1}}]
+
+
+def test_initiator_up_is_the_group_one_level_above_the_initiator() -> None:
+    wf, _ = _with_approval(UP1)
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L1"]) == {"initiator_up_1": "bd__L2"}
+    plain = matrix_retail()
+    assert tasks.initiator_up(plain, plain["flows"][0], ["bd__L2"]) == {}  # no relative approver
+
+
+def test_a_conditional_step_nobody_is_above_goes_to_the_top_level() -> None:
+    wf, _ = _with_approval([{**UP1[0], "when": {"field": "city", "op": "eq", "value": "Pune"}}])
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L2"]) == {"initiator_up_1": "bd__L2"}
+
+
+def test_a_top_level_starter_on_a_task_that_may_be_skipped_starts_fine() -> None:
+    """The task's own `skip_if` (the matrix-retail pattern) means the step may never run: no
+    refusal at start, the step falls back to the department's top level."""
+    wf, tid = _with_approval(UP1, skippable=True)
+    assert wf["flows"][0]["stages"][0]["tasks"][0]["skip_if"]
+    assert tasks.initiator_up(wf, wf["flows"][0], ["bd__L2"]) == {"initiator_up_1": "bd__L2"}
+    wf, _ = _with_approval(UP1, skippable=True)
+    first = wf["flows"][0]["stages"][0]["tasks"][0]
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == []
+    first.pop("skip_if")
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == [1]
+
+
+def test_a_route_or_an_outcome_jump_in_the_stage_makes_a_step_unsure() -> None:
+    wf, _ = _with_approval(UP1)
+    stage = wf["flows"][0]["stages"][0]
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == [1]
+    stage["tasks"][-1].setdefault("outcomes", []).append(
+        {"id": "skip", "label": "Skip", "to": "@end"}
+    )
+    assert policy.relative_ups(wf, wf["flows"][0], sure=True) == []
+
+
+@pytest.mark.parametrize(
+    ("groups", "why"),
+    [
+        (["bd__L2"], "no level above Business development Supervisor"),
+        (["legal__L1"], "you have no level in Business development"),
+    ],
+)
+def test_initiator_up_refuses_a_case_nobody_could_approve(groups: list[str], why: str) -> None:
+    wf, _ = _with_approval(UP1)
+    with pytest.raises(errors.UnprocessableContent, match=f"approver above you: {why}"):
+        tasks.initiator_up(wf, wf["flows"][0], groups)
+
+
+@pytest.mark.parametrize(
+    ("version", "allow_self", "history", "refused"),
+    [
+        (3, False, [("task", "me")], True),  # separation of duties (#217)
+        (3, False, [("task", "other")], False),
+        (3, False, [("task", "me"), ("task", "other")], True),  # an earlier round counts too
+        (3, False, [("task", "other"), ("L1", "me")], True),  # so does an earlier step
+        (3, False, [("task", "other"), ("L1", "me"), ("task", "other")], False),  # a new round
+        (3, True, [("task", "me")], False),  # the approval allows it
+        (2, False, [("task", "me")], False),  # releases before v3 always allowed it
+    ],
+)
+def test_the_submitter_of_a_task_cannot_approve_it(
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    allow_self: bool,
+    history: list[tuple[str, str]],
+    refused: bool,
+) -> None:
+    me, other = uuid.uuid4(), uuid.uuid4()
+    chain = [{"approver": {"department": "bd", "level": n}} for n in (1, 2)]
+    wf, tid = _with_approval(chain, allow_self=allow_self)
+    wf["schema_version"] = version
+    keys = {"task": tid, "L1": f"{tid}__appr_bd_L1"}
+    who = {"me": me, "other": other}
+
+    async def decisions(_ctx: Any, _case: Any) -> list[dict[str, Any]]:
+        return [{"task_def_key": keys[k], "submitted_by": who[w]} for k, w in history]
+
+    monkeypatch.setattr(tasks, "decisions", decisions)
+    view = SimpleNamespace(
+        release=SimpleNamespace(workflow=wf),
+        task={"taskDefinitionKey": f"{tid}__appr_bd_L2"},
+        case=SimpleNamespace(id=uuid.uuid4()),
+    )
+    run = tasks.refuse_self_approval(None, view, me)  # type: ignore[arg-type]
+    if refused:
+        with pytest.raises(errors.Forbidden, match="someone else must approve"):
+            asyncio.run(run)
+    else:
+        asyncio.run(run)
+
+
 def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """#223: the parent flow's step is the permission, so a worker's linked start passes
     `check_starter=False`; a person's start still needs a starter group."""
@@ -953,3 +1064,112 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
     asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
     asked = {q.get("candidateUser") for q in engine.queries}
     assert {str(ana), str(raj)} <= asked
+
+
+class _Created:
+    """`select created_by from app.cases`: the starter of the case."""
+
+    def __init__(self, who: uuid.UUID) -> None:
+        self.who = who
+
+    async def __aenter__(self) -> "_Created":
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+    async def execute(self, *_: Any, **__: Any) -> Any:
+        return SimpleNamespace(scalar_one_or_none=lambda: self.who)
+
+
+@pytest.mark.parametrize(
+    ("starter_level", "barred"),
+    [
+        (2, True),  # the top level: nobody is above, the step fell back to bd L2: barred
+        (1, False),  # BD L2 is above them, and is not them
+    ],
+)
+def test_the_initiator_is_barred_from_a_relative_step_that_fell_back(
+    monkeypatch: pytest.MonkeyPatch, starter_level: int, barred: bool
+) -> None:
+    """A top-level starter's case has a relative `up: 1` step: it goes to the department's top
+    level at start (no refusal), and the initiator, who is in that group, can't approve it."""
+    me = uuid.uuid4()
+    wf, tid = _with_approval(UP1, skippable=True)
+    step = f"{tid}__appr_up1"
+
+    async def decisions(_ctx: Any, _case: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def person(_conn: Any, who: uuid.UUID) -> tasks.Person:
+        return tasks.Person(who, {"bd": starter_level})
+
+    monkeypatch.setattr(tasks, "decisions", decisions)
+    monkeypatch.setattr(tasks, "person", person)
+    ctx = SimpleNamespace(db=SimpleNamespace(connect=lambda: _Created(me)))
+    view = SimpleNamespace(
+        release=SimpleNamespace(workflow=wf),
+        task={"taskDefinitionKey": step},
+        case=SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"]),
+    )
+    got = asyncio.run(tasks.barred_approvers(ctx, view))  # type: ignore[arg-type]
+    assert (me in got) is barred
+    if barred:
+        with pytest.raises(errors.Forbidden, match="someone else must approve"):
+            asyncio.run(tasks.refuse_self_approval(ctx, view, me))  # type: ignore[arg-type]
+
+
+def test_a_barred_user_reads_the_step_but_may_not_claim_or_submit_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step opens read-only with the separation-of-duties message."""
+    me = uuid.uuid4()
+    wf, tid = _with_approval([{"approver": {"department": "bd", "level": 2}}])
+    step = f"{tid}__appr_bd_L2"
+
+    async def barred(*_: Any) -> set[uuid.UUID]:
+        return {me}
+
+    monkeypatch.setattr(tasks, "_barred", barred)
+    task = {"id": "t", "taskDefinitionKey": step, "processDefinitionId": "p", "assignee": None}
+    case = SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"], started_version=1)
+    release = SimpleNamespace(workflow=wf, forms={f"zm:{step}": {"schema": {}, "layout": []}})
+
+    async def _items(*_: Any) -> list[Any]:
+        return [(SimpleNamespace(assignee_name=None), case, {"department": "bd"})]
+
+    async def release_for_task(*_: Any) -> Any:
+        return release
+
+    async def person(*_: Any) -> tasks.Person:
+        return tasks.Person(me, {"bd": 2})
+
+    class Engine:
+        async def get_task(self, _id: str) -> dict[str, Any]:
+            return task
+
+        async def identity_links(self, _id: str) -> list[dict[str, str]]:
+            return [{"groupId": "bd__L2"}]
+
+    class Conn:
+        async def __aenter__(self) -> "Conn":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+    monkeypatch.setattr(tasks, "_items", _items)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(tasks, "_form_key", lambda t: f"zm:{step}")
+    monkeypatch.setattr(tasks.releases, "release_for_task", release_for_task)
+    monkeypatch.setattr(tasks, "binding", lambda form, *_: form)
+    monkeypatch.setattr(tasks, "visible_form", lambda form, *_: form)
+    monkeypatch.setattr(tasks, "hidden_fields", lambda *_: set())
+
+    async def active(_conn: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks.releases, "active_release", active)
+    ctx = SimpleNamespace(operaton=Engine(), db=SimpleNamespace(connect=lambda: Conn()))
+    view = asyncio.run(tasks.open_task(ctx, me, "t"))  # type: ignore[arg-type]
+    assert view.editable is False and view.read_only_reason == tasks.SELF_APPROVAL

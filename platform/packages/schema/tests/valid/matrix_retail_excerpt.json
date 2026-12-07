@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "org": {
     "departments": [
       {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "BD Executive"}, {"n": 2, "name": "BD Supervisor"}]},
@@ -34,7 +34,7 @@
               "performer": {"department": "bd", "level": 2},
               "show": ["site_name", "monthly_rent", "site_owner"],
               "skip_if": {"initiator_at_least": {"department": "bd", "level": 2}},
-              "approval": {"chain": [{"department": "bd", "level": 2}], "send_back_to": "bd_site_details", "allow_reject": true}
+              "approval": {"chain": [{"approver": {"department": "bd", "level": 2}, "when": null}], "send_back_to": "bd_site_details", "allow_self": true, "allow_reject": true}
             }
           ]
         },
@@ -92,7 +92,7 @@
               "name": "Approve budget",
               "performer": {"department": "finance", "level": 2},
               "show": ["capex", "total_incl_gst"],
-              "approval": {"chain": [{"department": "finance", "level": 2}, {"department": "admin", "level": 1}], "send_back_to": "fin_ca_entry", "allow_reject": false}
+              "approval": {"chain": [{"approver": {"department": "finance", "level": 2}, "when": null}, {"approver": {"department": "admin", "level": 1}, "when": null}], "send_back_to": "fin_ca_entry", "allow_self": true, "allow_reject": false}
             }
           ]
         }

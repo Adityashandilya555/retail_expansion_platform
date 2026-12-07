@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "org": {
     "departments": [
       {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "BD Manager"}, {"n": 2, "name": "BD Head"}]},
@@ -47,7 +47,7 @@
               "performer": {"department": "legal", "level": 1, "or_above": true},
               "form": "qsr_licences",
               "show": ["store_name"],
-              "approval": {"chain": [{"department": "legal", "level": 2}, {"department": "legal", "level": 3}], "send_back_to": "qsr_licences", "allow_reject": true}
+              "approval": {"chain": [{"approver": {"department": "legal", "level": 2}, "when": null}, {"approver": {"department": "legal", "level": 3}, "when": null}], "send_back_to": "qsr_licences", "allow_self": true, "allow_reject": true}
             }
           ]
         },
@@ -82,7 +82,7 @@
               "performer": {"department": "budget", "level": 1},
               "form": "qsr_capex",
               "show": ["fssai_no", "monthly_rent"],
-              "approval": {"chain": [{"department": "budget", "level": 2}], "send_back_to": "qsr_capex", "allow_reject": false}
+              "approval": {"chain": [{"approver": {"department": "budget", "level": 2}, "when": null}], "send_back_to": "qsr_capex", "allow_self": true, "allow_reject": false}
             }
           ]
         }

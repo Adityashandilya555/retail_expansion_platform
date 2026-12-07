@@ -579,3 +579,85 @@ def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
             params={"processInstanceId": main_id, "variableName": "case_status"},
         ).json()
         assert [v["value"] for v in found] == [status]
+
+
+def conditional_chain() -> dict[str, Any]:
+    """BD's task approved by BD L2 always, by the group one level above the initiator when the
+    total is over 5 L, and by Legal L2 when it is over 50 L (#217). Amounts are in lakh (L)."""
+    wf = copy.deepcopy(TWO_STAGE)
+    wf["fields"]["total"] = {"type": "number", "label": "Total (L)"}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "total"}])
+    wf["flows"][0]["stages"][0]["tasks"][0]["approval"] = {
+        "chain": [
+            {"approver": {"department": "bd", "level": 2}},
+            {
+                "approver": {"relative": "initiator", "up": 1},
+                "when": {"field": "total", "op": "gt", "value": 5},
+            },
+            {
+                "approver": {"department": "legal", "level": 2},
+                "when": {"field": "total", "op": "gt", "value": 50},
+            },
+        ],
+        "allow_self": False,
+    }
+    wf["schema_version"] = 3
+    return wf
+
+
+@pytest.mark.parametrize(("total", "steps"), [(7, 2), (60, 3)])
+def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
+    rest, deploy, total, steps
+) -> None:
+    """The steps whose condition holds run, in order, each by its own group; the others are
+    skipped, and the stage moves on after the last one that ran. Stages start as async jobs, so
+    every wait is an `eventually`."""
+    release = compile(doc(conditional_chain()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "conditional-approval-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "initiator_up_1": {"value": "bd__L2", "type": "String"},  # set by the API at start
+                "total": {"value": total, "type": "Long"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    ran = []
+    for step, group in (
+        ("bd_task__appr_bd_L2", "bd__L2"),
+        ("bd_task__appr_up1", "bd__L2"),  # the case's own group, from initiator_up_1
+        ("bd_task__appr_legal_L2", "legal__L2"),
+    ):
+        found = eventually(
+            lambda s=step: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": s},
+            ).json(),
+            wait=20 if len(ran) < steps else 3,  # a step that isn't due: don't wait for it long
+        )
+        if len(ran) >= steps:
+            assert found == [], f"{step} ran for {total} L"
+            continue
+        assert len(found) == 1, (step, found)
+        links = rest.get(f"/task/{found[0]['id']}/identity-links").json()
+        assert group in {link["groupId"] for link in links if link["type"] == "candidate"}
+        complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
+        ran.append(step)
+    assert len(ran) == steps
+    # and Legal's own step follows the last approval that ran
+    legal = eventually(
+        lambda: rest.get(
+            "/task",
+            params={
+                "processInstanceBusinessKey": business_key,
+                "taskDefinitionKey": "legal_review",
+            },
+        ).json()
+    )
+    assert len(legal) == 1

@@ -1816,17 +1816,25 @@ export interface components {
             /** By Name */
             by_name?: string | null;
             /** Department */
-            department: string;
+            department?: string | null;
             /** Department Name */
-            department_name: string;
-            /** Level */
-            level: number;
+            department_name?: string | null;
+            /**
+             * Level
+             * @description Set for a fixed department level approver only (issue 217).
+             */
+            level?: number | null;
+            /**
+             * Name
+             * @description Who approves, in words: "Legal L2", "One level above the initiator", a field's label.
+             */
+            name: string;
             /**
              * Status
              * @description This approver's decision in the current round (a send back starts a new one).
              * @enum {string}
              */
-            status: "approved" | "pending" | "sent_back" | "rejected";
+            status: "approved" | "pending" | "sent_back" | "rejected" | "skipped";
         };
         /**
          * ApprovalOut
@@ -3958,6 +3966,11 @@ export interface components {
             prefill: {
                 [key: string]: unknown;
             };
+            /**
+             * Read Only Reason
+             * @description Why a step the user is a candidate for is read-only to them: separation of duties.
+             */
+            read_only_reason?: string | null;
             /**
              * Show
              * @description Read-only values from earlier steps, by field key.

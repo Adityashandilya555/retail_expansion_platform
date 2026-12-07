@@ -35,6 +35,7 @@ from zm_api import approvals, notifications, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
+from zm_schema import approvals as policy
 from zm_schema import group_id, role_group
 from zm_worker import invites, reminders
 
@@ -222,7 +223,7 @@ async def _target_users(
     if to == "next_level":
         performer = task_def.get("performer") or {}
         chain = ((task_def.get("approval") or {}).get("chain")) if link >= 0 else None
-        step = (chain or [None])[link] if chain and link < len(chain) else performer
+        step = policy.approver(chain[link]) if chain and link < len(chain) else performer
         if step and "department" in step:
             return {group_id(step["department"], step["level"] + 1)}, set()
         return set(), set()

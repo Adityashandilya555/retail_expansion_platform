@@ -64,7 +64,10 @@ def test_a_draft_that_does_what_was_asked_passes() -> None:
     done = copy.deepcopy(start)
     task = next(t for t in done["flows"][0]["stages"][2]["tasks"] if t["id"] == "legal_agreement")
     task["approval"] = {
-        "chain": [{"department": "legal", "level": 2}, {"department": "management", "level": 1}],
+        "chain": [
+            {"approver": {"department": "legal", "level": 2}},
+            {"approver": {"department": "management", "level": 1}},
+        ],
         "send_back_to": "legal_agreement",
     }
     assert ev.grade(c, start, ev.Outcome(done, ["set_approval_chain"], "Done.")) == []

@@ -40,10 +40,12 @@ from zm_api.errors import (
     NotFound,
     ServiceUnavailable,
     Unauthorized,
+    UnprocessableContent,
 )
 from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
+from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
 from zm_schema.conditions import engine_value
 
@@ -103,6 +105,33 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
         {r.department: r.level for r in rows if r.department is not None},
         frozenset(held.all()),
     )
+
+
+def initiator_up(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], groups: Iterable[str]
+) -> dict[str, str]:
+    """`initiator_up_<n>`: the group n levels above the initiator, for each relative approver of
+    the flow (#217). 422 when there's no such level for a step that will certainly run (see
+    `policy.relative_ups`): the case would wait for nobody. One that may be skipped goes to the
+    department's top level instead, and `barred_approvers` keeps the initiator, who may be in it,
+    from approving their own case."""
+    ups = policy.relative_ups(workflow, flow)
+    if not ups:
+        return {}
+    sure = set(policy.relative_ups(workflow, flow, sure=True))
+    key = policy.start_department(flow)
+    found = [d for d in workflow["org"]["departments"] if d["key"] == key]
+    out: dict[str, str] = {}
+    for up in ups:
+        try:
+            if not found:
+                raise ValueError("this flow's starters aren't in one department")
+            out |= policy.initiator_ups(found[0], groups, [up])
+        except ValueError as e:
+            if up in sure or not found:
+                raise UnprocessableContent(f"This case needs an approver above you: {e}") from None
+            out[policy.up_var(up)] = policy.top_group(found[0])  # the initiator is barred (#217)
+    return out
 
 
 def initiator_groups(groups: Iterable[str]) -> str:
@@ -183,12 +212,40 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
 def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
     """`user` fields that assign a later step (`performer: {from_field}`): a form that shows one
     must fill it, or that step would have nobody."""
-    return {
+    performers = {
         t["performer"][key]
         for t in _flow_tasks(flow)
         for key in ("from_field", "people_from_field")
         if key in t["performer"]
     }
+    # and the approvers named by a field (#217)
+    return performers | {
+        a["from_field"]
+        for t in _flow_tasks(flow)
+        for link in (t.get("approval") or {}).get("chain", [])
+        if "from_field" in (a := policy.approver(link))
+    }
+
+
+SELF_APPROVER = "You can't approve your own task: pick someone else"
+
+
+def refuse_naming_self(
+    workflow: Mapping[str, Any], task_def_key: str, values: Mapping[str, Any], user_id: UUID
+) -> None:
+    """422 when a submission names its own sender as the approver of the task (#217): that step
+    would wait on someone its separation of duties refuses.
+    shortcut: only the values sent now; a field filled at an earlier task isn't looked up."""
+    for t, _ in approvals._tasks(workflow):
+        if t["id"] != task_def_key or not t.get("approval"):
+            continue
+        if policy.allows_self(t["approval"], workflow.get("schema_version")):
+            return
+        for link in t["approval"]["chain"]:
+            a = policy.approver(link)
+            if "from_field" in a and str(values.get(a["from_field"])) == str(user_id):
+                raise FormInvalid([FieldError(path=f"/{a['from_field']}", message=SELF_APPROVER)])
+        return
 
 
 def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
@@ -698,6 +755,7 @@ async def _start_case(
         me = await person(conn, user_id)
         release = await _active(conn)
     flow = startable_flow(release, flow_key, me.groups, check_starter=check_starter)
+    ups = initiator_up(release.workflow, flow, me.groups)
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
     values = without_computed(release.forms[key], values)
@@ -729,6 +787,7 @@ async def _start_case(
         # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
         "initiator": str(user_id),
         "initiator_groups": initiator_groups(me.groups),
+        **ups,
     }
     # the active release's own definition, not the latest by key: a deploy whose release
     # wasn't recorded (a publish that failed halfway) must not get cases
@@ -980,6 +1039,8 @@ class TaskView:
     once with the task so a route needn't fetch the active release again."""
     assignee_name: str | None = None
     """Who holds the task, by name (#232)."""
+    read_only_reason: str | None = None
+    """Why a task the user is a candidate for is read-only to them: separation of duties (#217)."""
 
 
 def may_open(
@@ -1036,12 +1097,19 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
+    reason = None
+    if editable and user_id in await _barred(
+        ctx, release.workflow, task["taskDefinitionKey"], case
+    ):
+        editable, reason = False, SELF_APPROVAL  # they may read it, not claim or submit it
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
-    return TaskView(item, task, case, release, me, editable, key, form, hidden, item.assignee_name)
+    return TaskView(
+        item, task, case, release, me, editable, key, form, hidden, item.assignee_name, reason
+    )
 
 
 def binding(
@@ -1367,6 +1435,74 @@ async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
         return [dict(r) for r in rows.mappings()]
 
 
+SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
+
+
+async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
+    """Separation of duties (#217): who may not complete this approval step. The bar covers
+    everyone who submitted the task it approves in this case (any round), and also anyone who
+    decided another step of the same chain this round (so one person can't approve twice); and
+    the initiator when a relative step fell back to the department's top level, as they may be
+    in it. Empty for any other step, or when the approval allows it (every one before schema v3)."""
+    return await _barred(ctx, view.release.workflow, view.task["taskDefinitionKey"], view.case)
+
+
+async def _barred(
+    ctx: ClientContext, workflow: Mapping[str, Any], key: str, case: "Case"
+) -> set[UUID]:
+    step = approvals.step_of(workflow, key)
+    if step is None or policy.allows_self(step.approval, workflow.get("schema_version")):
+        return set()
+    seen = await decisions(ctx, case.id)
+    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
+    this_round = seen[starts[-1] + 1 :] if starts else seen
+    barred = {seen[i]["submitted_by"] for i in starts} | {
+        d["submitted_by"]
+        for d in this_round
+        if d["task_def_key"] in step.ids and d["task_def_key"] != key
+    }
+    initiator = await _fallen_back_to(ctx, workflow, step, key, case)
+    return barred | ({initiator} if initiator else set())
+
+
+async def _fallen_back_to(
+    ctx: ClientContext, workflow: Mapping[str, Any], step: Any, key: str, case: "Case"
+) -> UUID | None:
+    """The initiator, when this is a relative step with nobody above them (so it went to the
+    department's top level at start); else None."""
+    a = policy.approver(step.approval["chain"][step.ids.index(key)])
+    if "relative" not in a:
+        return None
+    flow = _flow(workflow, case.flow)
+    dept = policy.start_department(flow) if flow else None
+    found = [d for d in workflow["org"]["departments"] if d["key"] == dept]
+    if not found:
+        return None
+    async with ctx.db.connect() as conn:
+        who = (
+            await conn.execute(
+                text("select created_by from app.cases where id = :c"), {"c": case.id}
+            )
+        ).scalar_one_or_none()
+        if who is None:
+            return None
+        try:
+            groups = (await person(conn, who)).groups
+        except Unauthorized:
+            return None
+    try:
+        policy.initiator_ups(found[0], groups, [int(a["up"])])
+    except ValueError:
+        return who
+    return None
+
+
+async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UUID) -> None:
+    """403 when `user_id` is barred from the step."""
+    if user_id in await barred_approvers(ctx, view):
+        raise Forbidden(SELF_APPROVAL)
+
+
 async def submit(
     ctx: ClientContext,
     user_id: UUID,
@@ -1387,12 +1523,15 @@ async def submit(
 
     view = await open_task(ctx, user_id, task_id)
     refuse_if_with_another(view, user_id)
+    if view.read_only_reason:  # separation of duties (#217): readable, not theirs to do
+        raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
     key = view.form_key
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason
     )
+    await refuse_self_approval(ctx, view, user_id)
 
     try:
         async with ctx.db.begin() as conn:
@@ -1537,6 +1676,7 @@ async def check(
     approvals.check_reason(
         approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
     )
+    refuse_naming_self(view.release.workflow, view.task["taskDefinitionKey"], merged, user_id)
     # validated first, as on start; only what this sender could fill is theirs to compute
     merged = with_computed(
         view.release.forms[key], merged, view.form["schema"].get("properties", {})
