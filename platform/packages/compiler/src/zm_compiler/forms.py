@@ -17,8 +17,13 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
     t = f.type
     if t == "info":
         return None
-    if t in {"text", "textarea", "user"}:
-        s: dict[str, Any] = {"type": "string"}
+    if t == "user" and f.multiple:  # a list of user ids (#250)
+        s: dict[str, Any] = {"type": "array", "items": {"type": "string"}, "uniqueItems": True}
+        if f.required:
+            s["minItems"] = 1
+        s["x-zm-multiple"] = True
+    elif t in {"text", "textarea", "user"}:
+        s = {"type": "string"}
     elif t in {"number", "currency", "percent"}:
         s = {"type": "number"}
     elif t == "rating":

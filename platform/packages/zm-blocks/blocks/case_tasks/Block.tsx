@@ -6,6 +6,7 @@ import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, useBlocksApi } from "../../src/api";
+import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
@@ -357,7 +358,15 @@ export function CaseTasks({ ui, page }: BlockProps) {
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
                       </Accordion.Control>
-                      <Accordion.Panel>{open === t.id && <TaskForm id={t.id} caseLabel={label} />}</Accordion.Panel>
+                      <Accordion.Panel>
+                        {open === t.id && (
+                          <Stack gap="lg">
+                            {/* above the form: its Submit stays the panel's last button */}
+                            <CommentThread code={c.code} taskId={t.id} title="Task comments" />
+                            <TaskForm id={t.id} caseLabel={label} />
+                          </Stack>
+                        )}
+                      </Accordion.Panel>
                     </Accordion.Item>
                   ))}
                 </Accordion>

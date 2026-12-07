@@ -1,0 +1,379 @@
+"""Correct a submitted value (#260): replace a field's value on a case, with a reason, keeping the
+old one.
+
+A correction is a new `app.case_values` row for the field (and one per computed field that reads
+it, recomputed), with `correction_id` set, and one `app.value_corrections` row saying who, which
+field, from what to what and why (migration 0023). The old rows stay: the field's history
+(`field_history`) reads both. The value is parsed and validated with the case's own release's form
+definitions, through the path a submit uses (`tasks._validate`).
+
+Like `reassign`: read, then the engine, then one short write; no transaction is held across an
+engine call. A routing variable (the field, or a recomputed one, in `tasks.flow_routing_names`) is
+set on every running instance of the case before the write, and put back if anything fails. A
+branch that already ran is not re-taken: the preview says which did (Repair moves a case, #243).
+
+Who may correct is the flow's `correct_by` (a level entry as `repair.may_repair`, a role entry
+the role's holders); unset, client admins only. A platform owner always may, through the console.
+"""
+
+import json
+import logging
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
+from typing import Annotated, Any
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, JsonValue, StringConstraints
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+
+from zm_api import cases, field_history, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    FormInvalid,
+    NotFound,
+    UnprocessableContent,
+)
+from zm_api.repair import Kind
+
+_log = logging.getLogger(__name__)
+
+IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
+
+
+class CorrectionIn(BaseModel):
+    value: JsonValue
+    """The new value, in the field's own type."""
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    """Shown in the case's activity and the field's history."""
+
+
+class CorrectionOut(BaseModel):
+    id: int
+    field: str
+    old: JsonValue
+    new: JsonValue
+
+
+class CorrectionPreviewOut(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    routing: bool
+    """The new value reaches the engine: the field (or a computed one reading it) is read by a
+    route or a skip rule."""
+    already_ran: list[str]
+    """Names of the finished stages whose routing read the field."""
+    warning: str | None
+    """Set when `already_ran` isn't empty."""
+
+
+# --- who may correct (pure) --------------------------------------------------------------------
+
+
+def may_correct(
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    memberships: Mapping[str, int],
+    roles: frozenset[str] | set[str],
+    is_client_admin: bool,
+) -> bool:
+    """True if the user (department → level, the roles they hold, whether they administer the
+    client) may correct values of the flow's cases: some entry of its `correct_by` is met (a level
+    entry as `repair.may_repair`; a role entry: they hold the role); unset, client admins only."""
+    entries = (tasks._flow(workflow, flow_key) or {}).get("correct_by")
+    if entries is None:
+        return is_client_admin
+    return any(
+        e["role"] in roles if "role" in e else memberships.get(e["department"], 0) >= e["level"]
+        for e in entries
+    )
+
+
+# --- the case and the value --------------------------------------------------------------------
+
+
+@dataclass
+class _Load:
+    case: tasks.Case
+    workflow: dict[str, Any]
+    forms: dict[str, Any]
+    routing: dict[str, list[str]]
+    current: dict[str, Any]
+    """The case's latest value of each field."""
+
+
+async def _load(ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str) -> _Load:
+    """The case and its release for someone who may correct `name`: 404 for an out-of-scope case
+    (before any 403), 403 for a user the flow's policy doesn't admit and for a field hidden from
+    them, 404 for a field the release doesn't have, 422 for a document or a computed field. A
+    platform owner is always allowed."""
+    async with ctx.db.connect() as conn:
+        case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            raise NotFound("No such case")
+        me = admin = None
+        if kind == "client":
+            me = await tasks.person(conn, actor)
+            admin = (
+                await conn.execute(
+                    text("select is_client_admin from app.users where id = :u"), {"u": actor}
+                )
+            ).scalar_one()
+    if me is not None and not await cases.visible(ctx, actor, case, me.levels):
+        raise NotFound("No such case")
+    async with ctx.db.connect() as conn:
+        release = (
+            await conn.execute(
+                text("select workflow, forms, routing_vars from app.releases where version = :v"),
+                {"v": case.release_version},
+            )
+        ).one()
+        workflow = release.workflow
+        if me is not None and not may_correct(
+            workflow, case.flow, me.levels, me.roles, bool(admin)
+        ):
+            raise Forbidden("You can't correct values of this case")
+        if name not in workflow.get("fields", {}):
+            raise NotFound("No such field")
+        if me is not None:
+            start = release.forms.get(f"start:{case.flow}")
+            if name in await field_history.hidden_for(conn, workflow, start, me.levels):
+                raise Forbidden("You can't see this field")
+        rows = await conn.execute(
+            text(
+                "select distinct on (field) field, value from app.case_values"
+                " where case_id = :c order by field, at desc, id desc"
+            ),
+            {"c": case.id},
+        )
+        current = {r.field: r.value for r in rows}
+    found = _Load(case, workflow, release.forms, release.routing_vars, current)
+    kind_of = workflow["fields"][name].get("type")
+    if kind_of == "document":
+        raise UnprocessableContent("Documents are replaced through their slot")
+    if kind_of == "computed" or _props(found).get(name, {}).get("x-zm-type") == "computed":
+        raise UnprocessableContent("A computed field follows the fields it reads")
+    return found
+
+
+def _props(found: _Load) -> dict[str, Any]:
+    """Every field's schema property across the release's forms."""
+    out: dict[str, Any] = {}
+    for form in found.forms.values():
+        out |= form["schema"].get("properties", {})
+    return out
+
+
+def _schema_of(found: _Load, name: str) -> dict[str, Any]:
+    """The form schema alone with `name`: the first form of the release that has it (a start form
+    first), narrowed to that one property."""
+    key = f"start:{found.case.flow}"
+    order = sorted(found.forms, key=lambda k: k != key)
+    for k in order:
+        schema = found.forms[k]["schema"]
+        if name in schema.get("properties", {}):
+            return {
+                **schema,
+                "properties": {name: schema["properties"][name]},
+                "required": [r for r in schema.get("required", []) if r == name],
+            }
+    raise NotFound("No such field")
+
+
+async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) -> None:
+    """The submit path's validation on a one-field value map (a `user` field is checked against
+    the people it may pick, as a submit does); a failure is 422 at `value`."""
+    form = {"schema": _schema_of(found, name)}
+    flow = tasks._flow(found.workflow, found.case.flow) or {}
+    try:
+        tasks._validate(
+            form,
+            tasks.without_computed(form, {name: value}),
+            tasks.assignee_fields(flow),
+            people=await tasks.people_for(ctx, flow, form),
+        )
+    except FormInvalid as e:
+        raise UnprocessableContent(
+            "The value is not valid",
+            errors=[FieldError(path="/value", message=x.message) for x in e.errors],
+        ) from e
+
+
+def _recomputed(found: _Load, name: str, value: Any) -> dict[str, Any]:
+    """The computed fields whose value changes with `name`'s: field → its new value. Every form
+    of the release counts, as one (a formula may read a field of another form)."""
+    both = {"schema": {"properties": _props(found)}}
+    before = tasks.with_computed(both, found.current)
+    after = tasks.with_computed(both, {**found.current, name: value})
+    return {k: v for k, v in after.items() if k != name and k in before and v != before[k]} | {
+        k: v for k, v in after.items() if k != name and k not in before and v is not None
+    }
+
+
+def _routing_names(found: _Load) -> set[str]:
+    flow = tasks._flow(found.workflow, found.case.flow)
+    return tasks.flow_routing_names(found.routing, flow) if flow else set()
+
+
+def _reads(flow: Mapping[str, Any], names: set[str]) -> list[Mapping[str, Any]]:
+    """The stages of `flow` with a task whose route or skip rule reads one of `names`."""
+    out = []
+    for stage in flow["stages"]:
+        for item in stage["tasks"]:
+            for t in item.get("parallel", [item]):
+                rules = [r["when"] for r in t.get("route", [])] + [t.get("skip_if")]
+                if any(isinstance(r, str) and names & set(IDENT.findall(r)) for r in rules):
+                    out.append(stage)
+                    break
+            else:
+                continue
+            break
+    return out
+
+
+# --- the preview -------------------------------------------------------------------------------
+
+
+async def _done_stages(ctx: ClientContext, case: tasks.Case, flow: Mapping[str, Any]) -> set[str]:
+    async with ctx.db.connect() as conn:
+        ids = await cases.instances(conn, case)
+    activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
+    variables = cases._by_instance(
+        await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
+    ).get(case.process_instance_id, {})
+    states = cases.stage_states(flow["stages"], variables, activities)
+    return {s.key for s in states if s.state == "done"}
+
+
+async def preview(
+    ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, value: Any
+) -> CorrectionPreviewOut:
+    """What correcting the field to `value` touches in the engine, and the finished stages that
+    already went by the old value. Changes nothing; 404/403/422 as `correct`, but a value is not
+    validated here."""
+    found = await _load(ctx, actor, kind, code, name)
+    changed = {name, *_recomputed(found, name, value)}
+    names = changed & _routing_names(found)
+    flow = tasks._flow(found.workflow, found.case.flow)
+    if not names or flow is None:
+        return CorrectionPreviewOut(routing=False, already_ran=[], warning=None)
+    done = await _done_stages(ctx, found.case, flow)
+    ran = [s["name"] for s in _reads(flow, names) if s["key"] in done]
+    warning = (
+        f"The case already went to {', '.join(ran)} based on the old value. Use Repair to move it."
+        if ran
+        else None
+    )
+    return CorrectionPreviewOut(routing=True, already_ran=ran, warning=warning)
+
+
+# --- the correction ----------------------------------------------------------------------------
+
+
+@dataclass
+class _Done:
+    """What the engine took so far, put back if a later call or the write fails."""
+
+    changed: list[tuple[str, str, Any]] = dataclass_field(default_factory=list)
+    """(instance, variable, its value before)."""
+
+
+async def _undo(ctx: ClientContext, done: _Done) -> None:
+    for instance_id, name, before in reversed(done.changed):
+        try:
+            await ctx.operaton.set_variables(instance_id, {name: before})
+        except Exception:
+            _log.exception("correct: couldn't restore %s on %s", name, instance_id)
+
+
+async def correct(
+    ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, body: CorrectionIn
+) -> CorrectionOut:
+    """Correct `name` on the case: 404/403 as `_load`, 422 for a value its field refuses (the
+    error at `value`) and for one equal to the current. An engine or write failure changes
+    nothing (the variables are put back)."""
+    found = await _load(ctx, actor, kind, code, name)
+    await _validated(ctx, found, name, body.value)
+    old = found.current.get(name)
+    if name in found.current and old == body.value:
+        raise UnprocessableContent(
+            "No change", errors=[FieldError(path="/value", message="No change")]
+        )
+    computed = _recomputed(found, name, body.value)
+    written = {name: body.value, **computed}
+    sent = tasks.routing_values(_routing_names(found), written)
+    done = _Done()
+    try:
+        if sent:
+            # every instance of the case, suspended ones too: it would bring the old value back
+            for instance in await ctx.operaton.find_instances({"businessKey": code}):
+                for var, new in sent.items():
+                    before = await ctx.operaton.variable(instance["id"], var)
+                    await ctx.operaton.set_variables(instance["id"], {var: new})
+                    done.changed.append((instance["id"], var, before))
+        async with ctx.db.begin() as conn:
+            # two corrections of one field queue here; the second sees the first's value
+            await conn.execute(
+                text("select id from app.cases where id = :c for update"), {"c": found.case.id}
+            )
+            latest = (
+                await conn.execute(
+                    text(
+                        "select value from app.case_values where case_id = :c and field = :f"
+                        " order by at desc, id desc limit 1"
+                    ),
+                    {"c": found.case.id, "f": name},
+                )
+            ).scalar_one_or_none()
+            if latest != old:
+                raise Conflict("The value changed meanwhile; reload")
+            row = (
+                await conn.execute(
+                    text(
+                        "insert into app.value_corrections (case_id, field, old, new, reason,"
+                        " by_user, by_kind) values (:c, :f, :o, :n, :r, :u, :k) returning id"
+                    ).bindparams(bindparam("o", type_=JSONB), bindparam("n", type_=JSONB)),
+                    {
+                        "c": found.case.id,
+                        "f": name,
+                        "o": old,
+                        "n": body.value,
+                        "r": body.reason,
+                        "u": actor,
+                        "k": kind,
+                    },
+                )
+            ).scalar_one()
+            for var, new in written.items():
+                await conn.execute(
+                    text(
+                        "insert into app.case_values (case_id, field, value, release_version,"
+                        " correction_id) values (:c, :f, :v, :r, :x)"
+                    ).bindparams(bindparam("v", type_=JSONB)),
+                    {
+                        "c": found.case.id,
+                        "f": var,
+                        "v": new,
+                        "r": found.case.release_version,
+                        "x": row,
+                    },
+                )
+    except BaseException:
+        await _undo(ctx, done)
+        raise
+    return CorrectionOut(id=row, field=name, old=old, new=body.value)
+
+
+def parse_value(raw: str) -> Any:
+    """A `?value=` query: JSON text; anything else is 422 at `value`."""
+    try:
+        return json.loads(raw)
+    except ValueError as e:
+        raise UnprocessableContent(
+            "The value is not JSON", errors=[FieldError(path="/value", message="Not valid JSON")]
+        ) from e
