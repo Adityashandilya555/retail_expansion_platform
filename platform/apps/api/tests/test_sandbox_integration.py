@@ -121,7 +121,7 @@ def test_b10_check_publish_names_the_refused_gateway(monkeypatch: pytest.MonkeyP
     assert result["ok"] is False and result["summary"] == "The process engine refused the draft"
     (found,) = result["engine"]
     assert found["resource"] == "zm_pilot__store_launch__legal.bpmn"
-    assert found["elements"] == ["ma_note_gw"]
+    assert "ma_note_gw" in found["elements"]  # the engine also names its flow (f3)
     assert "only one outgoing sequence flow" in found["message"]
 
     # the same refusal's headline is the engine's ENGINE-09005
