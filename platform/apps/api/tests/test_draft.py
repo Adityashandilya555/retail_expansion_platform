@@ -199,7 +199,7 @@ def test_a_document_slot_can_be_required() -> None:
 def test_both_templates_ask_only_for_fields_the_app_can_fill() -> None:
     # Matrix Retail's required `user` fields among them (#171)
     found = {t.key: drafts.fill_errors(t.workflow) for t in load_templates()}
-    assert found == {"matrix-retail": [], "qsr": []}
+    assert found == {"blank": [], "matrix-retail": [], "qsr": []}
 
 
 def live(doc: dict[str, Any]) -> dict[str, Any]:
