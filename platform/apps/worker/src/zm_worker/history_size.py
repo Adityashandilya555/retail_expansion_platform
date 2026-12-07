@@ -201,7 +201,7 @@ async def _due(conn: AsyncConnection) -> set[str]:
             " select 1 from platform.engine_history h where h.client_id = c.id"
             " and h.measured_at > now() - cast(:due as interval))"
         ),
-        {"due": f"{int(DUE.total_seconds())} seconds"},
+        {"due": DUE},  # a timedelta: asyncpg binds an interval from it, never from text
     )
     return set(rows.scalars())
 
