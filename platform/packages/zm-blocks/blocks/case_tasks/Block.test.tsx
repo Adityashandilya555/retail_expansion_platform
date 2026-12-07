@@ -83,6 +83,22 @@ test("a task opens from the list and its id goes into the URL", async () => {
   );
 });
 
+test("a task's panel opens at full height, with no height animation to clip its fields", async () => {
+  // its comments, form and people load after it opens: an animated height measured on open clipped
+  // them (overflow hidden), and a person picker's dropdown hid while its input was out of view
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => sampleTask },
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: /Fill DD checklist/ }));
+  await screen.findByRole("group", { name: "Fill DD checklist" });
+  const panel = screen.getByRole("region", { name: /Fill DD checklist/ });
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  expect(panel.style.transition).toBe("");
+  expect(panel.style.overflow).toBe("");
+  expect(panel.style.height).toBe("");
+});
+
 test("the API's 422 shows on the field", async () => {
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-dd`,
