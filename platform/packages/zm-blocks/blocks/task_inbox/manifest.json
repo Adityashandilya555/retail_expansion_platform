@@ -10,7 +10,7 @@
       "scope": { "enum": ["mine", "team"], "default": "mine" },
       "flow": { "type": "string" },
       "group_by": { "enum": ["case", "none"], "default": "case" },
-      "columns": { "type": "array", "items": { "enum": ["case", "task", "stage", "created", "assignee"] } }
+      "columns": { "type": "array", "items": { "enum": ["case", "task", "stage", "created", "due", "assignee"] } }
     }
   }
 }

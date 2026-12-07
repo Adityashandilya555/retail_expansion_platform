@@ -1890,10 +1890,29 @@
               "stage_closed",
               "submitted",
               "reassigned",
-              "repaired"
+              "repaired",
+              "sla_breach"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject",
+                  "send_back",
+                  "close_case"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`sla_breach`: what the breach did.",
+            "title": "Outcome"
           },
           "reason": {
             "anyOf": [
@@ -4777,6 +4796,19 @@
             "title": "Created",
             "type": "string"
           },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the task is due (its SLA); null without one.",
+            "title": "Due"
+          },
           "flow": {
             "title": "Flow",
             "type": "string"
@@ -4865,6 +4897,19 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the task is due (its SLA); null without one.",
+            "title": "Due"
           },
           "flow": {
             "title": "Flow",

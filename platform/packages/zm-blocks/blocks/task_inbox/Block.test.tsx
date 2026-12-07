@@ -163,3 +163,16 @@ test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   await screen.findByRole("table", { name: /MX-0002/ });
   await expectNoAxeViolations();
 });
+
+test("SLA: a task with an SLA shows its Due date, and an Overdue badge once it has passed", async () => {
+  const future = new Date(Date.now() + 2 * 86_400_000).toISOString();
+  const past = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  tasksApi(() => json([task({ due: future }), task({ id: "t2", name: "Late one", due: past }), task({ id: "t3", name: "No SLA" })]));
+  draw({});
+  const site = await screen.findByRole("table", { name: /MX-0001/ });
+  expect(headers(site)).toEqual(["Task", "Stage", "Created", "Due"]);
+  const rows = [...site.querySelectorAll("tbody tr")];
+  expect(rows.map((r) => r.textContent?.includes("Overdue"))).toEqual([false, true, false]);
+  expect(cells(site).map((r) => r[3]).at(-1)).toBe("—");
+  expect(within(site).getAllByText("Overdue")).toHaveLength(1);
+});
