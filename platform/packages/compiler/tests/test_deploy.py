@@ -374,7 +374,8 @@ def test_linked_case_walk(rest, deploy) -> None:
                 },
             ).json()
             assert after == []
-        complete(rest, business_key, "legal_prep")  # either way the parent went on to Legal
+        complete(rest, business_key, "bd_peers")  # the peer review (#250) comes next either way
+        complete(rest, business_key, "legal_prep")  # then the parent goes on to Legal
 
 
 def run_timers(rest: httpx.Client, task_key: str, business_key: str, kind: str) -> None:
@@ -418,6 +419,7 @@ def test_breach_timer_auto_rejects(rest, deploy) -> None:
     complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
     complete(rest, business_key, "bd_route")
     complete(rest, business_key, "bd_lane_b")
+    linked_step(rest, business_key, "rejected")  # the follow-up (#223): rejected skips its task
     complete(rest, business_key, "bd_peers")
     complete(rest, business_key, "legal_prep")
     complete(rest, business_key, "legal_draft")
