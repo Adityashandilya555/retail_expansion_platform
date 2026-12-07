@@ -25,6 +25,8 @@ CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); th
 CLEANUP_RETRY = 3600.0  # seconds before a client whose cleanup failed is tried again, on its own
 _next_cleanup: float | None = None
 _retry: dict[str, float] = {}  # client slug → when its failed cleanup is tried again
+HISTORY_EVERY = 3600.0  # seconds between checks for clients due an engine history reading (S3-60)
+_last_history: float | None = None
 
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
@@ -93,6 +95,22 @@ def tick() -> None:
         except Exception:
             log.exception("schedules pass failed")
     clean_storage(now)  # after the reconciler: listing buckets must not hold up stuck submissions
+    measure_history(now)
+
+
+def measure_history(now: float) -> None:
+    """Engine history size (S3-60): hourly, measure the clients without a reading in the last
+    day (history_size.DUE), so a restart doesn't add readings. A failure waits for the next hour."""
+    global _last_history
+    if _last_history is not None and now - _last_history < HISTORY_EVERY:
+        return
+    _last_history = now
+    try:
+        from zm_worker import history_size  # imports zm_api, like the reconciler
+
+        history_size.run_once(due_only=True)
+    except Exception:
+        log.exception("history size pass failed")
 
 
 def clean_storage(now: float) -> None:
@@ -358,6 +376,11 @@ def main(argv: list[str] | None = None) -> None:
 
         storage_cleanup.main(args[1:])
         return
+    if args[:1] == ["history-size"]:  # engine history size, by hand (S3-60)
+        from zm_worker import history_size
+
+        history_size.main(args[1:])
+        return
     if args[:1] in (["rotate-service-account"], ["check-exposure"], ["reseal"]):  # #58
         from zm_worker import security
 
@@ -368,7 +391,7 @@ def main(argv: list[str] | None = None) -> None:
             f"unknown command {args[0]!r}; usage: zm-worker"
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
-            " | cleanup-storage [--client SLUG]"
+            " | cleanup-storage [--client SLUG] | history-size [--client SLUG]"
             " | reconcile | away | schedules | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
             " | check-exposure [--quiet] | reseal]"

@@ -1,7 +1,15 @@
 import pytest
 
 import zm_worker.__main__ as worker_main
-from zm_worker import away, external_tasks, relay, schedules
+from zm_worker import away, external_tasks, history_size, relay, schedules
+
+
+@pytest.fixture(autouse=True)
+def no_history_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine history reading (S3-60) runs hourly on the tick: never against a real registry
+    in these tests (test_history_size.py calls `measure` and `measure_all` itself)."""
+    monkeypatch.setattr(history_size, "run_once", lambda only=None, due_only=False: {})
+    monkeypatch.setattr(worker_main, "_last_history", None)
 
 
 @pytest.fixture(autouse=True)
