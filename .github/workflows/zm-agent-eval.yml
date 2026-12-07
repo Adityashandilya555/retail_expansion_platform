@@ -1,0 +1,110 @@
+# Z-Matrix agent eval (fork-only, S2-17 #48): `zm-agent-eval` runs the 32 owner requests in
+# platform/apps/api/tests/agent_eval/cases through the dock's real agent loop (agent.loop, S2-05)
+# against pilot-local on a local stack, and writes the pass rate, the token cost and each case's
+# result to the job summary. It fails below 90%, or when a case in tests/agent_eval/baseline.json
+# fails twice in a row (a regression), naming the case. Every run calls the Anthropic API
+# (ANTHROPIC_API_KEY, a repo Actions secret): until it is set, the job skips with a notice.
+# PRs from forks get no secrets, so they skip too. No uv cache, since the job holds a secret.
+name: Z-Matrix agent eval
+
+on:
+  pull_request:
+    paths:
+      - 'platform/apps/api/src/zm_api/agent/**'
+      - '.github/workflows/zm-agent-eval.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zm-agent-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    name: Agent eval (dock loop, pilot-local)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Secret configured?
+        id: configured
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Agent eval skipped: add the ANTHROPIC_API_KEY repository Actions secret (#48)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.configured.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+      # no cache: this job holds a secret, so it restores nothing another workflow wrote
+      - uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v6.1.0
+        if: steps.configured.outputs.ok == 'true'
+        with:
+          enable-cache: false
+      - uses: supabase/setup-cli@45a513f8c64c0bc8e0e3dfe572b5c95be85f6359 # v3.0.1
+        if: steps.configured.outputs.ok == 'true'
+        with:
+          version: 2.120.0
+      - name: Install
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: uv sync --all-packages --frozen
+      - name: Start the Supabase CLI vault (db only)
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: >-
+          supabase --workdir infra start
+          -x gotrue,realtime,storage-api,imgproxy,kong,mailpit,postgrest,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+      - name: Migrate pilot-local's vault
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: |
+          ZM_ENGINE_DB_PASSWORD=zm-engine-local ZM_API_DB_PASSWORD=zm-api-local \
+            uv run --no-sync zm-worker vault-migrate --dsn postgresql://postgres:postgres@localhost:54322/postgres
+      - name: Start the platform database and pilot-local's engine
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: docker compose up -d --wait pg-platform operaton-pilot
+      # as scripts/e2e.sh: .env from the example with fresh local secrets, the control plane
+      # migrated, templates synced, pilot-local registered with its draft seeded (matrix-retail)
+      - name: Register pilot-local
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: |
+          cp .env.example .env
+          uv run --no-sync python scripts/local_env.py fill
+          set -a; . ./.env; set +a
+          export ZM_ENGINE_DB_PASSWORD=zm-engine-local ZM_API_DB_PASSWORD=zm-api-local
+          export ZM_ADMIN_USER_PASSWORD=zm-local-only
+          uv run --no-sync python scripts/local_env.py check
+          uv run --no-sync alembic -c apps/api/alembic.ini -x db=platform upgrade head
+          uv run --no-sync zm-api templates sync
+          uv run --no-sync zm-worker provision-local pilot-local \
+            --dsn postgresql://postgres:postgres@localhost:54322/postgres \
+            --operaton-url http://localhost:8080/engine-rest
+      - name: zm-agent-eval
+        if: steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        env:
+          EVAL_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        # after .env, whose ANTHROPIC_API_KEY is empty
+        run: |
+          set -a; . ./.env; set +a
+          export ANTHROPIC_API_KEY="$EVAL_ANTHROPIC_API_KEY"
+          uv run --no-sync zm-agent-eval --driver dock --client pilot-local
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.configured.outputs.ok == 'true'
+        with:
+          name: agent-eval-report
+          path: platform/agent-eval-report.md
+          if-no-files-found: ignore
+      - name: Logs on failure
+        if: failure() && steps.configured.outputs.ok == 'true'
+        working-directory: platform
+        run: docker compose ps -a && docker compose logs --no-color --tail 200
