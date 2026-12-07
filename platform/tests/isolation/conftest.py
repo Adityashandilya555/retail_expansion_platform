@@ -297,7 +297,12 @@ def _start_case(http: TestClient, c: Client) -> dict[str, Any]:
 
 def _any_task(c: Client) -> str:
     """An open task of the client's case, whoever it's for: read from that client's engine."""
-    with engine_client(c.side) as op:
-        found = op.post("task", json={"processInstanceBusinessKey": c.case["code"]}).json()
+    found: list[Any] = []
+    for _ in range(100):  # the first stage starts as a job (#261), seconds after the case
+        with engine_client(c.side) as op:
+            found = op.post("task", json={"processInstanceBusinessKey": c.case["code"]}).json()
+        if found:
+            break
+        time.sleep(0.2)
     assert found, f"{c.side.slug} has no open task for {c.case['code']}"
     return found[0]["id"]

@@ -1,16 +1,44 @@
 """Versioning hook (D14): upgrade older `workflow.json` documents to the current schema.
 
 A breaking schema change bumps `CURRENT_VERSION` and registers a step `MIGRATIONS[n]` that turns
-a version-n document into version n+1; clients are migrated one at a time. Empty at v1.
+a version-n document into version n+1; clients are migrated one at a time. A step never changes
+what a published release does: releases are immutable, and `upgrade` runs on read.
 """
 
+import copy
 from collections.abc import Callable
 from typing import Any
 
+from zm_schema.conditions import from_v1
 from zm_schema.models import WorkflowV1
 
-CURRENT_VERSION = 1
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+
+def _v1_to_v2(doc: dict[str, Any]) -> dict[str, Any]:
+    """#214: text rules (`skip_if`, `route[].when`) become typed conditions, or `{legacy}`."""
+    doc = copy.deepcopy(doc)  # callers pass a shallow copy of a stored draft or release
+    fields = doc.get("fields")
+    fields = fields if isinstance(fields, dict) else {}
+    types = {k: f for k, f in fields.items() if isinstance(f, dict)}
+    subflows = doc.get("subflows")
+    units = [*(doc.get("flows") or [])]
+    units += list(subflows.values()) if isinstance(subflows, dict) else []  # #252
+    for flow in units:
+        for stage in (flow.get("stages") or []) if isinstance(flow, dict) else []:
+            for item in (stage.get("tasks") or []) if isinstance(stage, dict) else []:
+                group = item.get("parallel", [item]) if isinstance(item, dict) else []
+                for task in group if isinstance(group, list) else []:
+                    if not isinstance(task, dict):
+                        continue
+                    if isinstance(task.get("skip_if"), str):
+                        task["skip_if"] = from_v1(task["skip_if"], types)
+                    for route in task.get("route") or []:
+                        if isinstance(route, dict) and isinstance(route.get("when"), str):
+                            route["when"] = from_v1(route["when"], types)
+    return doc
+
+
+CURRENT_VERSION = 2
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _v1_to_v2}
 
 
 class SchemaVersionError(ValueError):
