@@ -1960,6 +1960,21 @@ def batch(ops: list[Doc], label: str = "Added fields") -> Doc:
     return sent("apply_batch", {"label": label, "ops": ops})
 
 
+def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
+    args = {
+        "flow": "store_launch",
+        "stage": "nso",
+        "name": None,
+        "department": "management",
+        "sla_days": None,
+    }
+    result = call(held, "apply_batch", batch([{"tool": "update_stage", "args": args}], "Moved NSO"))
+    assert result["ok"], result
+    assert stage(held.doc, "nso")["department"] == "management"
+    assert "op 0 (update_stage): Tasks keep their performers" in result["summary"]
+    assert "nso_comms" in result["summary"]
+
+
 def test_a_batch_of_36_add_fields_is_one_change_and_one_undo_restores_the_draft(
     held: SimpleNamespace,
 ) -> None:
