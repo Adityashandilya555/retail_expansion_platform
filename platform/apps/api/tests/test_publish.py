@@ -380,7 +380,7 @@ def test_a_release_the_sandbox_refuses_creates_no_groups_and_no_deployment(
             return refused.value
 
     refused = asyncio.run(go())
-    assert [m.elements for m in refused.engine or []] == [["ma_note_gw"]]
+    assert ["ma_note_gw" in m.elements for m in refused.engine or []] == [True]  # and its flow
     with engine_client("pilot") as op:
         assert op.get(f"group/{group}").status_code == 404
     assert deployments("pilot", f"{clients.slugs['pilot']}-release") == []

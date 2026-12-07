@@ -289,7 +289,7 @@ test("a retry of one form sends the same Idempotency-Key; the next form gets a n
   await user.click(within(next).getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(sent(calls, "POST /app/cases")).toHaveLength(3));
   expect(keyOf(sent(calls, "POST /app/cases")[2])).not.toBe(keyOf(first));
-});
+}, 20_000); // fills two forms: past the 5 s default on CI runners
 
 test("typed values survive Escape and the close button; a click outside doesn't close; Discard clears (S3-10)", async () => {
   drawPage(SITES, { path: "/app/sites", ui: startableUi, routes: reads });
