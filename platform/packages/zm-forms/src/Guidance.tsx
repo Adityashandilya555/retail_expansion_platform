@@ -3,7 +3,7 @@
 import { Anchor, List, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 
-const INLINE = /\*\*(.+?)\*\*|\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g;
+const INLINE = /\*\*([^*]+)\*\*|\[([^\]]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)/g;
 
 /** Bold and links in one line of text; a link opens in a new tab, and only http(s) and mailto links are links. */
 function inline(text: string): ReactNode[] {
