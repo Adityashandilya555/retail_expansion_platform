@@ -362,6 +362,7 @@ def test_a_value_the_form_no_longer_places_still_shows_last() -> None:
             "type": "textarea",
             "value": "12th Main",
             "since": None,
+            "property": None,
         }
     ]
     assert len(cases.sections(form, {"site_name": "Indiranagar"}, v2["fields"], v2["fields"])) == 1

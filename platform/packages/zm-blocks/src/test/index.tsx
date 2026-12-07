@@ -190,6 +190,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   return {
     ...first,
     can_repair: false,
+    can_correct: false,
     sections: [
       {
         key: "site",
