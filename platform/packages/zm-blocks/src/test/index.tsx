@@ -189,6 +189,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   return {
     ...first,
     can_repair: false,
+    can_correct: false,
     sections: [
       {
         key: "site",
@@ -226,6 +227,7 @@ export const sampleTask: TaskDetail = {
     case_code: "MX-0001",
     stage: "legal",
     created: AT,
+    priority: 50,
     assignee: null,
     form_key: "zm:legal_dd_checklist",
   },

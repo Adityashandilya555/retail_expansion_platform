@@ -524,3 +524,33 @@ def test_send_back_breach_needs_one_target(minimal: dict[str, Any]) -> None:
     t["approval"]["sla"]["on_breach"]["do"] = "reject"
     t["approval"]["allow_reject"] = False
     assert any("allow_reject" in e.message for e in validate(minimal))
+
+
+def test_people_from_field_on_a_single_user_field_is_refused(minimal: dict[str, Any]) -> None:
+    _levelled(minimal)
+    t = _task(minimal)
+    t["performer"] = {"people_from_field": "owner"}
+    path = "flows[0].stages[0].tasks[0].performer.people_from_field"
+    errors = validate(minimal)
+    assert [e.path for e in errors] == [path]
+    assert "people_from_field needs a user field with multiple: true" in errors[0].message
+    minimal["fields"]["owner"]["multiple"] = True
+    assert validate(minimal) == []
+    t["performer"] = {"from_field": "owner"}  # a list can't be one assignee
+    assert [e.path for e in validate(minimal)] == [path.replace("people_from_field", "from_field")]
+    minimal["fields"]["visit"]["multiple"] = True  # only a user field may be multiple
+    assert "fields.visit.multiple" in [e.path for e in validate(minimal)]
+
+
+def test_a_people_from_field_task_cannot_be_reassigned(minimal: dict[str, Any]) -> None:
+    """Its candidates come from a field at run time, so a reassign can't remove them (#219)."""
+    _levelled(minimal)
+    _with_role(minimal)
+    minimal["fields"]["owner"]["multiple"] = True
+    t = _task(minimal)
+    t["performer"] = {"people_from_field": "owner"}
+    t["sla"] = {"escalate": [{"after": "P1D", "to": {"role": "cfo"}, "action": "reassign"}]}
+    errors = validate(minimal)
+    assert [e.path for e in errors] == ["flows[0].stages[0].tasks[0].sla.escalate[0].action"]
+    t["sla"]["escalate"][0]["action"] = "add"
+    assert validate(minimal) == []

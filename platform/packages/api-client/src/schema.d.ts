@@ -220,6 +220,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Comments
+         * @description The case's comments, case and task ones, oldest first; `task` (an Operaton task id)
+         *     narrows them to that task's. 404 for a case outside the user's scope.
+         */
+        get: operations["list_comments_app_cases__code__comments_get"];
+        put?: never;
+        /**
+         * Post Comment
+         * @description Comment on the case, or on one of its open tasks (`task_id`). Anyone who can see the case
+         *     may; a mention of someone who can't is 422 at `mentions.<i>`.
+         */
+        post: operations["post_comment_app_cases__code__comments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/comments/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Comment People
+         * @description Whom a comment on the case may mention: the active people who can see it, by name, at
+         *     most 200; `q` keeps those whose name contains it.
+         */
+        get: operations["comment_people_app_cases__code__comments_people_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/comments/{comment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit Comment
+         * @description Change a comment's body: its author only, within 15 minutes (else 409).
+         */
+        patch: operations["edit_comment_app_cases__code__comments__comment_id__patch"];
+        trace?: never;
+    };
+    "/app/cases/{code}/fields/{field}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Correction
+         * @description Replace the field's value with a reason; the old one stays in its history. 422 with the
+         *     field's error at `value` when it refuses the value, and for a value equal to the current.
+         */
+        post: operations["post_correction_app_cases__code__fields__field__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/fields/{field}/correct/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Correction
+         * @description What correcting the field to `value` (JSON) touches: whether it reaches the engine, and the
+         *     finished stages that already went by the old value. 404 out of the user's scope, 403 unless the
+         *     flow's `correct_by` admits them or for a field hidden from them.
+         */
+        get: operations["preview_correction_app_cases__code__fields__field__correct_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/files": {
         parameters: {
             query?: never;
@@ -604,6 +714,27 @@ export interface paths {
          *     submit it after their answer.
          */
         post: operations["delegate_task_app_tasks__task_id__delegate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/follow-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Follow Up
+         * @description Put a step I hold aside until `at` (or back with null). 409 "Take it first" when nobody
+         *     holds it and "With <name>" for another person's; 422 for a time that isn't in the future.
+         */
+        put: operations["set_follow_up_app_tasks__task_id__follow_up_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1065,6 +1196,46 @@ export interface paths {
          *     `error {message}` events, then `done {usage}`.
          */
         post: operations["send_message_owner_clients__client_id__agent_conversations__conversation_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Correction
+         * @description Correct a value of one of the client's cases as a platform owner (always allowed).
+         */
+        post: operations["post_correction_owner_clients__client_id__cases__code__fields__field__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Correction Preview
+         * @description What correcting the field to `value` (JSON) touches; changes nothing.
+         */
+        get: operations["get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1748,6 +1919,12 @@ export interface components {
         /** CaseDetail */
         CaseDetail: {
             /**
+             * Can Correct
+             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
+            /**
              * Can Repair
              * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
              *     /app/cases/{code}/repair`.
@@ -2150,6 +2327,62 @@ export interface components {
             status: "new" | "provisioning" | "ready" | "failed" | "suspended";
             users: components["schemas"]["UserCounts"] | null;
         };
+        /** CommentEdit */
+        CommentEdit: {
+            /** Body */
+            body: string;
+        };
+        /** CommentIn */
+        CommentIn: {
+            /** Body */
+            body: string;
+            /**
+             * File Ids
+             * @description Confirmed uploads of yours (at most 20), attached to the comment.
+             * @default []
+             */
+            file_ids: string[];
+            /**
+             * Mentions
+             * @description People who can see the case (at most 20); they are told once notifications exist.
+             * @default []
+             */
+            mentions: string[];
+            /**
+             * Task Id
+             * @description An open task of the case: the comment belongs to it. Absent: a comment on the case.
+             */
+            task_id?: string | null;
+        };
+        /** CommentOut */
+        CommentOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Author
+             * Format: uuid
+             */
+            author: string;
+            /** Author Name */
+            author_name: string;
+            /** Body */
+            body: string;
+            /** Edited At */
+            edited_at: string | null;
+            /** Files */
+            files: components["schemas"]["FileRef"][];
+            /** Id */
+            id: number;
+            /** Mentions */
+            mentions: components["schemas"]["PersonRef"][];
+            /** Task Def Key */
+            task_def_key: string | null;
+            /** Task Id */
+            task_id: string | null;
+        };
         /** ConversationIn */
         ConversationIn: {
             /**
@@ -2189,6 +2422,40 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
+        };
+        /** CorrectionIn */
+        CorrectionIn: {
+            /** Reason */
+            reason: string;
+            value: components["schemas"]["JsonValue"];
+        };
+        /** CorrectionOut */
+        CorrectionOut: {
+            /** Field */
+            field: string;
+            /** Id */
+            id: number;
+            new: components["schemas"]["JsonValue"];
+            old: components["schemas"]["JsonValue"];
+        };
+        /** CorrectionPreviewOut */
+        CorrectionPreviewOut: {
+            /**
+             * Already Ran
+             * @description Names of the finished stages whose routing read the field.
+             */
+            already_ran: string[];
+            /**
+             * Routing
+             * @description The new value reaches the engine: the field (or a computed one reading it) is read by a
+             *     route or a skip rule.
+             */
+            routing: boolean;
+            /**
+             * Warning
+             * @description Set when `already_ran` isn't empty.
+             */
+            warning: string | null;
         };
         /** DecisionOut */
         DecisionOut: {
@@ -2353,6 +2620,11 @@ export interface components {
             /** By Name */
             by_name?: string | null;
             /**
+             * Field
+             * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
+             */
+            field?: string | null;
+            /**
              * From Name
              * @description `reassigned` (S3-12): who held the step before; null if nobody did.
              */
@@ -2362,7 +2634,11 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "sla_breach";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach";
+            /** Label */
+            label?: string | null;
+            new?: components["schemas"]["JsonValue"] | null;
+            old?: components["schemas"]["JsonValue"] | null;
             /**
              * Outcome
              * @description `sla_breach`: what the breach did.
@@ -2370,7 +2646,7 @@ export interface components {
             outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
-             * @description `repaired`: why.
+             * @description `repaired`, `corrected`: why.
              */
             reason?: string | null;
             /** Stage */
@@ -2406,6 +2682,11 @@ export interface components {
             new: components["schemas"]["JsonValue"] | null;
             /** @description The value before (raw JSON); null for the first. */
             old: components["schemas"]["JsonValue"] | null;
+            /**
+             * Reason
+             * @description A correction's reason.
+             */
+            reason?: string | null;
             /**
              * Source
              * @enum {string}
@@ -2487,6 +2768,14 @@ export interface components {
              */
             label: string;
             /**
+             * Property
+             * @description The field's JSON-schema property in the case's own release (type, options, bounds), for an
+             *     input of its kind; none for a document or computed field.
+             */
+            property?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Since
              * @description Set when the case's release didn't have the field: the release that added it (no value;
              *     the shell shows "added in vN").
@@ -2527,12 +2816,30 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** FileRef */
+        FileRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /** FlowCases */
         FlowCases: {
             /** Count */
             count: number;
             /** Flow */
             flow: string;
+        };
+        /** FollowUpIn */
+        FollowUpIn: {
+            /**
+             * At
+             * @description When the task returns to the holder's Now list: in the future; null clears it.
+             */
+            at: string | null;
         };
         /** FormOut */
         FormOut: {
@@ -2949,6 +3256,16 @@ export interface components {
              * @description Tells two people of the same name apart.
              */
             email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
+        /** PersonRef */
+        PersonRef: {
             /**
              * Id
              * Format: uuid
@@ -3556,6 +3873,11 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Follow Up
+             * @description Until when the holder put it aside; null: no follow-up.
+             */
+            follow_up?: string | null;
+            /**
              * Form Key
              * @description Operaton's form key, `zm:<task id>`.
              */
@@ -3564,6 +3886,12 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /**
+             * Priority
+             * @description Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.
+             * @default 50
+             */
+            priority: number;
             /**
              * Stage
              * @description Key of the stage the task belongs to.
@@ -3599,6 +3927,11 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Follow Up
+             * @description Until when the holder put it aside; null: no follow-up.
+             */
+            follow_up?: string | null;
+            /**
              * Form Key
              * @description Operaton's form key, `zm:<task id>`.
              */
@@ -3607,6 +3940,12 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /**
+             * Priority
+             * @description Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.
+             * @default 50
+             */
+            priority: number;
             /**
              * Stage
              * @description Key of the stage the task belongs to.
@@ -3746,6 +4085,11 @@ export interface components {
         };
         /** UploadIn */
         UploadIn: {
+            /**
+             * Case
+             * @description A case code: the upload is for a comment on it.
+             */
+            case?: string | null;
             /** Field */
             field: string;
             /** Flow */
@@ -3759,7 +4103,8 @@ export interface components {
             size_bytes: number;
             /**
              * Task Id
-             * @description The task whose form holds the field; or `flow`, for its start form.
+             * @description The task whose form holds the field; or `flow`, for its start form; or `case`, for a
+             *     comment's attachment (`field` is then ignored).
              */
             task_id?: string | null;
         };
@@ -4298,6 +4643,213 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_comments_app_cases__code__comments_get: {
+        parameters: {
+            query?: {
+                task?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_comment_app_cases__code__comments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    comment_people_app_cases__code__comments_people_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonRef"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    edit_comment_app_cases__code__comments__comment_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                comment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_correction_app_cases__code__fields__field__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_correction_app_cases__code__fields__field__correct_preview_get: {
+        parameters: {
+            query: {
+                value: string;
+            };
+            header?: never;
+            path: {
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionPreviewOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -4949,6 +5501,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_follow_up_app_tasks__task_id__follow_up_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FollowUpIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskItem"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -5750,6 +6337,78 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_correction_owner_clients__client_id__cases__code__fields__field__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get: {
+        parameters: {
+            query: {
+                value: string;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

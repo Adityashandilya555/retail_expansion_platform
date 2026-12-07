@@ -14,6 +14,7 @@ from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.groups import level_groups
 from zm_schema.models import (
+    PRIORITY_VALUES,
     Condition,
     DeptLevel,
     DueField,
@@ -24,6 +25,8 @@ from zm_schema.models import (
     LevelPerformer,
     Outcome,
     ParallelGroup,
+    PeopleFromFieldPerformer,
+    PriorityRule,
     RolePerformer,
     Sla,
     Stage,
@@ -127,6 +130,8 @@ class _Compiler:
                         add(name)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
+                if isinstance(t.priority, PriorityRule):  # read when the task is created (#250)
+                    rules.append(t.priority.when)
                 for rule in rules:
                     if isinstance(rule, LegacyRule):  # read as v1 did: any field key in the text
                         for name in IDENT.findall(rule.legacy):
@@ -136,10 +141,27 @@ class _Compiler:
                             add(name)
                 if isinstance(t.performer, FieldPerformer):
                     add(t.performer.from_field)
+                elif isinstance(t.performer, PeopleFromFieldPerformer):
+                    add(t.performer.people_from_field)
                 for sla in (t.sla, t.approval.sla if t.approval else None):
                     for key in _sla_fields(sla):  # a due date and a person to escalate to
                         add(key)
         return found
+
+    def priority_args(self, t: Task) -> dict[str, object]:
+        """`priority` for a user task (#250): a constant, or the one generated attribute
+        expression, built only from a validated rule (never author text, #213)."""
+        pr = t.priority
+        if pr is None:
+            return {}
+        if isinstance(pr, PriorityRule):
+            try:
+                c = self.cond(pr.when)
+            except CompileError as e:
+                raise CompileError(f"priority of {t.id}: {e}") from e
+            hi, lo = PRIORITY_VALUES[pr.then], PRIORITY_VALUES[pr.otherwise]
+            return {"priority": f"${{({c}) ? {hi} : {lo}}}"}
+        return {"priority": str(PRIORITY_VALUES[pr])}
 
     def form_fields(self, form_id: str | None) -> list[str]:
         if form_id is None:
@@ -443,6 +465,10 @@ class _Compiler:
             who = {"assignee": "${initiator}"}
         elif isinstance(perf, FieldPerformer):
             who = {"assignee": f"${{{perf.from_field}}}"}
+        elif isinstance(perf, PeopleFromFieldPerformer):
+            if not FIELD_KEY.fullmatch(perf.people_from_field):
+                raise CompileError(f"{perf.people_from_field!r} of {tid} is not a field key")
+            who = {"users": f"${{{perf.people_from_field}}}"}
         elif isinstance(perf, RolePerformer):
             who = {"groups": role_group(perf.role)}
         else:
@@ -462,6 +488,7 @@ class _Compiler:
                 next_group,
                 [g for g in str(who.get("groups", "")).split(",") if g],
             ),
+            **self.priority_args(t),
         )
         if t.sla is not None and t.sla.on_breach is not None:  # close_case, checked by the schema
             p.node(

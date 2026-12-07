@@ -42,6 +42,8 @@ from zm_schema.models import (
     NotOf,
     OutcomeRule,
     ParallelGroup,
+    PeopleFromFieldPerformer,
+    PriorityRule,
     RolePerformer,
     Section,
     Sla,
@@ -232,6 +234,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         dupes = sorted({x for x in ids if ids.count(x) > 1})
         if dupes:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
+        if f.multiple and f.type != "user":
+            err(join(p, "multiple"), "multiple is only for a user field")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         # #53: line items' starting rows, computed formulas
@@ -341,9 +345,21 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
+            elif f.multiple:
+                err(
+                    join(path, "from_field"),
+                    f"'{perf.from_field}' holds several people: use people_from_field",
+                )
             elif rules and perf.from_field in unreadable:  # the assignee is `${<from_field>}`
                 msg = f"'{perf.from_field}' {UNREADABLE_WHY}: rename the field to assign from it"
                 err(join(path, "from_field"), msg)
+        elif isinstance(perf, PeopleFromFieldPerformer):
+            f = doc.fields.get(perf.people_from_field)
+            if f is None or f.type != "user" or not f.multiple:
+                err(
+                    join(path, "people_from_field"),
+                    "people_from_field needs a user field with multiple: true",
+                )
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
 
@@ -366,6 +382,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
         for ei, e in enumerate(sla.escalate):
             to, ep = e.to, join(path, "escalate", ei, "to")
+            if (
+                e.action == "reassign"
+                and approval is None
+                and isinstance(task.performer, PeopleFromFieldPerformer)
+            ):
+                # its candidates come from a field at run time: a reassign can't name them to remove
+                err(
+                    join(path, "escalate", ei, "action"),
+                    "a task done by people_from_field can't be reassigned: use add",
+                )
             if to == "next_level":
                 links = (
                     approval.chain
@@ -771,6 +797,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
                     for ri, r in enumerate(t.route):
                         check_rule(r.when, join(tp, "route", ri, "when"), before | mine, decided)
+                    if isinstance(t.priority, PriorityRule):  # read when the task is created
+                        check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
                     group_filled |= mine
                 before |= group_filled
                 decided |= {t.id for t in group}
@@ -800,6 +828,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             ]
         if isinstance(perf, FieldPerformer):
             d = picker.get(perf.from_field)
+            return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        if isinstance(perf, PeopleFromFieldPerformer):
+            d = picker.get(perf.people_from_field)
             return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
         if isinstance(perf, RolePerformer):
             return []
@@ -897,6 +928,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         for st, t, _ in steps:
             if isinstance(t.performer, FieldPerformer):
                 picker.setdefault(t.performer.from_field, st.department)
+            elif isinstance(t.performer, PeopleFromFieldPerformer):
+                picker.setdefault(t.performer.people_from_field, st.department)
         starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
         check_fillers(flow.start.form, starters)
         if any(isinstance(p, RolePerformer) for p in flow.start.performers):

@@ -233,6 +233,8 @@ def start_every(rest: httpx.Client, release: Release, area: int) -> tuple[str, s
                 "initiator_groups": {"value": ",bd__L1,", "type": "String"},
                 "area": {"value": area, "type": "Long"},
                 "site_owner": {"value": "someone", "type": "String"},
+                # the people_from_field step's candidate users: a comma-joined string of ids
+                "reviewers": {"value": "rev-one,rev-two", "type": "String"},
             },
         },
     )
@@ -276,6 +278,14 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
         complete(rest, business_key, lane)
     linked_step(rest, business_key, "completed")  # the worker opens the follow-up; it ends well
     complete(rest, business_key, "bd_after_follow_up")  # completed: not skipped
+    (peers,) = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_peers"},
+    ).json()
+    links = rest.get(f"/task/{peers['id']}/identity-links").json()
+    assert {x["userId"] for x in links if x["type"] == "candidate"} == {"rev-one", "rev-two"}
+    assert peers["priority"] == 75
+    complete(rest, business_key, "bd_peers")
     appr = "legal_draft__appr_legal_L2"
     complete(rest, business_key, "legal_prep")
     complete(rest, business_key, "legal_draft")
@@ -296,6 +306,7 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
     assert [t["taskDefinitionKey"] for t in lanes] == ["bd_lane_b"]
     complete(rest, business_key, "bd_lane_b")
     linked_step(rest, business_key, "rejected")
+    complete(rest, business_key, "bd_peers")
     complete(rest, business_key, "legal_prep")
 
 
@@ -407,6 +418,7 @@ def test_breach_timer_auto_rejects(rest, deploy) -> None:
     complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
     complete(rest, business_key, "bd_route")
     complete(rest, business_key, "bd_lane_b")
+    complete(rest, business_key, "bd_peers")
     complete(rest, business_key, "legal_prep")
     complete(rest, business_key, "legal_draft")
     run_timers(rest, "legal_draft__appr_legal_L2", business_key, "timer-transition")
