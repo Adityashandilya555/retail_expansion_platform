@@ -103,6 +103,8 @@ export class People {
 export async function fill(scope: Locator, answers: Answers): Promise<void> {
   for (const [label, answer] of Object.entries(answers)) {
     const group = scope.getByRole("radiogroup", { name: label, exact: true });
+    // the form loads the first time a page shows one (S3-55): wait for the field before asking what draws it
+    await group.or(scope.getByLabel(labelled(label))).first().waitFor();
     if ((await group.count()) > 0) {
       await group.getByRole("radio", { name: answer, exact: true }).check();
       continue;
