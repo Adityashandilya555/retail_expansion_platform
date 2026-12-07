@@ -101,6 +101,8 @@ class TaskDetail(_Model):
     case: CaseOut
     editable: bool
     """False when the user may only read the task (level 2+ in its department)."""
+    read_only_reason: str | None = None
+    """Why a step the user is a candidate for is read-only to them: separation of duties."""
     form: FormOut
     show: dict[str, Any]
     """Read-only values from earlier steps, by field key."""
@@ -283,6 +285,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
         editable=view.editable,
+        read_only_reason=view.read_only_reason,
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),

@@ -1770,8 +1770,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons"})
         value["chain"] = [{"approver": c} for c in value["chain"]]
-        if "allow_self" in old:
-            value["allow_self"] = old["allow_self"]
+        # written always: a draft still at schema v2 migrates at publish, and a missing key would
+        # become `allow_self: true` there (#217); only the owner turns separation of duties off
+        value["allow_self"] = bool(old.get("allow_self", False))
         if len(a.send_back_to) == 1:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:

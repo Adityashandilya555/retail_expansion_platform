@@ -5366,6 +5366,18 @@
             "title": "Prefill",
             "type": "object"
           },
+          "read_only_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a step the user is a candidate for is read-only to them: separation of duties.",
+            "title": "Read Only Reason"
+          },
           "show": {
             "additionalProperties": true,
             "description": "Read-only values from earlier steps, by field key.",

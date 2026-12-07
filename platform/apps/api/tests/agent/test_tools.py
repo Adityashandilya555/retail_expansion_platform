@@ -389,7 +389,11 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "reject_reasons": [],
         },
         lambda d: task(d, "fc_send")["approval"],
-        {"chain": [{"approver": {"department": "management", "level": 1}}], "allow_reject": False},
+        {
+            "chain": [{"approver": {"department": "management", "level": 1}}],
+            "allow_reject": False,
+            "allow_self": False,
+        },
     ),
     (
         "add_document_slot",

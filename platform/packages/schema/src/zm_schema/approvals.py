@@ -68,16 +68,35 @@ def relative_ups(
     workflow: Mapping[str, Any], flow: Mapping[str, Any], *, sure: bool = False
 ) -> list[int]:
     """Every `up` a relative approver of the flow's tasks names (sub-flows included), sorted;
-    `sure`: only those of steps without a condition."""
+    `sure`: only those of steps that will certainly run, so a case that has nobody to send them
+    to is refused at start. A step is sure when it has no `when`, its task has no `skip_if`, and
+    nothing in its stage can jump past it: no `route`, and no outcome going forward (`@end`, or a
+    later task; `@close` and a send-back end or repeat the case, they skip nothing)."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
-        for item in stage.get("tasks", []):
-            for t in item.get("parallel", [item]):
-                for link in (t.get("approval") or {}).get("chain", []):
-                    a = approver(link)
-                    if "relative" in a and not (sure and link.get("when")):
-                        ups.add(int(a["up"]))
+        items = [item.get("parallel", [item]) for item in stage.get("tasks", [])]
+        where = {t["id"]: i for i, group in enumerate(items) for t in group if "id" in t}
+        jumps = any(
+            t.get("route")
+            or any(
+                o.get("to") == "@end" or where.get(o.get("to"), -1) > i
+                for o in t.get("outcomes", [])
+            )
+            for i, group in enumerate(items)
+            for t in group
+        )
+        for t in (t for group in items for t in group):
+            unsure = jumps or bool(t.get("skip_if"))
+            for link in (t.get("approval") or {}).get("chain", []):
+                a = approver(link)
+                if "relative" in a and not (sure and (unsure or link.get("when"))):
+                    ups.add(int(a["up"]))
     return sorted(ups)
+
+
+def top_group(department: Mapping[str, Any]) -> str:
+    """The department's highest level, as a group: where a relative step nobody is above goes."""
+    return f"{department['key']}__L{max(lv['n'] for lv in department['levels'])}"
 
 
 def initiator_ups(

@@ -3967,6 +3967,11 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
+             * Read Only Reason
+             * @description Why a step the user is a candidate for is read-only to them: separation of duties.
+             */
+            read_only_reason?: string | null;
+            /**
              * Show
              * @description Read-only values from earlier steps, by field key.
              */

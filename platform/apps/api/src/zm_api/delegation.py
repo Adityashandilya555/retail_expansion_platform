@@ -64,8 +64,8 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     if holder == str(user_id):
         return Held(task_id, holder, view.assignee_name)  # mine already
     tasks.refuse_if_with_another(view, user_id)
-    if not view.editable:
-        raise Forbidden("You can't take this step")
+    if not view.editable:  # read-only: level 2+ of its department, or barred (#217)
+        raise Forbidden(view.read_only_reason or "You can't take this step")
     try:
         await ctx.operaton.claim(task_id, str(user_id))
     except ApiError as e:
@@ -441,8 +441,10 @@ async def delete_away(ctx: ClientContext, by: UUID, person_id: UUID) -> None:
 
 async def sweep_away(ctx: ClientContext) -> Counter[str]:
     """One pass: while a window is active, each task held by the absent person, with no
-    delegation yet, goes to the cover (`kind='away'`); once none covers them, an `away`
-    delegation still pending is resolved back. Counts `delegated`, `returned` and `failed`."""
+    delegation yet, goes to the cover (`kind='away'`), unless the cover is barred from it by
+    separation of duties (#217: `skipped`, it stays with the absent person); once none covers
+    them, an `away` delegation still pending is resolved back. Counts `delegated`, `returned`,
+    `skipped` and `failed`."""
     out: Counter[str] = Counter()
     async with ctx.db.connect() as conn:
         windows = (
@@ -496,8 +498,14 @@ async def _hand_to_cover(
                 ).first()
             if seen is not None:
                 continue
-            await ctx.operaton.delegate(item.id, str(cover))
             task = next(t for t in held if t["id"] == item.id)
+            # separation of duties (#217): a cover who submitted what this step approves can't
+            # hold it; it stays with the absent person (there is one cover per window)
+            release = await releases.release_for_task(ctx, task["processDefinitionId"])
+            if cover in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
+                out["skipped"] += 1
+                continue
+            await ctx.operaton.delegate(item.id, str(cover))
             view = _Row(case, task)
             async with ctx.db.begin() as conn:
                 await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]

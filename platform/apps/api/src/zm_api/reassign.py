@@ -23,7 +23,7 @@ steps are recorded in the same table (`kind`).
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -238,10 +238,12 @@ async def reassignable(
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
+    # separation of duties (#217): whoever may not approve the step is not offered it
+    barred = {str(u) for u in await tasks.barred_approvers(ctx, view)}
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         department = stage.get("department")
-        people = await eligible(ctx, task_id, department)
+        people = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
         return Reassignable(
             view, None, tasks.Pickable(names.get(department or "", department), people)
         )
@@ -251,7 +253,9 @@ async def reassignable(
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
-    return Reassignable(view, field, tasks._listed(workflow, flow, field, found))
+    listed = tasks._listed(workflow, flow, field, found)
+    listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
+    return Reassignable(view, field, listed)
 
 
 @dataclass(frozen=True)
@@ -291,6 +295,11 @@ async def reassign(
         if group is None:  # an approver from a field (#217) has none either
             raise Conflict(NO_GROUP)
     else:
+        if to is not None and to in await tasks.barred_approvers(ctx, view):
+            raise UnprocessableContent(
+                tasks.SELF_APPROVAL,
+                errors=[FieldError(path="/user_id", message=tasks.SELF_APPROVAL)],
+            )
         picked = {p.id: p for p in found.pickable.people}.get(str(to))
         if picked is None:
             raise UnprocessableContent(
