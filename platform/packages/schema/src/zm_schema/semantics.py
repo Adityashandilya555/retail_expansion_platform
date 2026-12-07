@@ -94,6 +94,23 @@ class Place:
         return other.seqs[-1] in self.seqs[self.lane :]
 
 
+RESERVED_BLOCK_KEYS = {"start", "done"}
+RESERVED_KEY_ENDS = ("_gw", "_skip")
+RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b")
+
+
+def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
+    """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
+    end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), and the
+    `__appr_`, `__split`, `__join`, `__lane` and `__b` ids of approvals and blocks."""
+    return (
+        key in RESERVED_BLOCK_KEYS
+        or key.endswith(RESERVED_KEY_ENDS)
+        or any(part in key for part in RESERVED_KEY_PARTS)
+        or any(key in (f"{t}_gw", f"{t}_skip") for t in task_ids)
+    )
+
+
 def stage_items(
     items: Iterable[object], base: str, place: Place
 ) -> Iterator[tuple[object, str, Place]]:
@@ -576,6 +593,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     # a block's key names its gateways in the stage's process, beside the tasks
                     if item.key in block_keys or item.key in in_stage:
                         err(join(ip, "key"), f"'{item.key}' is already a step or block here")
+                    elif clashes_with_node_ids(item.key, in_stage):
+                        err(
+                            join(ip, "key"),
+                            f"'{item.key}' is reserved: the compiler uses that name for its own "
+                            "nodes. Pick another key",
+                        )
                     block_keys.setdefault(item.key, ip)
             for t, tp, place in tasks:
                 if t.id in task_seen:
@@ -628,6 +651,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                 f"duplicate reason id '{r.id}'",
                             )
                 for to, path in targets:
+                    if to == "@end" and "outcomes" in path and place.lane > 0:
+                        err(
+                            path,
+                            "A step inside parallel lanes can't end the stage: its other lanes "
+                            "would wait forever",
+                        )
                     if to is None or (to in TERMINALS and "outcomes" in path):
                         continue
                     if to not in in_stage:

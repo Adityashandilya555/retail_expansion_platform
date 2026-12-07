@@ -2454,8 +2454,9 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_lane": Tool(
-        "Remove a lane from a parallel block, its tasks too (ask the owner first unless it is"
-        " empty). A block left with one lane becomes that lane's tasks.",
+        "Remove a lane from a parallel block, its tasks too (a lane always holds at least one"
+        " step, so ask the owner first and send confirmed: true). A block left with one lane"
+        " becomes that lane's tasks.",
         LaneRef,
         edit=remove_lane,
         summary=lambda a: f"Removed lane {a.lane} of {a.block}",

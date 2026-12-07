@@ -77,8 +77,15 @@ class Plans:
     """The plans from one release to another, generated once per process key as cases need them.
     A key the target release doesn't have has no plan (None)."""
 
-    def __init__(self, operaton: OperatonClient, source: list[Json], target: list[Json]) -> None:
+    def __init__(
+        self,
+        operaton: OperatonClient,
+        source: list[Json],
+        target: list[Json],
+        renames: Mapping[str, Mapping[str, str]] | None = None,
+    ) -> None:
         self.operaton = operaton
+        self.renames = renames or {}
         self.key_of = {d["id"]: d["key"] for d in source}
         self.source = {d["key"]: d["id"] for d in source}
         self.target = {d["key"]: d["id"] for d in target}
@@ -89,12 +96,22 @@ class Plans:
         source, target = await asyncio.gather(
             operaton.definitions_in(old.deployment_id), operaton.definitions_in(new.deployment_id)
         )
-        return cls(operaton, source, target)
+        return cls(operaton, source, target, parallel_renames(old, new))
 
     async def _generate(self, key: str) -> Plan | None:
         if key not in self.source or key not in self.target:
             return None
         body = await self.operaton.generate_migration(self.source[key], self.target[key])
+        # the gateways of a parallel group were renamed in schema v4 (issue 215): the generated
+        # plan maps only equal ids, so those are mapped here
+        have = {a for i in body.get("instructions") or [] for a in i.get("sourceActivityIds") or []}
+        extra = [
+            {"sourceActivityIds": [old], "targetActivityIds": [new]}
+            for old, new in self.renames.get(key, {}).items()
+            if old not in have
+        ]
+        if extra:
+            body = {**body, "instructions": [*(body.get("instructions") or []), *extra]}
         report = await self.operaton.validate_migration(body)
         failures: dict[str, list[str]] = {}
         for found in report.get("instructionReports") or []:
@@ -109,6 +126,47 @@ class Plans:
         if key not in self._plans:
             self._plans[key] = asyncio.ensure_future(self._generate(key))
         return await self._plans[key]
+
+
+def _stage_units(
+    workflow: Mapping[str, Any], main: str, flow_key: str
+) -> Iterable[tuple[str, Any]]:
+    """(process key, stage) for every stage of a flow and of the sub-flows (S3-54)."""
+    flow = next((f for f in workflow.get("flows") or [] if f.get("key") == flow_key), {})
+    for stage in flow.get("stages") or []:
+        yield f"{main}__{stage.get('key')}", stage
+    prefix = main.removesuffix("__" + flow_key) + "__sub__"
+    for name, sub in (workflow.get("subflows") or {}).items():
+        for stage in sub.get("stages") or []:
+            yield f"{prefix}{name}__{stage.get('key')}", stage
+
+
+def parallel_renames(old: ReleaseRow, new: ReleaseRow) -> dict[str, dict[str, str]]:
+    """Process key → {old gateway id: new gateway id}, for a release from schema v3 or older to
+    v4 (issue 215). A v3 parallel group at item `i` of a stage had the gateways `split{i}` and
+    `join{i}`; a v4 block `<key>` has `<key>__split` and `<key>__join`. The groups and the
+    blocks are matched by position (the n-th group of a stage, the n-th parallel block of it),
+    and only in a stage where their counts agree: a case waiting at a join can then move. (The v3
+    compiler had no `enter{i}` node: the flow entered a group at `split{i}`.)"""
+    if (old.workflow.get("schema_version") or 0) > 3 or new.workflow.get("schema_version") != 4:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for flow_key, main in old.process_keys.items():
+        target = dict(_stage_units(new.workflow, new.process_keys.get(flow_key, main), flow_key))
+        for pkey, stage in _stage_units(old.workflow, main, flow_key):
+            items = stage.get("tasks") or []
+            groups = [i for i, x in enumerate(items) if isinstance(x, dict) and "parallel" in x]
+            blocks = [
+                x["key"]
+                for x in (target.get(pkey) or {}).get("tasks") or []
+                if isinstance(x, dict) and "lanes" in x
+            ]
+            if groups and len(groups) == len(blocks):
+                for i, k in zip(groups, blocks, strict=True):
+                    out.setdefault(pkey, {}).update(
+                        {f"split{i}": f"{k}__split", f"join{i}": f"{k}__join"}
+                    )
+    return out
 
 
 def activities(tree: Mapping[str, Any]) -> list[Json]:
@@ -280,7 +338,12 @@ async def _assess(
                         out.problems.append(problem)
                 continue
             if a.get("activityId") not in plan.mapped:
-                out.problems.append(f"{name} isn't in v{new.version}")
+                if kind == "parallelGateway":  # its id means nothing to the owner
+                    out.problems.append(
+                        "A step is waiting for its other lane; move it once that lane finishes"
+                    )
+                else:
+                    out.problems.append(f"{name} isn't in v{new.version}")
             for why in plan.failures.get(a.get("activityId"), []):
                 out.problems.append(f"{name}: {why}")
     out.notes = _required_notes(

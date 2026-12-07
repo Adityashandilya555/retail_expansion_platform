@@ -4,6 +4,8 @@ import copy
 import xml.etree.ElementTree as ET
 from typing import Any
 
+import pytest
+
 from zm_compiler import compile
 
 from .conftest import TWO_STAGE, doc
@@ -119,3 +121,13 @@ def test_lanes_hold_sequences_with_approvals_and_loops() -> None:
     assert ("check_gw", "setup") in [(s, t) for s, t, _ in f]  # the rework loop, in its lane
     assert sorted(s for s, t, _ in f if t == "both__join") == ["both__lane0", "both__lane1"]
     assert ("both__join", "after", None) in f
+
+
+def test_a_default_flow_from_a_gateway_that_is_not_exclusive_is_a_compile_error() -> None:
+    from zm_compiler.bpmn import CompileError, Proc
+
+    p = Proc("p", "P", startable=False)
+    p.node("a", "start", "A")
+    p.node("b", "end", "B")
+    with pytest.raises(CompileError, match="exclusive gateway"):
+        p.flow("a", "b", default=True)

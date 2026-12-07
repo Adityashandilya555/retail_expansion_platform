@@ -92,7 +92,8 @@ class Proc:
             )
         fid = f"f{len(self.flows) + 1}"
         if default:
-            assert cond is None and self.nodes[src]["kind"] == "xor", (src, cond)
+            if cond is not None or self.nodes[src]["kind"] != "xor":
+                raise CompileError(f"'{src}': only an exclusive gateway has a default flow")
             self.nodes[src]["default"] = fid
         self.flows.append(dict(id=fid, src=src, tgt=tgt, cond=cond, name=name))
 
