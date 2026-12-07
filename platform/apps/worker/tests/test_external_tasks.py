@@ -186,6 +186,7 @@ def test_a_message_without_receiver_is_retried_next_pass(monkeypatch: pytest.Mon
     link = {
         "id": 1,
         "step": "open_vendor",
+        "wait": True,
         "parent_instance_id": "stage-1",
         "result": "completed",
         "process_instance_id": "child-1",
@@ -229,3 +230,234 @@ def test_child_status_maps_to_completed_rejected_withdrawn() -> None:
     assert ext.child_result("EXTERNALLY_TERMINATED", "open") == "withdrawn"
     assert ext.child_result("EXTERNALLY_TERMINATED", None) == "withdrawn"
     assert ext.child_result("INTERNALLY_TERMINATED", None) is None
+
+
+# --- the store's statements, the result of a link and the pass ---------------------------------
+
+
+class Rows:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+
+    def scalar_one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
+    def mappings(self) -> "Rows":
+        return self
+
+    def one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
+    def all(self) -> list[Any]:
+        return self.rows
+
+    def __iter__(self) -> Any:
+        return iter(self.rows)
+
+
+class Db:
+    """`connect()` and `begin()`: each statement is kept with its parameters; a select answers
+    with `rows`, whatever else with none."""
+
+    def __init__(self, rows: list[Any] | None = None) -> None:
+        self.rows = rows or []
+        self.statements: list[tuple[str, dict[str, Any]]] = []
+
+    def connect(self) -> "Db":
+        return self
+
+    begin = connect
+
+    async def __aenter__(self) -> "Db":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def execute(self, statement: Any, params: Any = None) -> Rows:
+        sql = str(statement)
+        self.statements.append((sql, params or {}))
+        return Rows(self.rows if sql.lstrip().startswith("select") else [])
+
+
+def _ctx(db: Db, engine: Engine | None = None) -> Any:
+    return SimpleNamespace(db=db, operaton=engine or Engine(), client=SimpleNamespace(slug="pilot"))
+
+
+def test_the_link_lookups_read_the_clients_store() -> None:
+    child = uuid.uuid4()
+    assert asyncio.run(ext._linked_child(_ctx(Db([child])), "t1")) == child
+    assert asyncio.run(ext._linked_child(_ctx(Db()), "t1")) is None
+    assert asyncio.run(ext._parent(_ctx(Db()), "MX-1")) is None
+    row = {"id": PARENT.id, "created_by": PARENT.created_by, "flow_key": "site", "workflow": {}}
+    assert asyncio.run(ext._parent(_ctx(Db([row])), "MX-1")) == ext.Parent(
+        PARENT.id, PARENT.created_by, "site", {}
+    )
+
+
+def test_the_initiator_falls_back_to_who_started_the_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    latest: list[uuid.UUID | None] = [None]
+
+    async def latest_submitter(conn: Any, case_id: uuid.UUID) -> uuid.UUID | None:
+        return latest[0]
+
+    monkeypatch.setattr(ext.tasks, "latest_submitter", latest_submitter)
+    assert asyncio.run(ext._initiator(_ctx(Db()), PARENT)) == PARENT.created_by
+    latest[0] = uuid.uuid4()
+    assert asyncio.run(ext._initiator(_ctx(Db()), PARENT)) == latest[0]
+
+
+def test_the_start_values_are_the_latest_value_of_each_mapped_field_set_only() -> None:
+    assert asyncio.run(ext._values(_ctx(Db()), PARENT, {})) == {}
+    db = Db([SimpleNamespace(field="site_name", value="Indiranagar")])
+    out = asyncio.run(ext._values(_ctx(db), PARENT, {"vendor_name": "site_name", "city": "city"}))
+    assert out == {"vendor_name": "Indiranagar"}  # the unset city is left out
+    assert db.statements[0][1]["f"] == ["site_name", "city"]
+
+
+def test_a_link_is_recorded_once_per_external_task() -> None:
+    db = Db()
+    child = uuid.uuid4()
+    task = {"id": "t1", "processInstanceId": "stage-1"}
+    asyncio.run(ext._record(_ctx(db), PARENT, child, "open_vendor", task, True))
+    sql, params = db.statements[0]
+    assert "on conflict (external_task_id) do nothing" in sql
+    assert params["c"] == child and params["t"] == "t1" and params["w"] is True
+
+
+def test_a_step_is_found_in_the_flow_and_an_unknown_one_is_not() -> None:
+    found = ext.find_step(PARENT.workflow, "site", "open_vendor")
+    assert found and found["flow"] == "vendor"
+    assert ext.find_step(PARENT.workflow, "site", "ghost") is None
+    assert ext.find_step(PARENT.workflow, "nope", "open_vendor") is None
+
+
+def test_a_step_missing_from_the_release_is_refused(world: World) -> None:
+    assert world.handle(activityId="ghost") == "refused"
+    assert "not in the case's release" in world.engine.failures[-1][1]
+
+
+def test_a_failure_that_cannot_be_reported_is_logged_not_raised(world: World) -> None:
+    async def down(*_: Any, **__: Any) -> None:
+        raise OSError("engine down")
+
+    world.engine.external_failure = down  # type: ignore[method-assign]
+    world.fail = NotFound("No such flow")
+    assert world.handle() == "refused"  # the lock runs out and the task comes back
+
+
+def test_errors_are_transient_or_refusals() -> None:
+    assert ext.transient(OperatonError("start", 502, None))
+    assert not ext.transient(OperatonError("start", 400, None))
+    assert ext.transient(OSError("x")) and ext.transient(RuntimeError("x"))
+    assert not ext.transient(NotFound("x"))
+    assert ext.reason(RuntimeError()) == "RuntimeError"
+
+
+def _link(**kw: Any) -> dict[str, Any]:
+    return {
+        "id": 1,
+        "step": "open_vendor",
+        "wait": True,
+        "parent_instance_id": "stage-1",
+        "result": None,
+        "process_instance_id": "child-1",
+        **kw,
+    }
+
+
+def test_a_child_that_still_runs_is_left_for_the_next_pass() -> None:
+    engine = Engine()
+    engine.instances["child-1"] = {"state": "ACTIVE"}
+    db = Db([_link()])
+    assert asyncio.run(ext.notify_waiting(_ctx(db, engine))) == Counter()
+    assert [s for s, _ in db.statements if "update" in s] == []
+
+
+def test_a_waiting_link_records_its_result_then_messages_the_stage() -> None:
+    engine = Engine()
+    engine.receiver = True
+    engine.instances["child-1"] = {"state": "COMPLETED"}
+    engine.status["child-1"] = "closed:legal"
+    db = Db([_link()])
+    out = asyncio.run(ext.notify_waiting(_ctx(db, engine)))
+    assert out == Counter(resulted=1, notified=1)
+    assert ("update app.case_links set result", {"r": "rejected", "i": 1}) in [
+        (s[: len("update app.case_links set result")], p) for s, p in db.statements
+    ]
+    assert engine.sent == [
+        ("zm_child_done__open_vendor", "stage-1", {"open_vendor_result": "rejected"})
+    ]
+
+
+def test_a_link_that_does_not_wait_gets_its_result_and_no_message() -> None:
+    engine = Engine()
+    engine.receiver = True  # a receiver would take one: none is sent
+    engine.instances["child-1"] = {"state": "EXTERNALLY_TERMINATED"}
+    db = Db([_link(wait=False)])
+    out = asyncio.run(ext.notify_waiting(_ctx(db, engine)))
+    assert out == Counter(resulted=1)
+    assert engine.sent == []
+    updates = [p for s, p in db.statements if s.lstrip().startswith("update")]
+    assert updates == [{"r": "withdrawn", "i": 1}]  # no notified_at
+
+
+def test_the_pending_query_takes_every_unresulted_link_and_the_unsent_waiting_ones() -> None:
+    db = Db()
+    asyncio.run(ext.notify_waiting(_ctx(db)))
+    sql = db.statements[0][0]
+    assert "l.result is null or (l.wait and l.notified_at is null)" in sql
+
+
+def test_a_pass_runs_the_handler_of_each_task_then_the_waiting_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handled: list[str] = []
+
+    async def handler(ctx: Any, task: Any) -> str:
+        handled.append(task["id"])
+        return "started"
+
+    async def notify(ctx: Any) -> Counter[str]:
+        return Counter(notified=1)
+
+    class Fetching(Engine):
+        async def fetch_and_lock(self, *args: Any) -> list[dict[str, Any]]:
+            assert args[1] == [ext.START_CASE_TOPIC]
+            return [
+                {"id": "a", "topicName": ext.START_CASE_TOPIC},
+                {"id": "b", "topicName": "other-topic"},  # not asked for: left to its lock
+            ]
+
+    monkeypatch.setitem(ext.TOPICS, ext.START_CASE_TOPIC, handler)
+    monkeypatch.setattr(ext, "notify_waiting", notify)
+    out = asyncio.run(ext.run_client(_ctx(Db(), Fetching())))
+    assert out == Counter(started=1, notified=1) and handled == ["a"]
+
+
+def test_run_all_counts_per_client_and_one_failing_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .test_reconciler import FakeEngine, FakeResolver
+
+    async def ready(conn: object) -> list[SimpleNamespace]:
+        return [SimpleNamespace(slug=s) for s in ("broken", "pilot", "quiet", "down")]
+
+    async def run_client(ctx: SimpleNamespace) -> Counter[str]:
+        if ctx.slug == "down":
+            raise OSError("engine down")
+        return Counter(started=1) if ctx.slug == "pilot" else Counter()
+
+    monkeypatch.setattr(ext, "PlatformRegistry", lambda: SimpleNamespace(engine=FakeEngine))
+    monkeypatch.setattr(ext, "Resolver", FakeResolver)
+    monkeypatch.setattr(ext, "ready_clients", ready)
+    monkeypatch.setattr(ext, "run_client", run_client)
+    assert asyncio.run(ext.run_all()) == {
+        "broken": Counter(error=1),
+        "pilot": Counter(started=1),
+        "quiet": Counter(),
+        "down": Counter(error=1),
+    }
+    assert FakeResolver.closed

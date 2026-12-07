@@ -459,8 +459,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
 
+    # (error path, source field, fields filled before the step inside the sub-flow), per sub-flow
+    sub_steps: dict[str, list[tuple[str, str, set[str]]]] = {}
+
     def check_start_case(
-        step: StartCaseStep, path: str, here: Flow | Subflow, before: set[str]
+        step: StartCaseStep, path: str, here: Flow | Subflow, before: set[str], here_key: str = ""
     ) -> None:
         """A step that opens a case of another flow (#223): the flow exists and isn't this one,
         every map key is a field of its start form, every value is filled before the step, and
@@ -482,8 +485,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "map", key), f"'{key}' is not a field of '{sc.flow}' start form")
             if value not in doc.fields:
                 err(join(path, "map", key), f"unknown field '{value}'")
-            elif isinstance(here, Flow) and value not in before:  # a sub-flow can't know its user's
-                err(join(path, "map", key), f"field '{value}' is not filled before this step")
+                continue
+            # a start only takes unclaimed uploads, so a document can't be handed across
+            target = doc.fields.get(key)
+            if doc.fields[value].type == "document" or (target and target.type == "document"):
+                err(join(path, "map", key), "A document can't be copied into another case")
+            elif isinstance(here, Flow):
+                if value not in before:
+                    err(join(path, "map", key), f"field '{value}' is not filled before this step")
+            else:  # a sub-flow can't know its user's fields: checked for each flow that uses it
+                sub_steps.setdefault(here_key, []).append((join(path, "map", key), value, before))
         missing = sorted(
             k
             for k in accepted
@@ -669,6 +680,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for deps in pending.values():
                 deps.difference_update(ready)
 
+        # a start-case step in a used sub-flow reads a field filled before the step in the
+        # sub-flow, or before the use in the calling flow
+        for _, u in uses:
+            outer = set(start_fields)
+            for a in ancestors(graph, u.key):
+                outer |= filled_by_stage.get(a, set())
+            for path, value, inside in sub_steps.get(u.use, []):
+                if isinstance(flow, Flow):
+                    if value not in inside and value not in outer:
+                        msg = f"field '{value}' is not filled before this step (used by {label})"
+                        err(path, msg)
+                else:  # a sub-flow inside a sub-flow: its own callers decide
+                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
+
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
         for si, stage in own:
@@ -680,7 +705,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 decided |= tasks_by_stage.get(a, set())
             for i, item in enumerate(stage.tasks):
                 if isinstance(item, StartCaseStep):
-                    check_start_case(item, join(sp, "tasks", i, "start_case"), flow, before)
+                    check_start_case(
+                        item, join(sp, "tasks", i, "start_case"), flow, before, str(ref)
+                    )
                     decided.add(item.id)
                     continue
                 group = item.parallel if isinstance(item, ParallelGroup) else [item]

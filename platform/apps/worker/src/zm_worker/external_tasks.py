@@ -241,16 +241,19 @@ TOPICS: dict[str, Callable[[ClientContext, Mapping[str, Any]], Awaitable[str]]] 
 
 
 async def notify_waiting(ctx: ClientContext) -> Counter[str]:
-    """Record how each waited-for child ended, then message the stage waiting for it."""
+    """Record how each linked child ended (waiting or not: the header shows it), then message
+    the stage waiting for it, for the links that wait."""
     out: Counter[str] = Counter()
     async with ctx.db.connect() as conn:
         pending = (
             (
                 await conn.execute(
                     text(
-                        "select l.id, l.step, l.parent_instance_id, l.result, c.process_instance_id"
+                        "select l.id, l.step, l.wait, l.parent_instance_id, l.result,"
+                        " c.process_instance_id"
                         " from app.case_links l join app.cases c on c.id = l.child_case_id"
-                        " where l.wait and l.notified_at is null order by l.id"
+                        " where l.result is null or (l.wait and l.notified_at is null)"
+                        " order by l.id"
                     )
                 )
             )
@@ -278,6 +281,8 @@ async def notify_waiting(ctx: ClientContext) -> Counter[str]:
                     {"r": result, "i": link["id"]},
                 )
             out["resulted"] += 1
+        if not link["wait"]:  # nothing waits for it: the result is all there is to do
+            continue
         step = link["step"]
         sent = await ctx.operaton.correlate(
             child_done_message(step), link["parent_instance_id"], {f"{step}_result": result}
