@@ -462,3 +462,20 @@ def test_explain_names_the_steps_and_reads_the_documents_version() -> None:
     assert sandbox.rule_words({"outcome": {"task": "sign", "is": "no"}}, fields, names, steps) == (
         "Sign off chose no"
     )
+
+
+def test_explain_reads_start_case_steps_and_people_from_a_field() -> None:
+    """Track B in a lane: a start-case step (#223) has no performer, and a people_from_field
+    performer (#251) is one of several people."""
+    fields = {"reviewers": {"label": "Reviewers"}}
+    open_step = {
+        "id": "open_vendor",
+        "name": "Open a vendor case",
+        "start_case": {"flow": "vendor_onboarding", "map": {}, "wait": True},
+    }
+    review = {"id": "review", "name": "Review", "performer": {"people_from_field": "reviewers"}}
+    lines = sandbox._items([{"key": "side", "lanes": [[open_step], [review]]}], fields, {}, "")
+    assert "    - Open a vendor case: opens a vendor_onboarding case, and waits until it ends" in (
+        lines
+    )
+    assert "    - Review: one of the people in Reviewers" in lines

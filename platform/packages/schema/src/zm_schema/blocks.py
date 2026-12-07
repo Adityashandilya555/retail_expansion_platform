@@ -30,16 +30,23 @@ def is_block(item: Any) -> bool:
     return isinstance(item, dict) and any(k in item for k in ("parallel", "lanes", "branches"))
 
 
-def tasks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
-    """Every task of `items`, in order, those inside blocks included."""
+def steps_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
+    """Every step of `items`, in order, those inside blocks included: tasks, and start-case
+    steps (#223)."""
     for item in items or []:
         if not isinstance(item, dict):
             continue
         if is_block(item):
             for seq in sequences(item):
-                yield from tasks_in(seq)
+                yield from steps_in(seq)
         else:
             yield item
+
+
+def tasks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
+    """Every task of `items`, in order, those inside blocks included; not a start-case step
+    (#223), which has no performer or form."""
+    return (t for t in steps_in(items) if "start_case" not in t)
 
 
 def blocks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:

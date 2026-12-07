@@ -13,10 +13,13 @@ log = logging.getLogger("zm_worker")
 RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
 RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
 RELAY_FULL_EVERY = 24  # every 24th pass (and the first) reads every row, not only the changed
+SCHEDULE_EVERY = 3600.0  # seconds between date rule and schedule passes (issue 246)
+EXTERNAL_EVERY = 5.0  # seconds between external task passes (#223)
 RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 # all set (and PLATFORM_DATABASE_URL, SECRETS_ENCRYPTION_KEY), or no provisioning, e.g. in compose
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
 _last_reconcile: float | None = None
+_last_schedule: float | None = None
 _warned = False
 CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); the first at start
 CLEANUP_RETRY = 3600.0  # seconds before a client whose cleanup failed is tried again, on its own
@@ -55,7 +58,7 @@ def tick() -> None:
     PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning and the warehouse relay
     (#50) have their own threads. The storage cleanup (#178) needs the same and runs after the
     reconciler, once a day."""
-    global _last_reconcile, _warned
+    global _last_reconcile, _last_schedule, _warned
     log.info("tick")
     now = time.monotonic()
     missing = [v for v in RECONCILE_ENV if not os.environ.get(v)]
@@ -81,6 +84,14 @@ def tick() -> None:
         away.run_once()
     except Exception:
         log.exception("away sweep failed")
+    if _last_schedule is None or now - _last_schedule >= SCHEDULE_EVERY:
+        _last_schedule = now  # date rules and schedules (issue 246): hourly, retried next hour
+        try:
+            from zm_worker import schedules
+
+            schedules.run_once()
+        except Exception:
+            log.exception("schedules pass failed")
     clean_storage(now)  # after the reconciler: listing buckets must not hold up stuck submissions
 
 
@@ -144,14 +155,41 @@ def start_relay(stop: threading.Event) -> threading.Thread | None:
     return thread
 
 
+def external_pass() -> None:
+    """One pass over the engines' external tasks (#223); a failure is logged and waits."""
+    try:
+        from zm_worker import external_tasks
+
+        external_tasks.run_once()
+    except Exception:
+        log.exception("external tasks pass failed")
+
+
+def external_loop(stop: threading.Event, every: float = EXTERNAL_EVERY) -> None:
+    """The external tasks in their own thread, so a slow client never holds up the reconciler."""
+    while not stop.is_set():
+        external_pass()
+        stop.wait(every)
+
+
+def start_external(stop: threading.Event) -> threading.Thread | None:
+    """None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
+        return None
+    thread = threading.Thread(target=external_loop, args=(stop,), name="external", daemon=True)
+    thread.start()
+    return thread
+
+
 def run(stop: threading.Event, interval: float) -> None:
     log.info("worker started")
     provisioner = start_provisioner(stop, interval)
     relay = start_relay(stop)
+    external = start_external(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
-    for thread in (provisioner, relay):  # each hands itself back at its next wait or call
+    for thread in (provisioner, relay, external):  # each hands itself back at its next wait or call
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")
@@ -310,6 +348,11 @@ def main(argv: list[str] | None = None) -> None:
 
         away.run_once()
         return
+    if args[:1] == ["schedules"]:  # one date rule and schedule pass by hand (issue 246)
+        from zm_worker import schedules
+
+        schedules.run_once()
+        return
     if args[:1] == ["cleanup-storage"]:  # one pass by hand (#178)
         from zm_worker import storage_cleanup
 
@@ -326,7 +369,7 @@ def main(argv: list[str] | None = None) -> None:
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
             " | cleanup-storage [--client SLUG]"
-            " | reconcile | away | compat-live | deprovision SLUG --yes"
+            " | reconcile | away | schedules | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
             " | check-exposure [--quiet] | reseal]"
         )

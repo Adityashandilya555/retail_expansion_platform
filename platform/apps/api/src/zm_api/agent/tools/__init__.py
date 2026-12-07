@@ -25,18 +25,26 @@ from uuid import UUID
 
 import jsonpatch
 from jsonpointer import JsonPointer
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from sqlalchemy import text
 
 from zm_api import drafts, releases, sandbox, templates
+from zm_api.agent import fragments
 from zm_api.context import ClientContext
-from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    UnprocessableContent,
+)
 from zm_compiler import process_key
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
 from zm_schema.blocks import tasks_in
 from zm_schema.errors import loc_to_path
-from zm_schema.models import Condition, FieldType
+from zm_schema.models import Condition, FieldType, Id, NotifyRule, StatusDef
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -78,6 +86,84 @@ class TemplateRef(_Edit):
     """Template key from list_templates."""
 
 
+class ResetSource(_Args):
+    template: str | None
+    """A template key from list_templates."""
+    client: str | None
+    """Another client's slug; with `version`."""
+    version: int | None
+    """That client's published release number."""
+
+    @model_validator(mode="after")
+    def _one(self) -> "ResetSource":
+        if (self.template is None) == (self.client is None) or (self.client is None) != (
+            self.version is None
+        ):
+            raise ValueError("give a template, or a client with its version, not both")
+        return self
+
+
+class ResetDraft(_Args):
+    source: ResetSource
+    confirmed: bool
+    """True only after the owner agreed to replace the whole draft."""
+    draft_sha256: str | None = Field(exclude=True)
+    """The `draft_sha256` your last read or edit returned; if the draft has changed since, the
+    reset is refused and you read it again. Null skips the check."""
+
+
+class FragmentSource(_Args):
+    draft: bool
+    """True: this client's draft."""
+    template: str | None
+    client: str | None
+    version: int | None
+
+    @model_validator(mode="after")
+    def _one(self) -> "FragmentSource":
+        kinds = [self.draft, self.template is not None, self.client is not None]
+        if sum(kinds) != 1 or (self.client is None) != (self.version is None):
+            raise ValueError("give exactly one of draft, template, or client with its version")
+        return self
+
+
+class StagePick(_Args):
+    flow: str
+    key: str
+    """A stage key, or a sub-flow use's key."""
+
+
+class Pick(_Args):
+    flow: str | None
+    """Copy a whole flow."""
+    stage: StagePick | None
+    """Copy one stage."""
+
+    @model_validator(mode="after")
+    def _one(self) -> "Pick":
+        if (self.flow is None) == (self.stage is None):
+            raise ValueError("pick a flow or a stage, not both")
+        return self
+
+
+class Into(_Args):
+    flow: str
+    """A flow: the new flow's key when copying a flow, else an existing flow."""
+    after: list[str]
+    """A copied stage's `after` (stage keys of that flow)."""
+
+
+class ImportFragment(_Args):
+    source: FragmentSource
+    pick: Pick
+    into: Into
+    prefix: Id | None
+    """Colliding ids become `<prefix>_<id>`; needed only when some collide."""
+    draft_sha256: str | None = Field(exclude=True)
+    """The `draft_sha256` your last read or edit returned; if the draft has changed since, the
+    import is refused and you read it again. Null skips the check."""
+
+
 class NewDepartment(_Edit):
     key: str
     """Short key, e.g. `legal`; it names the Operaton groups (`legal__L1`), so it never changes."""
@@ -109,6 +195,40 @@ class RoleChanges(_Edit):
 
 class RoleRef(_Edit):
     role: str
+
+
+class NewDateRule(_Edit):
+    key: str
+    """Short id, e.g. `renewal`; it never changes."""
+    flow: str
+    """The flow whose cases the rule watches."""
+    field: str
+    """A `date` field filled in that flow."""
+    offset: str
+    """`P0D` (the day itself), or `[-]P<n>D|W|M|Y` with one unit: `-P30D` is 30 days before."""
+    start_flow: str
+    """The flow to start a case of when the date comes."""
+    copy_fields: list[str]
+    """Fields copied from the case, under the same ids; every required field of the new flow's
+    start form must be here (nobody fills it in)."""
+    link: bool
+    """True: the new case shows the case it came from."""
+
+
+class DateRuleChanges(NewDateRule):
+    """Every value is set, the key names the rule."""
+
+
+class DateRuleRef(_Edit):
+    key: str
+
+
+class FlowSchedule(_Edit):
+    flow: str
+    schedule: dict[str, Any] | None
+    """`{"every": "P1M", "starts": "2026-01-01" (optional), "for_each": {"flow": <flow>,
+    "status": "completed"|"open"|"any"} (optional), "copy_fields": [<field>, ...] (optional)}`;
+    null removes the schedule."""
 
 
 class LevelIn(_Args):
@@ -176,6 +296,36 @@ class Delegable(_Edit):
     task: str
     delegable: bool
     """False: nobody may ask a colleague to help with this step."""
+
+
+class Statuses(_Edit):
+    flow: str
+    statuses: list[StatusDef]
+    """The flow's business statuses, replacing any it has; empty = none."""
+
+
+class StatusTarget(_Args):
+    """What sets the status: a task (`task`), a task's outcome (`task` and `outcome`), an
+    approval's result (`task` and `result`) or a stage's edge (`stage` and `at`)."""
+
+    flow: str
+    task: str | None
+    outcome: str | None
+    stage: str | None
+    at: Literal["start", "end"] | None
+    result: Literal["approved", "rejected", "sent_back"] | None
+
+
+class SetsStatus(_Edit):
+    target: StatusTarget
+    key: str | None
+    """A key of the flow's statuses; null clears what the target sets."""
+
+
+class Notifications(_Edit):
+    flow: str
+    rules: list[NotifyRule] | None
+    """Who hears about what; null = the defaults, empty = nobody."""
 
 
 class NewTask(_Args):
@@ -305,6 +455,18 @@ class TaskIn(_Edit):
     """Flow key, from get_overview."""
     stage: str
     task: NewTask
+    before: str | None
+    """Insert before this task of the stage; null = at its end."""
+
+
+class StepIn(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+    step: dict[str, Any]
+    """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
+    child's start-form field <- a field of this case filled before the step; the draft's
+    validation checks it."""
     before: str | None
     """Insert before this task of the stage; null = at its end."""
 
@@ -464,6 +626,19 @@ class ApprovalChain(_Edit):
     reject_reasons: list[ReasonIn]
     """Reasons an approver picks one of when rejecting (with a comment); [] = just the comment.
     Needs allow_reject."""
+
+
+class SlaIn(_Edit):
+    task_id: str
+    on: Literal["task", "approval"]
+    """`task`: the performer's step. `approval`: every approval step of the task's chain."""
+    sla: dict[str, Any] | None
+    """`{due, remind, escalate, on_breach}` (zm_schema's Sla; the draft's validation checks it);
+    null removes it. `due`: a duration like "P2D" (from the task's creation) or `{field}` of a date
+    field. `remind`: durations before due. `escalate`: `[{after, to, action}]`, `to` being
+    "next_level", "initiator", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
+    (default) or `reassign`. `on_breach`: `{after, do}`, `do` being `close_case` (the only one on a
+    task) or, on an approval, `approve`, `reject` or `send_back`."""
 
 
 class DocumentSlot(_Edit):
@@ -690,6 +865,26 @@ class LevelMove(_Args):
     """Its number after."""
 
 
+class Op(_Args):
+    tool: str
+    args: dict[str, Any]
+    """The tool's own arguments, without draft_sha256."""
+
+
+class Batch(_Edit):
+    label: str
+    """The change chip for the whole batch."""
+    ops: list[Op] = Field(min_length=1, max_length=200)
+
+
+class FlowName(_Args):
+    flow: str
+
+
+class ChangeCount(_Args):
+    limit: int = Field(ge=1, le=100)
+
+
 class Renumber(_Edit):
     department: str
     mapping: list[LevelMove]
@@ -749,6 +944,8 @@ def _seq_tasks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
             for bi, branch in enumerate(item["branches"]):
                 yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"])
             yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []))
+        elif "start_case" in item:  # a step has no performer or form (#223)
+            continue
         elif "parallel" in item:  # a draft from before #215
             yield from ((f"{here}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
         else:
@@ -776,6 +973,37 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
     for _, t in _tasks(doc):
         if "role" in t["performer"]:
             out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+    return out
+
+
+def _flow_uses(doc: Doc, flow: str) -> list[str]:
+    """What names flow `flow`: `date rule <key>`, `schedule of <flow>` (another flow's)."""
+    out = [
+        f"date rule {r['key']}"
+        for r in doc.get("date_rules", [])
+        if flow in (r["flow"], r["start_flow"])
+    ]
+    out += [
+        f"schedule of {f['key']}"
+        for f in doc["flows"]
+        if f["key"] != flow
+        and ((f.get("schedule") or {}).get("for_each") or {}).get("flow") == flow
+    ]
+    return out
+
+
+def _field_uses(doc: Doc, field: str) -> list[str]:
+    """What copies or watches a field: `date rule <key>`, `schedule of <flow>`."""
+    out = [
+        f"date rule {r['key']}"
+        for r in doc.get("date_rules", [])
+        if field == r["field"] or field in (r.get("copy_fields") or [])
+    ]
+    out += [
+        f"schedule of {f['key']}"
+        for f in doc["flows"]
+        if field in ((f.get("schedule") or {}).get("copy_fields") or [])
+    ]
     return out
 
 
@@ -894,6 +1122,15 @@ def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
     return False
 
 
+def _escalations(t: Doc) -> Iterator[tuple[Doc, Doc]]:
+    """(escalation, its `to` as a dict) for each of a task's and its approval's SLA (#219):
+    `next_level`, `initiator` and the other string targets name no level, so they're left out."""
+    for sla in (t.get("sla"), t.get("approval", {}).get("sla")):
+        for e in (sla or {}).get("escalate", []):
+            if isinstance(e["to"], dict):
+                yield e, e["to"]
+
+
 def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     """Everything in the draft that names department `key` (its level `n`, when given), each as
     a phrase the agent can read out: performers, approval chains, skip rules, section and page
@@ -919,6 +1156,8 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             for c in t.get("approval", {}).get("chain", [])
         ):
             uses.append(f"approval chain of {t['id']}")
+        if any(_hit(to.get("department"), to.get("level"), key, n) for _, to in _escalations(t)):
+            uses.append(f"escalation of {t['id']}")
         rule = t.get("skip_if")
         if isinstance(rule, dict):
             at = rule["initiator_at_least"]
@@ -1018,6 +1257,36 @@ def remove_role(doc: Doc, a: RoleRef) -> Patch:
     return [{"op": "remove", "path": at}]
 
 
+def add_date_rule(doc: Doc, a: NewDateRule) -> Patch:
+    if any(r["key"] == a.key for r in doc.get("date_rules", [])):
+        raise Conflict(f"Date rule '{a.key}' already exists")
+    value = a.model_dump()
+    if "date_rules" in doc:
+        return [{"op": "add", "path": "/date_rules/-", "value": value}]
+    return [{"op": "add", "path": "/date_rules", "value": [value]}]
+
+
+def _date_rule(doc: Doc, key: str) -> str:
+    return _ptr("date_rules", _index(doc.get("date_rules", []), key, "date rule"))
+
+
+def update_date_rule(doc: Doc, a: DateRuleChanges) -> Patch:
+    return [{"op": "replace", "path": _date_rule(doc, a.key), "value": a.model_dump()}]
+
+
+def remove_date_rule(doc: Doc, a: DateRuleRef) -> Patch:
+    return [{"op": "remove", "path": _date_rule(doc, a.key)}]
+
+
+def set_schedule(doc: Doc, a: FlowSchedule) -> Patch:
+    at = _ptr("flows", _flow(doc, a.flow), "schedule")
+    if a.schedule is None:
+        return (
+            [{"op": "remove", "path": at}] if "schedule" in doc["flows"][_flow(doc, a.flow)] else []
+        )
+    return [{"op": "add", "path": at, "value": a.schedule}]
+
+
 def set_levels(doc: Doc, a: Levels) -> Patch:
     at = _department(doc, a.department)
     dept = _dept(doc, a.department)
@@ -1105,6 +1374,86 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
     return [*form, {"op": "replace", "path": _ptr("flows", i, "start"), "value": start}]
 
 
+def set_statuses(doc: Doc, a: Statuses) -> Patch:
+    """#231: the flow's statuses; a `sets_status` or rule naming one that goes is left for
+    validation to name."""
+    at = _ptr("flows", _flow(doc, a.flow))
+    return _set(
+        at, doc["flows"][_flow(doc, a.flow)], {"statuses": [s.model_dump() for s in a.statuses]}
+    )
+
+
+def _flow_task(doc: Doc, flow: str, task_id: str) -> tuple[str, Doc]:
+    """A task of `flow` or of a sub-flow it uses."""
+    fi = _flow(doc, flow)
+    prefixes = (_ptr("flows", fi) + "/",) + tuple(
+        _ptr("subflows", e["use"]) + "/" for e in doc["flows"][fi]["stages"] if "use" in e
+    )
+    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == task_id), None)
+    if found is None or not found[0].startswith(prefixes):
+        raise NotFound(f"No task '{task_id}' in flow '{flow}'")
+    return found
+
+
+def _member(at: str, holder: Doc, key: str, value: Any) -> Patch:
+    """`holder[key] = value`, or the member gone for None, if it was there."""
+    if value is None:
+        return [{"op": "remove", "path": f"{at}/{key}"}] if key in holder else []
+    return (
+        [] if holder.get(key) == value else [{"op": "add", "path": f"{at}/{key}", "value": value}]
+    )
+
+
+def _edge(at: str, holder: Doc, key: str, edge: str, status: str | None) -> Patch:
+    """One entry of a `sets_status` object (`holder[key]`), which goes when it empties."""
+    current = dict(holder.get(key) or {})
+    if status is None:
+        current.pop(edge, None)
+    else:
+        current[edge] = status
+    return _member(at, holder, key, current or None)
+
+
+def set_sets_status(doc: Doc, a: SetsStatus) -> Patch:
+    t = a.target
+    flow = doc["flows"][_flow(doc, t.flow)]
+    if a.key is not None and a.key not in {s["key"] for s in flow.get("statuses", [])}:
+        raise NotFound(f"No status '{a.key}' in flow '{t.flow}'")
+    if t.task is not None:
+        if t.stage is not None or t.at is not None or (t.outcome and t.result):
+            raise UnprocessableContent("Name a task alone, with an outcome, or with a result")
+        at, task = _flow_task(doc, t.flow, t.task)
+        if t.outcome is not None:
+            i = next(
+                (n for n, o in enumerate(task.get("outcomes", [])) if o["id"] == t.outcome), None
+            )
+            if i is None:
+                raise NotFound(f"No outcome '{t.outcome}' on task '{t.task}'")
+            return _member(f"{at}/outcomes/{i}", task["outcomes"][i], "sets_status", a.key)
+        if t.result is not None:
+            if "approval" not in task:
+                raise NotFound(f"Task {t.task} has no approval")
+            return _edge(f"{at}/approval", task["approval"], "sets_status", t.result, a.key)
+        return _member(at, task, "sets_status", a.key)
+    if t.stage is not None and t.at is not None and t.outcome is None and t.result is None:
+        at = _stage(doc, t.flow, t.stage)
+        return _edge(at, JsonPointer(at).resolve(doc), "sets_status", t.at, a.key)
+    raise UnprocessableContent("Name a task, or a stage with `at`")
+
+
+def set_notifications(doc: Doc, a: Notifications) -> Patch:
+    at = _ptr("flows", _flow(doc, a.flow))
+    flow = doc["flows"][_flow(doc, a.flow)]
+    if a.rules is None:  # the defaults
+        return [{"op": "remove", "path": f"{at}/notify"}] if "notify" in flow else []
+    rules = [r.model_dump() for r in a.rules]
+    return (
+        []
+        if flow.get("notify") == rules
+        else [{"op": "add", "path": f"{at}/notify", "value": rules}]
+    )
+
+
 def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
     """(index, kpi) of the KPIs measuring a stage only `flow` has: validation checks a KPI's
     stages against every flow's, so removing the flow would leave them unknown."""
@@ -1119,6 +1468,8 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     """The flow, every page bound to it (case or standard; no `remove_page` could clear one left
     behind) and their menu items; each list's removes run last index first so the pointers hold."""
     i = _flow(doc, a.flow)
+    if used := _flow_uses(doc, a.flow):
+        raise Conflict(f"Flow '{a.flow}' is used by: {', '.join(used)}")
     apps = doc.get("apps", {})
     pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
     gone = {key for _, key in pages}
@@ -1233,6 +1584,10 @@ def set_after(doc: Doc, a: StageAfter) -> Patch:
 def add_task(doc: Doc, a: TaskIn) -> Patch:
     value = a.task.model_dump(exclude_none=True)
     return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": value}]
+
+
+def add_step(doc: Doc, a: StepIn) -> Patch:
+    return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": a.step}]
 
 
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
@@ -1430,6 +1785,60 @@ def remove_step_block(doc: Doc, a: StepBlockRef) -> Patch:
     return _splice(at, steps) if steps else [{"op": "remove", "path": at}]
 
 
+def _batch_steps(doc: Doc, a: Batch):
+    """Yield (i, op, tool, args, work, patch) per op: `work` is the copy before its patch, which
+    is applied before the next. An op that doesn't fit or is refused raises, named by its index."""
+    work = doc
+    for i, op in enumerate(a.ops):
+        who = f"op {i} ({op.tool})"
+        t = TOOLS.get(op.tool)
+        if t is None:
+            raise UnprocessableContent(f"{who}: no such tool")
+        if (
+            t.edit is None
+            or t.check is not None
+            or op.tool == "apply_batch"
+            or op.tool.startswith("remove_")
+        ):
+            raise UnprocessableContent(f"{who}: can't be part of a batch")
+        at = f"ops[{i}].args."
+        try:
+            args = t.args.model_validate({**op.args, "draft_sha256": a.draft_sha256})
+            patch = t.edit(work, args)
+        except ValidationError as e:
+            errors = [
+                FieldError(path=at + loc_to_path(x["loc"]), message=x["msg"]) for x in e.errors()
+            ]
+            raise UnprocessableContent(f"{who}: the arguments don't fit", errors=errors) from None
+        except ApiError as e:
+            errors = [FieldError(path=at + x.path, message=x.message) for x in e.errors or []]
+            raise UnprocessableContent(f"{who}: {e.detail}", errors=errors) from None
+        yield i, op, t, args, work, patch
+        work = jsonpatch.apply_patch(work, patch)
+
+
+def apply_batch(doc: Doc, a: Batch) -> Patch:
+    """Each op's own edit on a working copy; the patches concatenated. An op that doesn't fit or
+    is refused aborts the batch, named by its 0-based index."""
+    out: Patch = []
+    for *_, patch in _batch_steps(doc, a):
+        out += patch
+    return out
+
+
+def explain_batch(doc: Doc, a: Batch) -> str:
+    """Each op's own explanation, taken on the working copy just before its edit. A failing op
+    stops the walk; apply_batch reports the error."""
+    notes = []
+    try:
+        for i, op, t, args, work, _ in _batch_steps(doc, a):
+            if t.explain is not None and (text := t.explain(work, args)):
+                notes.append(f"op {i} ({op.tool}): {text}")
+    except ApiError:
+        pass
+    return "; ".join(notes)
+
+
 def update_stage(doc: Doc, a: StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
     if a.department is not None:
@@ -1599,6 +2008,8 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
         level(t["performer"])
         for c in t.get("approval", {}).get("chain", []):
             level(policy.approver(c))
+        for _, to in _escalations(t):
+            level(to)
         if isinstance(t.get("skip_if"), dict):
             level(t["skip_if"]["initiator_at_least"])
     for form in doc.get("forms", {}).values():
@@ -1652,6 +2063,10 @@ def explain_levels(doc: Doc, a: Levels) -> str:
 def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
     at, task = _task(doc, a.task_id)
     value = a.model_dump(exclude_none=True)["outcomes"]
+    kept = {o["id"]: o["sets_status"] for o in task.get("outcomes", []) if o.get("sets_status")}
+    for o in value:  # an outcome that stays keeps the status it sets (#231)
+        if o["id"] in kept:
+            o["sets_status"] = kept[o["id"]]
     return _set(at, task, {"outcomes": value})  # none: the key goes
 
 
@@ -1667,12 +2082,17 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons"})
         value["chain"] = [{"approver": c} for c in value["chain"]]
-        if "allow_self" in old:
-            value["allow_self"] = old["allow_self"]
+        # written always: a draft still at schema v2 migrates at publish, and a missing key would
+        # become `allow_self: true` there (#217); only the owner turns separation of duties off
+        value["allow_self"] = bool(old.get("allow_self", False))
         if len(a.send_back_to) == 1:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:
             value["send_back_to"] = a.send_back_to
+        if sla := task.get("approval", {}).get("sla"):
+            value["sla"] = sla  # replacing the chain keeps its SLA (#219)
+        if sets := task.get("approval", {}).get("sets_status"):
+            value["sets_status"] = sets  # and the statuses it sets (#231)
         if a.reject_reasons:
             for x in a.reject_reasons:  # as zm_schema's Option (the strict schema can't say it)
                 if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
@@ -1682,6 +2102,18 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["reject_reasons"] = [x.model_dump() for x in a.reject_reasons]
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
+
+
+def set_sla(doc: Doc, a: SlaIn) -> Patch:
+    at, task = _task(doc, a.task_id)
+    holder = task
+    if a.on == "approval":
+        if "approval" not in task:
+            raise NotFound(f"Task {a.task_id} has no approval")
+        at, holder = f"{at}/approval", task["approval"]
+    if a.sla is not None:
+        return [{"op": "add", "path": f"{at}/sla", "value": a.sla}]
+    return [{"op": "remove", "path": f"{at}/sla"}] if "sla" in holder else []
 
 
 def _slot_section(doc: Doc, task: Doc, a: DocumentSlot) -> tuple[int | None, Doc]:
@@ -1769,6 +2201,8 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
     """Hides it from new forms (S2-25): the key and every stored value stay, so it is safe for
     fields running cases have filled."""
+    if used := _field_uses(doc, a.key):
+        raise Conflict(f"Field '{a.key}' is used by: {', '.join(used)}")
     return [{"op": "add", "path": f"{_field(doc, a.key)}/hidden", "value": True}]
 
 
@@ -1913,12 +2347,29 @@ def overview(doc: Doc) -> Doc:
             k: {x: f[x] for x in ("type", "label", "hidden") if x in f}
             for k, f in doc.get("fields", {}).items()
         },
-        "forms": sorted(doc.get("forms", {})),
+        "forms": {
+            k: [
+                {
+                    "key": s["key"],
+                    **{x: s[x] for x in ("visible_to", "hidden_below_level") if x in s},
+                }
+                for s in form["sections"]
+            ]
+            for k, form in sorted(doc.get("forms", {}).items())
+        },
     }
 
 
 def brief(t: Doc) -> Doc:
-    return {"id": t["id"], "name": t["name"]}
+    parts = [
+        f"appr:{len(t['approval']['chain'])}" if "approval" in t else "",
+        f"out:{len(t['outcomes'])}" if t.get("outcomes") else "",
+        "skip" if "skip_if" in t else "",
+        "route" if t.get("route") else "",
+        "sla" if t.get("sla") or t.get("approval", {}).get("sla") else "",
+    ]
+    flags = ",".join(p for p in parts if p)
+    return {"id": t["id"], "name": t["name"], **({"flags": flags} if flags else {})}
 
 
 def _stage_brief(s: Doc) -> Doc:
@@ -1971,6 +2422,128 @@ async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
     return _ok(f"Task {a.task_id}", _task(doc, a.task_id)[1], draft_sha256=sha)
 
 
+async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
+    doc, sha = await _draft(ctx)
+    return _ok(f"Flow {a.flow}", doc["flows"][_flow(doc, a.flow)], draft_sha256=sha)
+
+
+async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
+    async with ctx.db.connect() as conn:
+        found = await drafts.changes(conn, a.limit)
+    keep = {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    return _ok("Changes, newest first", [c.model_dump(mode="json", include=keep) for c in found])
+
+
+async def undo_change(ctx: ClientContext, author: UUID, _: NoArgs) -> Result:
+    change = await drafts.undo(ctx, author, own_only=True)
+    return {
+        "ok": True,
+        "summary": change.summary,
+        "draft_sha256": change.after_sha256,
+        "change_id": change.id,
+    }
+
+
+NEEDS_OWNER = "Another client's release can only be read by an owner"
+
+
+async def _release_of(ctx: ClientContext, client: str, version: int) -> Doc:
+    if ctx.sources is None:
+        raise Forbidden(NEEDS_OWNER)
+    return await ctx.sources.release(client, version)
+
+
+async def _template_of(ctx: ClientContext, key: str) -> tuple[Doc, bool]:
+    """A template's workflow, and whether it is another client's (a saved one)."""
+    found = {t.key: t.workflow for t in templates.load_templates()}
+    if key in found:
+        return found[key], False
+    if ctx.sources is not None:
+        for row in await ctx.sources.templates():
+            if row.key == key:
+                return row.workflow, True
+    raise NotFound(f"No template '{key}'")
+
+
+async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result:
+    if not a.confirmed:
+        raise Conflict(
+            "This replaces the whole draft. Ask the owner, then call again with confirmed: true"
+            " (undo_change restores it)"
+        )
+    s = a.source
+    other = True
+    if s.template is not None:
+        src, other = await _template_of(ctx, s.template)
+        summary = f"Reset the draft to template {s.template}"
+    else:
+        assert s.client is not None and s.version is not None
+        src = await _release_of(ctx, s.client, s.version)
+        summary = f"Reset the draft: copied from {s.client} v{s.version}"
+    async with ctx.db.connect() as conn:
+        published = await releases.published_fields(conn)
+    current = (await _draft(ctx))[0]
+    doc, notes = fragments.reset_doc(src, current, published, keep_look=other)
+    if notes:
+        summary += "; " + "; ".join(notes)
+    change = await drafts.apply_change(
+        ctx,
+        author,
+        "reset_draft",
+        [{"op": "replace", "path": "", "value": doc}],
+        summary,
+        draft_sha256=a.draft_sha256,
+    )
+    if change is None:
+        return {"ok": True, "summary": "Nothing changed"}
+    diff = (await drafts.diff_vs_live(ctx)).model_dump()
+    return {
+        "ok": True,
+        "summary": summary,
+        "draft_sha256": change.after_sha256,
+        "change_id": change.id,
+        "diff": diff,
+    }
+
+
+async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -> Result:
+    s = a.source
+    draft = (await _draft(ctx))[0]
+    if s.draft:
+        src, name = draft, "this draft"
+    elif s.template is not None:
+        src, name = (await _template_of(ctx, s.template))[0], f"template {s.template}"
+    else:
+        assert s.client is not None and s.version is not None
+        src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
+    what = f"flow {a.pick.flow}" if a.pick.flow else f"stage {a.pick.stage.key}"  # type: ignore[union-attr]
+    first = fragments.plan(draft, src, a.pick, a.into, a.prefix)
+    detail = "added " + (", ".join(first.added) if first.added else "nothing else")
+    if first.remaps:
+        detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
+    if first.dropped:
+        detail += "; dropped show: " + ", ".join(first.dropped)
+    summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
+    change = await drafts.apply_change(
+        ctx,
+        author,
+        "import_fragment",
+        lambda doc: (
+            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch
+        ),
+        summary,
+        draft_sha256=a.draft_sha256,
+    )
+    if change is None:
+        return {"ok": True, "summary": "Nothing changed"}
+    return {
+        "ok": True,
+        "summary": summary,
+        "draft_sha256": change.after_sha256,
+        "change_id": change.id,
+    }
+
+
 async def get_form(ctx: ClientContext, a: FormRef) -> Result:
     doc, sha = await _draft(ctx)
     form = _form(doc, a.form)
@@ -1989,8 +2562,15 @@ async def list_field_types(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Field types", types)
 
 
-async def list_templates(_ctx: ClientContext, _: NoArgs) -> Result:
-    found = [{"key": t.key, "name": t.name} for t in templates.load_templates()]
+async def list_templates(ctx: ClientContext, _: NoArgs) -> Result:
+    found = [
+        {"key": t.key, "name": t.name, "origin": "disk", "source": None}
+        for t in templates.load_templates()
+    ]
+    if ctx.sources is not None:
+        for row in await ctx.sources.templates():
+            source = f"{row.source_client} v{row.source_version}" if row.source_client else None
+            found.append({"key": row.key, "name": row.name, "origin": row.origin, "source": source})
     return _ok("Templates", found)
 
 
@@ -2198,6 +2778,8 @@ class Tool:
     explain: Callable[[Doc, Any], str] | None = None
     """Reads the draft the summary is about: what the change touches there. Appended to the
     summary (`<summary> (<explain>)`) when it says anything."""
+    act: Callable[[ClientContext, UUID, Any], Awaitable[Result]] | None = None
+    """An action that isn't a patch (undo)."""
     check: Callable[[ClientContext, Any], Awaitable[str]] | None = None
     """Before an edit, once its arguments are valid: raises an ApiError to refuse; else returns a
     note appended to the result's summary ("" = none). A read ignores it."""
@@ -2213,6 +2795,18 @@ TOOLS: dict[str, Tool] = {
         read=get_overview,
     ),
     "get_task": Tool("One task as the draft holds it.", TaskRef, read=get_task),
+    "get_flow": Tool(
+        "One flow as the draft holds it: every stage and every task in full (performer, form,"
+        " show, outcomes, approval, rules and route).",
+        FlowName,
+        read=get_flow,
+    ),
+    "list_changes": Tool(
+        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id and"
+        " undoes.",
+        ChangeCount,
+        read=list_changes,
+    ),
     "get_form": Tool(
         "One form: its sections, rows and cells, and the definitions of the fields on it.",
         FormRef,
@@ -2276,6 +2870,42 @@ TOOLS: dict[str, Tool] = {
         RoleRef,
         edit=remove_role,
         summary=lambda a: f"Removed role: {a.role}",
+        strict=False,
+    ),
+    "add_date_rule": Tool(
+        "Add a date rule: when a case's date field plus an offset comes due, the platform starts"
+        " a case of another flow by itself, once per date, copying the fields you name. A due"
+        " date more than 30 days past is skipped. The new flow can't give a step to its"
+        " initiator: nobody signs in as the system.",
+        NewDateRule,
+        edit=add_date_rule,
+        summary=lambda a: f"Added date rule: {a.key}",
+        strict=False,
+    ),
+    "update_date_rule": Tool(
+        "Set every value of a date rule (its key stays).",
+        DateRuleChanges,
+        edit=update_date_rule,
+        summary=lambda a: f"Updated date rule: {a.key}",
+        strict=False,
+    ),
+    "remove_date_rule": Tool(
+        "Remove a date rule; cases it already started stay.",
+        DateRuleRef,
+        edit=remove_date_rule,
+        summary=lambda a: f"Removed date rule: {a.key}",
+        strict=False,
+    ),
+    "set_schedule": Tool(
+        "Make a flow start a case by itself every period (a recurring case), or with `for_each`"
+        " one per case of another flow (e.g. a quarterly audit of each completed store); null"
+        " removes the schedule. Only the current period runs, nothing is made up for missed"
+        " ones.",
+        FlowSchedule,
+        edit=set_schedule,
+        summary=lambda a: (
+            f"Removed the schedule of {a.flow}" if a.schedule is None else f"Scheduled {a.flow}"
+        ),
         strict=False,
     ),
     "set_levels": Tool(
@@ -2418,6 +3048,14 @@ TOOLS: dict[str, Tool] = {
         edit=add_task,
         summary=lambda a: f"Added task: {a.task.name}",
     ),
+    "add_step": Tool(
+        "Add a step that is not a task to a stage: one that opens a case of another flow"
+        " (`start_case`: flow, map, wait). With wait the stage waits until that case ends.",
+        StepIn,
+        edit=add_step,
+        summary=lambda a: f"Added step: {a.step.get('name', a.step.get('id', ''))}",
+        strict=False,
+    ),
     "update_task": Tool(
         "Set a task's name, performer, form and shown fields, all of them (start from get_task):"
         " a null form or empty show clears it. The id never changes.",
@@ -2442,6 +3080,39 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: (
             "Set flow "
             f"{a.flow}'s policy: {', '.join(sorted(a.model_fields_set - {'flow', 'draft_sha256'}))}"
+        ),
+        strict=False,
+    ),
+    # #226: explain_flow isn't on this base; when it lands it should list a flow's statuses,
+    # `sets_status` and notify rules next to its stages.
+    "set_statuses": Tool(
+        "Set a flow's business statuses (key and label, e.g. Vendor requested changes), replacing"
+        " any it has. The case header and table show the latest one a step or stage set.",
+        Statuses,
+        edit=set_statuses,
+        summary=lambda a: f"Statuses of {a.flow}: {', '.join(s.key for s in a.statuses) or 'none'}",
+        strict=False,
+    ),
+    "set_sets_status": Tool(
+        "Make a task, an outcome, an approval result or a stage's start or end set a status of"
+        " the flow (null clears it). target: {flow, task} | {flow, task, outcome} |"
+        " {flow, task, result: approved|rejected|sent_back} | {flow, stage, at: start|end}; the"
+        " other target keys null. An approval sets `approved` on its last step only.",
+        SetsStatus,
+        edit=set_sets_status,
+        summary=lambda a: f"Status set by {a.target.task or a.target.stage}: {a.key or 'none'}",
+        strict=False,
+    ),
+    "set_notifications": Tool(
+        "Set who a flow notifies: rules {on, to, channel}. on: task_assigned, approved, rejected,"
+        " sent_back, stage_completed, case_completed, case_withdrawn, due_soon, escalated or"
+        " status_changed:<key>. to: performer, initiator, {department, level}, {role} or"
+        " {from_field}. channel: email or in_app. null = the defaults; empty = nobody.",
+        Notifications,
+        edit=set_notifications,
+        summary=lambda a: (
+            f"Notifications of {a.flow}: "
+            + ("defaults" if a.rules is None else f"{len(a.rules)} rules")
         ),
         strict=False,
     ),
@@ -2510,8 +3181,9 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_lane": Tool(
-        "Remove a lane from a parallel block, its tasks too (ask the owner first unless it is"
-        " empty). A block left with one lane becomes that lane's tasks.",
+        "Remove a lane from a parallel block, its tasks too (a lane always holds at least one"
+        " step, so ask the owner first and send confirmed: true). A block left with one lane"
+        " becomes that lane's tasks.",
         LaneRef,
         edit=remove_lane,
         summary=lambda a: f"Removed lane {a.lane} of {a.block}",
@@ -2544,6 +3216,17 @@ TOOLS: dict[str, Tool] = {
             f"Approval of {a.task_id}: "
             + (" → ".join(f"{c.department} L{c.level}" for c in a.chain) or "none")
         ),
+    ),
+    "set_sla": Tool(
+        "Set or clear (sla null) a task's SLA: a due date, due-soon reminders, escalation to"
+        " another level, role or person, and what happens on breach. `on` picks the performer's"
+        " step or the task's approval steps.",
+        SlaIn,
+        edit=set_sla,
+        summary=lambda a: (
+            f"SLA set on {a.task_id}" if a.sla is not None else f"SLA cleared on {a.task_id}"
+        ),
+        strict=False,
     ),
     "add_document_slot": Tool(
         "Ask for a file at a task: a new document field with its rule, added as a row at the end"
@@ -2677,6 +3360,37 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Menu item removed: {a.page}",
         strict=False,
     ),
+    "apply_batch": Tool(
+        "Run up to 200 edits as one change: all or nothing, validated once, one undo. ops:"
+        " [{tool, args}] with each tool's own arguments, no draft_sha256. Removals can't be"
+        " batched. An error names the op's 0-based index.",
+        Batch,
+        edit=apply_batch,
+        explain=explain_batch,
+        summary=lambda a: a.label,
+        strict=False,
+    ),
+    "undo_change": Tool(
+        "Undo your last change to the draft (as the console's Undo); refused when the last change"
+        " is someone else's.",
+        NoArgs,
+        act=undo_change,
+    ),
+    "reset_draft": Tool(
+        "Replace the whole draft with a template or another client's published release"
+        " (owner-confirmed; logged; undo_change restores it).",
+        ResetDraft,
+        act=reset_draft,
+        strict=False,
+    ),
+    "import_fragment": Tool(
+        "Copy a flow or one stage, with the fields, forms, departments and sub-flows it needs,"
+        " from this draft, a template or another client's published release. Colliding ids get"
+        " your prefix.",
+        ImportFragment,
+        act=import_fragment,
+        strict=False,
+    ),
     # checks
     "validate_draft": Tool(
         "Every problem in the draft, each with its path; ok when there is none.",
@@ -2778,6 +3492,8 @@ async def _call(
         return {"ok": False, "summary": f"No tool '{name}'"}
     try:
         a = tool.args.model_validate(args)
+        if tool.act is not None:
+            return await tool.act(ctx, author, a)
         if tool.read is not None:
             return await tool.read(ctx, a)
         summary = tool.summary(a)

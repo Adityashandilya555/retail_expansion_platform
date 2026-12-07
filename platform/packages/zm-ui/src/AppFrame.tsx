@@ -16,6 +16,7 @@ export function AppFrame({
   onNavigate,
   user,
   userMenu,
+  notifications,
   children,
 }: {
   clientName: string;
@@ -25,6 +26,8 @@ export function AppFrame({
   user?: { name: string; email?: string };
   /** Menu.Item elements for the account menu (sign out, …). */
   userMenu?: ReactNode;
+  /** The bell (S3-33): a button with its own popover, drawn beside the account menu. */
+  notifications?: ReactNode;
   children: ReactNode;
 }) {
   const [collapsed, setCollapsed] = useLocalStorage({
@@ -60,6 +63,7 @@ export function AppFrame({
           </Group>
           <Group gap="xs" wrap="nowrap">
             <AppearanceMenu />
+            {notifications}
             {user && (
               <Menu position="bottom-end" shadow="md">
                 <Menu.Target>

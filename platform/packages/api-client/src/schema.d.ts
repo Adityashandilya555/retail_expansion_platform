@@ -182,8 +182,9 @@ export interface paths {
         };
         /**
          * List Cases
-         * @description Every case of the client (newest first, up to 500) with its stage states. Under a preview
-         *     token (#42): made-up cases of the draft's flows, one per stage.
+         * @description Every case of the client (newest first, up to 500) with its stage states. `status` is the
+         *     lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
+         *     made-up cases of the draft's flows, one per stage.
          */
         get: operations["list_cases_app_cases_get"];
         put?: never;
@@ -212,6 +213,116 @@ export interface paths {
          * @description One case: its stages with times, values by section, open tasks, decisions and activity.
          */
         get: operations["get_case_app_cases__code__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Comments
+         * @description The case's comments, case and task ones, oldest first; `task` (an Operaton task id)
+         *     narrows them to that task's. 404 for a case outside the user's scope.
+         */
+        get: operations["list_comments_app_cases__code__comments_get"];
+        put?: never;
+        /**
+         * Post Comment
+         * @description Comment on the case, or on one of its open tasks (`task_id`). Anyone who can see the case
+         *     may; a mention of someone who can't is 422 at `mentions.<i>`.
+         */
+        post: operations["post_comment_app_cases__code__comments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/comments/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Comment People
+         * @description Whom a comment on the case may mention: the active people who can see it, by name, at
+         *     most 200; `q` keeps those whose name contains it.
+         */
+        get: operations["comment_people_app_cases__code__comments_people_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/comments/{comment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit Comment
+         * @description Change a comment's body: its author only, within 15 minutes (else 409).
+         */
+        patch: operations["edit_comment_app_cases__code__comments__comment_id__patch"];
+        trace?: never;
+    };
+    "/app/cases/{code}/fields/{field}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Correction
+         * @description Replace the field's value with a reason; the old one stays in its history. 422 with the
+         *     field's error at `value` when it refuses the value, and for a value equal to the current.
+         */
+        post: operations["post_correction_app_cases__code__fields__field__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/fields/{field}/correct/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Correction
+         * @description What correcting the field to `value` (JSON) touches: whether it reaches the engine, and the
+         *     finished stages that already went by the old value. 404 out of the user's scope, 403 unless the
+         *     flow's `correct_by` admits them or for a field hidden from them.
+         */
+        get: operations["preview_correction_app_cases__code__fields__field__correct_preview_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -435,6 +546,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Notifications
+         * @description My last 50 in-app notifications, newest first (`unread=true`: only the unread).
+         */
+        get: operations["list_notifications_app_notifications_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/notifications/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Unread Count */
+        get: operations["unread_count_app_notifications_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/notifications/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Read
+         * @description Mark some (or all) of my notifications read; someone else's id is ignored.
+         */
+        post: operations["mark_read_app_notifications_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/people/{person_id}/away": {
         parameters: {
             query?: never;
@@ -604,6 +772,27 @@ export interface paths {
          *     submit it after their answer.
          */
         post: operations["delegate_task_app_tasks__task_id__delegate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/follow-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Follow Up
+         * @description Put a step I hold aside until `at` (or back with null). 409 "Take it first" when nobody
+         *     holds it and "With <name>" for another person's; 422 for a time that isn't in the future.
+         */
+        put: operations["set_follow_up_app_tasks__task_id__follow_up_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1071,6 +1260,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Correction
+         * @description Correct a value of one of the client's cases as a platform owner (always allowed).
+         */
+        post: operations["post_correction_owner_clients__client_id__cases__code__fields__field__correct_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Correction Preview
+         * @description What correcting the field to `value` (JSON) touches; changes nothing.
+         */
+        get: operations["get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/cases/{code}/repair": {
         parameters: {
             query?: never;
@@ -1421,6 +1650,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Template
+         * @description Save one of the client's published releases as a template (owner-only): 422 when it
+         *     isn't a valid workflow, 409 when the key is taken (disk or client).
+         */
+        post: operations["save_template_owner_clients__client_id__templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/me": {
         parameters: {
             query?: never;
@@ -1621,6 +1871,24 @@ export interface components {
              */
             unanswered: boolean;
         };
+        /** AutoStart */
+        AutoStart: {
+            /**
+             * Key
+             * @description The date rule's key, or the scheduled flow's.
+             */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "date_rule" | "schedule";
+            /**
+             * Label
+             * @description What the case header says: the rule key, or "Every <every>".
+             */
+            label: string;
+        };
         /** AwayIn */
         AwayIn: {
             /**
@@ -1735,6 +2003,12 @@ export interface components {
         /** CaseDetail */
         CaseDetail: {
             /**
+             * Can Correct
+             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
+            /**
              * Can Repair
              * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
              *     /app/cases/{code}/repair`.
@@ -1768,6 +2042,12 @@ export interface components {
              * @description Committed submissions, oldest first.
              */
             history: components["schemas"]["DecisionOut"][];
+            /**
+             * Linked
+             * @description The cases this case's steps opened, oldest first.
+             * @default []
+             */
+            linked: components["schemas"]["LinkedCase"][];
             /** My Tasks */
             my_tasks: number;
             /** Open Tasks */
@@ -1786,6 +2066,10 @@ export interface components {
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
             stages: components["schemas"]["StageOut"][];
+            /** @description Set when a date rule or a schedule started the case (issue 246), by the system user. */
+            started_automatically?: components["schemas"]["AutoStart"] | null;
+            /** @description The case whose step opened this one (issue 223), with the child's own result. */
+            started_from?: components["schemas"]["LinkedCase"] | null;
             /**
              * Starting
              * @description Stages the case is moving to (issue 261): the step before them is done, and the engine starts
@@ -1798,6 +2082,13 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "completed" | "closed";
+            /** Status Key */
+            status_key?: string | null;
+            /**
+             * Status Label
+             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             */
+            status_label?: string | null;
             /** Tasks */
             tasks: components["schemas"]["OpenTaskOut"][];
             /**
@@ -1880,6 +2171,13 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "completed" | "closed";
+            /** Status Key */
+            status_key?: string | null;
+            /**
+             * Status Label
+             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             */
+            status_label?: string | null;
             /**
              * Title
              * @description The case's first text start field (e.g. the site's name), else its code.
@@ -2129,6 +2427,62 @@ export interface components {
             status: "new" | "provisioning" | "ready" | "failed" | "suspended";
             users: components["schemas"]["UserCounts"] | null;
         };
+        /** CommentEdit */
+        CommentEdit: {
+            /** Body */
+            body: string;
+        };
+        /** CommentIn */
+        CommentIn: {
+            /** Body */
+            body: string;
+            /**
+             * File Ids
+             * @description Confirmed uploads of yours (at most 20), attached to the comment.
+             * @default []
+             */
+            file_ids: string[];
+            /**
+             * Mentions
+             * @description People who can see the case (at most 20); they are told once notifications exist.
+             * @default []
+             */
+            mentions: string[];
+            /**
+             * Task Id
+             * @description An open task of the case: the comment belongs to it. Absent: a comment on the case.
+             */
+            task_id?: string | null;
+        };
+        /** CommentOut */
+        CommentOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Author
+             * Format: uuid
+             */
+            author: string;
+            /** Author Name */
+            author_name: string;
+            /** Body */
+            body: string;
+            /** Edited At */
+            edited_at: string | null;
+            /** Files */
+            files: components["schemas"]["FileRef"][];
+            /** Id */
+            id: number;
+            /** Mentions */
+            mentions: components["schemas"]["PersonRef"][];
+            /** Task Def Key */
+            task_def_key: string | null;
+            /** Task Id */
+            task_id: string | null;
+        };
         /** ConversationIn */
         ConversationIn: {
             /**
@@ -2168,6 +2522,40 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
+        };
+        /** CorrectionIn */
+        CorrectionIn: {
+            /** Reason */
+            reason: string;
+            value: components["schemas"]["JsonValue"];
+        };
+        /** CorrectionOut */
+        CorrectionOut: {
+            /** Field */
+            field: string;
+            /** Id */
+            id: number;
+            new: components["schemas"]["JsonValue"];
+            old: components["schemas"]["JsonValue"];
+        };
+        /** CorrectionPreviewOut */
+        CorrectionPreviewOut: {
+            /**
+             * Already Ran
+             * @description Names of the finished stages whose routing read the field.
+             */
+            already_ran: string[];
+            /**
+             * Routing
+             * @description The new value reaches the engine: the field (or a computed one reading it) is read by a
+             *     route or a skip rule.
+             */
+            routing: boolean;
+            /**
+             * Warning
+             * @description Set when `already_ran` isn't empty.
+             */
+            warning: string | null;
         };
         /** DecisionOut */
         DecisionOut: {
@@ -2332,6 +2720,11 @@ export interface components {
             /** By Name */
             by_name?: string | null;
             /**
+             * Field
+             * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
+             */
+            field?: string | null;
+            /**
              * From Name
              * @description `reassigned` (S3-12): who held the step before; null if nobody did.
              */
@@ -2341,10 +2734,19 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach";
+            /** Label */
+            label?: string | null;
+            new?: components["schemas"]["JsonValue"] | null;
+            old?: components["schemas"]["JsonValue"] | null;
+            /**
+             * Outcome
+             * @description `sla_breach`: what the breach did.
+             */
+            outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
-             * @description `repaired`: why.
+             * @description `repaired`, `corrected`: why.
              */
             reason?: string | null;
             /** Stage */
@@ -2380,6 +2782,11 @@ export interface components {
             new: components["schemas"]["JsonValue"] | null;
             /** @description The value before (raw JSON); null for the first. */
             old: components["schemas"]["JsonValue"] | null;
+            /**
+             * Reason
+             * @description A correction's reason.
+             */
+            reason?: string | null;
             /**
              * Source
              * @enum {string}
@@ -2461,6 +2868,14 @@ export interface components {
              */
             label: string;
             /**
+             * Property
+             * @description The field's JSON-schema property in the case's own release (type, options, bounds), for an
+             *     input of its kind; none for a document or computed field.
+             */
+            property?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Since
              * @description Set when the case's release didn't have the field: the release that added it (no value;
              *     the shell shows "added in vN").
@@ -2501,12 +2916,30 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** FileRef */
+        FileRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /** FlowCases */
         FlowCases: {
             /** Count */
             count: number;
             /** Flow */
             flow: string;
+        };
+        /** FollowUpIn */
+        FollowUpIn: {
+            /**
+             * At
+             * @description When the task returns to the holder's Now list: in the future; null clears it.
+             */
+            at: string | null;
         };
         /** FormOut */
         FormOut: {
@@ -2640,6 +3073,26 @@ export interface components {
              * @enum {string}
              */
             scope: "own" | "department" | "all";
+        };
+        /** LinkedCase */
+        LinkedCase: {
+            /** Code */
+            code: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Result
+             * @description How the child ended; null while it runs.
+             */
+            result?: ("completed" | "rejected" | "withdrawn") | null;
+            /**
+             * Step
+             * @description The parent's step that opened the child.
+             */
+            step: string;
         };
         /** LoginIn */
         LoginIn: {
@@ -2792,6 +3245,27 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** NotificationOut */
+        NotificationOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Case Code */
+            case_code: string;
+            /** Id */
+            id: number;
+            /**
+             * Link
+             * @description Where it leads in the app: the case (`/cases/<code>`), or the task.
+             */
+            link: string;
+            /** Read */
+            read: boolean;
+            /** Title */
+            title: string;
+        };
         /** OpenTaskOut */
         OpenTaskOut: {
             /** Assignee */
@@ -2911,17 +3385,29 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** PersonRef */
+        PersonRef: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /**
          * Preferences
-         * @description A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:
-         *     the client's, then the preset's). The shell skips accents it doesn't know, so the accent list
-         *     lives only there.
+         * @description A user's appearance (#93, D19) and notification mail (S3-33); null = no choice yet (scheme:
+         *     auto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so
+         *     the accent list lives only there.
          */
         Preferences: {
             /** Accent */
             accent?: string | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
+            /** Email Notifications */
+            email_notifications?: ("on" | "off") | null;
         };
         /**
          * PreferencesIn
@@ -2932,6 +3418,8 @@ export interface components {
             accent?: string | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
+            /** Email Notifications */
+            email_notifications?: ("on" | "off") | null;
         };
         /** PreviewAs */
         PreviewAs: {
@@ -3005,6 +3493,14 @@ export interface components {
              * @default []
              */
             warnings: string[];
+        };
+        /** ReadIn */
+        ReadIn: {
+            /**
+             * Ids
+             * @description The notifications to mark read; null: every one of mine.
+             */
+            ids?: number[] | null;
         };
         /** ReasonOut */
         ReasonOut: {
@@ -3471,6 +3967,11 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
+             * Read Only Reason
+             * @description Why a step the user is a candidate for is read-only to them: separation of duties.
+             */
+            read_only_reason?: string | null;
+            /**
              * Show
              * @description Read-only values from earlier steps, by field key.
              */
@@ -3502,8 +4003,18 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Due
+             * @description When the task is due (its SLA); null without one.
+             */
+            due?: string | null;
             /** Flow */
             flow: string;
+            /**
+             * Follow Up
+             * @description Until when the holder put it aside; null: no follow-up.
+             */
+            follow_up?: string | null;
             /**
              * Form Key
              * @description Operaton's form key, `zm:<task id>`.
@@ -3513,6 +4024,12 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /**
+             * Priority
+             * @description Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.
+             * @default 50
+             */
+            priority: number;
             /**
              * Stage
              * @description Key of the stage the task belongs to.
@@ -3540,8 +4057,18 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Due
+             * @description When the task is due (its SLA); null without one.
+             */
+            due?: string | null;
             /** Flow */
             flow: string;
+            /**
+             * Follow Up
+             * @description Until when the holder put it aside; null: no follow-up.
+             */
+            follow_up?: string | null;
             /**
              * Form Key
              * @description Operaton's form key, `zm:<task id>`.
@@ -3552,10 +4079,25 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Priority
+             * @description Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.
+             * @default 50
+             */
+            priority: number;
+            /**
              * Stage
              * @description Key of the stage the task belongs to.
              */
             stage: string | null;
+        };
+        /** TemplateIn */
+        TemplateIn: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version?: number | null;
         };
         /** TemplateOut */
         TemplateOut: {
@@ -3563,6 +4105,16 @@ export interface components {
             key: string;
             /** Name */
             name: string;
+            /**
+             * Origin
+             * @default disk
+             * @enum {string}
+             */
+            origin: "disk" | "client";
+            /** Source Client */
+            source_client?: string | null;
+            /** Source Version */
+            source_version?: number | null;
         };
         /** ThemeIn */
         ThemeIn: {
@@ -3643,6 +4195,11 @@ export interface components {
             /** Start Fields */
             start_fields: components["schemas"]["UiField"][];
             start_form: components["schemas"]["FormOut"] | null;
+            /**
+             * Statuses
+             * @default []
+             */
+            statuses: components["schemas"]["UiStatus"][];
         };
         /** UiRelease */
         UiRelease: {
@@ -3669,8 +4226,25 @@ export interface components {
             /** Via Name */
             via_name?: string | null;
         };
+        /** UiStatus */
+        UiStatus: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /** UnreadOut */
+        UnreadOut: {
+            /** Unread */
+            unread: number;
+        };
         /** UploadIn */
         UploadIn: {
+            /**
+             * Case
+             * @description A case code: the upload is for a comment on it.
+             */
+            case?: string | null;
             /** Field */
             field: string;
             /** Flow */
@@ -3684,7 +4258,8 @@ export interface components {
             size_bytes: number;
             /**
              * Task Id
-             * @description The task whose form holds the field; or `flow`, for its start form.
+             * @description The task whose form holds the field; or `flow`, for its start form; or `case`, for a
+             *     comment's attachment (`field` is then ignored).
              */
             task_id?: string | null;
         };
@@ -4132,6 +4707,7 @@ export interface operations {
             query?: {
                 flow?: string | null;
                 status?: ("open" | "completed" | "closed") | null;
+                status_key?: string | null;
             };
             header?: never;
             path?: never;
@@ -4223,6 +4799,213 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_comments_app_cases__code__comments_get: {
+        parameters: {
+            query?: {
+                task?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_comment_app_cases__code__comments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    comment_people_app_cases__code__comments_people_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+            };
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonRef"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    edit_comment_app_cases__code__comments__comment_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                comment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentEdit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_correction_app_cases__code__fields__field__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_correction_app_cases__code__fields__field__correct_preview_get: {
+        parameters: {
+            query: {
+                value: string;
+            };
+            header?: never;
+            path: {
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionPreviewOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -4565,6 +5348,97 @@ export interface operations {
             };
         };
     };
+    list_notifications_app_notifications_get: {
+        parameters: {
+            query?: {
+                unread?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unread_count_app_notifications_count_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreadOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    mark_read_app_notifications_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_away_app_people__person_id__away_get: {
         parameters: {
             query?: never;
@@ -4874,6 +5748,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_follow_up_app_tasks__task_id__follow_up_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FollowUpIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskItem"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -5679,6 +6588,78 @@ export interface operations {
             };
         };
     };
+    post_correction_owner_clients__client_id__cases__code__fields__field__correct_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorrectionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get: {
+        parameters: {
+            query: {
+                value: string;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorrectionPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_repair_owner_clients__client_id__cases__code__repair_post: {
         parameters: {
             query?: never;
@@ -6265,6 +7246,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    save_template_owner_clients__client_id__templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

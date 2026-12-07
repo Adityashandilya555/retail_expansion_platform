@@ -29,7 +29,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import Release
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import steps_in, tasks_in
 
 _log = logging.getLogger(__name__)
 SOURCE = "zm-sandbox"
@@ -478,6 +478,9 @@ def _who(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, st
         return (
             f"the person in {(fields.get(p['from_field']) or {}).get('label') or p['from_field']}"
         )
+    if "people_from_field" in p:  # #251: any one of several people
+        key = p["people_from_field"]
+        return f"one of the people in {(fields.get(key) or {}).get('label') or key}"
     if "role" in p:
         return f"the {p['role']} role"
     return f"{names.get(p['department'], p['department'])} L{p['level']}" + (
@@ -520,6 +523,10 @@ def _items(
             out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "start_case" in item:  # #223: no performer, the worker opens the case
+            sc = item["start_case"]
+            wait = ", and waits until it ends" if sc.get("wait") else ""
+            out.append(f"{pad}- {item['name']}: opens a {sc['flow']} case{wait}")
         else:
             out += _task(item, fields, names, pad, steps, version)
     return out
@@ -568,7 +575,7 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
     version = workflow.get("schema_version") or policy.ALLOW_SELF_FROM
     stages = flat_stages(workflow, flow)
-    steps = {t["id"]: t["name"] for st in stages for t in tasks_in(st["tasks"])}
+    steps = {t["id"]: t["name"] for st in stages for t in steps_in(st["tasks"])}
     starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
     for st in stages:

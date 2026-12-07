@@ -1,0 +1,221 @@
+"""Case status and notifications (#231), the API side.
+
+A case's business status (`app.cases.status_*`) is set here when a decision commits and by the
+worker for a stage's start and end (`zm_worker.notify`); an update applies only if it isn't older
+than the one standing (`set_case_status`), so a late worker read never overwrites a newer set here.
+
+Everything worth telling someone goes through `app.events`, an outbox unique by `dedupe`: the
+commit emits `approved`, `rejected`, `sent_back` and `status_changed:<key>` inside its own
+transaction (once, however often the reconciler repeats it); comments emit `mentioned`, a reassign
+or delegation `task_assigned`. The worker turns events into `app.notifications` rows (the bell
+and the mail), by the release's `Flow.notify` rules. This module also serves the bell.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import ARRAY, BIGINT, JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from zm_api import approvals, tasks
+from zm_api.context import ClientContext
+
+BELL = 50
+"""How many notifications the bell lists."""
+
+
+@dataclass(frozen=True)
+class Effects:
+    """What a committed decision changes: the status it sets (a key of the flow's `statuses`) and
+    the events it emits (`approved`, `rejected`, `sent_back`)."""
+
+    status: str | None = None
+    kinds: list[str] = field(default_factory=list)
+
+
+def status_label(workflow: Mapping[str, Any], flow_key: str, key: str) -> str | None:
+    flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), None)
+    found = next((s for s in (flow or {}).get("statuses", []) if s["key"] == key), None)
+    return None if found is None else found["label"]
+
+
+def _task(workflow: Mapping[str, Any], flow_key: str, task_id: str) -> dict[str, Any] | None:
+    flow = tasks._flow(workflow, flow_key)
+    if flow is None:
+        return None
+    return next((t for t in tasks._flow_tasks(flow) if t["id"] == task_id), None)
+
+
+def effects(
+    workflow: Mapping[str, Any], flow_key: str, task_def_key: str, outcome: str | None
+) -> Effects:
+    """The status and events of a decision on `task_def_key` (a task, or one of an approval's
+    steps) with `outcome`. An outcome's `sets_status` wins over its task's; an approval sets
+    `approved` only on the last step of its chain, `rejected` and `sent_back` on any."""
+    step = approvals.step_of(workflow, task_def_key)
+    if step is not None:
+        sets = step.approval.get("sets_status") or {}
+        if outcome == "approve":
+            if task_def_key != step.ids[-1]:
+                return Effects()
+            return Effects(sets.get("approved"), ["approved"])
+        if outcome == "reject":
+            return Effects(sets.get("rejected"), ["rejected"])
+        if approvals.status_of(outcome) == "sent_back":
+            return Effects(sets.get("sent_back"), ["sent_back"])
+        return Effects()
+    task = _task(workflow, flow_key, task_def_key)
+    if task is None:
+        return Effects()
+    chosen = next((o for o in task.get("outcomes") or [] if o["id"] == outcome), None)
+    status = (chosen or {}).get("sets_status") or task.get("sets_status")
+    closes = chosen is not None and chosen.get("to") == "@close"
+    return Effects(status, ["rejected"] if closes else [])
+
+
+async def emit(
+    conn: AsyncConnection,
+    kind: str,
+    case_id: UUID,
+    dedupe: str,
+    *,
+    task_id: str | None = None,
+    task_key: str | None = None,
+    stage: str | None = None,
+    actor: UUID | None = None,
+    payload: Mapping[str, Any] | None = None,
+    at: datetime | None = None,
+) -> bool:
+    """One event in the outbox; False when `dedupe` is already there (nothing changed)."""
+    new = (
+        await conn.execute(
+            text(
+                "insert into app.events (kind, case_id, task_id, task_key, stage, actor, payload,"
+                " dedupe, at) values (:kind, :case, :tid, :tkey, :stage, :actor, :payload,"
+                " :dedupe, coalesce(:at, now())) on conflict (dedupe) do nothing returning id"
+            ).bindparams(bindparam("payload", type_=JSONB)),
+            {
+                "kind": kind,
+                "case": case_id,
+                "tid": task_id,
+                "tkey": task_key,
+                "stage": stage,
+                "actor": actor,
+                "payload": dict(payload or {}),
+                "dedupe": dedupe,
+                "at": at,
+            },
+        )
+    ).scalar_one_or_none()
+    return new is not None
+
+
+async def set_case_status(
+    conn: AsyncConnection, case_id: UUID, key: str, label: str, at: datetime
+) -> bool:
+    """Show the case as `label`, unless a newer status stands (`status_at` after `at`)."""
+    done = await conn.execute(
+        text(
+            "update app.cases set status_key = :k, status_label = :l, status_at = :at"
+            " where id = :c and (status_at is null or status_at <= :at)"
+        ),
+        {"k": key, "l": label, "at": at, "c": case_id},
+    )
+    return bool(done.rowcount)
+
+
+async def record_commit(
+    conn: AsyncConnection,
+    *,
+    case_id: UUID,
+    flow_key: str,
+    workflow: Mapping[str, Any],
+    submission_id: UUID,
+    task_id: str,
+    task_def_key: str,
+    outcome: str | None,
+    actor: UUID,
+    at: datetime | None = None,
+) -> None:
+    """A committed decision's status and events, in the commit's transaction."""
+    at = at or datetime.now(UTC)
+    found = effects(workflow, flow_key, task_def_key, outcome)
+    stage = tasks.stage_of(workflow, task_def_key)
+    where: dict[str, Any] = {
+        "task_id": task_id,
+        "task_key": task_def_key,
+        "stage": stage["key"] if stage else None,
+        "actor": actor,
+        "payload": {"outcome": outcome},
+        "at": at,
+    }
+    kinds = list(found.kinds)
+    label = status_label(workflow, flow_key, found.status) if found.status else None
+    if (
+        found.status
+        and label is not None
+        and await set_case_status(conn, case_id, found.status, label, at)
+    ):
+        kinds.append(f"status_changed:{found.status}")
+    for kind in kinds:
+        await emit(conn, kind, case_id, f"{kind}:{submission_id}", **where)
+
+
+# --- the bell --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Item:
+    id: int
+    title: str
+    link: str
+    case_code: str
+    at: datetime
+    read: bool
+
+
+async def listed(ctx: ClientContext, user_id: UUID, unread: bool = False) -> list[Item]:
+    """The user's last 50 in-app notifications, newest first."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select n.id, n.title, n.link, c.code as case_code, n.created_at as at,"
+                " n.read_at is not null as read from app.notifications n"
+                " join app.cases c on c.id = n.case_id"
+                " where n.user_id = :u and n.channel = 'in_app'"
+                " and (not :unread or n.read_at is null)"
+                " order by n.created_at desc, n.id desc limit :n"
+            ),
+            {"u": user_id, "unread": unread, "n": BELL},
+        )
+        return [Item(**r) for r in rows.mappings()]
+
+
+async def unread_count(ctx: ClientContext, user_id: UUID) -> int:
+    async with ctx.db.connect() as conn:
+        return (
+            await conn.execute(
+                text(
+                    "select count(*) from app.notifications where user_id = :u"
+                    " and channel = 'in_app' and read_at is null"
+                ),
+                {"u": user_id},
+            )
+        ).scalar_one()
+
+
+async def mark_read(ctx: ClientContext, user_id: UUID, ids: list[int] | None) -> None:
+    """Read the given notifications (the user's own only), or every one with None."""
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "update app.notifications set read_at = now() where user_id = :u"
+                " and channel = 'in_app' and read_at is null"
+                " and (cast(:ids as bigint[]) is null or id = any(:ids))"
+            ).bindparams(bindparam("ids", type_=ARRAY(BIGINT))),
+            {"u": user_id, "ids": ids},
+        )

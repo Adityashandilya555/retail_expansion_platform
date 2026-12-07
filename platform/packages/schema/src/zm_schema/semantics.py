@@ -4,9 +4,11 @@
 `flows[0].stages[2].tasks[0].outcomes[1].to`, so the agent and the owner console can point at it.
 """
 
+import calendar
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -28,9 +30,11 @@ from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
     AnyOf,
+    Approval,
     Condition,
     Decision,
     DeptLevel,
+    DueField,
     FieldApprover,
     FieldCondition,
     FieldPerformer,
@@ -38,15 +42,20 @@ from zm_schema.models import (
     Flow,
     InitiatorAtLeastRule,
     InitiatorInRule,
+    InitiatorPerformer,
     LegacyRule,
     LevelPerformer,
     NotOf,
     OutcomeRule,
     Parallel,
+    PeopleFromFieldPerformer,
+    PriorityRule,
     RelativeApprover,
     RolePerformer,
     Section,
+    Sla,
     Stage,
+    StartCaseStep,
     Subflow,
     SubflowUse,
     Task,
@@ -60,6 +69,8 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@close", "@end"}
+CASE_RESULTS = ("completed", "rejected", "withdrawn")
+"""How a case a waiting start-case step opened can end: what a rule may read of the step."""
 EXPRESSION = ("${", "#{")
 """Operaton evaluates a user task's name (and the approval task names built from department
 names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
@@ -94,6 +105,24 @@ class Place:
         return other.seqs[-1] in self.seqs[self.lane :]
 
 
+RESERVED_BLOCK_KEYS = {"start", "done"}
+RESERVED_KEY_ENDS = ("_gw", "_skip", "_wait")
+RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b")
+
+
+def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
+    """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
+    end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
+    step's wait (`<step>_wait`, #223), and the `__appr_`, `__split`, `__join`, `__lane` and `__b`
+    ids of approvals and blocks."""
+    return (
+        key in RESERVED_BLOCK_KEYS
+        or key.endswith(RESERVED_KEY_ENDS)
+        or any(part in key for part in RESERVED_KEY_PARTS)
+        or any(key in (f"{t}_gw", f"{t}_skip", f"{t}_wait") for t in task_ids)
+    )
+
+
 def stage_items(
     items: Iterable[object], base: str, place: Place
 ) -> Iterator[tuple[object, str, Place]]:
@@ -113,6 +142,43 @@ def stage_items(
             for steps, sp in [*seqs, (item.otherwise, join(ip, "otherwise"))]:
                 lane = len(place.seqs) if item.mode == "all" else place.lane
                 yield from stage_items(steps, sp, Place((*place.seqs, sp), lane))
+
+
+PERIOD = re.compile(r"^(-?)P([0-9]{1,4})([YMWD])$")
+
+
+def calendar_period(s: str) -> tuple[int, int, int, int]:
+    """`[-]P<n>Y|P<n>M|P<n>W|P<n>D` (one unit) as (sign, years, months, days); ValueError else.
+    Calendar units, unlike the engine's durations (`duration_seconds`): a month is a month."""
+    m = PERIOD.fullmatch(s)
+    if m is None:
+        raise ValueError(f"'{s}' is not a period: use P<n>Y, P<n>M, P<n>W or P<n>D, e.g. P3M")
+    n, unit = int(m.group(2)), m.group(3)
+    years, months, days = {"Y": (n, 0, 0), "M": (0, n, 0), "W": (0, 0, 7 * n), "D": (0, 0, n)}[unit]
+    return (-1 if m.group(1) else 1), years, months, days
+
+
+def add_period(day: date, period: tuple[int, int, int, int]) -> date:
+    """`day` plus a `calendar_period`; a month or year that lacks the day clamps to month end
+    (Jan 31 + P1M = Feb 28 or 29)."""
+    sign, years, months, days = period
+    total = day.year * 12 + (day.month - 1) + sign * (years * 12 + months)
+    year, month = divmod(total, 12)
+    month += 1
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day.day, last)) + timedelta(days=sign * days)
+
+
+_DURATION = re.compile(r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")
+
+
+def duration_seconds(s: str) -> int:
+    """Seconds in an SLA duration (`models.Duration`: weeks to seconds, a fixed length)."""
+    m = _DURATION.fullmatch(s)
+    if m is None:
+        raise ValueError(f"'{s}' is not a duration like P2D or PT4H")
+    w, d, h, mi, sec = (int(x or 0) for x in m.groups())
+    return ((w * 7 + d) * 24 + h) * 3600 + mi * 60 + sec
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
@@ -280,6 +346,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         dupes = sorted({x for x in ids if ids.count(x) > 1})
         if dupes:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
+        if f.multiple and f.type != "user":
+            err(join(p, "multiple"), "multiple is only for a user field")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         # #53: line items' starting rows, computed formulas
@@ -389,21 +457,102 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(perf.from_field)
             if f is None or f.type != "user":
                 err(join(path, "from_field"), f"'{perf.from_field}' is not a user-type field")
+            elif f.multiple:
+                err(
+                    join(path, "from_field"),
+                    f"'{perf.from_field}' holds several people: use people_from_field",
+                )
             elif rules and perf.from_field in unreadable:  # the assignee is `${<from_field>}`
                 msg = f"'{perf.from_field}' {UNREADABLE_WHY}: rename the field to assign from it"
                 err(join(path, "from_field"), msg)
+        elif isinstance(perf, PeopleFromFieldPerformer):
+            f = doc.fields.get(perf.people_from_field)
+            if f is None or f.type != "user" or not f.multiple:
+                err(
+                    join(path, "people_from_field"),
+                    "people_from_field needs a user field with multiple: true",
+                )
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
+
+    def check_sla(
+        sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
+    ) -> None:
+        """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
+        if sla.remind and sla.due is None:
+            err(join(path, "remind"), "reminders need a due")
+        if isinstance(sla.due, DueField):
+            f = doc.fields.get(sla.due.field)
+            if f is None or f.type != "date":
+                err(join(path, "due.field"), f"'{sla.due.field}' is not a date field")
+            elif rules and sla.due.field not in before:
+                # the timers are set when the user task is created, so the date must exist by then
+                err(
+                    join(path, "due.field"),
+                    f"'{sla.due.field}' is not filled before task '{task.id}' starts: collect it "
+                    "on the start form or an earlier task",
+                )
+        for ei, e in enumerate(sla.escalate):
+            to, ep = e.to, join(path, "escalate", ei, "to")
+            if (
+                e.action == "reassign"
+                and approval is None
+                and isinstance(task.performer, PeopleFromFieldPerformer)
+            ):
+                # its candidates come from a field at run time: a reassign can't name them to remove
+                err(
+                    join(path, "escalate", ei, "action"),
+                    "a task done by people_from_field can't be reassigned: use add",
+                )
+            if to == "next_level":
+                links = (
+                    # only a fixed-level step has a level above it (not a relative or by-field one)
+                    [st.approver for st in approval.chain if isinstance(st.approver, DeptLevel)]
+                    if approval
+                    else [task.performer]
+                    if isinstance(task.performer, LevelPerformer)
+                    else []
+                )
+                if not links:
+                    err(ep, "next_level needs a task done by a department level")
+                for link in links:
+                    if link.level + 1 not in levels.get(link.department, set()):
+                        err(ep, f"department '{link.department}' has no level {link.level + 1}")
+            elif isinstance(to, DeptLevel):
+                check_dept_level(to, ep)
+            else:
+                check_performer(to, ep)
+        b = sla.on_breach
+        if b is None:
+            return
+        bp = join(path, "on_breach", "do")
+        if approval is None:
+            if b.do != "close_case":
+                err(bp, "a task's breach may only close the case")
+        elif b.do == "reject" and not approval.allow_reject:
+            err(bp, "reject needs allow_reject")
+        elif b.do == "send_back" and isinstance(approval.send_back_to, list):
+            if len(approval.send_back_to) != 1:
+                err(bp, "send_back needs a single send-back target")
 
     units_stages = [s for u in [*doc.flows, *doc.subflows.values()] for s in u.stages]
     real_stages = [s for s in units_stages if isinstance(s, Stage)]  # sub-flow uses have no tasks
     outcomes_of = {
         t.id: {o.id for o in t.outcomes} for s in real_stages for t, _, _ in stage_tasks(s, "")
     }
+    # a start-case step's "outcome" is how the case it opened ended (#223); only a waiting step has
+    waits = {
+        i.id: i.start_case.wait
+        for s in real_stages
+        for i, _, _ in stage_items(s.tasks, "", Place(()))
+        if isinstance(i, StartCaseStep)
+    }
+    outcomes_of |= {k: set(CASE_RESULTS) for k in waits}  # a set each: none is shared
     # what a field so named would read instead of its value: EL words, the engine's own objects,
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
     unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
+    unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
 
     def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
@@ -433,6 +582,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             task, outcome = c.outcome.task, c.outcome.is_
             if task not in outcomes_of:
                 err(join(path, "outcome.task"), f"unknown task '{task}'")
+            elif waits.get(task) is False:
+                err(join(path, "outcome.task"), f"Step '{task}' doesn't wait, so it has no result")
             elif rules and task not in decided:
                 err(join(path, "outcome.task"), f"task '{task}' is not decided before this point")
             elif outcome not in outcomes_of[task]:
@@ -483,6 +634,102 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
 
+    def _uses(flow: Flow, sub: str) -> Iterator[bool]:
+        return (True for st in flow.stages if isinstance(st, SubflowUse) and st.use == sub)
+
+    NOTIFY_ON = {
+        "task_assigned",
+        "approved",
+        "rejected",
+        "sent_back",
+        "stage_completed",
+        "case_completed",
+        "case_withdrawn",
+        "due_soon",
+        "escalated",
+    }
+
+    def check_statuses_and_notify(flow: Flow, fp: str) -> set[str]:
+        """#231: unique status keys; every notify rule names a real event and recipient."""
+        keys: set[str] = set()
+        for i, st in enumerate(flow.statuses):
+            check_text(st.label, join(fp, "statuses", i, "label"))
+            if st.key in keys:
+                err(join(fp, "statuses", i, "key"), f"duplicate status key '{st.key}'")
+            keys.add(st.key)
+        for i, rule in enumerate(flow.notify or []):
+            rp = join(fp, "notify", i)
+            if rule.on.startswith("status_changed:"):
+                if rule.on.removeprefix("status_changed:") not in keys:
+                    err(join(rp, "on"), f"'{rule.on}' does not name a status of this flow")
+            elif rule.on not in NOTIFY_ON:
+                err(join(rp, "on"), f"unknown event '{rule.on}'")
+            to = rule.to
+            if isinstance(to, DeptLevel):
+                check_dept_level(to, join(rp, "to"))
+            elif isinstance(to, RolePerformer):
+                if to.role not in role_keys:
+                    err(join(rp, "to"), f"role '{to.role}' is not in org.roles")
+            elif isinstance(to, FieldPerformer):
+                f = doc.fields.get(to.from_field)
+                if f is None or f.type != "user":
+                    err(join(rp, "to", "from_field"), f"'{to.from_field}' is not a user field")
+            if rule.on == "due_soon" and to == "performer" and rule.channel == "email":
+                err(rp, "Reminders already email the performer")
+        return keys
+
+    def check_status(key: str | None, keys: set[str] | None, path: str) -> None:
+        if key is not None and keys is not None and key not in keys:
+            err(path, f"'{key}' is not a status of this flow")
+
+    # (error path, source field, fields filled before the step inside the sub-flow), per sub-flow
+    sub_steps: dict[str, list[tuple[str, str, set[str]]]] = {}
+
+    def check_start_case(
+        step: StartCaseStep, path: str, here: Flow | Subflow, before: set[str], here_key: str = ""
+    ) -> None:
+        """A step that opens a case of another flow (#223): the flow exists and isn't this one,
+        every map key is a field of its start form, every value is filled before the step, and
+        every required start field is mapped."""
+        sc = step.start_case
+        child = next((f for f in doc.flows if f.key == sc.flow), None)
+        if child is None:
+            err(join(path, "flow"), f"unknown flow '{sc.flow}'")
+            return
+        if child is here:
+            err(join(path, "flow"), "a step can't open a case of its own flow")
+            return
+        form = doc.forms.get(child.start.form)
+        accepted = (
+            {c.field for s in form.sections for row in s.rows for c in row} if form else set()
+        )
+        for key, value in sc.map.items():
+            if key not in accepted:
+                err(join(path, "map", key), f"'{key}' is not a field of '{sc.flow}' start form")
+            if value not in doc.fields:
+                err(join(path, "map", key), f"unknown field '{value}'")
+                continue
+            # a start only takes unclaimed uploads, so a document can't be handed across
+            target = doc.fields.get(key)
+            if doc.fields[value].type == "document" or (target and target.type == "document"):
+                err(join(path, "map", key), "A document can't be copied into another case")
+            elif isinstance(here, Flow):
+                if value not in before:
+                    err(join(path, "map", key), f"field '{value}' is not filled before this step")
+            else:  # a sub-flow can't know its user's fields: checked for each flow that uses it
+                sub_steps.setdefault(here_key, []).append((join(path, "map", key), value, before))
+        missing = sorted(
+            k
+            for k in accepted
+            if (f := doc.fields.get(k)) is not None
+            and f.required
+            and not f.hidden
+            and f.type not in {"info", "computed"}
+            and k not in sc.map
+        )
+        if missing:
+            err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
+
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
@@ -507,9 +754,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
+            status_keys = check_statuses_and_notify(flow, fp)
         else:
             label = f"sub-flow '{ref}'"
             start_fields = set()
+            # a shared sub-flow may only set what every flow using it defines (#231); one no flow
+            # uses yet is not checked (removing the last flow that used it can't leave an error)
+            users = [f.statuses for f in doc.flows if any(_uses(f, ref))]
+            status_keys = set.intersection(*({s.key for s in x} for x in users)) if users else None
 
         own = [(si, st) for si, st in enumerate(flow.stages) if isinstance(st, Stage)]
         uses = [(si, u) for si, u in enumerate(flow.stages) if isinstance(u, SubflowUse)]
@@ -568,21 +820,51 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if a not in keys:
                     err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
 
+            if stage.sets_status is not None:
+                check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
+                check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))
+            starts: set[str] = set()
+            # ids of tasks and steps share one namespace (a step's `<id>_result` is a variable too)
+            for item, ip, _ in stage_items(stage.tasks, join(sp, "tasks"), Place(())):
+                if isinstance(item, StartCaseStep):
+                    check_text(item.name, join(ip, "name"))
+                    tasks_by_stage.setdefault(stage.key, set()).add(item.id)
+                    starts.add(item.id)
+                if isinstance(item, Task | StartCaseStep):
+                    if item.id in task_seen:
+                        err(
+                            join(ip, "id"),
+                            f"task id '{item.id}' already used at {task_seen[item.id]}",
+                        )
+                    else:
+                        task_seen[item.id] = join(ip, "id")
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id: place for t, _, place in tasks}
+            step_ids = set(in_stage) | starts
             block_keys: dict[str, str] = {}
             for item, ip, _ in stage_items(stage.tasks, join(sp, "tasks"), Place(())):
                 if isinstance(item, Parallel | Decision):
                     # a block's key names its gateways in the stage's process, beside the tasks
-                    if item.key in block_keys or item.key in in_stage:
+                    if item.key in block_keys or item.key in step_ids:
                         err(join(ip, "key"), f"'{item.key}' is already a step or block here")
+                    elif clashes_with_node_ids(item.key, step_ids):
+                        err(
+                            join(ip, "key"),
+                            f"'{item.key}' is reserved: the compiler uses that name for its own "
+                            "nodes. Pick another key",
+                        )
                     block_keys.setdefault(item.key, ip)
             for t, tp, place in tasks:
-                if t.id in task_seen:
-                    err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
-                else:
-                    task_seen[t.id] = join(tp, "id")
                 check_text(t.name, join(tp, "name"))
+                check_status(t.sets_status, status_keys, join(tp, "sets_status"))
+                for oi, o in enumerate(t.outcomes):
+                    check_status(
+                        o.sets_status, status_keys, join(tp, "outcomes", oi, "sets_status")
+                    )
+                if t.approval and t.approval.sets_status is not None:
+                    for name in ("approved", "rejected", "sent_back"):
+                        at = join(tp, "approval.sets_status", name)
+                        check_status(getattr(t.approval.sets_status, name), status_keys, at)
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
                 filled_by_stage.setdefault(stage.key, set()).update(filled)
@@ -628,6 +910,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                 f"duplicate reason id '{r.id}'",
                             )
                 for to, path in targets:
+                    if to == "@end" and "outcomes" in path and place.lane > 0:
+                        err(
+                            path,
+                            "A step inside parallel lanes can't end the stage: its other lanes "
+                            "would wait forever",
+                        )
                     if to is None or (to in TERMINALS and "outcomes" in path):
                         continue
                     if to not in in_stage:
@@ -655,6 +943,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for deps in pending.values():
                 deps.difference_update(ready)
 
+        # a start-case step in a used sub-flow reads a field filled before the step in the
+        # sub-flow, or before the use in the calling flow
+        for _, u in uses:
+            outer = set(start_fields)
+            for a in ancestors(graph, u.key):
+                outer |= filled_by_stage.get(a, set())
+            for path, value, inside in sub_steps.get(u.use, []):
+                if isinstance(flow, Flow):
+                    if value not in inside and value not in outer:
+                        msg = f"field '{value}' is not filled before this step (used by {label})"
+                        err(path, msg)
+                else:  # a sub-flow inside a sub-flow: its own callers decide
+                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
+
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
@@ -665,6 +967,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 elif key not in before:
                     err(join(tp, "show", shi), f"field '{key}' is not filled by an earlier step")
             mine = form_fields.get(t.form, set()) if t.form else set()
+            if t.sla is not None:
+                check_sla(t.sla, join(tp, "sla"), t, None, before)
+            if t.approval and t.approval.sla is not None:
+                check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval, before)
             if t.skip_if is not None:
                 check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
             for ri, r in enumerate(t.route):
@@ -685,10 +991,17 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         join(at, "approver.from_field"),
                         f"field '{a.from_field}' is not filled by this or an earlier step",
                     )
+            if isinstance(t.priority, PriorityRule):  # read when the task is created
+                check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
             return mine
 
         def walk(
-            items: Iterable[object], base: str, before: set[str], decided: set[str]
+            items: Iterable[object],
+            base: str,
+            before: set[str],
+            decided: set[str],
+            here: Flow | Subflow = flow,
+            here_key: str = str(ref),
         ) -> tuple[set[str], set[str]]:
             """Checks a sequence in order (#215); returns what is filled and decided after it.
             A lane sees only what came before its block; after the block, every lane's work is
@@ -713,6 +1026,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     # mode all: a branch may not run, so only what all of them did is sure
                     before = set.intersection(*(f for f, _ in ends))
                     decided = set.intersection(*(d for _, d in ends))
+                elif isinstance(item, StartCaseStep):
+                    check_start_case(item, join(ip, "start_case"), here, before, here_key)
+                    decided.add(item.id)
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
@@ -752,6 +1068,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             ]
         if isinstance(perf, FieldPerformer):
             d = picker.get(perf.from_field)
+            return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
+        if isinstance(perf, PeopleFromFieldPerformer):
+            d = picker.get(perf.people_from_field)
             return [{d: n} for n in sorted(levels.get(d, set()))] if d else []
         if isinstance(perf, RolePerformer):
             return []
@@ -849,6 +1168,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         for st, t, _ in steps:
             if isinstance(t.performer, FieldPerformer):
                 picker.setdefault(t.performer.from_field, st.department)
+            elif isinstance(t.performer, PeopleFromFieldPerformer):
+                picker.setdefault(t.performer.people_from_field, st.department)
         starters = [lv for p in flow.start.performers for lv in fillers(p, picker, [])]
         check_fillers(flow.start.form, starters)
         if any(isinstance(p, RolePerformer) for p in flow.start.performers):
@@ -859,6 +1180,100 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             check_comment(t, tp, who)
             if isinstance(t.performer, RolePerformer):
                 check_fillers(t.form, [], role=True)
+
+    # ── date rules and schedules (issue 246) ──
+    flows_by_key = {f.key: f for f in doc.flows}
+
+    def flow_fields(flow: Flow) -> set[str]:
+        """Every field a flow's forms place: its start form's and each step's."""
+        used = set(form_fields.get(flow.start.form, set()))
+        for st in flat_stage_models(doc, flow):
+            for t, _, _ in stage_tasks(st, ""):
+                used |= form_fields.get(t.form or "", set())
+        return used
+
+    def check_period(value: str, path: str) -> None:
+        try:
+            calendar_period(value)
+        except ValueError as e:
+            err(path, str(e))
+
+    def check_copy(src: Flow | None, dst: Flow, copy: list[str], path: str) -> None:
+        """Copied fields are on the source flow and the destination's start form and aren't
+        computed; the child's required start fields are all copied (nobody fills it in)."""
+        theirs = form_fields.get(dst.start.form, set())
+        mine = flow_fields(src) if src is not None else set()
+        for i, name in enumerate(copy):
+            f = doc.fields.get(name)
+            if src is None or name not in mine:
+                err(join(path, i), f"'{name}' is not a field of both flows")
+            elif name not in theirs:
+                err(join(path, i), f"'{name}' isn't on {dst.key}'s start form")
+            elif f is not None and f.type == "computed":
+                err(join(path, i), f"'{name}' is computed: it is never copied")
+        form = doc.forms.get(dst.start.form)
+        accepted = (
+            {c.field for s in form.sections for row in s.rows for c in row} if form else set()
+        )
+        missing = sorted(
+            k
+            for k in accepted
+            if (f := doc.fields.get(k)) is not None
+            and f.required
+            and not f.hidden
+            and f.type not in {"info", "computed"}
+            and k not in copy
+        )
+        if missing:
+            err(path, f"copy the required start fields of '{dst.key}': {missing}")
+
+    def check_automatic(target: Flow, path: str) -> None:
+        for st in flat_stage_models(doc, target):
+            if any(isinstance(t.performer, InitiatorPerformer) for t, _, _ in stage_tasks(st, "")):
+                err(path, "A flow started automatically can't give a step to its initiator")
+                return
+
+    for i, rule in enumerate(doc.date_rules):
+        rp = join("date_rules", i)
+        if any(r.key == rule.key for r in doc.date_rules[:i]):
+            err(join(rp, "key"), f"duplicate date rule key '{rule.key}'")
+        check_period(rule.offset, join(rp, "offset"))
+        src, dst = flows_by_key.get(rule.flow), flows_by_key.get(rule.start_flow)
+        if src is None:
+            err(join(rp, "flow"), f"unknown flow '{rule.flow}'")
+        else:
+            f = doc.fields.get(rule.field)
+            if f is None or f.type != "date" or rule.field not in flow_fields(src):
+                err(join(rp, "field"), f"'{rule.field}' is not a date field filled in '{src.key}'")
+        if dst is None:
+            err(join(rp, "start_flow"), f"unknown flow '{rule.start_flow}'")
+            continue
+        check_copy(src, dst, rule.copy_fields, join(rp, "copy_fields"))
+        check_automatic(dst, join(rp, "start_flow"))
+
+    for i, flow in enumerate(doc.flows):
+        sched = flow.schedule
+        if sched is None:
+            continue
+        sp = join("flows", i, "schedule")
+        check_period(sched.every, join(sp, "every"))
+        try:
+            if calendar_period(sched.every)[0] < 0 or not any(calendar_period(sched.every)[1:]):
+                err(join(sp, "every"), "a schedule's period must be positive")
+        except ValueError:
+            pass  # said above
+        each = None
+        if sched.for_each is not None:
+            each = flows_by_key.get(sched.for_each.flow)
+            if each is None:
+                err(join(sp, "for_each", "flow"), f"unknown flow '{sched.for_each.flow}'")
+        elif sched.copy_fields:
+            err(
+                join(sp, "copy_fields"), "copy_fields needs for_each: there is no case to copy from"
+            )
+        if sched.for_each is None or each is not None:
+            check_copy(each, flow, sched.copy_fields, join(sp, "copy_fields"))
+        check_automatic(flow, sp)
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}

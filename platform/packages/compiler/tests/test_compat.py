@@ -30,7 +30,7 @@ def messages(problems: list[compat.Problem]) -> list[str]:
 
 def test_everything_we_ship_passes_today(capsys: pytest.CaptureFixture[str]) -> None:
     assert compat.main(["--fixtures"]) == 0
-    assert "4 configs compile and draw" in capsys.readouterr().out
+    assert "5 configs compile and draw" in capsys.readouterr().out
 
 
 def test_a_removed_layout_names_the_template_and_page(ui: dict[str, Any]) -> None:
@@ -64,4 +64,4 @@ def test_main_exits_1_and_says_what_failed(
     assert compat.main([]) == 1
     err = capsys.readouterr().err
     assert "FAIL template matrix-retail · apps.pages[9].layout: page 'site'" in err
-    assert "zm-compat: 2 problem(s) in 2 configs" in err
+    assert "zm-compat: 3 problem(s) in 3 configs" in err
