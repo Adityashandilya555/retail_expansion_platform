@@ -399,3 +399,11 @@ def test_a_slots_files_reach_the_engine_and_read_as_uploaded() -> None:
     assert evaluate(rule, {"photos": docs}, types)
     assert not evaluate(rule, {"photos": []}, types)
     assert evaluate(rule, {"photos": engine_value(docs)}, types)
+
+
+def test_a_stage_rule_reads_the_stage_result() -> None:
+    """#216: `{stage, is}` holds when `<stage>_result` is that result; unset, it doesn't."""
+    rule = TypeAdapter(Condition).validate_python({"stage": "kyc", "is": "completed"})
+    assert evaluate(rule, {"kyc_result": "completed"}, {})
+    assert not evaluate(rule, {"kyc_result": "rejected"}, {})
+    assert not evaluate(rule, {}, {})

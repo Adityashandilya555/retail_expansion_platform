@@ -24,6 +24,7 @@ from zm_schema.models import (
     LegacyRule,
     NotOf,
     OutcomeRule,
+    StageRule,
 )
 
 _CMP = {
@@ -83,6 +84,9 @@ def juel(
         task = cond.outcome.task
         var = f"{task}_result" if task in steps else f"{task}_outcome"
         return f"({_name(var)} == {literal(cond.outcome.is_)})"
+    if isinstance(cond, StageRule):  # unset after a repair skip or a migration: read null-safe
+        var = literal(_name(cond.stage + "_result"))
+        return f"(execution.getVariable({var}) == {literal(cond.is_)})"
     if isinstance(cond, LegacyRule):
         return f"({cond.legacy})"  # a v1 rule of a live release, emitted as it always was
     assert isinstance(cond, FieldCondition)

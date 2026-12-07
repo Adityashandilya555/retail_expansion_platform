@@ -21,9 +21,10 @@ class StageOut(_Model):
     key: str
     name: str
     department: str
-    state: Literal["queued", "open", "done", "closed", "skipped"]
+    state: cases.StageState
     """`closed`: the case was closed in this stage, or the close cancelled it while it ran.
-    `skipped`: a repair skipped it."""
+    `skipped`: a repair skipped it, or its run_if didn't hold. `rejected`: an approval rejected
+    it and ended only this stage (`on_reject: end_stage`); the case goes on."""
     started_at: datetime | None
     ended_at: datetime | None
     via: str | None = None

@@ -348,6 +348,13 @@ def test_start_case_step_id_is_unique_with_the_task_ids(two_flows: dict[str, Any
     assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].id"]
 
 
+def test_start_case_step_id_is_not_a_stage_key(two_flows: dict[str, Any]) -> None:
+    """#216 with #223: a stage sets `<stage>_result` and a waiting step `<step>_result`."""
+    doc = _with_start_case(copy.deepcopy(two_flows))
+    doc["flows"][0]["stages"][0]["tasks"][1]["id"] = "legal_dd"
+    assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].id"]
+
+
 def test_start_case_refuses_a_document_field_on_either_side(two_flows: dict[str, Any]) -> None:
     two_flows["fields"]["scan"] = {
         "type": "document",
