@@ -1,0 +1,182 @@
+/* One motion system for the client app (S3-37). Every duration, distance and curve is a --zm-*
+   token that ZmProvider sets from theme.ts (motionCssVariables): the `none` level sets them to 0,
+   and prefers-reduced-motion (the block at the end) forces that whatever the level.
+   Rules: animate only transform and opacity (nothing shifts layout); nothing runs longer than
+   --zm-dur-slow, except the 1 s "just changed" flash and the skeleton's loop; things move on mount
+   and on change, never on every render. No animation library: CSS, Mantine's Transition and the
+   View Transitions API. Written for this file (nothing copied). */
+
+/* Blocks fade and rise in, in page order: PageRenderer sets --i on each block's wrapper. The delay
+   stops growing after 8 blocks so a long page never waits. `backwards`, not `both`: once done, the
+   block keeps no transform (which would trap fixed-position children). */
+@keyframes zm-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--zm-rise));
+  }
+}
+
+.zm-enter {
+  animation: zm-rise-in var(--zm-dur-slow) var(--zm-ease) backwards;
+  animation-delay: calc(min(var(--i, 0), 8) * var(--zm-stagger));
+}
+
+/* Page cross-fade (useViewTransition, around a navigation): the browser's default fade, on our clock. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--zm-dur);
+  animation-timing-function: var(--zm-ease);
+}
+
+/* Numbers count up (Num `animate`). The element's text is the final value from the first render;
+   while counting, it is see-through and the drawn digits sit over it, taken from data-count. The
+   `/ ""` gives the drawn digits no alt text, so assistive tech reads only the final value. */
+.zm-num {
+  position: relative;
+}
+
+.zm-num[data-count] > .zm-num-value {
+  opacity: 0;
+}
+
+.zm-num[data-count]::after {
+  content: attr(data-count) / "";
+  position: absolute;
+  inset: 0;
+  text-align: end;
+  white-space: nowrap;
+}
+
+/* Loading looks like the content: Mantine's Skeleton (theme classNames), its block swept by a
+   lighter band. The band is a wide gradient that slides (transform), not a moving background. */
+@keyframes zm-shimmer {
+  from {
+    transform: translateX(-66.667%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+:where([data-mantine-color-scheme="light"]) .zm-skeleton {
+  --zm-skeleton: var(--mantine-color-gray-3);
+}
+
+:where([data-mantine-color-scheme="dark"]) .zm-skeleton {
+  --zm-skeleton: var(--mantine-color-dark-4);
+}
+
+.zm-skeleton[data-visible]::after {
+  inset: 0 auto 0 0;
+  width: 300%;
+  background: linear-gradient(
+    90deg,
+    var(--zm-skeleton) 40%,
+    color-mix(in srgb, var(--zm-skeleton) 50%, var(--mantine-color-body)) 50%,
+    var(--zm-skeleton) 60%
+  );
+  animation: zm-shimmer calc(var(--zm-dur-slow) * 4) linear infinite;
+}
+
+/* Cards lift, buttons press. A card lifts only when it opens something (it is, or sits directly
+   in, a link or button): a still card that moved on hover would promise a click it doesn't have. */
+.zm-surface {
+  transition:
+    transform var(--zm-dur) var(--zm-ease),
+    box-shadow var(--zm-dur) var(--zm-ease);
+}
+
+.zm-surface:is(a, button, [role="button"]):is(:hover, :focus-visible),
+:is(a, button, [role="button"]):is(:hover, :focus-visible) > .zm-surface {
+  transform: translateY(calc(var(--zm-rise) / -4));
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+.zm-press {
+  transition: transform var(--zm-dur-fast) var(--zm-ease);
+}
+
+.zm-press:active:not(:disabled, [data-disabled], [data-loading]) {
+  transform: translateY(1px) scale(0.98);
+}
+
+/* "Just changed": rows a refetch brought in flash once (DataTable), and .zm-pulse marks anything
+   else that just updated. 1 s at subtle and expressive (2.5 × --zm-dur-slow), nothing at none. */
+@keyframes zm-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes zm-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.zm-flash > td {
+  position: relative;
+}
+
+.zm-flash > td::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--mantine-primary-color-light);
+  opacity: 0;
+  animation: zm-fade-out calc(var(--zm-dur-slow) * 2.5) ease-out;
+}
+
+.zm-pulse {
+  animation: zm-pulse calc(var(--zm-dur-slow) * 2.5) var(--zm-ease);
+}
+
+/* prefers-reduced-motion forces `none`, whatever the level: every token 0 and nothing animating.
+   :root:root and !important beat ZmProvider's :root variables and a MotionScope's inline ones. */
+@media (prefers-reduced-motion: reduce) {
+  :root:root,
+  [data-zm-motion] {
+    --zm-dur-fast: 0ms !important;
+    --zm-dur: 0ms !important;
+    --zm-dur-slow: 0ms !important;
+    --zm-rise: 0px !important;
+    --zm-stagger: 0ms !important;
+  }
+
+  .zm-enter,
+  .zm-flash > td::after,
+  .zm-pulse,
+  .zm-skeleton[data-visible]::after {
+    animation: none !important;
+  }
+
+  .zm-surface,
+  .zm-press {
+    transition: none !important;
+  }
+
+  /* Mantine's own transitions (inputs, nav links, switches) too; a loading spinner keeps turning,
+     since it shows something is happening (WCAG 2.3.3 counts that motion as essential). */
+  *:not(.mantine-Loader-root, .mantine-Loader-root *),
+  ::before,
+  ::after {
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .zm-surface:is(a, button, [role="button"]):hover,
+  :is(a, button, [role="button"]):hover > .zm-surface,
+  .zm-press:active {
+    transform: none !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

@@ -1,13 +1,15 @@
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "./focus.css";
+import "./motion.css";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/plus-jakarta-sans";
 import "@fontsource-variable/jetbrains-mono";
 import { MantineProvider, localStorageColorSchemeManager, type MantineColorScheme } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { type Accent, type Preset, createZmTheme, isAccent, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
+import { MotionProvider } from "./motion";
+import { type Accent, type MotionLevel, type Preset, DEFAULT_MOTION, createZmTheme, isAccent, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
 /** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key + default accent. */
 export type ZmClientLook = { theme?: string | null; accent?: string | null };
@@ -68,6 +70,7 @@ export function ZmProvider({
   forceColorScheme,
   env,
   onAppearanceChange,
+  motion = DEFAULT_MOTION,
   children,
 }: {
   client?: ZmClientLook;
@@ -77,6 +80,8 @@ export function ZmProvider({
   onAppearanceChange?: (change: AppearanceChange) => void;
   /** For previews and tests; users pick the scheme in the appearance menu. */
   forceColorScheme?: "light" | "dark";
+  /** How much the app moves (S3-37): `subtle` until the preset carries it (S3-38). */
+  motion?: MotionLevel;
   env?: "default" | "test";
   children: ReactNode;
 }) {
@@ -110,7 +115,7 @@ export function ZmProvider({
     [userId],
   );
 
-  const theme = useMemo(() => createZmTheme({ preset, accent }), [preset, accent]);
+  const theme = useMemo(() => createZmTheme({ preset, accent, motion }), [preset, accent, motion]);
   const appearance = useMemo(
     () => ({ accent, preset, setAccent, onAppearanceChange }),
     [accent, preset, setAccent, onAppearanceChange],
@@ -127,7 +132,9 @@ export function ZmProvider({
       env={env}
     >
       <Notifications />
-      <AppearanceContext.Provider value={appearance}>{children}</AppearanceContext.Provider>
+      <MotionProvider value={motion}>
+        <AppearanceContext.Provider value={appearance}>{children}</AppearanceContext.Provider>
+      </MotionProvider>
     </MantineProvider>
   );
 }

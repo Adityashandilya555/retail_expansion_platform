@@ -1,7 +1,25 @@
-import { Alert, Button, Group, Loader, Table, Text, UnstyledButton } from "@mantine/core";
+import { Alert, Box, Button, Group, Skeleton, Table, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useViewTransition } from "./motion";
 import { TONE_COLORS } from "./theme";
+
+const SKELETON_ROWS = 3;
+
+/** The keys of rows that weren't there the last time the table had rows (S3-37): what a refetch
+ * brought in. `null` while there are no rows to show (loading, error); the first rows bring none,
+ * so a page's first load doesn't flash. */
+function useArrived(keys: string[] | null): Set<string> {
+  const joined = keys?.join("\n") ?? null;
+  const [state, setState] = useState(() => ({ joined, seen: joined, arrived: new Set<string>() }));
+  if (keys && joined !== state.joined) {
+    const seen = state.seen === null ? null : new Set(state.seen.split("\n"));
+    setState({ joined, seen: joined, arrived: new Set(seen ? keys.filter((k) => !seen.has(k)) : []) });
+  } else if (!keys && state.joined !== null) {
+    setState({ ...state, joined: null });
+  }
+  return state.arrived;
+}
 
 export type Column<T> = {
   key: string;
@@ -39,6 +57,10 @@ export function DataTable<T>({
   emptyText?: string;
 }) {
   const [sort, setSort] = useState<Sort>(null);
+  const arrived = useArrived(loading || error ? null : rows.map(rowKey));
+  const transition = useViewTransition();
+  // a row opens a page: the old one cross-fades into it
+  const open = onRowClick && ((row: T) => transition(() => onRowClick(row)));
 
   const sorted = useMemo(() => {
     const column = sort && columns.find((c) => c.key === sort.key);
@@ -58,7 +80,7 @@ export function DataTable<T>({
   const onRowKey = (event: KeyboardEvent, row: T) => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      onRowClick?.(row);
+      open?.(row);
     }
   };
 
@@ -96,12 +118,19 @@ export function DataTable<T>({
         </Table.Thead>
         <Table.Tbody>
           {loading
-            ? fullRow(
-                <Group role="status" gap="xs">
-                  <Loader size="xs" aria-hidden />
-                  <Text size="sm">Loading…</Text>
-                </Group>,
-              )
+            ? // rows shaped like the table's own, announced once
+              Array.from({ length: SKELETON_ROWS }, (_, i) => (
+                <Table.Tr key={i}>
+                  {columns.map((c, j) => (
+                    <Table.Td key={c.key} ta={c.align}>
+                      <Box role={i + j === 0 ? "status" : undefined}>
+                        <Skeleton height={12} my={4} width={j === 0 ? "70%" : "50%"} ml={c.align === "right" ? "auto" : undefined} />
+                        {i + j === 0 && <VisuallyHidden>Loading…</VisuallyHidden>}
+                      </Box>
+                    </Table.Td>
+                  ))}
+                </Table.Tr>
+              ))
             : error
               ? fullRow(
                   <Alert color={TONE_COLORS.error} variant="light" role="alert">
@@ -124,7 +153,9 @@ export function DataTable<T>({
                 : sorted.map((row) => (
                     <Table.Tr
                       key={rowKey(row)}
-                      onClick={onRowClick ? () => onRowClick(row) : undefined}
+                      className={arrived.has(rowKey(row)) ? "zm-flash" : undefined}
+                      data-flash={arrived.has(rowKey(row)) || undefined}
+                      onClick={open ? () => open(row) : undefined}
                       onKeyDown={onRowClick ? (e) => onRowKey(e, row) : undefined}
                       tabIndex={onRowClick ? 0 : undefined}
                       style={onRowClick ? { cursor: "pointer" } : undefined}
