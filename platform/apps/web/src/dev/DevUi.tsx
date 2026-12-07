@@ -14,8 +14,11 @@ import {
   SegmentedControl,
   Select,
   SimpleGrid,
+  Skeleton,
   Stack,
+  Text,
   TextInput,
+  UnstyledButton,
   Textarea,
   Title,
 } from "@mantine/core";
@@ -33,10 +36,107 @@ import {
   SignInForm,
   StageTracker,
   StatusPill,
+  MOTION_LEVELS,
+  MotionScope,
+  useViewTransition,
   ZmProvider,
+  type MotionLevel,
 } from "@zm/ui";
-import { sampleColumns as columns, sampleNav as nav, sampleSites as sites, sampleStages as stages } from "@zm/ui/samples";
-import { useState, type ReactNode } from "react";
+import { sampleColumns as columns, sampleNav as nav, sampleSites as sites, sampleStages as stages, type SampleSite } from "@zm/ui/samples";
+import { useState, type CSSProperties, type ReactNode } from "react";
+
+/** Every motion pattern (S3-37) at the level picked above it; "Play again" remounts it. */
+function MotionDemo() {
+  const transition = useViewTransition();
+  const [count, setCount] = useState(36);
+  const [page, setPage] = useState<"Home" | "Sites">("Home");
+  const [rows, setRows] = useState(sites);
+  const refetch = () =>
+    setRows((r) => [{ ...sites[0], code: `MX-${String(r.length + 1).padStart(4, "0")}`, name: "New site", days: 0 } as SampleSite, ...r]);
+  return (
+    <Stack gap="lg">
+      <div>
+        <Text fw={600} size="sm" mb="xs">
+          Blocks fade and rise in, in page order
+        </Text>
+        <SimpleGrid cols={{ base: 1, sm: 3 }}>
+          {["First block", "Second block", "Third block"].map((label, i) => (
+            <div key={label} className="zm-enter" style={{ "--i": i } as CSSProperties}>
+              <Paper withBorder p="md">
+                <Text size="sm">{label}</Text>
+              </Paper>
+            </div>
+          ))}
+        </SimpleGrid>
+      </div>
+      <SimpleGrid cols={{ base: 1, sm: 2 }}>
+        <div>
+          <Text fw={600} size="sm" mb="xs">
+            Numbers count up (the text is the final value)
+          </Text>
+          <UnstyledButton onClick={() => setCount((c) => c + 12)}>
+            <Paper component="span" display="block" withBorder p="md">
+              <Text span display="block" size="sm" c="dimmed">
+                Open sites (click to add 12)
+              </Text>
+              <Text span display="block" fz="h2" fw={650}>
+                <Num value={count} animate />
+              </Text>
+            </Paper>
+          </UnstyledButton>
+        </div>
+        <div>
+          <Text fw={600} size="sm" mb="xs">
+            Page cross-fade (View Transitions; elsewhere an instant switch)
+          </Text>
+          <Paper withBorder p="md">
+            <Group justify="space-between">
+              <Text>{page} page</Text>
+              <Button variant="default" onClick={() => transition(() => setPage((p) => (p === "Home" ? "Sites" : "Home")))}>
+                Go to {page === "Home" ? "Sites" : "Home"}
+              </Button>
+            </Group>
+          </Paper>
+        </div>
+      </SimpleGrid>
+      <div>
+        <Text fw={600} size="sm" mb="xs">
+          Loading looks like the content
+        </Text>
+        <Stack gap="xs" maw={480}>
+          <Skeleton height={14} width="40%" />
+          <Skeleton height={10} />
+          <Skeleton height={10} width="85%" />
+        </Stack>
+      </div>
+      <div>
+        <Text fw={600} size="sm" mb="xs">
+          Cards that open something lift; buttons press
+        </Text>
+        <Group>
+          <Button>Press me</Button>
+          <Button variant="light">Or me</Button>
+        </Group>
+      </div>
+      <div>
+        <Group justify="space-between" mb="xs">
+          <Text fw={600} size="sm">
+            Rows a refetch brings in flash once; &quot;updated&quot; pulses
+          </Text>
+          <Group gap="xs">
+            <Badge key={rows.length} variant="light" className={rows.length > sites.length ? "zm-pulse" : undefined}>
+              {rows.length > sites.length ? "Updated just now" : "Up to date"}
+            </Badge>
+            <Button size="xs" variant="default" onClick={refetch}>
+              Refetch (a new row arrives)
+            </Button>
+          </Group>
+        </Group>
+        <DataTable caption="Refetched rows" columns={columns} rows={rows} rowKey={(s) => s.code} />
+      </div>
+    </Stack>
+  );
+}
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -56,6 +156,8 @@ export default function DevUi() {
   const [accent] = useState(() => new URLSearchParams(window.location.search).get("accent"));
   const [tableState, setTableState] = useState("rows");
   const [submitted, setSubmitted] = useState("nothing yet");
+  const [motion, setMotion] = useState<MotionLevel>("subtle");
+  const [replay, setReplay] = useState(0);
   const onSubmit = async (values: Record<string, unknown>) => setSubmitted(JSON.stringify(values));
   return (
     <ZmProvider client={{ theme: preset, accent }}>
@@ -136,6 +238,21 @@ export default function DevUi() {
               <Num value={98.456} decimals={2} />
               <Num value={null} />
             </Group>
+          </Section>
+
+          <Section title="Motion">
+            <Group mb="md">
+              <SegmentedControl aria-label="Motion level" value={motion} onChange={(v) => setMotion(v as MotionLevel)} data={[...MOTION_LEVELS]} />
+              <Button variant="default" onClick={() => setReplay((n) => n + 1)}>
+                Play again
+              </Button>
+            </Group>
+            <Text size="sm" c="dimmed" mb="md">
+              The app runs at subtle. With the system set to reduce motion, every level shows as none.
+            </Text>
+            <MotionScope key={`${motion}:${replay}`} level={motion}>
+              <MotionDemo />
+            </MotionScope>
           </Section>
 
           <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)">
