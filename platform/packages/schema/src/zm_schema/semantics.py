@@ -859,14 +859,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(path, str(e))
 
     def check_copy(src: Flow | None, dst: Flow, copy: list[str], path: str) -> None:
-        """Copied fields exist on both flows and aren't computed; the child's required start
-        fields are all copied (nobody fills its start form)."""
-        theirs = flow_fields(dst)
+        """Copied fields are on the source flow and the destination's start form and aren't
+        computed; the child's required start fields are all copied (nobody fills it in)."""
+        theirs = form_fields.get(dst.start.form, set())
         mine = flow_fields(src) if src is not None else set()
         for i, name in enumerate(copy):
             f = doc.fields.get(name)
-            if src is None or name not in mine or name not in theirs:
+            if src is None or name not in mine:
                 err(join(path, i), f"'{name}' is not a field of both flows")
+            elif name not in theirs:
+                err(join(path, i), f"'{name}' isn't on {dst.key}'s start form")
             elif f is not None and f.type == "computed":
                 err(join(path, i), f"'{name}' is computed: it is never copied")
         form = doc.forms.get(dst.start.form)

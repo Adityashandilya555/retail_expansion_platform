@@ -724,7 +724,8 @@ def _flow_uses(doc: Doc, flow: str) -> list[str]:
     out += [
         f"schedule of {f['key']}"
         for f in doc["flows"]
-        if f["key"] != flow and (f.get("schedule") or {}).get("for_each", {}).get("flow") == flow
+        if f["key"] != flow
+        and ((f.get("schedule") or {}).get("for_each") or {}).get("flow") == flow
     ]
     return out
 
@@ -734,12 +735,12 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
     out = [
         f"date rule {r['key']}"
         for r in doc.get("date_rules", [])
-        if field == r["field"] or field in r.get("copy_fields", [])
+        if field == r["field"] or field in (r.get("copy_fields") or [])
     ]
     out += [
         f"schedule of {f['key']}"
         for f in doc["flows"]
-        if field in (f.get("schedule") or {}).get("copy_fields", [])
+        if field in ((f.get("schedule") or {}).get("copy_fields") or [])
     ]
     return out
 

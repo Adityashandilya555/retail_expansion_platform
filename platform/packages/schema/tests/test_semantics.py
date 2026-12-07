@@ -375,6 +375,18 @@ def test_date_rule_field_must_be_a_date_of_its_flow(two_flows: dict[str, Any]) -
     assert paths(copy_fields=["site_name"]) == []
 
 
+def test_copy_fields_must_be_on_the_destination_s_start_form(two_flows: dict[str, Any]) -> None:
+    # monthly_rent is on a step form of both flows, but not on store_closure's start form
+    doc = _with_date_rule(copy.deepcopy(two_flows), copy_fields=["monthly_rent", "site_name"])
+    doc["flows"][1]["stages"][0]["tasks"][0]["form"] = "qualify"
+    errors = validate(doc)
+    assert [(e.path, e.message) for e in errors] == [
+        ("date_rules[0].copy_fields[0]", "'monthly_rent' isn't on store_closure's start form")
+    ]
+    doc["date_rules"][0]["copy_fields"] = ["site_name"]
+    assert validate(doc) == []
+
+
 def test_a_child_start_form_s_required_fields_must_be_copied(two_flows: dict[str, Any]) -> None:
     doc = _with_date_rule(copy.deepcopy(two_flows))
     doc["fields"]["site_name"]["required"] = True

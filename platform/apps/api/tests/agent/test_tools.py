@@ -1799,6 +1799,18 @@ def test_remove_flow_removes_its_pages_and_nav_and_reports_unused_forms_and_fiel
     assert "vendor_start" in held.doc["forms"] and "title" in held.doc["fields"]
 
 
+def test_remove_flow_and_field_tolerate_a_schedule_with_null_for_each(
+    held: SimpleNamespace,
+) -> None:
+    with_vendor_flow(held)
+    held.doc["flows"][0]["schedule"] = {"every": "P1M", "for_each": None, "copy_fields": None}
+    removed = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
+    assert removed["ok"], removed
+    assert [f["key"] for f in held.doc["flows"]] == ["store_launch"]
+    assert tools._flow_uses(held.doc, "store_launch") == []
+    assert tools._field_uses(held.doc, "title") == []
+
+
 def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamespace) -> None:
     flow = tools.overview(held.doc)["flows"][0]
     assert (flow["case_label"], flow["case_code"], flow["starters"]) == (
