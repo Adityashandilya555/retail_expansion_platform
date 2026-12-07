@@ -313,6 +313,8 @@ For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<s
 
 Security (#58): `zm-worker rotate-service-account <slug> | --all` rotates a client's Operaton service account, `zm-worker check-exposure` re-runs `data_api_off`'s probes for every ready cloud client (an exposed one's step turns `failed`), and `zm-worker reseal` moves the registry to a new `SECRETS_ENCRYPTION_KEY`. Where every secret lives and the runbooks: [docs/SECURITY.md](docs/SECURITY.md).
 
+Engine history size (S3-60, #259): from its tick, the worker checks hourly for ready clients without a reading in the last day and measures each (`zm_worker/history_size.py`; by hand: `zm-worker history-size [--client <slug>]`). Read-only as zm_api in the client's vault, it records in `platform.engine_history`: the `operaton` schema's and the database's size, every `act_hi_*` table's size and rows (the 5 largest kept), the rows added in 30 days and the 30-day growth estimated from them, and for a cloud client the project's disk from the Management API (with `SUPABASE_ACCESS_TOKEN`). Sizes and counts only. The owner console's client page shows "Engine history: 1.2 GB, +80 MB/month" and warns, naming the client, once its database uses 70% of the disk. It changes no history level, time-to-live or cleanup: that decision (amending D7) waits for a month of readings.
+
 ### Cases read API (#91)
 | Endpoint | What it returns |
 |---|---|
