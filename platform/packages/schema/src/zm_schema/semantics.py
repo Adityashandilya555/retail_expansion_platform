@@ -209,9 +209,10 @@ def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
 def _case_block_stages(
     block: str, props: dict[str, Any], flow_stages: dict[str, list[str]]
 ) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each stage a kpi_strip tile or a case_table names that
-    isn't a stage of the block's flow: the shell would show an empty tile or table without
-    telling why (#94). The flow is the shell's (cases.tsx `flowOf`): `flow`, else the first; a
+    """(path under `props`, message) for each stage a kpi_strip tile or a case_table (its `stages`
+    and, from v2, its `tabs`, S3-36) names that isn't a stage of the block's flow: the shell would
+    show an empty tile, tab or table without telling why (#94). The flow is the shell's
+    (cases.tsx `flowOf`): `flow`, else the first; a
     `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
     show another flow's cases)."""
     if block not in ("kpi_strip", "case_table") or not flow_stages:
@@ -226,6 +227,9 @@ def _case_block_stages(
         named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(props["tiles"])]
     else:
         named = [(join("stages", i), k) for i, k in enumerate(props.get("stages", []))]
+        named += [
+            (join("tabs", i, "stage"), t.get("stage")) for i, t in enumerate(props.get("tabs", []))
+        ]
     for at, stage in named:
         if stage is not None and stage not in flow_stages[flow]:
             yield at, f"'{stage}' is not a stage of flow '{flow}'"

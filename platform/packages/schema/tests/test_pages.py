@@ -75,6 +75,35 @@ def test_kpi_tiles_and_case_table_stages_are_stages_of_their_flow(minimal: dict[
     assert errors(minimal, home) == []
 
 
+def test_s3_36_case_table_tabs_validate_on_v2_and_name_stages_of_their_flow(
+    minimal: dict[str, Any],
+) -> None:
+    """S3-36: `tabs` is case_table v2 (a page without it still passes v1, D14); a tab's stage is
+    one of its flow's, and an in_stage tab needs one."""
+    stages = [s["key"] for s in minimal["flows"][0]["stages"]]
+    flow = minimal["flows"][0]["key"]
+    tabs: list[dict[str, Any]] = [
+        {"kind": "in_stage", "stage": stages[0], "label": "Launching"},
+        {"kind": "closed", "stage": "gone"},
+    ]
+    home = {
+        "key": "home",
+        "layout": "standard",
+        "regions": {"main": [{"block": "case_table", "props": {"tabs": tabs}}]},
+    }
+    assert errors(minimal, home) == [
+        "apps.pages[0].regions.main[0].props.tabs[1].stage: page 'home', region 'main':"
+        f" block 'case_table': 'gone' is not a stage of flow '{flow}'",
+    ]
+    tabs[1] = {"kind": "in_stage"}
+    assert errors(minimal, home) == [
+        "apps.pages[0].regions.main[0].props.tabs[1]: page 'home', region 'main':"
+        " block 'case_table': 'stage' is a required property",
+    ]
+    tabs[1] = {"kind": "closed"}
+    assert errors(minimal, home) == []
+
+
 def test_a_case_block_naming_no_flow_is_an_error_not_the_first_flow(
     minimal: dict[str, Any],
 ) -> None:
