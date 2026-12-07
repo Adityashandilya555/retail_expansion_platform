@@ -216,18 +216,14 @@ export function CaseTable({ props, ui }: BlockProps) {
             {tabs.map((t) => {
               const n = `${scoped.filter((c) => inTile(t, c, flow)).length}${plus}`;
               return (
-                <Tabs.Tab
-                  key={tileKey(t)}
-                  value={tileKey(t)}
-                  aria-label={`${tabLabel(t)} ${n}`}
-                  style={{ whiteSpace: "nowrap" }}
-                  rightSection={
-                    <Badge size="sm" variant="light" circle={n.length < 3} aria-hidden>
-                      {n}
-                    </Badge>
-                  }
-                >
-                  {tabLabel(t)}
+                // the count is part of the tab's own text ("Active 30"), so its accessible name is
+                // exactly what it shows: no separate label that could differ from it (axe
+                // label-content-name-mismatch)
+                <Tabs.Tab key={tileKey(t)} value={tileKey(t)} style={{ whiteSpace: "nowrap" }}>
+                  {tabLabel(t)}{" "}
+                  <Badge component="span" size="sm" variant="light" circle={n.length < 3} ml={4}>
+                    {n}
+                  </Badge>
                 </Tabs.Tab>
               );
             })}

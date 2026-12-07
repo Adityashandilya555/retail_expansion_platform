@@ -224,7 +224,8 @@ const finished = { ...as(MX3, "completed", "done", "done", "done"), code: "MX-00
 const skippedDesign = { ...as(MX3, "completed", "done", "done", "skipped"), code: "MX-0005", title: "Jayanagar" };
 const closedAtLegal = { ...as(MX1, "closed", "done", "closed"), code: "MX-0006", title: "Malleshwaram" };
 const mixed = [...sampleCases, finished, skippedDesign, closedAtLegal];
-const tabs = () => screen.getAllByRole("tab").map((t) => [t.getAttribute("aria-label"), t.getAttribute("aria-selected")]);
+// each tab's name is its own text, label and count ("Active 3"): what it shows is what it's called
+const tabs = () => screen.getAllByRole("tab").map((t) => [t.textContent?.replace(/\s+/g, " ").trim(), t.getAttribute("aria-selected")]);
 
 test("S3-36: default tabs Active, Completed and Closed carry their counts; Active is picked", async () => {
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => mixed } });
