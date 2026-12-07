@@ -196,6 +196,7 @@ L2 = {
     "send_back_to": [],
     "allow_reject": True,
     "reject_reasons": [],
+    "on_reject": "close_case",
 }
 
 

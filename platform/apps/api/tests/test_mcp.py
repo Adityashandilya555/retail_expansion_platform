@@ -309,7 +309,14 @@ async def test_a_fire_noc_slot_over_mcp_is_the_docks_change_and_undoes_in_the_co
         approve = {"task_id": "legal_licensing", "chain": chain, "send_back_to": []}  # #52
         sha["draft_sha256"] = added["draft_sha256"]
         approved = await client.call_tool(
-            "set_approval_chain", {**sha, **approve, "allow_reject": True, "reject_reasons": []}
+            "set_approval_chain",
+            {
+                **sha,
+                **approve,
+                "allow_reject": True,
+                "reject_reasons": [],
+                "on_reject": "close_case",
+            },
         )
         assert not approved.is_error, _found(approved)
     assert [t for t, _ in _log()] == ["mcp:add_document_slot", "mcp:set_approval_chain"]

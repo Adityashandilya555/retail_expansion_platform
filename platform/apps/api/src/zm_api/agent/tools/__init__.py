@@ -626,6 +626,11 @@ class ApprovalChain(_Edit):
     reject_reasons: list[ReasonIn]
     """Reasons an approver picks one of when rejecting (with a comment); [] = just the comment.
     Needs allow_reject."""
+    on_reject: str
+    """What a reject does: `close_case` (usually; ends the whole case), `end_stage` (ends only
+    this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
+    doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
+    Needs allow_reject unless `close_case`."""
 
 
 class SlaIn(_Edit):
@@ -800,6 +805,11 @@ class StageChanges(_Edit):
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None
     """Days a case may spend in the stage; null keeps it."""
+    run_if: dict[str, Any] | None
+    """The stage runs only when this rule holds, else it is skipped and the stages after it go
+    on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
+    "compliance_kyc", "is": "completed"}` (`is`: completed, rejected or skipped). `{}` removes
+    it; null keeps it."""
 
 
 class StageRef(_Edit):
@@ -1844,9 +1854,14 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     if a.department is not None:
         _department(doc, a.department)
     values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
-    return [
+    if a.run_if:
+        values["run_if"] = _rule(a.run_if)
+    patch: Patch = [
         {"op": "add", "path": f"{at}/{k}", "value": v} for k, v in values.items() if v is not None
     ]
+    if a.run_if == {} and "run_if" in JsonPointer(at).resolve(doc):
+        patch.append({"op": "remove", "path": f"{at}/run_if"})
+    return patch
 
 
 def explain_stage(doc: Doc, a: StageChanges) -> str:
@@ -2080,7 +2095,7 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
                 f"The approval of {a.task_id} has conditional, relative or by-field steps; change"
                 " it in the editor"
             )
-        value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons"})
+        value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
         value["chain"] = [{"approver": c} for c in value["chain"]]
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
         # become `allow_self: true` there (#217); only the owner turns separation of duties off
@@ -2100,6 +2115,10 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
                         "A reason needs an id of 1-80 and a label of 1-200 characters"
                     )
             value["reject_reasons"] = [x.model_dump() for x in a.reject_reasons]
+        if a.on_reject == "end_stage":
+            value["on_reject"] = "end_stage"
+        elif a.on_reject != "close_case":  # the default, left out
+            value["on_reject"] = {"to": a.on_reject}
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
 
@@ -2936,8 +2955,9 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Added stage: {a.name}",
     ),
     "update_stage": Tool(
-        "Change a stage's name, department or SLA days; null keeps a value. Its tasks keep their"
-        " performers (the summary lists any that name another department).",
+        "Change a stage's name, department, SLA days or run_if (the rule it runs only when); null"
+        " keeps a value. Its tasks keep their performers (the summary lists any that name another"
+        " department).",
         StageChanges,
         edit=update_stage,
         summary=lambda a: f"Updated stage: {a.stage}",
@@ -3209,7 +3229,8 @@ TOOLS: dict[str, Tool] = {
         "Set the levels that approve a task, in order; each can approve, reject or send back."
         " The approval steps run right after the task, so don't add a separate review task for"
         " the same levels: it would be approved twice. Whoever submitted the task can't"
-        " approve it.",
+        " approve it. on_reject says whether a reject closes the case, ends only this stage, or"
+        " sends it back to a task.",
         ApprovalChain,
         edit=set_approval_chain,
         summary=lambda a: (

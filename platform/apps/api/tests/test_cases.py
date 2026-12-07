@@ -77,6 +77,41 @@ def test_closed_in_legal_from_variables() -> None:
     assert cases.case_status(variables) == "closed"
 
 
+def test_a_skipped_and_a_rejected_stage_from_variables() -> None:
+    """Issue 216: a stage whose run_if didn't hold reads skipped (its gateway's marker); one an
+    approval ended with `on_reject: end_stage` reads rejected, and the case stays open."""
+    variables = {
+        "case_status": "open",
+        "m_bd_qualification": "done",
+        "m_bd_loi": "done",
+        "m_legal": "done",
+        "legal_result": "rejected",
+        "m_finance": "skipped",
+        "finance_result": "skipped",
+        "m_design": "in progress",
+    }
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["legal"] == "rejected" and found["finance"] == "skipped"
+    assert found["bd_loi"] == "done" and found["design"] == "open"
+    assert cases.case_status(variables) == "open"
+
+
+def test_a_skipped_and_a_rejected_stage_with_activities() -> None:
+    """A skipped stage never ran: no call activity, still skipped. A rejected one finished."""
+    t = "2026-10-26T10:00:00.000+0000"
+    variables = {"case_status": "open", "legal_result": "rejected", "m_finance": "skipped"}
+    found = cases.stage_states(
+        STAGES,
+        variables,
+        [call("bd_qualification", t, t), call("bd_loi", t, t), call("legal", t, t)],
+    )
+    assert states(found)["legal"] == "rejected" and states(found)["finance"] == "skipped"
+    assert states(found)["design"] == "queued"
+    completed = {**variables, "legal_result": "completed"}
+    ran = [call("legal", t, t)]
+    assert states(cases.stage_states(STAGES, completed, ran))["legal"] == "done"
+
+
 AT = datetime(2026, 10, 26, 10, tzinfo=UTC)  # "2026-10-26T10:00:00.000+0000" as Operaton sends it
 
 

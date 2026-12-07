@@ -454,6 +454,8 @@ def rule_words(
     if "outcome" in rule:
         task = rule["outcome"]["task"]
         return f"{steps.get(task, task)} chose {rule['outcome']['is']}"
+    if "stage" in rule:
+        return f"stage {rule['stage']} was {rule['is']}"
     if "initiator_at_least" in rule:
         at = rule["initiator_at_least"]
         dept = names.get(at["department"], at["department"])
@@ -561,6 +563,11 @@ def _task(
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
         self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
+        on_reject = approval.get("on_reject", "close_case")
+        if on_reject == "end_stage":
+            self_ok += "; a reject ends only this stage"
+        elif isinstance(on_reject, dict):
+            self_ok += f"; a reject sends it back to {steps.get(on_reject['to'], on_reject['to'])}"
         out.append(f"{pad}  then approved by: {' → '.join(approvers)}{self_ok}")
     return out
 
@@ -584,6 +591,8 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         head += f", after {', '.join(after)}" if after else ", from the start"
         if st.get("sla_days"):
             head += f", due in {st['sla_days']} days"
+        if st.get("run_if"):
+            head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
         lines.append(head + ":")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
     return "\n".join(lines)

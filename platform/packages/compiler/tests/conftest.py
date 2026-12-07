@@ -89,3 +89,38 @@ def template(key: str) -> WorkflowV1:
 @pytest.fixture
 def two_stage() -> dict[str, Any]:
     return copy.deepcopy(TWO_STAGE)
+
+
+def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
+    """#216: after BD, a vendor track (KYC with an approval, then Finance setup only if KYC
+    completed) and a site track (a survey) at once."""
+    legal1 = {"department": "legal", "level": 1}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 4
+    bd = data["flows"][0]["stages"][0]
+
+    def stage(key: str, task: dict[str, Any], **more: Any) -> dict[str, Any]:
+        name = key.title()
+        return (
+            {"key": key, "name": name, "department": "legal", "after": ["bd"]}
+            | more
+            | {"tasks": [{"name": f"{name} task", "performer": legal1} | task]}
+        )
+
+    approval = {
+        "chain": [{"approver": {"department": "legal", "level": 2}}],
+        "allow_self": True,
+        "on_reject": on_reject,
+    }
+    data["flows"][0]["stages"] = [
+        bd,
+        stage("kyc", {"id": "kyc_check", "approval": approval}),
+        stage(
+            "finance",
+            {"id": "fin_setup"},
+            after=["kyc"],
+            run_if={"stage": "kyc", "is": "completed"},
+        ),
+        stage("site", {"id": "site_survey"}),
+    ]
+    return data

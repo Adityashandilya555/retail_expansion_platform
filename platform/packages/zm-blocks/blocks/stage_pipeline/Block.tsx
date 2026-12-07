@@ -5,7 +5,8 @@ import type { BlockProps } from "../../src/registry";
 
 type Props = { flow?: string };
 
-/** stage_pipeline v1 (S2-12): a flow's stages in order with the cases open in each now, then the completed ones. */
+/** stage_pipeline v1 (S2-12): a flow's stages in order with the cases open in each now, then the completed ones;
+ * under a stage, how many cases skipped it or ended it rejected (issue 216), when any did. */
 export function StagePipeline({ props, ui, page }: BlockProps) {
   const flow = flowOf(ui, (props as Props).flow ?? page.flow);
   // the request case_table and kpi_strip make anyway (shared by its query key)
@@ -16,11 +17,18 @@ export function StagePipeline({ props, ui, page }: BlockProps) {
 
   const { rows, truncated } = cases.data;
   const plus = truncated ? "+" : "";
-  const open = (stage: string) => rows.filter((c) => c.stages.some((s) => s.key === stage && s.state === "open")).length;
+  const count = (stage: string, state: string) => rows.filter((c) => c.stages.some((s) => s.key === stage && s.state === state)).length;
+  const open = (stage: string) => count(stage, "open");
+  const ended = (stage: string) =>
+    (["skipped", "rejected"] as const)
+      .map((state) => [state, count(stage, state)] as const)
+      .filter(([, n]) => n > 0)
+      .map(([state, n]) => `${n}${plus} ${state}`)
+      .join(" · ");
   const done = rows.filter((c) => c.status === "completed").length;
   const steps = [
-    ...flow.stages.map((s) => ({ key: s.key, label: s.name, count: open(s.key), via: s.via, via_name: s.via_name })),
-    { key: "@done", label: "Completed", count: done, via: null, via_name: null },
+    ...flow.stages.map((s) => ({ key: s.key, label: s.name, count: open(s.key), ended: ended(s.key), via: s.via, via_name: s.via_name })),
+    { key: "@done", label: "Completed", count: done, ended: "", via: null, via_name: null },
   ];
   const label = (count: number) => `${count}${plus} ${flow.case_label.toLowerCase()}${count === 1 && !plus ? "" : "s"}`;
   const arrow = (
@@ -39,6 +47,11 @@ export function StagePipeline({ props, ui, page }: BlockProps) {
           <Num value={s.count} />
           {plus}
         </Text>
+        {s.ended && (
+          <Text size="xs" c="dimmed">
+            {s.ended}
+          </Text>
+        )}
       </Paper>
     </Group>
   );
