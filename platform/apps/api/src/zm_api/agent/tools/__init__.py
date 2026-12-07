@@ -1130,10 +1130,10 @@ def remove_task(doc: Doc, a: TaskRef) -> Patch:
     return _take(doc, a.task_id)
 
 
-def apply_batch(doc: Doc, a: Batch) -> Patch:
-    """Each op's own edit on a working copy; the patches concatenated. An op that doesn't fit or
-    is refused aborts the batch, named by its 0-based index."""
-    work, out = doc, []
+def _batch_steps(doc: Doc, a: Batch):
+    """Yield (i, op, tool, args, work, patch) per op: `work` is the copy before its patch, which
+    is applied before the next. An op that doesn't fit or is refused raises, named by its index."""
+    work = doc
     for i, op in enumerate(a.ops):
         who = f"op {i} ({op.tool})"
         t = TOOLS.get(op.tool)
@@ -1158,9 +1158,30 @@ def apply_batch(doc: Doc, a: Batch) -> Patch:
         except ApiError as e:
             errors = [FieldError(path=at + x.path, message=x.message) for x in e.errors or []]
             raise UnprocessableContent(f"{who}: {e.detail}", errors=errors) from None
+        yield i, op, t, args, work, patch
         work = jsonpatch.apply_patch(work, patch)
+
+
+def apply_batch(doc: Doc, a: Batch) -> Patch:
+    """Each op's own edit on a working copy; the patches concatenated. An op that doesn't fit or
+    is refused aborts the batch, named by its 0-based index."""
+    out: Patch = []
+    for *_, patch in _batch_steps(doc, a):
         out += patch
     return out
+
+
+def explain_batch(doc: Doc, a: Batch) -> str:
+    """Each op's own explanation, taken on the working copy just before its edit. A failing op
+    stops the walk; apply_batch reports the error."""
+    notes = []
+    try:
+        for i, op, t, args, work, _ in _batch_steps(doc, a):
+            if t.explain is not None and (text := t.explain(work, args)):
+                notes.append(f"op {i} ({op.tool}): {text}")
+    except ApiError:
+        pass
+    return "; ".join(notes)
 
 
 def update_stage(doc: Doc, a: StageChanges) -> Patch:
@@ -2325,6 +2346,7 @@ TOOLS: dict[str, Tool] = {
         " batched. An error names the op's 0-based index.",
         Batch,
         edit=apply_batch,
+        explain=explain_batch,
         summary=lambda a: a.label,
         strict=False,
     ),
