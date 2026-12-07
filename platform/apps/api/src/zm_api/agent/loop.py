@@ -35,7 +35,7 @@ import logging
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -55,6 +55,7 @@ from zm_api.agent import tools
 from zm_api.context import VAULT_POOL, ClientContext, OwnerCtx, PlatformRegistry, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound
+from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
 from zm_schema.versioning import SchemaVersionError, upgrade
@@ -835,9 +836,13 @@ async def send_message(
     ctx: OwnedClient,
     owner: OwnerCtx,
     client: Annotated[anthropic.AsyncAnthropic, Depends(anthropic_client)],
+    request: Request,
 ) -> AsyncIterable[ServerSentEvent]:
     """One turn, streamed: `text_delta {text}`, `retry {}` (drop the text this call streamed so
     far), `tool_call {name}`, `change {change_id, summary}`, `refusal {category}` and
     `error {message}` events, then `done {usage}`."""
+    # a copy sharing the engines (never closed): the owner's agent may read other clients' releases
+    sources = PlatformSources(request.app.state.resolver, request.app.state.platform)
+    ctx = replace(ctx, sources=sources)
     async for name, data in turn(client, ctx, owner.owner_id, conversation, body.text):
         yield ServerSentEvent(event=name, data=data)
