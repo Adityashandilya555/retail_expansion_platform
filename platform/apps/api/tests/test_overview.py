@@ -582,7 +582,12 @@ def test_the_pilot_vault_and_engine_answer_and_a_dead_engine_is_red(
     found = {c["id"]: c for c in response.json()}
     pilot, down = (found[str(made[name][0])] for name in ("pilot", "down"))
 
-    counts = dict(vault_sql("pilot", "select status, count(*) from app.users group by status"))
+    # the automatic user (issue 246) isn't one of the client's users
+    counts = dict(
+        vault_sql(
+            "pilot", "select status, count(*) from app.users where not is_system group by status"
+        )
+    )
     users = {s: counts.get(s, 0) for s in ("active", "invited", "deactivated")}
     assert pilot["users"] == users
     assert pilot["health"]["operaton"]["up"] is True
