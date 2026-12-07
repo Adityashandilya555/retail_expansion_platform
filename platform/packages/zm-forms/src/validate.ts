@@ -149,7 +149,7 @@ function check(rule: Checks, v: unknown, values: Values, today: Date): string | 
   return null;
 }
 
-/** Field → the first form rule its value breaks: required_if, then its checks (`x-zm-validate`), then a list of files' counts. */
+/** Field → the first form rule its value breaks: required_if, then its checks (`x-zm-validate`), then a list of files: each once, and its counts. */
 export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date): Record<string, string> {
   const needed = requiredNow(schema, values, hidden);
   const out: Record<string, string> = {};
@@ -163,6 +163,9 @@ export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<strin
     const problem = check((p["x-zm-validate"] ?? {}) as Checks, v, values, today);
     if (problem) out[k] = problem;
     const files = (p["x-zm-document"] ?? {}) as { min_files?: number; max_files?: number };
+    const keys = Array.isArray(v) ? v.flatMap((f) => (f && typeof f === "object" ? [(f as { key?: unknown }).key] : [])) : [];
+    // one upload twice must not make up a count
+    if (p["x-zm-document"] && new Set(keys).size < keys.length) out[k] ??= "Add each file only once";
     if (Array.isArray(v) && files.min_files !== undefined && v.length < files.min_files) out[k] ??= `Add at least ${files.min_files} files`;
     if (Array.isArray(v) && files.max_files !== undefined && v.length > files.max_files) out[k] ??= `At most ${files.max_files} files`;
   }

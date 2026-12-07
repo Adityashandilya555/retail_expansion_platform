@@ -9,7 +9,7 @@ file counts) are checked here too: a field its rule hides is never required, and
 
 import re
 from collections.abc import Mapping
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -32,7 +32,10 @@ def submission_errors(
 
     A missing or unknown property is reported at that property (as Ajv's `missingProperty` /
     `additionalProperty`), every other error where it occurs. Then the form rules: none at a
-    field they hide; `today` (default: the date today) for a date bound of `today` or an offset.
+    field they hide; `today` for a date bound of `today` or an offset. Unset, the API can't know
+    the sender's time zone: `today` is any date it is somewhere on earth now (UTC-12 to UTC+14),
+    so a lower bound reads the earliest and an upper bound the latest, and no one is refused a
+    date that is today where they are.
     """
     validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
     out: dict[str, str] = {}
@@ -57,13 +60,22 @@ def submission_errors(
     for p in [p for p in out if p.split("/")[1:2] and _unpointer(p.split("/")[1]) in hidden]:
         del out[p]
     if isinstance(values, dict):
-        for field, message in rule_errors(schema, values, hidden, today or date.today()).items():
+        for field, message in rule_errors(schema, values, hidden, _todays(today)).items():
             out.setdefault(_pointer([field]), message)
     return [{"path": p, "message": out[p]} for p in sorted(out)]
 
 
 def _unpointer(part: str) -> str:
     return part.replace("~1", "/").replace("~0", "~")
+
+
+def _todays(today: date | None) -> tuple[date, date]:
+    """The earliest and the latest date it is now: `today` twice when given, else the dates at
+    UTC-12 and UTC+14."""
+    if today is not None:
+        return today, today
+    now = datetime.now(UTC)
+    return (now - timedelta(hours=12)).date(), (now + timedelta(hours=14)).date()
 
 
 # ── form rules (#221) ───────────────────────────────────────────────────────
@@ -129,10 +141,15 @@ def _plain(n: Any) -> str:
 
 
 def rule_errors(
-    schema: Mapping[str, Any], values: Mapping[str, Any], hidden: set[str], today: date
+    schema: Mapping[str, Any],
+    values: Mapping[str, Any],
+    hidden: set[str],
+    today: date | tuple[date, date],
 ) -> dict[str, str]:
     """Field → the first form rule its value breaks: required_if (the field's or its
-    section's), then its checks (`x-zm-validate`), then a list of files' counts."""
+    section's), then its checks (`x-zm-validate`), then a list of files: each once, and its
+    counts. `today`: the date, or the earliest and the latest it may be (`_todays`)."""
+    days = today if isinstance(today, tuple) else (today, today)
     props = schema.get("properties", {})
     types = {k: p.get("x-zm-type", "") for k, p in props.items()}
     seen = {k: v for k, v in values.items() if k not in hidden}
@@ -150,9 +167,12 @@ def rule_errors(
             if k in needed:
                 out[k] = "Required"
             continue
-        if problem := _check(p.get("x-zm-validate", {}), v, values, today):
+        if problem := _check(p.get("x-zm-validate", {}), v, values, days):
             out[k] = problem
         rule = p.get("x-zm-document", {})
+        keys = [f.get("key") for f in v if isinstance(f, dict)] if isinstance(v, list) else []
+        if rule and len(set(keys)) < len(keys):  # one upload twice must not make up a count
+            out.setdefault(k, "Add each file only once")
         if isinstance(v, list) and len(v) < rule.get("min_files", 0):
             out.setdefault(k, f"Add at least {rule['min_files']} files")
         if isinstance(v, list) and len(v) > rule.get("max_files", len(v)):
@@ -160,7 +180,9 @@ def rule_errors(
     return out
 
 
-def _check(rule: Mapping[str, Any], v: Any, values: Mapping[str, Any], today: date) -> str | None:
+def _check(
+    rule: Mapping[str, Any], v: Any, values: Mapping[str, Any], days: tuple[date, date]
+) -> str | None:
     number = isinstance(v, int | float) and not isinstance(v, bool)
     if number and "min" in rule and v < rule["min"]:
         return f"At least {_plain(rule['min'])}"
@@ -172,36 +194,86 @@ def _check(rule: Mapping[str, Any], v: Any, values: Mapping[str, Any], today: da
         return f"At least {rule['min_length']} characters"
     if "max_length" in rule and len(v) > rule["max_length"]:
         return f"At most {rule['max_length']} characters"
-    if "pattern" in rule and re.fullmatch(rule["pattern"], v) is None:
+    # ASCII: \d and \w as the browser's RegExp reads them, not every script's digits
+    if "pattern" in rule and re.fullmatch(rule["pattern"], v, re.ASCII) is None:
         return rule.get("message") or "Not in the expected format"
-    low = _bound(rule["min_date"], values, today) if "min_date" in rule else None
+    low = _bound(rule["min_date"], values, days[0]) if "min_date" in rule else None
     if low and v < low:
         return f"On or after {low}"
-    high = _bound(rule["max_date"], values, today) if "max_date" in rule else None
+    high = _bound(rule["max_date"], values, days[1]) if "max_date" in rule else None
     if high and v > high:
         return f"On or before {high}"
     return None
 
 
-# A pattern runs in Python's `re` (the API) and JS RegExp (@zm/forms), over a whole value: only
-# their common subset, and nothing that backtracks without end (RE2-safe, #221).
-_UNSAFE = [
-    (re.compile(r"\(\?(?!:)"), "no look-arounds, named groups or flags: only (?:...)"),
-    (re.compile(r"\\[1-9]|\\[kgpPAZzG]"), "no back-references or engine-specific escapes"),
-    # a repeat over a group that itself repeats: (a+)+, (a|aa)* and the like
-    (re.compile(r"\([^()]*[+*}][^()]*\)[+*{]"), "no repeat of a group that repeats"),
-]
+# A pattern runs in Python's `re` (the API, with re.ASCII) and JS RegExp (@zm/forms), over a
+# whole value: only their common subset, and nothing that backtracks without end (RE2-safe, #221).
+_ENGINE_ESCAPES = "123456789kgpPAZzG"
+_BOUNDED = re.compile(r"\{(\d+)(?:(,)(\d*))?\}")
+
+
+def _repeats(pattern: str, i: int) -> bool:
+    """Whether a quantifier at `i` repeats (`*`, `+`, `{2}`, `{1,}`, ...; not `?` or `{0,1}`)."""
+    if pattern[i : i + 1] in ("*", "+"):
+        return True
+    m = _BOUNDED.match(pattern, i)
+    if m is None:
+        return False
+    high = m[3] if m[2] else m[1]
+    return high == "" or int(high) > 1
+
+
+def _varies(pattern: str, i: int) -> bool:
+    """Whether a `{...}` at `i` matches a varying count (`{2,}`, `{2,5}`; not `{3}`)."""
+    m = _BOUNDED.match(pattern, i)
+    return m is not None and bool(m[2]) and m[3] != m[1]
+
+
+def _shape_problem(pattern: str) -> str | None:
+    """A look-around, back-reference or engine-specific escape, or a repeated group that itself
+    repeats or has alternatives (`(a+)+`, `((a+))+`, `(a|aa)*`, `(a?){30}`): `re` can take
+    exponential time over such a group."""
+    risky = [False]  # per open group: a varying quantifier or an alternative inside it
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            if pattern[i + 1 : i + 2] and pattern[i + 1] in _ENGINE_ESCAPES:
+                return "no back-references or engine-specific escapes"
+            i += 2
+            continue
+        if c == "[":  # a class: nothing in it groups or repeats
+            i += 1
+            i += pattern[i : i + 1] == "^"
+            i += pattern[i : i + 1] == "]"
+            while i < len(pattern) and pattern[i] != "]":
+                i += 2 if pattern[i] == "\\" else 1
+        elif c == "(":
+            if pattern[i + 1 : i + 2] == "?":
+                if pattern[i + 2 : i + 3] != ":":
+                    return "no look-arounds, named groups or flags: only (?:...)"
+                i += 2
+            risky.append(False)
+        elif c == ")" and len(risky) > 1:
+            inner = risky.pop()
+            repeats = _repeats(pattern, i + 1)
+            if inner and repeats:
+                return "no repeat of a group that repeats or has alternatives"
+            risky[-1] = risky[-1] or inner or repeats
+        elif c in "|*+?" or (c == "{" and _varies(pattern, i)):
+            risky[-1] = True
+        i += 1
+    return None
 
 
 def pattern_problem(pattern: str) -> str | None:
     """Why `pattern` can't be a field's check, or None."""
     if len(pattern) > 200:
         return "a pattern has 200 characters at most"
-    for bad, why in _UNSAFE:
-        if bad.search(pattern):
-            return f"not RE2-safe: {why}"
+    if problem := _shape_problem(pattern):
+        return f"not RE2-safe: {problem}"
     try:
-        re.compile(pattern)
+        re.compile(pattern, re.ASCII)
     except re.error as e:
         return f"not a valid pattern: {e}"
     return None

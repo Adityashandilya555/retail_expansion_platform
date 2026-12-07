@@ -166,6 +166,30 @@
     }
   },
   {
+    "name": "files: one upload twice doesn't make two",
+    "values": {
+      "site_name": "Acme Traders",
+      "site_photos": [
+        {
+          "key": "c/a.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "a.pdf"
+        },
+        {
+          "key": "c/a.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "a.pdf"
+        }
+      ]
+    },
+    "paths": [
+      "/site_photos"
+    ],
+    "messages": {
+      "/site_photos": "Add each file only once"
+    }
+  },
+  {
     "name": "max_files: four photos",
     "values": {
       "site_name": "Acme Traders",

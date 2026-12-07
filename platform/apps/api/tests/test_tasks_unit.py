@@ -774,3 +774,46 @@ def test_pick_from_narrows_a_user_field_to_a_level_or_above() -> None:
     assert exact == {"anyone": candidates(DEV)}
     form = {"schema": {"properties": {"anyone": {"x-zm-type": "user", "x-zm-pick-from": rule}}}}
     assert tasks._listed(matrix_retail(), flow, "anyone", found, form).department == "Design"
+
+
+def _rules_view() -> Any:
+    """An open task whose form is the vendor rules fixture, in a release with no flow."""
+    return SimpleNamespace(
+        form_key="vendor",
+        form=RULES_FORM,
+        release=SimpleNamespace(forms={"vendor": RULES_FORM}, workflow={"flows": []}),
+        case=SimpleNamespace(flow="store_launch", id=uuid.uuid4()),
+        task={"taskDefinitionKey": "vendor"},
+    )
+
+
+def test_a_submit_clears_a_hidden_field_and_refuses_a_rule_at_its_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The submit path itself (`check`), as the acceptance criteria of issue 221 read it."""
+
+    async def documents(*_: Any) -> dict[str, list[dict[str, str]]]:
+        return {}
+
+    monkeypatch.setattr(tasks, "_documents", documents)
+    view, me = _rules_view(), uuid.uuid4()
+
+    def submit(values: dict[str, Any]) -> dict[str, Any]:
+        run = tasks.check(None, view, me, values, None, None, None)  # type: ignore[arg-type]
+        return asyncio.run(run)[0]
+
+    base = {"site_name": "Acme Traders"}
+    # MSME yes and no certificate: 422 at the field
+    with pytest.raises(FormInvalid) as e:
+        submit({**base, "msme_registered": True, "udyam_no": "U-1"})
+    assert [(f.path, f.message) for f in e.value.errors] == [("/msme_certificate", "Required")]
+    # a bad GSTIN: 422 with the field's message
+    with pytest.raises(FormInvalid) as e:
+        submit({**base, "gstin": "27AAAPL1234C1Z"})
+    assert [(f.path, f.message) for f in e.value.errors] == [
+        ("/gstin", "Enter a 15-character GSTIN")
+    ]
+    # MSME no: it passes, and the hidden field's stale value is null, so no route reads it
+    stored = submit({**base, "msme_registered": False, "udyam_no": "U-1"})
+    assert stored["udyam_no"] is None and stored["msme_certificate"] is None
+    assert stored["msme_registered"] is False

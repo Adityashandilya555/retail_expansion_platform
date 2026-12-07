@@ -535,11 +535,27 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     return
         check_rule(cond, path, allowed, set())
 
+    # a field that assigns a step (a performer's or an approver's from_field) is required
+    # wherever it shows: one a visible_if hides could never be filled, and the form never sent
+    assigners = {
+        who.from_field
+        for st in real_stages
+        for t, _, _ in stage_tasks(st, "")
+        for who in [t.performer, *(x.approver for x in (t.approval.chain if t.approval else []))]
+        if isinstance(who, FieldPerformer | FieldApprover)
+    }
+    for key in sorted(assigners & doc.fields.keys()):
+        if doc.fields[key].visible_if is not None:
+            msg = f"'{key}' assigns a step, so it always shows: it takes no visible_if"
+            err(join("fields", key, "visible_if"), msg)
     for fid, form in doc.forms.items():
         used = form_fields[fid]
         for si, section in enumerate(form.sections):
             sp = join("forms", fid, "sections", si)
             own = {c.field for row in section.rows for c in row}
+            if section.visible_if is not None and (found := sorted(own & assigners)):
+                msg = f"'{found[0]}' assigns a step, so it always shows: no visible_if here"
+                err(join(sp, "visible_if"), msg)
             for name in ("visible_if", "required_if"):
                 cond = getattr(section, name)
                 if cond is not None:  # its own fields would hide or need the section itself
