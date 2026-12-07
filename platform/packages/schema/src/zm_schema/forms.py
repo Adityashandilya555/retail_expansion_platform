@@ -49,8 +49,10 @@ def submission_errors(
         elif e.validator == "additionalProperties":
             for p in set(e.instance) - set(e.schema.get("properties", {})):
                 out.setdefault(_pointer([*at, p]), "Not a field of this form")
-        elif e.validator == "minLength" and e.validator_value == 1:
+        elif e.validator in ("minLength", "minItems") and e.validator_value == 1:
             out.setdefault(_pointer(at), "Required")
+        elif e.validator == "pattern" and at[-1:] == ["pin"]:  # an address's PIN (S3-55)
+            out.setdefault(_pointer(at), "Enter a 6-digit PIN code")
         elif e.validator == "format" and e.validator_value == "date":
             out.setdefault(_pointer(at), "Enter a valid date")
         elif e.validator == "enum":
@@ -169,6 +171,8 @@ def rule_errors(
             continue
         if problem := _check(p.get("x-zm-validate", {}), v, values, days):
             out[k] = problem
+        if p.get("x-zm-type") == "date_range" and _backwards(v):
+            out[k] = "The end is before the start"
         rule = p.get("x-zm-document", {})
         keys = [f.get("key") for f in v if isinstance(f, dict)] if isinstance(v, list) else []
         if rule and len(set(keys)) < len(keys):  # one upload twice must not make up a count
@@ -178,6 +182,14 @@ def rule_errors(
         if isinstance(v, list) and len(v) > rule.get("max_files", len(v)):
             out.setdefault(k, f"At most {rule['max_files']} files")
     return out
+
+
+def _backwards(v: Any) -> bool:
+    """A date range whose `to` is before its `from` (S3-55): JSON Schema can't compare the two."""
+    if not isinstance(v, dict):
+        return False
+    start, end = v.get("from"), v.get("to")
+    return isinstance(start, str) and isinstance(end, str) and bool(start and end) and end < start
 
 
 def _check(

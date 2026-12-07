@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -7,7 +9,7 @@ from zm_compiler import compile
 from zm_compiler.forms import field_schema
 from zm_schema.models import FieldDef
 
-from .conftest import template
+from .conftest import doc, template
 
 DOC = {"key": "sites/MX-0001/t/s/x.pdf", "sha256": "a" * 64, "name": "x.pdf"}
 
@@ -161,3 +163,75 @@ def test_a_required_line_items_needs_a_row() -> None:
     assert schema is not None and schema["minItems"] == 1
     optional = field_schema("x", FieldDef(type="line_items", label="X"))
     assert optional is not None and "minItems" not in optional
+
+
+# ── S3-55: the six types the app draws now ──────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        ({"text": "12 MG Road"}, True),  # stored before S3-55: still valid (S2-25)
+        ({"text": "12 MG Road", "lat": 12.9, "lng": 77.6}, True),
+        (
+            {
+                "text": "12 MG Road, Indiranagar, Bengaluru, Karnataka 560038",
+                "line1": "12 MG Road",
+                "line2": "Indiranagar",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "pin": "560038",
+            },
+            True,
+        ),
+        ({"text": "x", "pin": "01234"}, False),
+        ({"text": "x", "pin": "5600381"}, False),
+        ({"text": "x", "state": "Atlantis"}, False),
+        ({"line1": "12 MG Road"}, False),  # the one-line text stays required
+    ],
+)
+def test_an_address_takes_optional_parts_and_a_six_digit_pin(value: Any, ok: bool) -> None:
+    schema = field_schema("x", FieldDef(type="address", label="Address"))
+    assert schema is not None
+    assert (not list(Draft202012Validator(schema).iter_errors(value))) is ok
+
+
+def test_the_address_states_are_india_s_28_states_and_8_union_territories() -> None:
+    schema = field_schema("x", FieldDef(type="address", label="Address"))
+    assert schema is not None
+    states = schema["properties"]["state"]["enum"]
+    assert len(states) == 36 == len(set(states))
+    assert {"Karnataka", "Delhi", "Ladakh", "Puducherry", "Telangana"} <= set(states)
+
+
+def test_a_required_multi_select_needs_a_choice() -> None:
+    opts = [{"id": "a", "label": "A"}]
+    multi = {"type": "multi_select", "label": "X", "options": opts}
+    required = field_schema("x", FieldDef.model_validate({**multi, "required": True}))
+    optional = field_schema("x", FieldDef.model_validate(multi))
+    assert required is not None and required["minItems"] == 1
+    assert optional is not None and "minItems" not in optional
+
+
+def test_a_percent_is_checked_0_to_100_unless_its_validate_says_otherwise() -> None:
+    plain = field_schema("x", FieldDef(type="percent", label="X"))
+    assert plain is not None and plain["x-zm-validate"] == {"min": 0, "max": 100}
+    low = FieldDef.model_validate({"type": "percent", "label": "X", "validate": {"min": 5}})
+    bounded = field_schema("x", low)
+    assert bounded is not None and bounded["x-zm-validate"] == {"min": 5, "max": 100}
+    number = field_schema("x", FieldDef(type="number", label="X"))
+    assert number is not None and "x-zm-validate" not in number
+
+
+def test_help_is_the_field_s_description_and_an_info_field_s_body() -> None:
+    schema = field_schema("x", FieldDef(type="text", label="X", help="As on the **lease**."))
+    assert schema is not None and schema["description"] == "As on the **lease**."
+    wf = json.loads((Path(__file__).parent / "fixtures" / "field_types.json").read_text())
+    form = compile(doc(wf), "t").forms["start:store_launch"].schema
+    assert "noc_note" not in form["properties"]  # no value
+    assert form["x-zm-info"] == {
+        "noc_note": {
+            "title": "Landlord's NOC",
+            "description": "Attach the landlord's NOC **on letterhead**.\n\n- Signed\n- Dated",
+        }
+    }

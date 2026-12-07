@@ -52,6 +52,12 @@
     },
     "name2": {
       "type": "text"
+    },
+    "escalation": {
+      "type": "percent"
+    },
+    "footfall": {
+      "type": "rating"
     }
   },
   "levels": {
@@ -1128,6 +1134,110 @@
       },
       "values": {
         "area": 5
+      },
+      "expected": false
+    },
+    {
+      "name": "percent gt decimal",
+      "condition": {
+        "field": "escalation",
+        "op": "gt",
+        "value": 5
+      },
+      "values": {
+        "escalation": 5.5
+      },
+      "expected": true
+    },
+    {
+      "name": "percent between",
+      "condition": {
+        "field": "escalation",
+        "op": "between",
+        "value": [
+          0,
+          10
+        ]
+      },
+      "values": {
+        "escalation": 12.5
+      },
+      "expected": false
+    },
+    {
+      "name": "percent unset is false",
+      "condition": {
+        "field": "escalation",
+        "op": "lte",
+        "value": 10
+      },
+      "values": {
+        "escalation": null
+      },
+      "expected": false
+    },
+    {
+      "name": "rating gte",
+      "condition": {
+        "field": "footfall",
+        "op": "gte",
+        "value": 4
+      },
+      "values": {
+        "footfall": 4
+      },
+      "expected": true
+    },
+    {
+      "name": "rating lt",
+      "condition": {
+        "field": "footfall",
+        "op": "lt",
+        "value": 3
+      },
+      "values": {
+        "footfall": 3
+      },
+      "expected": false
+    },
+    {
+      "name": "rating is_empty",
+      "condition": {
+        "field": "footfall",
+        "op": "is_empty"
+      },
+      "values": {
+        "footfall": null
+      },
+      "expected": true
+    },
+    {
+      "name": "multi facilities any of two",
+      "condition": {
+        "field": "tags",
+        "op": "contains_any",
+        "value": [
+          "b",
+          "c"
+        ]
+      },
+      "values": {
+        "tags": [
+          "a",
+          "c"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "multi contains on empty list",
+      "condition": {
+        "field": "tags",
+        "op": "contains",
+        "value": "a"
+      },
+      "values": {
+        "tags": []
       },
       "expected": false
     }

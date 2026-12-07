@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "facilities": {
+      "items": {
+        "enum": [
+          "parking",
+          "loading_bay",
+          "signage"
+        ]
+      },
+      "minItems": 1,
+      "title": "Facilities",
+      "type": "array",
+      "uniqueItems": true,
+      "x-zm-options": [
+        {
+          "id": "parking",
+          "label": "Parking"
+        },
+        {
+          "id": "loading_bay",
+          "label": "Loading bay"
+        },
+        {
+          "id": "signage",
+          "label": "Signage"
+        }
+      ],
+      "x-zm-type": "multi_select"
+    },
+    "fit_out_share": {
+      "title": "Fit-out share",
+      "type": "number",
+      "x-zm-type": "percent",
+      "x-zm-validate": {
+        "max": 50,
+        "min": 10
+      }
+    },
+    "footfall": {
+      "maximum": 5,
+      "minimum": 1,
+      "title": "Footfall potential",
+      "type": "integer",
+      "x-zm-type": "rating"
+    },
+    "lease_lock_in": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "format": "date",
+          "type": "string"
+        },
+        "to": {
+          "format": "date",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "Lease lock-in",
+      "type": "object",
+      "x-zm-type": "date_range"
+    },
+    "rent_escalation": {
+      "title": "Rent escalation",
+      "type": "number",
+      "x-zm-type": "percent",
+      "x-zm-validate": {
+        "max": 100,
+        "min": 0
+      }
+    },
+    "site_address": {
+      "additionalProperties": false,
+      "properties": {
+        "city": {
+          "type": "string"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "line1": {
+          "type": "string"
+        },
+        "line2": {
+          "type": "string"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "pin": {
+          "pattern": "^[1-9][0-9]{5}$",
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "Andhra Pradesh",
+            "Arunachal Pradesh",
+            "Assam",
+            "Bihar",
+            "Chhattisgarh",
+            "Goa",
+            "Gujarat",
+            "Haryana",
+            "Himachal Pradesh",
+            "Jharkhand",
+            "Karnataka",
+            "Kerala",
+            "Madhya Pradesh",
+            "Maharashtra",
+            "Manipur",
+            "Meghalaya",
+            "Mizoram",
+            "Nagaland",
+            "Odisha",
+            "Punjab",
+            "Rajasthan",
+            "Sikkim",
+            "Tamil Nadu",
+            "Telangana",
+            "Tripura",
+            "Uttar Pradesh",
+            "Uttarakhand",
+            "West Bengal",
+            "Andaman and Nicobar Islands",
+            "Chandigarh",
+            "Dadra and Nagar Haveli and Daman and Diu",
+            "Delhi",
+            "Jammu and Kashmir",
+            "Ladakh",
+            "Lakshadweep",
+            "Puducherry"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "Site address",
+      "type": "object",
+      "x-zm-type": "address"
+    },
+    "site_name": {
+      "description": "As on the **lease**.",
+      "title": "Site name",
+      "type": "string",
+      "x-zm-type": "text"
+    }
+  },
+  "required": [
+    "site_name",
+    "facilities"
+  ],
+  "type": "object",
+  "x-zm-info": {
+    "noc_note": {
+      "description": "Attach the landlord's NOC **on letterhead**.\n\n- Signed\n- Dated",
+      "title": "Landlord's NOC"
+    }
+  },
+  "x-zm-layout": [
+    {
+      "key": "site",
+      "rows": [
+        [
+          {
+            "field": "site_name",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "facilities",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "lease_lock_in",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "rent_escalation",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "fit_out_share",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "footfall",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "site_address",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "noc_note",
+            "span": 12
+          }
+        ]
+      ],
+      "title": "Site"
+    }
+  ]
+}
