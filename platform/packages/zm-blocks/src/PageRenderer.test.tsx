@@ -134,6 +134,32 @@ test("a page names no block version: the newest version that takes its props dra
   expect(screen.getByRole("alert").textContent).toContain("props must NOT have additional properties"); // v2's errors
 });
 
+test("each block fades in at its place in the page: --i counts blocks across regions, in layout order (S3-37)", () => {
+  renderWithZm(
+    <MemoryRouter>
+      <PageRenderer
+        ui={sampleUi}
+        registry={testBlocks}
+        page={{
+          key: "p",
+          layout: "standard",
+          regions: {
+            // written out of layout order: the hero still draws, and animates, first
+            main: [{ block: "task_inbox", props: {} }, { block: "case_table", props: {} }],
+            hero: [{ block: "kpi_tile", props: {} }],
+          },
+        }}
+      />
+    </MemoryRouter>,
+  );
+  const entering = [...document.querySelectorAll<HTMLElement>(".zm-enter")];
+  expect(entering.map((e) => [e.querySelector("[aria-label]")?.getAttribute("aria-label"), e.style.getPropertyValue("--i")])).toEqual([
+    ["kpi_tile", "0"],
+    ["task_inbox", "1"],
+    ["case_table", "2"],
+  ]);
+});
+
 test("an unknown layout is a placeholder", () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   draw({ key: "p", layout: "dashboard", regions: {} });

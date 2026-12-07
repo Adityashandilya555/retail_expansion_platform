@@ -1,7 +1,7 @@
 // What the case blocks share (#92): one `GET /app/cases/{code}` per page (the code comes from the
 // route), its loading and error states, and how stages, statuses and values read; one
 // `GET /app/cases` per flow, and which cases a KPI tile counts (#94).
-import { Alert, Button, Group, Loader, Text } from "@mantine/core";
+import { Alert, Button, Group, Skeleton, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
@@ -202,12 +202,15 @@ export function Failed({ message, onRetry }: { message: string; onRetry: () => v
   );
 }
 
+/** A block's loading state: skeleton lines where its content will be, announced once (S3-37). */
 export function Loading() {
   return (
-    <Group role="status" gap="xs">
-      <Loader size="xs" aria-hidden />
-      <Text size="sm">Loading…</Text>
-    </Group>
+    <Stack role="status" gap="xs">
+      <Skeleton height={14} width="40%" />
+      <Skeleton height={10} />
+      <Skeleton height={10} width="85%" />
+      <VisuallyHidden>Loading…</VisuallyHidden>
+    </Stack>
   );
 }
 
