@@ -90,6 +90,16 @@ export interface Flow {
    * Who may correct a submitted value (#260). Unset: client admins only.
    */
   correct_by?: (LevelPerformer | RolePerformer)[] | null;
+  /**
+   * The business statuses a case of this flow passes through, set by `sets_status` (#231).
+   */
+  statuses?: StatusDef[];
+  /**
+   * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
+   * app, approved and rejected to the initiator by email, escalated to its targets in the app);
+   * `[]`: nobody.
+   */
+  notify?: NotifyRule[] | null;
 }
 export interface CaseCode {
   /**
@@ -102,8 +112,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -127,6 +137,12 @@ export interface FieldPerformer {
    */
   from_field: string;
 }
+export interface PeopleFromFieldPerformer {
+  /**
+   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   */
+  people_from_field: string;
+}
 export interface RolePerformer {
   /**
    * A role of org.roles: whoever holds it when the task is created.
@@ -144,16 +160,17 @@ export interface Stage {
   /**
    * @minItems 1
    */
-  tasks: [Task | ParallelGroup, ...(Task | ParallelGroup)[]];
+  tasks: [Task | ParallelGroup | StartCaseStep, ...(Task | ParallelGroup | StartCaseStep)[]];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
   sla_days?: number | null;
+  sets_status?: StageStatuses | null;
 }
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -169,9 +186,17 @@ export interface Task {
    */
   sla?: Sla | null;
   /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
+  /**
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * A key of the flow's `statuses`: the case shows it once the task completes (#231).
+   */
+  sets_status?: string | null;
 }
 export interface Outcome {
   id: string;
@@ -181,6 +206,10 @@ export interface Outcome {
    */
   to?: string | null;
   comment_required?: boolean;
+  /**
+   * A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's).
+   */
+  sets_status?: string | null;
 }
 export interface Approval {
   /**
@@ -203,6 +232,7 @@ export interface Approval {
    * Applies to every approval step of the chain (#219).
    */
   sla?: Sla | null;
+  sets_status?: ApprovalStatuses | null;
 }
 export interface DeptLevel {
   department: string;
@@ -250,6 +280,17 @@ export interface Breach {
    * On a task only `close_case`; on an approval, the outcome it takes.
    */
   do: "approve" | "reject" | "send_back" | "close_case";
+}
+/**
+ * Each a key of the flow's `statuses` (#231).
+ */
+export interface ApprovalStatuses {
+  /**
+   * Set by the last approval of the chain.
+   */
+  approved?: string | null;
+  rejected?: string | null;
+  sent_back?: string | null;
 }
 export interface FieldCondition {
   field: string;
@@ -323,7 +364,8 @@ export interface OutcomeRule {
 export interface OutcomeRef {
   task: string;
   /**
-   * One of the task's outcome ids.
+   * One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+   * withdrawn.
    */
   is: string;
 }
@@ -339,11 +381,47 @@ export interface Route {
   to: string;
   label: string;
 }
+export interface PriorityRule {
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  then: "low" | "normal" | "high" | "urgent";
+  otherwise?: "low" | "normal" | "high" | "urgent";
+}
 export interface ParallelGroup {
   /**
    * @minItems 2
    */
   parallel: [Task, Task, ...Task[]];
+}
+/**
+ * A step with no performer: the worker opens a case of another flow (#223).
+ */
+export interface StartCaseStep {
+  id: string;
+  name: string;
+  start_case: StartCase;
+}
+export interface StartCase {
+  /**
+   * The key of the flow whose case this step opens.
+   */
+  flow: string;
+  /**
+   * Child start-form field <- field of this case filled before the step.
+   */
+  map?: {
+    [k: string]: string;
+  };
+  /**
+   * True: the stage waits until the opened case ends, then routes on `<step>_result`.
+   */
+  wait?: boolean;
+}
+/**
+ * Each a key of the flow's `statuses` (#231).
+ */
+export interface StageStatuses {
+  start?: string | null;
+  end?: string | null;
 }
 export interface SubflowUse {
   /**
@@ -362,6 +440,18 @@ export interface SubflowUse {
 export interface ReassignPolicy {
   by?: ("level_above" | "same_or_above") | (LevelPerformer | RolePerformer)[];
   reason_required?: boolean;
+}
+export interface StatusDef {
+  key: string;
+  /**
+   * What the case header and the case table show.
+   */
+  label: string;
+}
+export interface NotifyRule {
+  on: string;
+  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  channel: "email" | "in_app";
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.
@@ -429,6 +519,10 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
+  /**
+   * user: several people (a list of user ids), for a `people_from_field` performer (#250).
+   */
+  multiple?: boolean;
 }
 export interface DocumentRule {
   /**

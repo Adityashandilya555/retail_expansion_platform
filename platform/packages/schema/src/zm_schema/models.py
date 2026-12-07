@@ -123,6 +123,11 @@ class FieldPerformer(_Model):
     """A `user`-type field filled earlier in the case."""
 
 
+class PeopleFromFieldPerformer(_Model):
+    people_from_field: str
+    """A `user` field with `multiple: true`: each person named in it may take the task (#250)."""
+
+
 class RolePerformer(_Model):
     role: str
     """A role of org.roles: whoever holds it when the task is created."""
@@ -140,6 +145,8 @@ def _performer_tag(v: Any) -> str | None:
         return "InitiatorPerformer"
     if "from_field" in keys:
         return "FieldPerformer"
+    if "people_from_field" in keys:
+        return "PeopleFromFieldPerformer"
     if "role" in keys:
         return "RolePerformer"
     if "department" in keys:
@@ -151,13 +158,14 @@ Performer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
     | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")]
+    | Annotated[PeopleFromFieldPerformer, Tag("PeopleFromFieldPerformer")]
     | Annotated[RolePerformer, Tag("RolePerformer")],
     Discriminator(
         _performer_tag,
         custom_error_type="performer",
         custom_error_message=(
             "performer must be {department, level[, or_above]}, {initiator: true} "
-            "{from_field: <user field>} or {role: <key>}"
+            "{from_field: <user field>}, {people_from_field: <user field>} or {role: <key>}"
         ),
     ),
 ]
@@ -245,7 +253,8 @@ class OutcomeRef(_Model):
 
     task: str
     is_: str = Field(alias="is")
-    """One of the task's outcome ids."""
+    """One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+    withdrawn."""
 
 
 class OutcomeRule(_Model):
@@ -302,6 +311,19 @@ for _m in (AllOf, AnyOf, NotOf):
 Rule = Condition
 
 
+# ── priority (#250) ─────────────────────────────────────────────────────────
+
+PriorityLevel = Literal["low", "normal", "high", "urgent"]
+"""Operaton task priority 25, 50, 75 or 100."""
+PRIORITY_VALUES: dict[str, int] = {"low": 25, "normal": 50, "high": 75, "urgent": 100}
+
+
+class PriorityRule(_Model):
+    when: Rule
+    then: PriorityLevel
+    otherwise: PriorityLevel = "normal"
+
+
 # ── flows ───────────────────────────────────────────────────────────────────
 
 
@@ -311,6 +333,8 @@ class Outcome(_Model):
     to: str | None = None
     """A task id in the same stage, `@close` (close the case) or `@end`; default: next step."""
     comment_required: bool = False
+    sets_status: Id | None = None
+    """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."""
 
 
 class Option(_Model):
@@ -397,6 +421,15 @@ class Sla(_SlaModel):
     on_breach: Breach | None = None
 
 
+class ApprovalStatuses(_Model):
+    """Each a key of the flow's `statuses` (#231)."""
+
+    approved: Id | None = None
+    """Set by the last approval of the chain."""
+    rejected: Id | None = None
+    sent_back: Id | None = None
+
+
 class Approval(_Model):
     chain: list[DeptLevel] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
@@ -408,6 +441,7 @@ class Approval(_Model):
     """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
     sla: Sla | None = None
     """Applies to every approval step of the chain (#219)."""
+    sets_status: ApprovalStatuses | None = None
 
 
 class Route(_Model):
@@ -429,24 +463,56 @@ class Task(_Model):
     route: list[Route] = []
     sla: Sla | None = None
     """Due date, reminders, escalation and breach of the performer's step (#219)."""
+    priority: PriorityLevel | PriorityRule | None = None
+    """None: Operaton's default, 50 (#250)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
+    sets_status: Id | None = None
+    """A key of the flow's `statuses`: the case shows it once the task completes (#231)."""
 
 
 class ParallelGroup(_Model):
     parallel: list[Task] = Field(min_length=2)
 
 
+class StartCase(_Model):
+    flow: str
+    """The key of the flow whose case this step opens."""
+    map: dict[str, str] = {}
+    """Child start-form field <- field of this case filled before the step."""
+    wait: bool = False
+    """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
+
+
+class StartCaseStep(_Model):
+    """A step with no performer: the worker opens a case of another flow (#223)."""
+
+    id: Id
+    name: Text
+    start_case: StartCase
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
-        return "ParallelGroup" if "parallel" in v else "Task"
+        if "parallel" in v:
+            return "ParallelGroup"
+        return "StartCaseStep" if "start_case" in v else "Task"
     return type(v).__name__
 
 
 StageItem = Annotated[
-    Annotated[Task, Tag("Task")] | Annotated[ParallelGroup, Tag("ParallelGroup")],
+    Annotated[Task, Tag("Task")]
+    | Annotated[ParallelGroup, Tag("ParallelGroup")]
+    | Annotated[StartCaseStep, Tag("StartCaseStep")],
     Discriminator(_stage_item_tag),
 ]
+
+
+class StageStatuses(_Model):
+    """Each a key of the flow's `statuses` (#231)."""
+
+    start: Id | None = None
+    end: Id | None = None
 
 
 class Stage(_Model):
@@ -458,6 +524,7 @@ class Stage(_Model):
     tasks: list[StageItem] = Field(min_length=1)
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
+    sets_status: StageStatuses | None = None
 
 
 class Subflow(_Model):
@@ -499,6 +566,59 @@ class Start(_Model):
     form: str
 
 
+class StatusDef(_Model):
+    key: Id
+    label: Text
+    """What the case header and the case table show."""
+
+
+NotifyOn = str
+"""One of `task_assigned`, `approved`, `rejected`, `sent_back`, `stage_completed`, `case_completed`,
+`case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
+
+
+def _recipient_tag(v: Any) -> str | None:
+    if v in ("performer", "initiator"):
+        return v
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "role" in keys:
+        return "RolePerformer"
+    if "from_field" in keys:
+        return "FieldPerformer"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+Recipient = Annotated[
+    Annotated[Literal["performer"], Tag("performer")]
+    | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    Discriminator(
+        _recipient_tag,
+        custom_error_type="recipient",
+        custom_error_message=(
+            'notify "performer", "initiator", {department, level}, {role: <key>} '
+            "or {from_field: <user field>}"
+        ),
+    ),
+]
+
+
+class NotifyRule(_Model):
+    on: NotifyOn
+    to: Recipient
+    channel: Literal["email", "in_app"]
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -515,6 +635,12 @@ class Flow(_Model):
     """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
     correct_by: list[PolicyPerformer] | None = None
     """Who may correct a submitted value (#260). Unset: client admins only."""
+    statuses: list[StatusDef] = []
+    """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    notify: list[NotifyRule] | None = None
+    """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
+    app, approved and rejected to the initiator by email, escalated to its targets in the app);
+    `[]`: nobody."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
@@ -548,6 +674,8 @@ class FieldDef(_Model):
     older release keep its forms (S2-25)."""
     hidden: bool = False
     """Hidden from new forms; stored values are kept."""
+    multiple: bool = False
+    """user: several people (a list of user ids), for a `people_from_field` performer (#250)."""
 
 
 class Cell(_Model):

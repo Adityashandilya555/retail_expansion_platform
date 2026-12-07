@@ -136,12 +136,68 @@
           ],
           "default": null,
           "description": "Applies to every approval step of the chain (#219)."
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalStatuses"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
         "chain"
       ],
       "title": "Approval",
+      "type": "object"
+    },
+    "ApprovalStatuses": {
+      "additionalProperties": false,
+      "description": "Each a key of the flow's `statuses` (#231).",
+      "properties": {
+        "approved": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Set by the last approval of the chain."
+        },
+        "rejected": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sent_back": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ApprovalStatuses",
       "type": "object"
     },
     "Apps": {
@@ -605,6 +661,11 @@
           "default": false,
           "description": "Hidden from new forms; stored values are kept.",
           "type": "boolean"
+        },
+        "multiple": {
+          "default": false,
+          "description": "user: several people (a list of user ids), for a `people_from_field` performer (#250).",
+          "type": "boolean"
         }
       },
       "required": [
@@ -728,6 +789,29 @@
           ],
           "default": null,
           "description": "Who may correct a submitted value (#260). Unset: client admins only."
+        },
+        "statuses": {
+          "default": [],
+          "description": "The business statuses a case of this flow passes through, set by `sets_status` (#231).",
+          "items": {
+            "$ref": "#/$defs/StatusDef"
+          },
+          "type": "array"
+        },
+        "notify": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/NotifyRule"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app);\n`[]`: nobody."
         }
       },
       "required": [
@@ -985,6 +1069,49 @@
       "title": "NotOf",
       "type": "object"
     },
+    "NotifyRule": {
+      "additionalProperties": false,
+      "properties": {
+        "on": {
+          "type": "string"
+        },
+        "to": {
+          "oneOf": [
+            {
+              "const": "performer",
+              "type": "string"
+            },
+            {
+              "const": "initiator",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
+            },
+            {
+              "$ref": "#/$defs/FieldPerformer"
+            }
+          ]
+        },
+        "channel": {
+          "enum": [
+            "email",
+            "in_app"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "on",
+        "to",
+        "channel"
+      ],
+      "title": "NotifyRule",
+      "type": "object"
+    },
     "Option": {
       "additionalProperties": false,
       "properties": {
@@ -1057,6 +1184,19 @@
         "comment_required": {
           "default": false,
           "type": "boolean"
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."
         }
       },
       "required": [
@@ -1073,7 +1213,7 @@
           "type": "string"
         },
         "is": {
-          "description": "One of the task's outcome ids.",
+          "description": "One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or\nwithdrawn.",
           "type": "string"
         }
       },
@@ -1180,6 +1320,78 @@
         "parallel"
       ],
       "title": "ParallelGroup",
+      "type": "object"
+    },
+    "PeopleFromFieldPerformer": {
+      "additionalProperties": false,
+      "properties": {
+        "people_from_field": {
+          "description": "A `user` field with `multiple: true`: each person named in it may take the task (#250).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "people_from_field"
+      ],
+      "title": "PeopleFromFieldPerformer",
+      "type": "object"
+    },
+    "PriorityRule": {
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        },
+        "then": {
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "otherwise": {
+          "default": "normal",
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ],
+      "title": "PriorityRule",
       "type": "object"
     },
     "ReassignPolicy": {
@@ -1452,6 +1664,9 @@
               },
               {
                 "$ref": "#/$defs/ParallelGroup"
+              },
+              {
+                "$ref": "#/$defs/StartCaseStep"
               }
             ]
           },
@@ -1470,6 +1685,17 @@
           ],
           "default": null,
           "description": "Days a case may spend in this stage; longer shows it as overdue (S2-29)."
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StageStatuses"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1479,6 +1705,38 @@
         "tasks"
       ],
       "title": "Stage",
+      "type": "object"
+    },
+    "StageStatuses": {
+      "additionalProperties": false,
+      "description": "Each a key of the flow's `statuses` (#231).",
+      "properties": {
+        "start": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "end": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "StageStatuses",
       "type": "object"
     },
     "Start": {
@@ -1497,6 +1755,9 @@
                 "$ref": "#/$defs/FieldPerformer"
               },
               {
+                "$ref": "#/$defs/PeopleFromFieldPerformer"
+              },
+              {
                 "$ref": "#/$defs/RolePerformer"
               }
             ]
@@ -1513,6 +1774,79 @@
         "form"
       ],
       "title": "Start",
+      "type": "object"
+    },
+    "StartCase": {
+      "additionalProperties": false,
+      "properties": {
+        "flow": {
+          "description": "The key of the flow whose case this step opens.",
+          "type": "string"
+        },
+        "map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Child start-form field <- field of this case filled before the step.",
+          "type": "object"
+        },
+        "wait": {
+          "default": false,
+          "description": "True: the stage waits until the opened case ends, then routes on `<step>_result`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "flow"
+      ],
+      "title": "StartCase",
+      "type": "object"
+    },
+    "StartCaseStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the worker opens a case of another flow (#223).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "start_case": {
+          "$ref": "#/$defs/StartCase"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "start_case"
+      ],
+      "title": "StartCaseStep",
+      "type": "object"
+    },
+    "StatusDef": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the case header and the case table show.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "title": "StatusDef",
       "type": "object"
     },
     "Subflow": {
@@ -1590,6 +1924,9 @@
             },
             {
               "$ref": "#/$defs/FieldPerformer"
+            },
+            {
+              "$ref": "#/$defs/PeopleFromFieldPerformer"
             },
             {
               "$ref": "#/$defs/RolePerformer"
@@ -1688,10 +2025,44 @@
           "default": null,
           "description": "Due date, reminders, escalation and breach of the performer's step (#219)."
         },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "urgent"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/PriorityRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None: Operaton's default, 50 (#250)."
+        },
         "delegable": {
           "default": true,
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses`: the case shows it once the task completes (#231)."
         }
       },
       "required": [

@@ -238,6 +238,7 @@ def test_sections_show_only_what_the_level_sees() -> None:
     assert deal.fields == [
         {
             "key": "deal_notes",
+            "property": None,
             "label": "Deal notes",
             "type": "textarea",
             "value": "secret",
@@ -906,6 +907,110 @@ def test_department_reach_counts_a_stage_inside_a_running_subflow(
     reach = lambda d: asyncio.run(cases._reach_of(ctx, Conn(), frozenset(d), [case]))  # type: ignore[arg-type]  # noqa: E731
     assert reach({"legal"}) == {"MX-1"}
     assert reach({"bd"}) == set()  # bd has no stage inside it
+
+
+class _Rows:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    def mappings(self) -> "_Rows":
+        return self
+
+    def all(self) -> list[dict[str, Any]]:
+        return self.rows
+
+
+class _LinkConn:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows, self.sql = rows, ""
+
+    async def execute(self, statement: Any, params: dict[str, Any]) -> _Rows:
+        self.sql = str(statement)
+        mine = params["c"]
+        return _Rows([r for r in self.rows if mine in (r["parent_case_id"], r["child_case_id"])])
+
+
+def test_case_detail_shows_started_from_and_linked_cases() -> None:
+    site, vendor, legal = (uuid.uuid4() for _ in range(3))
+
+    def link(parent: uuid.UUID, child: uuid.UUID, p: str, c: str, step: str, result: str | None):
+        return {
+            "parent_case_id": parent,
+            "child_case_id": child,
+            "parent_code": p,
+            "child_code": c,
+            "step": step,
+            "result": result,
+        }
+
+    rows = [
+        link(site, vendor, "MX-0007", "VN-0001", "open_vendor", "completed"),
+        link(site, legal, "MX-0007", "LG-0001", "open_legal", None),
+    ]
+    conn = _LinkConn(rows)
+    started_from, linked = asyncio.run(cases.case_links(conn, vendor))  # type: ignore[arg-type]
+    assert started_from == cases.LinkedCase(site, "MX-0007", "open_vendor", "completed")
+    assert linked == []
+    started_from, linked = asyncio.run(cases.case_links(conn, site))  # type: ignore[arg-type]
+    assert started_from is None
+    assert [(c.code, c.step, c.result) for c in linked] == [
+        ("VN-0001", "open_vendor", "completed"),
+        ("LG-0001", "open_legal", None),
+    ]
+    assert "order by l.id" in conn.sql
+    # the route's model carries both
+    detail = cases_routes.CaseDetail.model_validate(
+        {
+            "code": "VN-0001",
+            "flow": "vendor",
+            "title": "t",
+            "status": "open",
+            "stages": [],
+            "fields": {},
+            "open_tasks": 0,
+            "my_tasks": 0,
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "release_version": 1,
+            "sections": [],
+            "tasks": [],
+            "history": [],
+            "events": [],
+            "started_from": {"id": site, "code": "MX-0007", "step": "open_vendor", "result": None},
+        }
+    )
+    assert detail.started_from is not None and detail.started_from.code == "MX-0007"
+    assert detail.linked == []
+
+
+def test_a_field_carries_its_property_from_any_form_of_the_release() -> None:
+    """S3-61: a step-form select has its options, a currency is a number; a document and a
+    computed field have none (the dialog builds its input from this)."""
+    from zm_compiler.forms import field_schema
+    from zm_schema.models import FieldDef, Option
+
+    defs = {
+        "site_type": FieldDef(
+            type="select", label="Site type", options=[Option(id="hi", label="High street")]
+        ),
+        "monthly_rent": FieldDef(type="currency", label="Monthly rent"),
+        "photo": FieldDef(type="document", label="Photo"),
+    }
+    step = {
+        "schema": {"properties": {k: field_schema(k, f) for k, f in defs.items()}},
+        "layout": [{"key": "s", "title": "S", "rows": [[{"field": k}] for k in defs]}],
+    }
+    props = cases.release_properties({"start:f": {"schema": {"properties": {}}}, "zm:site": step})
+    labels = {k: {"label": f.label, "type": f.type} for k, f in defs.items()}
+    [sec] = cases.sections(
+        step, {"site_type": "hi", "monthly_rent": 5, "photo": None}, labels, labels, props
+    )
+    by = {f["key"]: f["property"] for f in sec.fields}
+    assert by["site_type"]["x-zm-options"] == [{"id": "hi", "label": "High street"}]
+    assert by["monthly_rent"]["type"] == "number"
+    assert by["monthly_rent"]["x-zm-type"] == "currency"
+    assert by["photo"] is None
+    [bare] = cases.sections(step, {"monthly_rent": 5}, labels, labels)
+    assert all(f["property"] is None for f in bare.fields)
 
 
 def test_a_breach_shows_in_the_activity() -> None:

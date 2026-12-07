@@ -14,6 +14,7 @@ from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.groups import level_groups
 from zm_schema.models import (
+    PRIORITY_VALUES,
     Condition,
     DeptLevel,
     DueField,
@@ -24,9 +25,12 @@ from zm_schema.models import (
     LevelPerformer,
     Outcome,
     ParallelGroup,
+    PeopleFromFieldPerformer,
+    PriorityRule,
     RolePerformer,
     Sla,
     Stage,
+    StartCaseStep,
     SubflowUse,
     Task,
 )
@@ -53,6 +57,14 @@ APPROVAL_OUTCOMES = {
     "send_back": "Send back",
     "reject": "Reject",
 }
+
+
+START_CASE_TOPIC = "zm-start-case"
+
+
+def child_done_message(step_id: str) -> str:
+    """The message a worker correlates when the case a waiting step opened has ended (#223)."""
+    return f"zm_child_done__{step_id}"
 
 
 def process_key(client_slug: str, flow_key: str) -> str:
@@ -87,7 +99,21 @@ class _Compiler:
     def cond(self, rule: Condition) -> str:
         """A rule as JUEL (without `${}`), null-safe and escaped (#214)."""
         types = {k: f.type for k, f in self.wf.fields.items()}
-        return juel(rule, types, self.levels)
+        steps = {
+            item.id
+            for sub in self.wf.subflows.values()
+            for st in sub.stages
+            for item in st.tasks
+            if isinstance(item, StartCaseStep)
+        } | {
+            item.id
+            for flow in self.wf.flows
+            for st in flow.stages
+            if isinstance(st, Stage)
+            for item in st.tasks
+            if isinstance(item, StartCaseStep)
+        }
+        return juel(rule, types, self.levels, steps)
 
     def rule_fields(self, flow: Flow) -> list[str]:
         """Fields any rule or assignee of the flow reads: they must reach Operaton (D5)."""
@@ -98,8 +124,14 @@ class _Compiler:
                 found.append(key)
 
         for stage in flat_stage_models(self.wf, flow):
+            for item in stage.tasks:
+                if isinstance(item, StartCaseStep):  # the worker reads the map's values
+                    for name in item.start_case.map.values():
+                        add(name)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
+                if isinstance(t.priority, PriorityRule):  # read when the task is created (#250)
+                    rules.append(t.priority.when)
                 for rule in rules:
                     if isinstance(rule, LegacyRule):  # read as v1 did: any field key in the text
                         for name in IDENT.findall(rule.legacy):
@@ -109,10 +141,27 @@ class _Compiler:
                             add(name)
                 if isinstance(t.performer, FieldPerformer):
                     add(t.performer.from_field)
+                elif isinstance(t.performer, PeopleFromFieldPerformer):
+                    add(t.performer.people_from_field)
                 for sla in (t.sla, t.approval.sla if t.approval else None):
                     for key in _sla_fields(sla):  # a due date and a person to escalate to
                         add(key)
         return found
+
+    def priority_args(self, t: Task) -> dict[str, object]:
+        """`priority` for a user task (#250): a constant, or the one generated attribute
+        expression, built only from a validated rule (never author text, #213)."""
+        pr = t.priority
+        if pr is None:
+            return {}
+        if isinstance(pr, PriorityRule):
+            try:
+                c = self.cond(pr.when)
+            except CompileError as e:
+                raise CompileError(f"priority of {t.id}: {e}") from e
+            hi, lo = PRIORITY_VALUES[pr.then], PRIORITY_VALUES[pr.otherwise]
+            return {"priority": f"${{({c}) ? {hi} : {lo}}}"}
+        return {"priority": str(PRIORITY_VALUES[pr])}
 
     def form_fields(self, form_id: str | None) -> list[str]:
         if form_id is None:
@@ -340,6 +389,8 @@ class _Compiler:
             s = steps[i]
             if isinstance(s, ParallelGroup):
                 return f"enter{i}"
+            if isinstance(s, StartCaseStep):
+                return s.id
             return f"{s.id}_skip" if s.skip_if is not None else s.id
 
         p.node("start", "start", "Start")
@@ -364,9 +415,24 @@ class _Compiler:
                         p.flow(f"{t.id}_out", f"join{i}")
                         self.task(p, t, f"{t.id}_out", rule_fields, skips)
                 p.flow(f"join{i}", nxt)
+            elif isinstance(s, StartCaseStep):
+                self.start_case(p, s, nxt)
             else:
                 self.task(p, s, nxt, rule_fields, skips)
         return p
+
+    def start_case(self, p: Proc, step: StartCaseStep, nxt: str) -> None:
+        """A step the worker runs: it opens a case of another flow (#223), and with `wait` the
+        stage then waits for the message the worker correlates when that case ends."""
+        sid = step.id
+        p.node(sid, "external", step.name, topic=START_CASE_TOPIC)
+        self.routing[sid] = [f"{sid}_child", f"{sid}_result"]
+        if not step.start_case.wait:
+            p.flow(sid, nxt)
+            return
+        p.node(f"{sid}_wait", "message", step.name, message=child_done_message(sid))
+        p.flow(sid, f"{sid}_wait")
+        p.flow(f"{sid}_wait", nxt)
 
     def task(
         self,
@@ -399,6 +465,10 @@ class _Compiler:
             who = {"assignee": "${initiator}"}
         elif isinstance(perf, FieldPerformer):
             who = {"assignee": f"${{{perf.from_field}}}"}
+        elif isinstance(perf, PeopleFromFieldPerformer):
+            if not FIELD_KEY.fullmatch(perf.people_from_field):
+                raise CompileError(f"{perf.people_from_field!r} of {tid} is not a field key")
+            who = {"users": f"${{{perf.people_from_field}}}"}
         elif isinstance(perf, RolePerformer):
             who = {"groups": role_group(perf.role)}
         else:
@@ -418,6 +488,7 @@ class _Compiler:
                 next_group,
                 [g for g in str(who.get("groups", "")).split(",") if g],
             ),
+            **self.priority_args(t),
         )
         if t.sla is not None and t.sla.on_breach is not None:  # close_case, checked by the schema
             p.node(
@@ -486,11 +557,7 @@ class _Compiler:
         every = [st for sub in self.wf.subflows.values() for st in sub.stages]
         every += [st for flow in self.wf.flows for st in flow.stages if isinstance(st, Stage)]
         for stage in every:
-            found = [
-                x
-                for item in stage.tasks
-                for x in (item.parallel if hasattr(item, "parallel") else [item])
-            ]
+            found = _tasks(stage)
             if any(x.id == t.id for x in found):
                 return found
         return []
@@ -608,6 +675,7 @@ def _tasks(stage: Stage) -> list[Task]:
     return [
         t
         for item in stage.tasks
+        if not isinstance(item, StartCaseStep)
         for t in (item.parallel if isinstance(item, ParallelGroup) else [item])
     ]
 

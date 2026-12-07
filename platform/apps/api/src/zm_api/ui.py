@@ -23,7 +23,7 @@ from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
-from zm_schema.models import Apps, NavItem, Page
+from zm_schema.models import Apps, NavItem, Page, StartCaseStep
 from zm_schema.versioning import upgrade
 
 
@@ -59,6 +59,11 @@ class UiField(BaseModel):
     type: str
 
 
+class UiStatus(BaseModel):
+    key: str
+    label: str
+
+
 class UiFlow(BaseModel):
     key: str
     name: str
@@ -75,6 +80,8 @@ class UiFlow(BaseModel):
     document_fields: list[UiField] = []
     """The flow's document fields the user may see, in flow order (the document checklist, #53):
     those placed on its start form and its steps' forms."""
+    statuses: list[UiStatus] = []
+    """The flow's business statuses in flow order: the case table's status filter offers each."""
 
 
 class AppUi(BaseModel):
@@ -103,7 +110,7 @@ def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField
         for s in flat_stage_models(wf, flow)
         for item in s.tasks
         for t in (item.parallel if hasattr(item, "parallel") else [item])
-        if t.form
+        if not isinstance(t, StartCaseStep) and t.form
     ]
     seen: dict[str, UiField] = {}
     for form in forms:
@@ -191,6 +198,7 @@ def visible_ui(
             start_fields=form_fields(wf, f.start.form),
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
+            statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],
         )
         for f in wf.flows
     ]

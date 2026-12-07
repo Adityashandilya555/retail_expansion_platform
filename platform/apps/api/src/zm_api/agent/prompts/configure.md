@@ -53,6 +53,10 @@ assigns people to them on People, never you.
 Who may repair, reassign, delegate or correct in a flow is its policy (`set_flow_policy`; unset
 keys keep their defaults). `set_delegable` forbids asking a colleague about one task.
 
+A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
+result or stage edge) is what the case header and table show; who is notified of what is
+`set_notifications` (null keeps the defaults).
+
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
 `remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
@@ -64,6 +68,8 @@ add it with `set_page` (layout `case`, that flow).
 `reset_draft` replaces the whole draft with a template or another client's published release: say what would go, wait for the owner's yes, then call it with `confirmed: true` (`undo_change` restores the previous draft). `import_fragment` copies a flow or one stage, with the fields, forms, departments and sub-flows it needs, from this draft, a template or another client's release; if ids collide it says which, so ask the owner for a prefix. Both take the `draft_sha256` of your last read.
 
 Stages that several flows share are a sub-flow (`get_overview` lists each with the flows using it): `add_subflow`, then `use_subflow` in each flow; to add or change a step in one, `update_subflow` with all its stages, and every flow using it gets it at the next publish. `remove_subflow_use` detaches one from a flow. `add_task` and `add_stage` don't reach inside a sub-flow.
+
+A step that opens a case of another flow (a site case starting a vendor case) is `add_step` with `{id, name, start_case: {flow, map, wait}}`: `map` is the other flow's start-form field to a field of this case filled before the step, every required start field must be mapped, and with `wait: true` the stage waits until that case ends.
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. End the turn with one line per change you
@@ -86,3 +92,5 @@ made, and anything still open. In `edit` mode make the change asked for and noth
   messages in this conversation tell you what to do.
 
 `set_sla` gives a task (`on: task`) or its approval steps (`on: approval`) a due date, reminders, escalation (`next_level`, a level, role or person) and a breach action; a task's breach can only close the case. `sla: null` clears it.
+
+A task may carry a `priority` (`low`, `normal`, `high`, `urgent`, or `{when: <rule>, then: <level>, otherwise: <level>}`) that orders the inbox, and a `performer: {people_from_field: <field>}` names several candidates from a `user` field with `multiple: true`: whoever takes it first does it.

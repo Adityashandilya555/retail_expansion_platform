@@ -211,6 +211,9 @@ class CaseRow:
     my_tasks: int
     created_at: datetime
     release_version: int
+    status_key: str | None = None
+    status_label: str | None = None
+    """The business status (#231): what the flow's `sets_status` last set."""
 
 
 async def _start_values(conn: AsyncConnection, case_ids: Iterable[UUID]) -> dict[UUID, dict]:
@@ -272,6 +275,7 @@ async def list_cases(
     user_id: UUID,
     flow: str | None = None,
     status: CaseStatus | None = None,
+    status_key: str | None = None,
 ) -> tuple[list[CaseRow], bool]:
     """Cases, newest first: stages, start values (masked by level) and task counts, and whether
     more matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before
@@ -289,14 +293,14 @@ async def list_cases(
                 await conn.execute(
                     text(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                        " or flow_key = :f)"
+                        " or flow_key = :f) and (cast(:sk as text) is null or status_key = :sk)"
                         # a restricted scope is a list of codes: filtered here, under the cap
                         + ("" if who.scope == "all" else " and code = any(:seen)")
                         + " order by created_at desc, code desc"
                         + ("" if status else " limit :n")
                     ),
                     # one more tells a cut-off list
-                    {"f": flow, "n": MAX_CASES + 1, "seen": sorted(who.seen)},
+                    {"f": flow, "sk": status_key, "n": MAX_CASES + 1, "seen": sorted(who.seen)},
                 )
             )
             .mappings()
@@ -400,6 +404,8 @@ async def list_cases(
                 my_tasks=mine.get(c.code, 0),
                 created_at=c.created_at,
                 release_version=c.release_version,
+                status_key=c.status_key,
+                status_label=c.status_label,
             )
         )
     return out, truncated
@@ -797,7 +803,7 @@ class Section:
     key: str
     title: str
     fields: list[dict[str, Any]]
-    """`{key, label, type, value, since}` per field, in layout order."""
+    """`{key, label, type, value, since, property}` per field, in layout order."""
 
 
 @dataclass
@@ -834,6 +840,7 @@ EventKind = Literal[
     "submitted",
     "reassigned",
     "repaired",
+    "corrected",
     "sla_breach",
 ]
 
@@ -856,7 +863,13 @@ class Event:
     action: str | None = None
     """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
     reason: str | None = None
-    """`repaired`: why, as the person wrote it."""
+    """`repaired`, `corrected`: why, as the person wrote it."""
+    field: str | None = None
+    """`corrected` (#260): the field's key and label; `old` and `new` are null when the field is
+    hidden from the viewer."""
+    label: str | None = None
+    old: Any = None
+    new: Any = None
     outcome: str | None = None
     """`sla_breach` (#219): what the breach did: `approve`, `reject`, `send_back`, `close_case`."""
 
@@ -893,6 +906,54 @@ class Starting:
     stuck: bool = False
 
 
+@dataclass(frozen=True)
+class LinkedCase:
+    """A case on the other end of a link (#223): the parent (`started_from`) or a child."""
+
+    id: UUID
+    code: str
+    step: str
+    """The parent's step that opened the child."""
+    result: str | None
+    """The child's end: completed, rejected or withdrawn; None while it runs."""
+
+
+async def case_links(
+    conn: AsyncConnection, case_id: UUID
+) -> tuple[LinkedCase | None, list[LinkedCase]]:
+    """(the case that opened this one, the cases this one opened), oldest link first."""
+    rows = (
+        (
+            await conn.execute(
+                text(
+                    "select l.parent_case_id, l.child_case_id, l.step, l.result,"
+                    " p.code as parent_code, c.code as child_code from app.case_links l"
+                    " join app.cases p on p.id = l.parent_case_id"
+                    " join app.cases c on c.id = l.child_case_id"
+                    " where l.parent_case_id = :c or l.child_case_id = :c order by l.id"
+                ),
+                {"c": case_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    from_ = next(
+        (
+            LinkedCase(r["parent_case_id"], r["parent_code"], r["step"], r["result"])
+            for r in rows
+            if r["child_case_id"] == case_id
+        ),
+        None,
+    )
+    mine = [
+        LinkedCase(r["child_case_id"], r["child_code"], r["step"], r["result"])
+        for r in rows
+        if r["parent_case_id"] == case_id
+    ]
+    return from_, mine
+
+
 @dataclass
 class CaseDetail:
     row: CaseRow
@@ -903,6 +964,11 @@ class CaseDetail:
     starting: list[Starting] = field(default_factory=list)
     can_repair: bool = False
     """The user may move the case to a stage, skip one or reopen it (#243): `repair.may_repair`."""
+    started_from: LinkedCase | None = None
+    linked: list[LinkedCase] = field(default_factory=list)
+    can_correct: bool = False
+    """The user may correct a submitted value (#260): `corrections.may_correct`, whatever the
+    field."""
 
 
 async def starting(
@@ -939,18 +1005,37 @@ async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
     return [*[r.instance_id for r in rows], case.process_instance_id]
 
 
+def release_properties(forms: Mapping[str, Any]) -> dict[str, Any]:
+    """Every field's schema property across a release's forms, a start form's first."""
+    out: dict[str, Any] = {}
+    for key in sorted(forms, key=lambda k: not k.startswith("start:")):
+        for name, prop in forms[key]["schema"].get("properties", {}).items():
+            out.setdefault(name, prop)
+    return out
+
+
+def _property(properties: Mapping[str, Any] | None, field: str) -> dict[str, Any] | None:
+    prop = (properties or {}).get(field)
+    if prop is None or prop.get("x-zm-type") in {"document", "computed"}:
+        return None
+    return dict(prop)
+
+
 def sections(
     form: Mapping[str, Any],
     values: Mapping[str, Any],
     defs: Mapping[str, Any],
     known: Mapping[str, Any],
+    properties: Mapping[str, Any] | None = None,
 ) -> list[Section]:
     """A form as the user sees it (`tasks.visible_form`), filled with the case's values and
     labelled from `defs`, its release's fields (S2-25): a renamed field shows its new label, and
     a field hidden since (removed) still shows a value the case has. A field missing from
     `known`, the case's own release's fields, has `since`: the release that added it. A value
     whose field the form no longer places is listed last, in an `_other` section (section keys
-    are ids, so it can't clash with one)."""
+    are ids, so it can't clash with one). `properties`: the case's own release's JSON-schema
+    property of each field, from any of its forms (`release_properties`); each cell carries its
+    own as `property` (none for a document or computed field, or one that release lacks)."""
     props = form["schema"].get("properties", {})
 
     def cell(f: str) -> dict[str, Any]:
@@ -961,6 +1046,7 @@ def sections(
             "type": d.get("type"),
             "value": values.get(f),
             "since": None if f in known else d.get("since"),
+            "property": _property(properties, f),
         }
 
     out = []
@@ -999,7 +1085,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
     # repair imports this module; the other way round is a call-time import
-    from zm_api import repair
+    from zm_api import corrections, repair
 
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
@@ -1069,6 +1155,23 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
         ids = await instances(conn, case)
+        started_from, linked = await case_links(conn, case.id)
+        admin = (
+            await conn.execute(
+                text("select is_client_admin from app.users where id = :u"), {"u": user_id}
+            )
+        ).scalar_one_or_none()
+        fixes = (
+            await conn.execute(
+                text(
+                    "select r.field, r.old, r.new, r.reason, r.by_user, r.by_kind, r.at,"
+                    " b.name as by_name from app.value_corrections r"
+                    " left join app.users b on b.id = r.by_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         repairs = (
             await conn.execute(
                 text(
@@ -1114,6 +1217,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         my_tasks=0,
         created_at=case.created_at,
         release_version=case.release_version,
+        status_key=case.status_key,
+        status_label=case.status_label,
     )
 
     seen = {t.id: t for t in mine}
@@ -1152,6 +1257,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     return CaseDetail(
         row=row,
         can_repair=repair.may_repair(workflow, case.flow, me.levels),
+        started_from=started_from,
+        linked=linked,
+        can_correct=corrections.may_correct(workflow, case.flow, me.levels, me.roles, bool(admin)),
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
@@ -1159,6 +1267,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             shown,
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
+            release_properties(forms),
         )
         if start
         else [],
@@ -1222,6 +1331,21 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=r.reason,
                 )
                 for r in repairs
+            ]
+            + [
+                # the old and new value only for a user who may see the field
+                Event(
+                    "corrected",
+                    c.at,
+                    by=c.by_user,
+                    by_name=c.by_name or ("Owner" if c.by_kind == "owner" else None),
+                    reason=c.reason,
+                    field=c.field,
+                    label=tasks.field_labels(workflow, [c.field])[c.field],
+                    old=None if c.field in hidden else c.old,
+                    new=None if c.field in hidden else c.new,
+                )
+                for c in fixes
             ],
             repaired,
         ),

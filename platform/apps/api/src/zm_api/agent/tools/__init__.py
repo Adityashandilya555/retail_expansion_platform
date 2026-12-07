@@ -42,7 +42,7 @@ from zm_api.errors import (
 from zm_compiler import process_key
 from zm_schema import audience, catalogue, flat_stages
 from zm_schema.errors import loc_to_path
-from zm_schema.models import FieldType, Id
+from zm_schema.models import FieldType, Id, NotifyRule, StatusDef
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -262,6 +262,36 @@ class Delegable(_Edit):
     """False: nobody may ask a colleague to help with this step."""
 
 
+class Statuses(_Edit):
+    flow: str
+    statuses: list[StatusDef]
+    """The flow's business statuses, replacing any it has; empty = none."""
+
+
+class StatusTarget(_Args):
+    """What sets the status: a task (`task`), a task's outcome (`task` and `outcome`), an
+    approval's result (`task` and `result`) or a stage's edge (`stage` and `at`)."""
+
+    flow: str
+    task: str | None
+    outcome: str | None
+    stage: str | None
+    at: Literal["start", "end"] | None
+    result: Literal["approved", "rejected", "sent_back"] | None
+
+
+class SetsStatus(_Edit):
+    target: StatusTarget
+    key: str | None
+    """A key of the flow's statuses; null clears what the target sets."""
+
+
+class Notifications(_Edit):
+    flow: str
+    rules: list[NotifyRule] | None
+    """Who hears about what; null = the defaults, empty = nobody."""
+
+
 class NewTask(_Args):
     id: str
     """Unique in the draft: a letter, then letters, digits or `_`."""
@@ -389,6 +419,18 @@ class TaskIn(_Edit):
     """Flow key, from get_overview."""
     stage: str
     task: NewTask
+    before: str | None
+    """Insert before this task of the stage; null = at its end."""
+
+
+class StepIn(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+    step: dict[str, Any]
+    """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
+    child's start-form field <- a field of this case filled before the step; the draft's
+    validation checks it."""
     before: str | None
     """Insert before this task of the stage; null = at its end."""
 
@@ -755,6 +797,8 @@ def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
                 continue
             for i, item in enumerate(stage["tasks"]):
                 at = f"{base}/stages/{si}/tasks/{i}"
+                if "start_case" in item:  # a step has no performer or form (#223)
+                    continue
                 if "parallel" in item:
                     yield from ((f"{at}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
                 else:
@@ -1094,6 +1138,86 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
     return [*form, {"op": "replace", "path": _ptr("flows", i, "start"), "value": start}]
 
 
+def set_statuses(doc: Doc, a: Statuses) -> Patch:
+    """#231: the flow's statuses; a `sets_status` or rule naming one that goes is left for
+    validation to name."""
+    at = _ptr("flows", _flow(doc, a.flow))
+    return _set(
+        at, doc["flows"][_flow(doc, a.flow)], {"statuses": [s.model_dump() for s in a.statuses]}
+    )
+
+
+def _flow_task(doc: Doc, flow: str, task_id: str) -> tuple[str, Doc]:
+    """A task of `flow` or of a sub-flow it uses."""
+    fi = _flow(doc, flow)
+    prefixes = (_ptr("flows", fi) + "/",) + tuple(
+        _ptr("subflows", e["use"]) + "/" for e in doc["flows"][fi]["stages"] if "use" in e
+    )
+    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == task_id), None)
+    if found is None or not found[0].startswith(prefixes):
+        raise NotFound(f"No task '{task_id}' in flow '{flow}'")
+    return found
+
+
+def _member(at: str, holder: Doc, key: str, value: Any) -> Patch:
+    """`holder[key] = value`, or the member gone for None, if it was there."""
+    if value is None:
+        return [{"op": "remove", "path": f"{at}/{key}"}] if key in holder else []
+    return (
+        [] if holder.get(key) == value else [{"op": "add", "path": f"{at}/{key}", "value": value}]
+    )
+
+
+def _edge(at: str, holder: Doc, key: str, edge: str, status: str | None) -> Patch:
+    """One entry of a `sets_status` object (`holder[key]`), which goes when it empties."""
+    current = dict(holder.get(key) or {})
+    if status is None:
+        current.pop(edge, None)
+    else:
+        current[edge] = status
+    return _member(at, holder, key, current or None)
+
+
+def set_sets_status(doc: Doc, a: SetsStatus) -> Patch:
+    t = a.target
+    flow = doc["flows"][_flow(doc, t.flow)]
+    if a.key is not None and a.key not in {s["key"] for s in flow.get("statuses", [])}:
+        raise NotFound(f"No status '{a.key}' in flow '{t.flow}'")
+    if t.task is not None:
+        if t.stage is not None or t.at is not None or (t.outcome and t.result):
+            raise UnprocessableContent("Name a task alone, with an outcome, or with a result")
+        at, task = _flow_task(doc, t.flow, t.task)
+        if t.outcome is not None:
+            i = next(
+                (n for n, o in enumerate(task.get("outcomes", [])) if o["id"] == t.outcome), None
+            )
+            if i is None:
+                raise NotFound(f"No outcome '{t.outcome}' on task '{t.task}'")
+            return _member(f"{at}/outcomes/{i}", task["outcomes"][i], "sets_status", a.key)
+        if t.result is not None:
+            if "approval" not in task:
+                raise NotFound(f"Task {t.task} has no approval")
+            return _edge(f"{at}/approval", task["approval"], "sets_status", t.result, a.key)
+        return _member(at, task, "sets_status", a.key)
+    if t.stage is not None and t.at is not None and t.outcome is None and t.result is None:
+        at = _stage(doc, t.flow, t.stage)
+        return _edge(at, JsonPointer(at).resolve(doc), "sets_status", t.at, a.key)
+    raise UnprocessableContent("Name a task, or a stage with `at`")
+
+
+def set_notifications(doc: Doc, a: Notifications) -> Patch:
+    at = _ptr("flows", _flow(doc, a.flow))
+    flow = doc["flows"][_flow(doc, a.flow)]
+    if a.rules is None:  # the defaults
+        return [{"op": "remove", "path": f"{at}/notify"}] if "notify" in flow else []
+    rules = [r.model_dump() for r in a.rules]
+    return (
+        []
+        if flow.get("notify") == rules
+        else [{"op": "add", "path": f"{at}/notify", "value": rules}]
+    )
+
+
 def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
     """(index, kpi) of the KPIs measuring a stage only `flow` has: validation checks a KPI's
     stages against every flow's, so removing the flow would leave them unknown."""
@@ -1224,6 +1348,10 @@ def add_task(doc: Doc, a: TaskIn) -> Patch:
     return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": value}]
 
 
+def add_step(doc: Doc, a: StepIn) -> Patch:
+    return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": a.step}]
+
+
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
     at, task = _task(doc, a.task_id)
     return _set(at, task, a.model_dump(exclude={"task_id"}))
@@ -1312,6 +1440,7 @@ def explain_stage(doc: Doc, a: StageChanges) -> str:
         f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
         for item in stage["tasks"]
         for t in (item["parallel"] if "parallel" in item else [item])
+        if "start_case" not in t
         if t["performer"].get("department", a.department) != a.department
     ]
     if not others:
@@ -1327,7 +1456,10 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
         f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
     ]
     mine = [
-        t for item in stage["tasks"] for t in (item["parallel"] if "parallel" in item else [item])
+        t
+        for item in stage["tasks"]
+        for t in (item["parallel"] if "parallel" in item else [item])
+        if "start_case" not in t
     ]
     here = {t["id"] for t in mine}
     held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
@@ -1521,6 +1653,10 @@ def explain_levels(doc: Doc, a: Levels) -> str:
 def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
     at, task = _task(doc, a.task_id)
     value = a.model_dump(exclude_none=True)["outcomes"]
+    kept = {o["id"]: o["sets_status"] for o in task.get("outcomes", []) if o.get("sets_status")}
+    for o in value:  # an outcome that stays keeps the status it sets (#231)
+        if o["id"] in kept:
+            o["sets_status"] = kept[o["id"]]
     return _set(at, task, {"outcomes": value})  # none: the key goes
 
 
@@ -1534,6 +1670,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["send_back_to"] = a.send_back_to
         if sla := task.get("approval", {}).get("sla"):
             value["sla"] = sla  # replacing the chain keeps its SLA (#219)
+        if sets := task.get("approval", {}).get("sets_status"):
+            value["sets_status"] = sets  # and the statuses it sets (#231)
         if a.reject_reasons:
             for x in a.reject_reasons:  # as zm_schema's Option (the strict schema can't say it)
                 if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
@@ -2372,6 +2510,14 @@ TOOLS: dict[str, Tool] = {
         edit=add_task,
         summary=lambda a: f"Added task: {a.task.name}",
     ),
+    "add_step": Tool(
+        "Add a step that is not a task to a stage: one that opens a case of another flow"
+        " (`start_case`: flow, map, wait). With wait the stage waits until that case ends.",
+        StepIn,
+        edit=add_step,
+        summary=lambda a: f"Added step: {a.step.get('name', a.step.get('id', ''))}",
+        strict=False,
+    ),
     "update_task": Tool(
         "Set a task's name, performer, form and shown fields, all of them (start from get_task):"
         " a null form or empty show clears it. The id never changes.",
@@ -2396,6 +2542,39 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: (
             "Set flow "
             f"{a.flow}'s policy: {', '.join(sorted(a.model_fields_set - {'flow', 'draft_sha256'}))}"
+        ),
+        strict=False,
+    ),
+    # #226: explain_flow isn't on this base; when it lands it should list a flow's statuses,
+    # `sets_status` and notify rules next to its stages.
+    "set_statuses": Tool(
+        "Set a flow's business statuses (key and label, e.g. Vendor requested changes), replacing"
+        " any it has. The case header and table show the latest one a step or stage set.",
+        Statuses,
+        edit=set_statuses,
+        summary=lambda a: f"Statuses of {a.flow}: {', '.join(s.key for s in a.statuses) or 'none'}",
+        strict=False,
+    ),
+    "set_sets_status": Tool(
+        "Make a task, an outcome, an approval result or a stage's start or end set a status of"
+        " the flow (null clears it). target: {flow, task} | {flow, task, outcome} |"
+        " {flow, task, result: approved|rejected|sent_back} | {flow, stage, at: start|end}; the"
+        " other target keys null. An approval sets `approved` on its last step only.",
+        SetsStatus,
+        edit=set_sets_status,
+        summary=lambda a: f"Status set by {a.target.task or a.target.stage}: {a.key or 'none'}",
+        strict=False,
+    ),
+    "set_notifications": Tool(
+        "Set who a flow notifies: rules {on, to, channel}. on: task_assigned, approved, rejected,"
+        " sent_back, stage_completed, case_completed, case_withdrawn, due_soon, escalated or"
+        " status_changed:<key>. to: performer, initiator, {department, level}, {role} or"
+        " {from_field}. channel: email or in_app. null = the defaults; empty = nobody.",
+        Notifications,
+        edit=set_notifications,
+        summary=lambda a: (
+            f"Notifications of {a.flow}: "
+            + ("defaults" if a.rules is None else f"{len(a.rules)} rules")
         ),
         strict=False,
     ),

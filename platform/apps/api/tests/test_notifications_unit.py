@@ -1,0 +1,353 @@
+"""Case status and notifications (#231), API side, without the stack: a dict stands in for the
+client's database (it answers the few statements the code issues); the rules are the real ones."""
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import cases as cases_mod
+from zm_api import cases_routes, comments, notifications, tasks
+from zm_schema import WorkflowV1
+
+CASE_ID, RAJ, ANA, TAL = (uuid.uuid4() for _ in range(4))
+LABEL = "Vendor requested changes"
+RAW = {
+    "schema_version": 2,
+    "org": {
+        "departments": [
+            {
+                "key": "bd",
+                "name": "BD",
+                "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Lead"}],
+            }
+        ]
+    },
+    "flows": [
+        {
+            "key": "f",
+            "name": "F",
+            "case_label": "Site",
+            "case_code": {"pattern": "T-{seq:3}"},
+            "start": {"performers": [{"initiator": True}], "form": "start"},
+            "statuses": [
+                {"key": "vendor_changes", "label": LABEL},
+                {"key": "signed", "label": "Signed"},
+                {"key": "approved", "label": "Approved"},
+            ],
+            "stages": [
+                {
+                    "key": "s",
+                    "name": "S",
+                    "department": "bd",
+                    "tasks": [
+                        {
+                            "id": "lc_signature",
+                            "name": "LC signature",
+                            "performer": {"department": "bd", "level": 1},
+                            "sets_status": "signed",
+                            "outcomes": [
+                                {"id": "sign", "label": "Sign"},
+                                {
+                                    "id": "changes",
+                                    "label": "Vendor changes",
+                                    "sets_status": "vendor_changes",
+                                },
+                            ],
+                        },
+                        {
+                            "id": "review",
+                            "name": "Review",
+                            "performer": {"department": "bd", "level": 1},
+                            "approval": {
+                                "chain": [
+                                    {"department": "bd", "level": 1},
+                                    {"department": "bd", "level": 2},
+                                ],
+                                "sets_status": {"approved": "approved"},
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+    ],
+    "fields": {"site": {"type": "text", "label": "Site"}},
+    "forms": {"start": {"sections": [{"key": "a", "title": "A", "rows": [[{"field": "site"}]]}]}},
+}
+WORKFLOW = WorkflowV1.model_validate(RAW).model_dump(mode="json")
+APPR_1, APPR_2 = "review__appr_bd_L1", "review__appr_bd_L2"
+
+
+class Db:
+    """`ctx.db` and its connection: the case's status row, the events outbox, the bell."""
+
+    def __init__(self) -> None:
+        self.case: dict[str, Any] = {"status_key": None, "status_label": None, "status_at": None}
+        self.events: dict[str, dict[str, Any]] = {}
+        self.committed: set[uuid.UUID] = set()
+        self.task_key = "lc_signature"
+        self.notifications: list[dict[str, Any]] = []
+        self.sql: list[str] = []
+
+    def connect(self) -> "Db":
+        return self
+
+    begin = connect
+
+    async def __aenter__(self) -> "Db":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
+        sql, p = str(query), params or {}
+        self.sql.append(sql)
+        if "from app.submissions s join app.cases" in sql:
+            row = SimpleNamespace(
+                flow_key="f", release_version=1, task_def_key=self.task_key, workflow=WORKFLOW
+            )
+            return SimpleNamespace(one_or_none=lambda: row)
+        if "update app.cases set status_key" in sql:
+            old = self.case["status_at"]
+            ok = old is None or old <= p["at"]
+            if ok:
+                self.case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
+            return SimpleNamespace(rowcount=int(ok))
+        if "insert into app.events" in sql:
+            new = p["dedupe"] not in self.events
+            self.events.setdefault(p["dedupe"], {**p, "id": len(self.events) + 1})
+            return SimpleNamespace(scalar_one_or_none=lambda: 1 if new else None)
+        if "update app.submissions" in sql:
+            self.committed.add(p["id"])
+            return SimpleNamespace()
+        if "from app.notifications n" in sql:
+            rows = [
+                n
+                for n in self.notifications
+                if n["user"] == p["u"] and (not p["unread"] or not n["read"])
+            ]
+            return SimpleNamespace(mappings=lambda: iter(rows[: p["n"]]))
+        if "select count(*) from app.notifications" in sql:
+            n = sum(1 for x in self.notifications if x["user"] == p["u"] and not x["read"])
+            return SimpleNamespace(scalar_one=lambda: n)
+        if "update app.notifications set read_at" in sql:
+            for n in self.notifications:
+                if n["user"] == p["u"] and (p["ids"] is None or n["id"] in p["ids"]):
+                    n["read"] = True
+            return SimpleNamespace()
+        raise AssertionError(sql)
+
+
+def commit_with(
+    monkeypatch: pytest.MonkeyPatch, db: Db, task_key: str, outcome: str | None, sub_id: Any = None
+) -> uuid.UUID:
+    """`tasks.commit` of one decision on the fake database; the same submission id repeats it."""
+    sub_id = sub_id or uuid.uuid4()
+    db.task_key = task_key
+
+    async def submission(conn: Any, where: str, value: Any) -> tasks.Submission:
+        status = "committed" if value in db.committed else "completed"
+        return tasks.Submission(
+            id=value,
+            case_id=CASE_ID,
+            operaton_task_id="t1",
+            form_key=task_key,
+            release_version=1,
+            values={},
+            outcome=outcome,
+            comment=None,
+            status=status,  # type: ignore[arg-type]
+            attempts=0,
+            submitted_by=RAJ,
+            idempotency_key="k",
+        )
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "_submission", submission)
+    monkeypatch.setattr(tasks, "_insert_values", nothing)
+    monkeypatch.setattr(tasks, "_version_files", nothing)
+    asyncio.run(tasks.commit(SimpleNamespace(db=db), sub_id))
+    return sub_id
+
+
+def test_outcome_sets_status_shows_in_header_and_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = Db()
+    commit_with(monkeypatch, db, "lc_signature", "changes")
+    # the outcome's status wins over the task's own ("signed")
+    assert db.case["status_key"] == "vendor_changes"
+    assert db.case["status_label"] == LABEL
+    assert [e["kind"] for e in db.events.values()] == ["status_changed:vendor_changes"]
+    # the case as the list and the detail read it, then as the API shows it
+    case = tasks.Case(
+        id=CASE_ID,
+        code="MX-0001",
+        flow="f",
+        release_version=1,
+        process_instance_id="p",
+        created_at=datetime.now(UTC),
+        status_key=db.case["status_key"],
+        status_label=db.case["status_label"],
+    )
+    row = cases_mod.CaseRow(
+        code=case.code,
+        flow=case.flow,
+        title="Site",
+        status="open",
+        stages=[],
+        fields={},
+        open_tasks=0,
+        my_tasks=0,
+        created_at=case.created_at,
+        release_version=1,
+        status_key=case.status_key,
+        status_label=case.status_label,
+    )
+    shown = cases_routes.CaseRow(**cases_routes._row(row))
+    assert (shown.status_key, shown.status_label) == ("vendor_changes", LABEL)
+    # without an outcome of its own, the task's status applies
+    commit_with(monkeypatch, db, "lc_signature", "sign")
+    assert db.case["status_key"] == "signed"
+
+
+def test_last_approval_emits_one_approved_event_and_earlier_steps_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = Db()
+    commit_with(monkeypatch, db, APPR_1, "approve")
+    assert db.events == {} and db.case["status_key"] is None
+    last = commit_with(monkeypatch, db, APPR_2, "approve")
+    assert sorted(db.events) == [f"approved:{last}", f"status_changed:approved:{last}"]
+    assert db.case["status_label"] == "Approved"
+    # a rejection or a send back on any step has its own event
+    commit_with(monkeypatch, db, APPR_1, "reject")
+    commit_with(monkeypatch, db, APPR_1, "send_back")
+    kinds = [e["kind"] for e in db.events.values()]
+    assert kinds.count("rejected") == 1 and kinds.count("sent_back") == 1
+
+
+def test_commit_twice_emits_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = Db()
+    sub = commit_with(monkeypatch, db, APPR_2, "approve")
+    count = len(db.events)
+    commit_with(monkeypatch, db, APPR_2, "approve", sub)  # the reconciler repeats the commit
+    assert len(db.events) == count == 2
+
+    # and the same event written again is a no-op
+    async def again() -> bool:
+        return await notifications.emit(db, "approved", CASE_ID, f"approved:{sub}")  # type: ignore[arg-type]
+
+    assert asyncio.run(again()) is False
+
+
+def test_an_older_status_never_overwrites_a_newer_one() -> None:
+    db = Db()
+    new, old = datetime(2026, 12, 5, 10, tzinfo=UTC), datetime(2026, 12, 5, 9, tzinfo=UTC)
+
+    async def go() -> list[bool]:
+        return [
+            await notifications.set_case_status(db, CASE_ID, "a", "A", new),  # type: ignore[arg-type]
+            await notifications.set_case_status(db, CASE_ID, "b", "B", old),  # type: ignore[arg-type]
+        ]
+
+    assert asyncio.run(go()) == [True, False]
+    assert db.case["status_key"] == "a"
+
+
+def test_mention_creates_an_event() -> None:
+    db = Db()
+
+    class Conn(Db):
+        async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
+            if "insert into app.comments" in str(query):
+                row = (7, CASE_ID, None, None, RAJ, "hi", [ANA, TAL], [], datetime.now(UTC), None)
+                return SimpleNamespace(one=lambda: row)
+            return await super().execute(query, params)
+
+    db = Conn()
+    ctx = SimpleNamespace(db=db)
+    case = SimpleNamespace(id=CASE_ID)
+    row = asyncio.run(comments._insert(ctx, case, RAJ, "hi", None, [ANA, TAL, ANA], []))  # type: ignore[arg-type]
+    assert row.id == 7
+    assert sorted(db.events) == sorted([f"mentioned:7:{ANA}", f"mentioned:7:{TAL}"])
+    assert {e["kind"] for e in db.events.values()} == {"mentioned"}
+    assert all(e["actor"] == RAJ for e in db.events.values())
+
+
+def bell(db: Db, *, read: bool = False, user: uuid.UUID = ANA, n: int = 1) -> None:
+    for _ in range(n):
+        db.notifications.append(
+            {
+                "id": len(db.notifications) + 1,
+                "user": user,
+                "title": "t",
+                "link": "/cases/MX-0001",
+                "case_code": "MX-0001",
+                "at": datetime.now(UTC),
+                "read": read,
+            }
+        )
+
+
+def test_bell_count_and_mark_all_read() -> None:
+    db = Db()
+    bell(db, n=3)
+    bell(db, user=TAL, n=2)
+    ctx = SimpleNamespace(db=db)
+
+    async def go() -> tuple[int, int, int, int]:
+        before = await notifications.unread_count(ctx, ANA)  # type: ignore[arg-type]
+        await notifications.mark_read(ctx, ANA, [1])  # type: ignore[arg-type]
+        one = await notifications.unread_count(ctx, ANA)  # type: ignore[arg-type]
+        await notifications.mark_read(ctx, ANA, None)  # type: ignore[arg-type]
+        listed = await notifications.listed(ctx, ANA, unread=True)  # type: ignore[arg-type]
+        return before, one, await notifications.unread_count(ctx, ANA), len(listed)  # type: ignore[arg-type]
+
+    assert asyncio.run(go()) == (3, 2, 0, 0)
+    # someone else's rows were never touched
+    assert asyncio.run(notifications.unread_count(ctx, TAL)) == 2  # type: ignore[arg-type]
+
+
+def test_case_list_filters_by_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`list_cases` puts `?status_key=` into the SQL that reads the cases (before the cap)."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    class Stop(Exception):
+        pass
+
+    class Conn:
+        async def __aenter__(self) -> "Conn":
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+        async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
+            if "from app.cases where" in str(query):
+                seen.append((str(query), params or {}))
+                raise Stop
+            return SimpleNamespace()
+
+    async def inbox(*a: Any, **k: Any) -> list:
+        return []
+
+    async def person(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(levels={})
+
+    async def viewer(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(scope="all", seen=set())
+
+    monkeypatch.setattr(tasks, "list_tasks", inbox)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(cases_mod, "viewer", viewer)
+    ctx = SimpleNamespace(db=SimpleNamespace(connect=lambda: Conn()))
+    with pytest.raises(Stop):
+        asyncio.run(cases_mod.list_cases(ctx, RAJ, None, None, "vendor_changes"))  # type: ignore[arg-type]
+    sql, params = seen[0]
+    assert "status_key = :sk" in sql and params["sk"] == "vendor_changes"

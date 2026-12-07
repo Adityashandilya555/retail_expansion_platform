@@ -51,13 +51,35 @@
               "id": "bd_large",
               "name": "Large site check",
               "performer": {"department": "bd", "level": 2},
-              "skip_if": "area > 1000"
+              "skip_if": "area > 1000",
+              "priority": {"when": {"field": "area", "op": "gt", "value": 500}, "then": "urgent"}
             },
             {
               "parallel": [
                 {"id": "bd_lane_a", "name": "Check A", "performer": {"department": "bd", "level": 1}, "skip_if": "area > 1000"},
                 {"id": "bd_lane_b", "name": "Check B", "performer": {"from_field": "site_owner"}}
               ]
+            },
+            {
+              "id": "bd_open_follow_up",
+              "name": "Open a follow-up",
+              "start_case": {
+                "flow": "follow_up",
+                "map": {"site_name": "site_name", "area": "area", "site_owner": "site_owner"},
+                "wait": true
+              }
+            },
+            {
+              "id": "bd_after_follow_up",
+              "name": "Act on the follow-up",
+              "performer": {"department": "bd", "level": 1},
+              "skip_if": {"outcome": {"task": "bd_open_follow_up", "is": "rejected"}}
+            },
+            {
+              "id": "bd_peers",
+              "name": "Peer review",
+              "performer": {"people_from_field": "reviewers"},
+              "priority": "high"
             }
           ]
         },
@@ -93,6 +115,21 @@
         },
         {"use": "kyc", "key": "kyc_step", "after": ["legal"]}
       ]
+    },
+    {
+      "key": "follow_up",
+      "name": "Follow-up",
+      "case_label": "Follow-up",
+      "case_code": {"pattern": "FU-{seq:3}"},
+      "start": {"performers": [{"department": "bd", "level": 1, "or_above": true}], "form": "start"},
+      "stages": [
+        {
+          "key": "review",
+          "name": "Review",
+          "department": "bd",
+          "tasks": [{"id": "fu_review", "name": "Review", "performer": {"department": "bd", "level": 1}}]
+        }
+      ]
     }
   ],
   "subflows": {
@@ -118,7 +155,8 @@
   "fields": {
     "site_name": {"type": "text", "label": "Site name", "required": true},
     "area": {"type": "number", "label": "Area", "required": true},
-    "site_owner": {"type": "user", "label": "Site owner", "required": true}
+    "site_owner": {"type": "user", "label": "Site owner", "required": true},
+    "reviewers": {"type": "user", "label": "Reviewers", "multiple": true}
   },
   "forms": {
     "start": {
@@ -126,7 +164,7 @@
         {
           "key": "s",
           "title": "Site",
-          "rows": [[{"field": "site_name"}], [{"field": "area"}], [{"field": "site_owner"}]]
+          "rows": [[{"field": "site_name"}], [{"field": "area"}], [{"field": "site_owner"}], [{"field": "reviewers"}]]
         }
       ]
     }

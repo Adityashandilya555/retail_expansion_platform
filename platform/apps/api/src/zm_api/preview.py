@@ -157,7 +157,9 @@ def _sees(
 
 
 def _stage_tasks(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
-    return [t for item in stage["tasks"] for t in item.get("parallel", [item])]
+    return [
+        t for item in stage["tasks"] for t in item.get("parallel", [item]) if "start_case" not in t
+    ]
 
 
 def _fixtures(

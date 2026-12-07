@@ -454,3 +454,103 @@ def test_two_processes_with_one_key_are_refused(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(compiled, "validate", lambda *_, **__: [])
     with pytest.raises(CompileError, match="two processes would have the key"):
         compile(wf, "ec")
+
+
+def _every_bd() -> ET.Element:
+    return ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
+
+
+def test_start_case_is_an_external_task_on_zm_start_case() -> None:
+    root = _every_bd()
+    (svc,) = [
+        s for s in root.iter(f"{{{NS['bpmn']}}}serviceTask") if s.get("id") == "bd_open_follow_up"
+    ]
+    assert svc.get(OP + "type") == "external" and svc.get(OP + "topic") == "zm-start-case"
+    assert svc.get("name") == "Open a follow-up"
+    r = compile(every_construct(), "ec")
+    assert {"bd_open_follow_up_child", "bd_open_follow_up_result"} <= set(
+        r.routing_vars["bd_open_follow_up"]
+    )
+    assert "bd_open_follow_up" not in r.forms  # no performer, no form
+
+
+def test_wait_adds_a_message_catch_named_for_the_step() -> None:
+    root = _every_bd()
+    (catch,) = list(root.iter(f"{{{NS['bpmn']}}}intermediateCatchEvent"))
+    assert catch.get("id") == "bd_open_follow_up_wait"
+    ref = catch.find("bpmn:messageEventDefinition", NS).get("messageRef")
+    assert ref == "Msg_bd_open_follow_up"
+    (msg,) = list(root.iter(f"{{{NS['bpmn']}}}message"))
+    assert msg.get("id") == ref and msg.get("name") == "zm_child_done__bd_open_follow_up"
+    flows = {
+        (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    }
+    assert ("bd_open_follow_up", "bd_open_follow_up_wait") in flows
+    assert ("bd_open_follow_up_wait", "bd_after_follow_up_skip") in flows
+    # without `wait` there is no catch and no message
+    wf = json.loads(EVERY.read_text())
+    step = next(
+        t for t in wf["flows"][0]["stages"][0]["tasks"] if t.get("id") == "bd_open_follow_up"
+    )
+    step["start_case"]["wait"] = False
+    # the step whose rule reads the result goes: a step that doesn't wait has none
+    stage = wf["flows"][0]["stages"][0]
+    stage["tasks"] = [t for t in stage["tasks"] if t.get("id") != "bd_after_follow_up"]
+    xml = compile(doc(wf), "ec").bpmn["zm_ec__every__bd.bpmn"]
+    assert b"intermediateCatchEvent" not in xml and b"<bpmn:message " not in xml
+
+
+def test_a_rule_on_a_steps_result_reads_the_result_variable() -> None:
+    root = _every_bd()
+    flows = list(root.iter(f"{{{NS['bpmn']}}}sequenceFlow"))
+    skips = [
+        f.find("bpmn:conditionExpression", NS).text
+        for f in flows
+        if f.get("sourceRef") == "bd_after_follow_up_skip"
+        and f.find("bpmn:conditionExpression", NS) is not None
+    ]
+    assert "${(bd_open_follow_up_result == 'rejected')}" in skips
+    # a task's outcome still reads `<task>_outcome`
+    from zm_compiler.conditions import juel
+    from zm_schema.models import OutcomeRule
+
+    rule = OutcomeRule.model_validate({"outcome": {"task": "t", "is": "ok"}})
+    assert juel(rule, {}, {}) == "(t_outcome == 'ok')"
+    assert juel(rule, {}, {}, {"t"}) == "(t_result == 'ok')"
+
+
+# ── priority and named candidates (#250) ──
+
+
+def test_priority_level_and_rule_compile() -> None:
+    root = _bd()
+    ts = {x.get("id"): x for x in root.iter(f"{BPMN}userTask")}
+    assert ts["bd_peers"].get(OP + "priority") == "75"
+    # the typed condition, as `cond()` writes it (null-safe)
+    assert ts["bd_large"].get(OP + "priority") == "${((area != null && area > 500)) ? 100 : 50}"
+    assert ts["bd_route"].get(OP + "priority") is None
+    raw = json.loads(EVERY.read_text())
+    tasks = raw["flows"][0]["stages"][0]["tasks"]
+    large = next(t for t in tasks if t.get("id") == "bd_large")
+    # a field only the priority rule reads still reaches Operaton (D5)
+    raw["fields"]["rush"] = {"type": "yes_no", "label": "Rush"}
+    raw["forms"]["start"]["sections"][0]["rows"].append([{"field": "rush"}])
+    large["priority"] = {"when": {"field": "rush", "op": "is_true"}, "then": "urgent"}
+    assert "rush" in compile(doc(raw), "ec").routing_vars["start:every"]
+    # a rule over a field that doesn't exist never compiles
+    large["priority"] = {"when": {"field": "nowhere", "op": "is_true"}, "then": "urgent"}
+    with pytest.raises(Exception, match="priority"):
+        compile(doc(raw), "ec")
+
+
+def test_people_from_field_compiles_candidate_users() -> None:
+    r = compile(every_construct(), "ec")
+    ts = {
+        x.get("id"): x
+        for x in ET.fromstring(r.bpmn["zm_ec__every__bd.bpmn"]).iter(f"{BPMN}userTask")
+    }
+    peers = ts["bd_peers"]
+    assert peers.get(OP + "candidateUsers") == "${reviewers}"
+    assert peers.get(OP + "candidateGroups") is None
+    assert peers.get(OP + "assignee") is None
+    assert "reviewers" in r.routing_vars["start:every"]

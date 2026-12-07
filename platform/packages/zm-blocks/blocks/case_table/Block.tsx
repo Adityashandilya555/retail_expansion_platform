@@ -1,4 +1,4 @@
-import { Chip, Code, Group, Stack, Text, TextInput } from "@mantine/core";
+import { Chip, Code, Group, Select, Stack, Text, TextInput } from "@mantine/core";
 import { DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
@@ -10,7 +10,8 @@ import { StartCase } from "../../src/StartCase";
 type Props = { flow?: string; columns?: string[]; stages?: string[] };
 
 
-/** case_table v1 (S1-25, #92): a flow's cases, e.g. the Sites list. A row opens the case page.
+/** case_table v1 (S1-25, #92): a flow's cases, e.g. the Sites list. A row opens the case page. The
+ * `status_label` column and a status Select (`?status=<key>`) show the business status (S3-33).
  * A kpi_strip tile picked in the URL (`?kpi=`, #94) shows the cases it counts instead of the stage
  * chips, so the table and the tile agree; the table's own `stages` still apply. A user who may
  * start the flow gets "New <case>" (S3-02). */
@@ -20,7 +21,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const cases = useCases(flow?.key);
+  const cases = useCases(flow?.key, params.get("status"));
   if (!flow) throw new Error("the release has no flow");
 
   const label = flow.case_label;
@@ -29,6 +30,9 @@ export function CaseTable({ props, ui }: BlockProps) {
   const picked = params.getAll("stage");
   const tile = tileOf(params.get("kpi"));
   const term = search.trim().toLowerCase();
+  // the flow's business statuses (S3-33): one Select option each; the API filters by the chosen one
+  const statuses = flow.statuses.map((x) => ({ value: x.key, label: x.label }));
+  const business = params.get("status");
   const rows = (cases.data?.rows ?? []).filter((c) => {
     const at = currentStage(c.stages)?.key ?? "";
     return (
@@ -70,6 +74,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       ),
       sortValue: (c) => c.status,
     },
+    status_label: { key: "status_label", header: "Business status", render: (c) => c.status_label ?? "—", sortValue: (c) => c.status_label ?? "" },
     age: { key: "age", header: "Days in stage", align: "right", render: (c) => <Num value={daysIn(c)} />, sortValue: (c) => daysIn(c) ?? -1 },
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },
@@ -116,6 +121,26 @@ export function CaseTable({ props, ui }: BlockProps) {
           <span />
         )}
         <Group gap="sm" align="flex-end">
+          {statuses.length > 0 && (
+            <Select
+              aria-label="Filter by business status"
+              placeholder="Any status"
+              data={statuses}
+              value={business}
+              clearable
+              onChange={(key) =>
+                setParams(
+                  (p) => {
+                    if (key) p.set("status", key);
+                    else p.delete("status");
+                    return p;
+                  },
+                  { replace: true },
+                )
+              }
+              w={200}
+            />
+          )}
           <TextInput
             type="search"
             aria-label={`Search ${plural}`}
