@@ -246,8 +246,9 @@ async def publish(
             decided = await decisions.load(conn)
             wf, release = _compile(slug, draft, published, decided)
             await _refuse_dropped_flows_with_open_cases(ctx, conn, wf)
-            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment
-            messages = await sandbox.check_release(slug, release)
+            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment;
+            # a sandbox that is down or slow is skipped (fail_open), the engine below still refuses
+            messages = await sandbox.check_release(slug, release, fail_open=True)
             if messages:
                 raise BadRequest("The process engine refused the release", engine=messages)
 

@@ -141,7 +141,8 @@ def evaluate(
         groups = level_groups(levels or {}, cond.initiator_in, 1, or_above=True)
         return bool(_items(values.get("initiator_groups")) & set(groups))
     if isinstance(cond, OutcomeRule):
-        return values.get(f"{cond.outcome.task}_outcome") == cond.outcome.is_
+        task = cond.outcome.task  # a task's outcome, or a waiting start-case step's result
+        return cond.outcome.is_ in (values.get(f"{task}_outcome"), values.get(f"{task}_result"))
     if isinstance(cond, StageRule):
         return values.get(f"{cond.stage}_result") == cond.is_
     if isinstance(cond, LegacyRule):

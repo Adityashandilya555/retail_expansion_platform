@@ -111,6 +111,66 @@ def test_a_block_key_is_not_a_step_id(minimal: dict[str, Any]) -> None:
     assert [e.path for e in errors] == [f"{AT}[1].key"]
 
 
+STOP = [{"id": "ok", "label": "OK"}, {"id": "stop", "label": "Stop", "to": "@end"}]
+
+
+def test_end_inside_a_lane_is_refused(minimal: dict[str, Any]) -> None:
+    lanes = {"key": "both", "lanes": [[step("x", outcomes=STOP)], [step("y")]]}
+    errors = validate(with_items(minimal, lanes))
+    assert [e.path for e in errors] == [f"{AT}[1].lanes[0][0].outcomes[1].to"]
+    assert "can't end the stage" in errors[0].message
+    assert "wait forever" in errors[0].message
+
+
+def test_end_inside_a_lane_is_refused_in_a_nested_decision(minimal: dict[str, Any]) -> None:
+    inner = decision()
+    inner["branches"][0]["steps"] = [step("cfo_review", outcomes=STOP)]
+    lanes = {"key": "both", "lanes": [[inner], [step("y")]]}
+    errors = validate(with_items(minimal, lanes))
+    assert [e.path for e in errors] == [f"{AT}[1].lanes[0][0].branches[0].steps[0].outcomes[1].to"]
+
+
+def test_end_inside_a_branch_of_an_all_decision_is_refused(minimal: dict[str, Any]) -> None:
+    d = decision("all")
+    d["branches"][0]["steps"] = [step("cfo_review", outcomes=STOP)]
+    errors = validate(with_items(minimal, d))
+    assert [e.path for e in errors] == [f"{AT}[1].branches[0].steps[0].outcomes[1].to"]
+    d["otherwise"] = [step("note", outcomes=STOP)]
+    errors = validate(with_items(minimal, d))
+    assert len(errors) == 2
+
+
+def test_end_in_the_sequence_or_a_first_branch_is_valid(minimal: dict[str, Any]) -> None:
+    d = decision()  # `first`: one way only, so ending there leaves nothing waiting
+    d["branches"][0]["steps"] = [step("cfo_review", outcomes=STOP)]
+    assert validate(with_items(minimal, step("x", outcomes=STOP), d)) == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["done", "start", "a_gw", "x_skip", "q_gw", "b__split", "b__join", "c__appr_1", "d__lane"],
+)
+def test_a_block_key_the_compiler_uses_for_its_nodes_is_refused(
+    minimal: dict[str, Any], key: str
+) -> None:
+    d = decision()
+    d["key"] = key
+    errors = validate(with_items(minimal, step("a"), step("x"), d))
+    assert [e.path for e in errors] == [f"{AT}[3].key"]
+    assert "reserved" in errors[0].message
+    lanes = {"key": key, "lanes": [[step("p")], [step("q")]]}
+    assert [e.path for e in validate(with_items(minimal, lanes))] == [f"{AT}[1].key"]
+
+
+def test_a_block_key_equal_to_a_tasks_gateway_id_is_refused(minimal: dict[str, Any]) -> None:
+    d = decision()
+    d["key"] = "bd_qualify_skip"
+    errors = validate(with_items(minimal, d))
+    assert [e.path for e in errors] == [f"{AT}[1].key"]
+    d["key"] = "bd_qualify_gate"
+    assert validate(with_items(minimal, d)) == []
+
+
 def test_a_parallel_group_becomes_lanes() -> None:
     doc = {
         "schema_version": 3,
@@ -120,3 +180,28 @@ def test_a_parallel_group_becomes_lanes() -> None:
     }
     tasks = upgrade(doc)["flows"][0]["stages"][0]["tasks"]
     assert tasks[1] == {"key": "two_lanes", "lanes": [[step("two")], [step("three")]]}
+
+
+def test_a_start_case_step_in_a_lane_reads_only_what_came_before_its_block(
+    two_flows: dict[str, Any],
+) -> None:
+    """#215 with #223: a start-case step may sit in a lane; its map reads what is filled before
+    the block (not a field the other lane fills), and a block key can't take its wait's name."""
+    step = {
+        "id": "open_closure",
+        "name": "Open a closure",
+        "start_case": {"flow": "store_closure", "map": {"site_name": "site_name"}, "wait": True},
+    }
+    stage = two_flows["flows"][0]["stages"][0]
+    stage["tasks"] = [{"key": "side", "lanes": [[step], [stage["tasks"][0]]]}]
+    assert validate(two_flows) == []
+    late = copy.deepcopy(two_flows)
+    late["flows"][0]["stages"][0]["tasks"][0]["lanes"][0][0]["start_case"]["map"] = {
+        "site_name": "monthly_rent"
+    }
+    assert [e.path for e in validate(late)] == [
+        "flows[0].stages[0].tasks[0].lanes[0][0].start_case.map.site_name"
+    ]
+    clash = copy.deepcopy(two_flows)
+    clash["flows"][0]["stages"][0]["tasks"][0]["key"] = "open_closure_wait"
+    assert [e.path for e in validate(clash)] == ["flows[0].stages[0].tasks[0].key"]

@@ -1,4 +1,6 @@
 {
+  "blank/zm_golden__main.bpmn": "a963759fbd720244429aa140c7e07aaebb089e75005dc88f34cd1644597e5ed1",
+  "blank/zm_golden__main__work.bpmn": "d2f2f7fedd21e18d46bd1fc8c6b72357113d77049c5300bfd36201b4aab6bd89",
   "matrix-retail/zm_golden__store_launch.bpmn": "63af96b837d3d37e746a245a44ff7c9b367efe15cacfaffde73b2598628662a7",
   "matrix-retail/zm_golden__store_launch__bd_loi.bpmn": "7a80f20c4464f015d8e15b234b151c1e10a2542945daf0649f3c61581098eba2",
   "matrix-retail/zm_golden__store_launch__bd_qualification.bpmn": "d3435957f61ed5a7d492c917013f308cf682b0d15c28231ad8b90d16e9a94f26",
@@ -16,8 +18,10 @@
   "qsr/zm_golden__store_launch__statutory.bpmn": "cb7918e41a0eaf14c87bfb4ac043d7520ed589f6f35cc54edd452b40d07a3d49",
   "qsr/zm_golden__store_launch__store_design.bpmn": "56b3a8e3c370d7b2b47a846f1e23991a3d6d8f825b040d85edef9fcd4872b3b1",
   "every_construct/zm_golden__every.bpmn": "9c03f18e139dee4d9deacfc172c6a53c33ec9846a8859ac2ebbd7edc020aadf5",
-  "every_construct/zm_golden__every__bd.bpmn": "eb89e17db0f616977867dd3df265797de251a1e09b44f9ec33a1bc41b5bbf599",
-  "every_construct/zm_golden__every__legal.bpmn": "3422847f4873dd83430b78843ab727b48a34da051ed6cb3f62714d04fdf52fab",
+  "every_construct/zm_golden__every__bd.bpmn": "119e394a6a5208180183217a7398032b837d5d09a78e17329579fc9052f89243",
+  "every_construct/zm_golden__every__legal.bpmn": "8ea563d876da01a12aef371930c9161e593fc550943d93a58655ffe6a52da762",
+  "every_construct/zm_golden__follow_up.bpmn": "2cbf5e1fa05d1093b732bb65ebc210c39d8ed97d39752b3bd43c162b3641b9f0",
+  "every_construct/zm_golden__follow_up__review.bpmn": "cf20890baa1287dcc5ec92453b9f3206cf853a8b43a49d1a22afdfbc100ee9af",
   "every_construct/zm_golden__sub__kyc.bpmn": "1a0d6a465c6282e354793b7e3315bb3bbb12c6d7ee501fb8eb93d1951257bdd6",
   "every_construct/zm_golden__sub__kyc__aml.bpmn": "817155cc3bbf4aec399e0d72c2e1157cc8c9d4a2fe5bc0676a1a664010fe0b53",
   "every_construct/zm_golden__sub__kyc__id_check.bpmn": "97e4c3785a84b08acf49fd99aefeddbd562f82dc18b25d87dc73047b8803b3b1"

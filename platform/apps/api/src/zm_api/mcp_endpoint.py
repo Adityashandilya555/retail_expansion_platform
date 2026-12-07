@@ -13,6 +13,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args
 from uuid import UUID
@@ -31,6 +32,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import ApiError, NotFound, TooManyRequests, Unauthorized
 from zm_api.owner_tokens import TokenOwner
 from zm_api.registry import get_client
+from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
 
@@ -131,7 +133,10 @@ async def client_context(request: Request, client_id: Any) -> ClientContext:
         row = await get_client(conn, "id", cid)
     if row is None:
         raise NotFound("No such client: use an `id` from list_clients")
-    return await request.app.state.resolver.context(row)
+    ctx = await request.app.state.resolver.context(row)
+    sources = PlatformSources(request.app.state.resolver, request.app.state.platform)
+    # a copy sharing the engines (never closed): an owner may read other clients' releases
+    return replace(ctx, sources=sources)
 
 
 async def call_tool(request: Request, name: str, args: dict[str, Any]) -> types.CallToolResult:

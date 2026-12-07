@@ -15,12 +15,13 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from zm_api import settings, tasks
 from zm_api.errors import ApiError, BadRequest, EngineMessage
@@ -28,7 +29,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import Release
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import steps_in, tasks_in
 
 _log = logging.getLogger(__name__)
 SOURCE = "zm-sandbox"
@@ -37,15 +38,21 @@ INITIATOR = "sim-initiator"
 Json = dict[str, Any]
 MAX_STEPS = 200
 """A script's completions at most, `auto` included: a loop that never ends stops here."""
+BUDGET_SECONDS = 60.0
+"""One simulation's whole time on the engine; a script that needs more is refused."""
+PUBLISH_TIMEOUT = 10.0
+"""Each call of the publish path: a slow sandbox mustn't hold Publish (and its lock) for long."""
+ORPHAN_AGE = timedelta(minutes=15)
+"""A sandbox deployment older than this belongs to a call that never cleaned up."""
 
 
-def client() -> OperatonClient | None:
+def client(timeout: float = 30.0) -> OperatonClient | None:
     """The sandbox engine, or None while `SANDBOX_OPERATON_URL` isn't set."""
     found = settings.sandbox_operaton()
     if found is None:
         return None
     url, auth = found
-    return OperatonClient(url, auth=auth, client="sandbox", timeout=30.0)
+    return OperatonClient(url, auth=auth, client="sandbox", timeout=timeout)
 
 
 def _messages(e: OperatonError) -> list[EngineMessage]:
@@ -54,10 +61,23 @@ def _messages(e: OperatonError) -> list[EngineMessage]:
     return engine_messages(e.details) if e.details is not None else []
 
 
+async def sweep(engine: OperatonClient) -> None:
+    """Deletes the sandbox's orphans: deployments of ours older than `ORPHAN_AGE` (a failed
+    delete, a crash mid-call, a deploy that timed out after the engine committed it). Failures
+    only log: the call that asked for the sweep goes on."""
+    try:
+        old = await engine.deployments_before(SOURCE, datetime.now(UTC) - ORPHAN_AGE)
+        for d in old:
+            await engine.delete_deployment(d["id"])
+    except ApiError:
+        _log.warning("sandbox: couldn't clear old deployments", exc_info=True)
+
+
 @contextlib.asynccontextmanager
 async def deployed(engine: OperatonClient, slug: str, release: Release) -> AsyncIterator[Json]:
     """The release deployed to the sandbox for the block, deleted after it whatever happens.
-    BadRequest naming the engine's messages when it refuses the release."""
+    BadRequest naming the engine's messages when it refuses the release. Older orphans go first."""
+    await sweep(engine)
     name = f"sandbox-{slug}-{uuid.uuid4().hex}"
     try:
         deployment = await engine.deploy(name, release.bpmn, source=SOURCE)
@@ -71,14 +91,20 @@ async def deployed(engine: OperatonClient, slug: str, release: Release) -> Async
     finally:
         try:
             await engine.delete_deployment(deployment["id"])
-        except ApiError:  # left for the sandbox's own cleanup; it holds no client data
+        except ApiError:  # the next call's sweep removes it; it holds no client data
             _log.warning("sandbox: couldn't delete deployment %s", deployment["id"])
 
 
-async def check_release(slug: str, release: Release) -> list[EngineMessage]:
+async def check_release(
+    slug: str, release: Release, *, fail_open: bool = False
+) -> list[EngineMessage]:
     """The engine's objections to `release` ([] = it deploys). Empty while no sandbox is set:
-    Publish then goes on as before."""
-    engine = client()
+    Publish then goes on as before.
+
+    `fail_open` is the publish path: short timeouts, and a sandbox that is down, slow or
+    refuses our credentials (an OperatonError with no parse report) is logged and answered with
+    [], so Publish goes on; the client's own engine still refuses bad BPMN, atomically."""
+    engine = client(PUBLISH_TIMEOUT if fail_open else 30.0)
     if engine is None:
         return []
     try:
@@ -86,6 +112,15 @@ async def check_release(slug: str, release: Release) -> list[EngineMessage]:
             return []
     except BadRequest as e:
         return list(e.engine or [])
+    except OperatonError as e:
+        if not fail_open:
+            raise
+        _log.warning(
+            "sandbox: unavailable, publishing without its check (%s, status %s)",
+            e.op,
+            e.upstream_status,
+        )
+        return []
     finally:
         await engine.aclose()
 
@@ -93,21 +128,45 @@ async def check_release(slug: str, release: Release) -> list[EngineMessage]:
 # --- simulate ------------------------------------------------------------------------------------
 
 
+def _all_required(schema: dict[str, Any]) -> None:
+    """The agent's tool schema lists every property as required (a model fills them all); the
+    defaults only spare the callers that build a step in code."""
+    schema["required"] = list(schema.get("properties", {}))
+
+
 class ScriptStep(BaseModel):
     """One move of a simulated case: complete an open task, run the open tasks on their first
     outcome until none is left (`auto`), or let time pass (`advance`)."""
 
-    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+    model_config = ConfigDict(
+        extra="forbid", use_attribute_docstrings=True, json_schema_extra=_all_required
+    )
 
-    task: str | None
+    task: str | None = None
     """The task (or approval step) id to complete; null with `auto` or `advance`."""
-    values: dict[str, Any]
+    values: dict[str, Any] = Field(default_factory=dict)
     """What its form sends."""
-    outcome: str | None
+    outcome: str | None = None
     """Its button; null = its first (an approval step: `approve`)."""
-    auto: bool
-    advance: str | None
+    auto: bool = False
+    advance: str | None = None
     """An ISO duration, e.g. `P2D`: timers due by then fire."""
+
+    @model_validator(mode="after")
+    def _one_move(self) -> "ScriptStep":
+        moves = [
+            name
+            for name, on in (("task", self.task), ("auto", self.auto), ("advance", self.advance))
+            if on
+        ]
+        if len(moves) != 1:
+            raise ValueError(
+                "a step is exactly one of `task`, `auto` or `advance`"
+                + (f" (got {' and '.join(moves)})" if moves else "")
+            )
+        if self.task is None and (self.values or self.outcome is not None):
+            raise ValueError("`values` and `outcome` belong to a `task` step")
+        return self
 
 
 class Script(BaseModel):
@@ -117,7 +176,7 @@ class Script(BaseModel):
     """The start form's values."""
     initiator_groups: list[str]
     """The initiator's level groups, e.g. `["bd__L1"]`; empty = the flow's first starter's."""
-    steps: list[ScriptStep]
+    steps: list[ScriptStep] = Field(max_length=MAX_STEPS)
 
 
 class Traced(BaseModel):
@@ -169,6 +228,15 @@ class _Case:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
         self.done: list[Traced] = []
         self.timers: list[str] = []
+        self.offset = timedelta()
+        """Time passed so far: `advance` adds to it, so P1D then P1D reaches a 2-day timer."""
+        self.began = time.monotonic()
+
+    def check_budget(self) -> None:
+        if time.monotonic() - self.began > BUDGET_SECONDS:
+            raise BadRequest(
+                f"The simulation ran past its {BUDGET_SECONDS:.0f} s budget; use fewer steps"
+            )
 
     async def settle(self, definitions: Sequence[str]) -> None:
         """Runs the async continuations (a stage's start, #261) until none is left, so the open
@@ -215,7 +283,12 @@ class _Case:
         await self.engine.complete(task["id"], engine_values)
 
     async def advance(self, by: timedelta, definitions: Sequence[str]) -> None:
-        due = (datetime.now(UTC) + by).isoformat(timespec="milliseconds").replace("+00:00", "+0000")
+        self.offset += by
+        due = (
+            (datetime.now(UTC) + self.offset)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "+0000")
+        )
         for d in definitions:
             for job in await self.engine.jobs(
                 {"processDefinitionId": d, "timers": "true", "dueDates": f"lt_{due}"}
@@ -253,40 +326,53 @@ async def simulate(
             **tasks.initiator_up(workflow, flow, groups),
         }
         key = f"SIM-{uuid.uuid4().hex[:12]}"
-        instance = await engine.start(main["id"], business_key=key, values=values)
-        case = _Case(engine, workflow, release, key)
-        await case.settle(definitions)
-        moves = 0
-        for step in script.steps:
-            if step.advance:
-                await case.advance(_duration(step.advance), definitions)
-            elif step.auto:
-                while moves < MAX_STEPS and (open_now := await case.open_tasks()):
-                    await case.complete(open_now[0], {}, None)
-                    moves += 1
-                    await case.settle(definitions)
-                continue
-            elif step.task:
-                matching = [
-                    t for t in await case.open_tasks() if t["taskDefinitionKey"] == step.task
-                ]
-                if not matching:
-                    open_ids = [t["taskDefinitionKey"] for t in await case.open_tasks()]
-                    raise BadRequest(
-                        f"'{step.task}' isn't open (step {len(case.done) + 1}); open: "
-                        + (", ".join(open_ids) or "nothing")
-                    )
-                await case.complete(matching[0], step.values, step.outcome)
-                moves += 1
+        n = 0  # the script step being run, from 1 (0 = the start)
+        try:
+            instance = await engine.start(main["id"], business_key=key, values=values)
+            case = _Case(engine, workflow, release, key)
             await case.settle(definitions)
-            if moves >= MAX_STEPS:
-                break
-        open_tasks = [await case.traced(t, None) for t in await case.open_tasks()]
-        names = ["case_status", *(f"m_{st['key']}" for st in flow["stages"])]
-        found = {
-            v["name"]: v.get("value")
-            for v in await engine.history_variables([instance["id"]], names)
-        }
+            moves = 0
+            for n, step in enumerate(script.steps, 1):  # noqa: B007
+                case.check_budget()
+                if step.advance:
+                    await case.advance(_duration(step.advance), definitions)
+                elif step.auto:
+                    while moves < MAX_STEPS and (open_now := await case.open_tasks()):
+                        case.check_budget()
+                        await case.complete(open_now[0], {}, None)
+                        moves += 1
+                        await case.settle(definitions)
+                    continue
+                elif step.task:
+                    matching = [
+                        t for t in await case.open_tasks() if t["taskDefinitionKey"] == step.task
+                    ]
+                    if not matching:
+                        open_ids = [t["taskDefinitionKey"] for t in await case.open_tasks()]
+                        raise BadRequest(
+                            f"'{step.task}' isn't open (step {n}); open: "
+                            + (", ".join(open_ids) or "nothing")
+                        )
+                    await case.complete(matching[0], step.values, step.outcome)
+                    moves += 1
+                await case.settle(definitions)
+                if moves >= MAX_STEPS:
+                    break
+            open_tasks = [await case.traced(t, None) for t in await case.open_tasks()]
+            names = ["case_status", *(f"m_{st['key']}" for st in flow["stages"])]
+            found = {
+                v["name"]: v.get("value")
+                for v in await engine.history_variables([instance["id"]], names)
+            }
+            n = 0  # the reads below are no step's
+            path = await _path(engine, key)
+        except OperatonError as e:
+            if e.upstream_message is None and e.upstream_status is None:
+                raise  # the sandbox itself didn't answer: a 502, not the draft's fault
+            where = f"step {n}" if n else "the start or the final reads"
+            raise BadRequest(
+                f"The process engine failed at {where}: {e.upstream_message or e.op}"
+            ) from None
         status = found.get("case_status")
         stages = {
             st["key"]: found[f"m_{st['key']}"]
@@ -299,7 +385,7 @@ async def simulate(
             open_tasks=open_tasks,
             case_status=status,
             stages=stages,
-            path=await _path(engine, key),
+            path=path,
         )
 
 
@@ -345,8 +431,14 @@ _UNARY = {
 }
 
 
-def rule_words(rule: Any, fields: Mapping[str, Any], names: Mapping[str, str] = {}) -> str:  # noqa: B006
-    """A condition (schema v2+) in plain words; `names`: department key → name."""
+def rule_words(
+    rule: Any,
+    fields: Mapping[str, Any],
+    names: Mapping[str, str] = {},  # noqa: B006
+    steps: Mapping[str, str] = {},  # noqa: B006
+) -> str:
+    """A condition (schema v2+) in plain words; `names`: department key → name, `steps`: task id
+    → name."""
     if not isinstance(rule, dict):
         return str(rule)
 
@@ -354,13 +446,14 @@ def rule_words(rule: Any, fields: Mapping[str, Any], names: Mapping[str, str] = 
         return (fields.get(key) or {}).get("label") or key
 
     if "all" in rule:
-        return " and ".join(f"({rule_words(r, fields, names)})" for r in rule["all"])
+        return " and ".join(f"({rule_words(r, fields, names, steps)})" for r in rule["all"])
     if "any" in rule:
-        return " or ".join(f"({rule_words(r, fields, names)})" for r in rule["any"])
+        return " or ".join(f"({rule_words(r, fields, names, steps)})" for r in rule["any"])
     if "not" in rule:
-        return f"not ({rule_words(rule['not'], fields, names)})"
+        return f"not ({rule_words(rule['not'], fields, names, steps)})"
     if "outcome" in rule:
-        return f"{rule['outcome']['task']} chose {rule['outcome']['is']}"
+        task = rule["outcome"]["task"]
+        return f"{steps.get(task, task)} chose {rule['outcome']['is']}"
     if "stage" in rule:
         return f"stage {rule['stage']} was {rule['is']}"
     if "initiator_at_least" in rule:
@@ -387,6 +480,9 @@ def _who(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, st
         return (
             f"the person in {(fields.get(p['from_field']) or {}).get('label') or p['from_field']}"
         )
+    if "people_from_field" in p:  # #251: any one of several people
+        key = p["people_from_field"]
+        return f"one of the people in {(fields.get(key) or {}).get('label') or key}"
     if "role" in p:
         return f"the {p['role']} role"
     return f"{names.get(p['department'], p['department'])} L{p['level']}" + (
@@ -402,58 +498,77 @@ def _approver(link: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping
 
 
 def _items(
-    items: Sequence[Json], fields: Mapping[str, Any], names: Mapping[str, str], pad: str
+    items: Sequence[Json],
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    pad: str,
+    steps: Mapping[str, str] = {},  # noqa: B006
+    version: int = policy.ALLOW_SELF_FROM,
 ) -> list[str]:
+    """`steps`: task id → name; `version`: the document's schema version."""
     out: list[str] = []
     for item in items:
         if "lanes" in item:
             out.append(f"{pad}- At once, then wait for all:")
             for i, lane in enumerate(item["lanes"], 1):
                 out.append(f"{pad}  - Lane {i}:")
-                out += _items(lane, fields, names, pad + "    ")
+                out += _items(lane, fields, names, pad + "    ", steps, version)
         elif "branches" in item:
             how = "every branch that holds" if item.get("mode") == "all" else "the first that holds"
             out.append(f"{pad}- {item['name']} ({how}):")
             for b in item["branches"]:
-                out.append(f"{pad}  - {b['label']}, if {rule_words(b['when'], fields, names)}:")
-                out += _items(b["steps"], fields, names, pad + "    ")
+                when = rule_words(b["when"], fields, names, steps)
+                out.append(f"{pad}  - {b['label']}, if {when}:")
+                out += _items(b["steps"], fields, names, pad + "    ", steps, version)
             other = item.get("otherwise") or []
             out.append(f"{pad}  - Otherwise:" + ("" if other else " go on"))
-            out += _items(other, fields, names, pad + "    ")
+            out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "start_case" in item:  # #223: no performer, the worker opens the case
+            sc = item["start_case"]
+            wait = ", and waits until it ends" if sc.get("wait") else ""
+            out.append(f"{pad}- {item['name']}: opens a {sc['flow']} case{wait}")
         else:
-            out += _task(item, fields, names, pad)
+            out += _task(item, fields, names, pad, steps, version)
     return out
 
 
-def _task(t: Json, fields: Mapping[str, Any], names: Mapping[str, str], pad: str) -> list[str]:
+def _task(
+    t: Json,
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    pad: str,
+    steps: Mapping[str, str] = {},  # noqa: B006
+    version: int = policy.ALLOW_SELF_FROM,
+) -> list[str]:
     out = [f"{pad}- {t['name']}: {_who(t['performer'], fields, names)}"]
     if t.get("skip_if"):
-        out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names)}")
+        out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     for o in t.get("outcomes") or []:
         to = o.get("to")
         where = {None: "goes on", "@close": "closes the case", "@end": "ends the stage"}.get(
-            to, f"goes to {to}"
+            to, f"goes to {steps.get(to, to)}"
         )
         out.append(f"{pad}  [{o['label']}] {where}")
     for r in t.get("route") or []:
-        out.append(f"{pad}  if {rule_words(r['when'], fields, names)}: goes to {r['to']}")
+        when = rule_words(r["when"], fields, names, steps)
+        out.append(f"{pad}  if {when}: goes to {steps.get(r['to'], r['to'])}")
     approval = t.get("approval")
     if approval:
-        steps = []
+        approvers = []
         for link in approval["chain"]:
             words = _approver(link, fields, names)
             if link.get("when"):
-                words += f" (only if {rule_words(link['when'], fields, names)})"
-            steps.append(words)
-        self_ok = "" if policy.allows_self(approval, 3) else "; not by whoever submitted it"
+                words += f" (only if {rule_words(link['when'], fields, names, steps)})"
+            approvers.append(words)
+        self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
         on_reject = approval.get("on_reject", "close_case")
         if on_reject == "end_stage":
             self_ok += "; a reject ends only this stage"
         elif isinstance(on_reject, dict):
-            self_ok += f"; a reject sends it back to {on_reject['to']}"
-        out.append(f"{pad}  then approved by: {' → '.join(steps)}{self_ok}")
+            self_ok += f"; a reject sends it back to {steps.get(on_reject['to'], on_reject['to'])}"
+        out.append(f"{pad}  then approved by: {' → '.join(approvers)}{self_ok}")
     return out
 
 
@@ -465,9 +580,12 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         raise BadRequest(f"No flow '{flow_key}'")
     fields = workflow.get("fields", {})
     names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
+    version = workflow.get("schema_version") or policy.ALLOW_SELF_FROM
+    stages = flat_stages(workflow, flow)
+    steps = {t["id"]: t["name"] for st in stages for t in steps_in(st["tasks"])}
     starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
-    for st in flat_stages(workflow, flow):
+    for st in stages:
         after = st.get("after") or []
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += f", after {', '.join(after)}" if after else ", from the start"
@@ -476,5 +594,5 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         if st.get("run_if"):
             head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
         lines.append(head + ":")
-        lines += _items(st["tasks"], fields, names, "  ")
+        lines += _items(st["tasks"], fields, names, "  ", steps, version)
     return "\n".join(lines)

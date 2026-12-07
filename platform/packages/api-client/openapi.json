@@ -306,6 +306,35 @@
         "title": "Asked",
         "type": "object"
       },
+      "AutoStart": {
+        "properties": {
+          "key": {
+            "description": "The date rule's key, or the scheduled flow's.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "date_rule",
+              "schedule"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "What the case header says: the rule key, or \"Every <every>\".",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "label"
+        ],
+        "title": "AutoStart",
+        "type": "object"
+      },
       "AwayIn": {
         "properties": {
           "cover": {
@@ -508,6 +537,12 @@
       },
       "CaseDetail": {
         "properties": {
+          "can_correct": {
+            "default": false,
+            "description": "The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.",
+            "title": "Can Correct",
+            "type": "boolean"
+          },
           "can_repair": {
             "default": false,
             "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
@@ -549,6 +584,15 @@
             "title": "History",
             "type": "array"
           },
+          "linked": {
+            "default": [],
+            "description": "The cases this case's steps opened, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/LinkedCase"
+            },
+            "title": "Linked",
+            "type": "array"
+          },
           "my_tasks": {
             "title": "My Tasks",
             "type": "integer"
@@ -577,6 +621,28 @@
             "title": "Stages",
             "type": "array"
           },
+          "started_automatically": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoStart"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when a date rule or a schedule started the case (issue 246), by the system user."
+          },
+          "started_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkedCase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case whose step opened this one (issue 223), with the child's own result."
+          },
           "starting": {
             "default": [],
             "description": "Stages the case is moving to (issue 261): the step before them is done, and the engine starts\nthem within seconds. Show \"Moving to <name>\u2026\"; `stuck`, \"waiting for the owner\".",
@@ -594,6 +660,29 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Key"
+          },
+          "status_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The business status the flow's `sets_status` last set (S3-33); null before any.",
+            "title": "Status Label"
           },
           "tasks": {
             "items": {
@@ -738,6 +827,29 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Key"
+          },
+          "status_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The business status the flow's `sets_status` last set (S3-33); null before any.",
+            "title": "Status Label"
           },
           "title": {
             "description": "The case's first text start field (e.g. the site's name), else its code.",
@@ -1401,6 +1513,158 @@
         "title": "ClientOverview",
         "type": "object"
       },
+      "CommentEdit": {
+        "properties": {
+          "body": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "CommentEdit",
+        "type": "object"
+      },
+      "CommentIn": {
+        "properties": {
+          "body": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "file_ids": {
+            "default": [],
+            "description": "Confirmed uploads of yours (at most 20), attached to the comment.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "File Ids",
+            "type": "array"
+          },
+          "mentions": {
+            "default": [],
+            "description": "People who can see the case (at most 20); they are told once notifications exist.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Mentions",
+            "type": "array"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An open task of the case: the comment belongs to it. Absent: a comment on the case.",
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "CommentIn",
+        "type": "object"
+      },
+      "CommentOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "format": "uuid",
+            "title": "Author",
+            "type": "string"
+          },
+          "author_name": {
+            "title": "Author Name",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "edited_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited At"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileRef"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "mentions": {
+            "items": {
+              "$ref": "#/components/schemas/PersonRef"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
+          "task_def_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Def Key"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "task_def_key",
+          "author",
+          "author_name",
+          "body",
+          "mentions",
+          "files",
+          "at",
+          "edited_at"
+        ],
+        "title": "CommentOut",
+        "type": "object"
+      },
       "ConversationIn": {
         "additionalProperties": false,
         "properties": {
@@ -1478,6 +1742,86 @@
           "started_at"
         ],
         "title": "ConversationOut",
+        "type": "object"
+      },
+      "CorrectionIn": {
+        "properties": {
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "value",
+          "reason"
+        ],
+        "title": "CorrectionIn",
+        "type": "object"
+      },
+      "CorrectionOut": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "new": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "old": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "old",
+          "new"
+        ],
+        "title": "CorrectionOut",
+        "type": "object"
+      },
+      "CorrectionPreviewOut": {
+        "properties": {
+          "already_ran": {
+            "description": "Names of the finished stages whose routing read the field.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Already Ran",
+            "type": "array"
+          },
+          "routing": {
+            "description": "The new value reaches the engine: the field (or a computed one reading it) is read by a\nroute or a skip rule.",
+            "title": "Routing",
+            "type": "boolean"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when `already_ran` isn't empty.",
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "routing",
+          "already_ran",
+          "warning"
+        ],
+        "title": "CorrectionPreviewOut",
         "type": "object"
       },
       "DecisionOut": {
@@ -1895,6 +2239,18 @@
             ],
             "title": "By Name"
           },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`corrected`: the field's key and label, and its values (null when hidden from the user).",
+            "title": "Field"
+          },
           "from_name": {
             "anyOf": [
               {
@@ -1916,10 +2272,61 @@
               "stage_closed",
               "submitted",
               "reassigned",
-              "repaired"
+              "repaired",
+              "corrected",
+              "sla_breach"
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "old": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject",
+                  "send_back",
+                  "close_case"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`sla_breach`: what the breach did.",
+            "title": "Outcome"
           },
           "reason": {
             "anyOf": [
@@ -1930,7 +2337,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: why.",
+            "description": "`repaired`, `corrected`: why.",
             "title": "Reason"
           },
           "stage": {
@@ -2045,6 +2452,18 @@
               }
             ],
             "description": "The value before (raw JSON); null for the first."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A correction's reason.",
+            "title": "Reason"
           },
           "source": {
             "enum": [
@@ -2260,6 +2679,19 @@
             "title": "Label",
             "type": "string"
           },
+          "property": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The field's JSON-schema property in the case's own release (type, options, bounds), for an\ninput of its kind; none for a document or computed field.",
+            "title": "Property"
+          },
           "since": {
             "anyOf": [
               {
@@ -2367,6 +2799,25 @@
         "title": "FileOut",
         "type": "object"
       },
+      "FileRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "FileRef",
+        "type": "object"
+      },
       "FlowCases": {
         "properties": {
           "count": {
@@ -2383,6 +2834,28 @@
           "count"
         ],
         "title": "FlowCases",
+        "type": "object"
+      },
+      "FollowUpIn": {
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the task returns to the holder's Now list: in the future; null clears it.",
+            "title": "At"
+          }
+        },
+        "required": [
+          "at"
+        ],
+        "title": "FollowUpIn",
         "type": "object"
       },
       "FormOut": {
@@ -2709,6 +3182,48 @@
           "name"
         ],
         "title": "Level",
+        "type": "object"
+      },
+      "LinkedCase": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "enum": [
+                  "completed",
+                  "rejected",
+                  "withdrawn"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the child ended; null while it runs.",
+            "title": "Result"
+          },
+          "step": {
+            "description": "The parent's step that opened the child.",
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "step"
+        ],
+        "title": "LinkedCase",
         "type": "object"
       },
       "LoginIn": {
@@ -3097,6 +3612,46 @@
         "title": "NewOwnerToken",
         "type": "object"
       },
+      "NotificationOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "link": {
+            "description": "Where it leads in the app: the case (`/cases/<code>`), or the task.",
+            "title": "Link",
+            "type": "string"
+          },
+          "read": {
+            "title": "Read",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "link",
+          "case_code",
+          "at",
+          "read"
+        ],
+        "title": "NotificationOut",
+        "type": "object"
+      },
       "OpenTaskOut": {
         "properties": {
           "assignee": {
@@ -3376,8 +3931,27 @@
         "title": "PersonOut",
         "type": "object"
       },
+      "PersonRef": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "PersonRef",
+        "type": "object"
+      },
       "Preferences": {
-        "description": "A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:\nthe client's, then the preset's). The shell skips accents it doesn't know, so the accent list\nlives only there.",
+        "description": "A user's appearance (#93, D19) and notification mail (S3-33); null = no choice yet (scheme:\nauto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so\nthe accent list lives only there.",
         "properties": {
           "accent": {
             "anyOf": [
@@ -3406,6 +3980,21 @@
               }
             ],
             "title": "Color Scheme"
+          },
+          "email_notifications": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Notifications"
           }
         },
         "title": "Preferences",
@@ -3442,6 +4031,21 @@
               }
             ],
             "title": "Color Scheme"
+          },
+          "email_notifications": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Notifications"
           }
         },
         "title": "PreferencesIn",
@@ -3632,6 +4236,28 @@
           "sha256"
         ],
         "title": "PublishOut",
+        "type": "object"
+      },
+      "ReadIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The notifications to mark read; null: every one of mine.",
+            "title": "Ids"
+          }
+        },
+        "title": "ReadIn",
         "type": "object"
       },
       "ReasonOut": {
@@ -4741,6 +5367,18 @@
             "title": "Prefill",
             "type": "object"
           },
+          "read_only_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a step the user is a candidate for is read-only to them: separation of duties.",
+            "title": "Read Only Reason"
+          },
           "show": {
             "additionalProperties": true,
             "description": "Read-only values from earlier steps, by field key.",
@@ -4804,9 +5442,35 @@
             "title": "Created",
             "type": "string"
           },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the task is due (its SLA); null without one.",
+            "title": "Due"
+          },
           "flow": {
             "title": "Flow",
             "type": "string"
+          },
+          "follow_up": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Until when the holder put it aside; null: no follow-up.",
+            "title": "Follow Up"
           },
           "form_key": {
             "anyOf": [
@@ -4827,6 +5491,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "priority": {
+            "default": 50,
+            "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
+            "title": "Priority",
+            "type": "integer"
           },
           "stage": {
             "anyOf": [
@@ -4893,9 +5563,35 @@
             "title": "Created",
             "type": "string"
           },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the task is due (its SLA); null without one.",
+            "title": "Due"
+          },
           "flow": {
             "title": "Flow",
             "type": "string"
+          },
+          "follow_up": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Until when the holder put it aside; null: no follow-up.",
+            "title": "Follow Up"
           },
           "form_key": {
             "anyOf": [
@@ -4916,6 +5612,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "priority": {
+            "default": 50,
+            "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
+            "title": "Priority",
+            "type": "integer"
           },
           "stage": {
             "anyOf": [
@@ -4944,6 +5646,39 @@
         "title": "TeamTaskOut",
         "type": "object"
       },
+      "TemplateIn": {
+        "properties": {
+          "key": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "TemplateIn",
+        "type": "object"
+      },
       "TemplateOut": {
         "properties": {
           "key": {
@@ -4953,6 +5688,37 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "origin": {
+            "default": "disk",
+            "enum": [
+              "disk",
+              "client"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "source_client": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Client"
+          },
+          "source_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Version"
           }
         },
         "required": [
@@ -5161,6 +5927,14 @@
                 "type": "null"
               }
             ]
+          },
+          "statuses": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiStatus"
+            },
+            "title": "Statuses",
+            "type": "array"
           }
         },
         "required": [
@@ -5252,8 +6026,51 @@
         "title": "UiStage",
         "type": "object"
       },
+      "UiStatus": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "UiStatus",
+        "type": "object"
+      },
+      "UnreadOut": {
+        "properties": {
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread"
+        ],
+        "title": "UnreadOut",
+        "type": "object"
+      },
       "UploadIn": {
         "properties": {
+          "case": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A case code: the upload is for a comment on it.",
+            "title": "Case"
+          },
           "field": {
             "title": "Field",
             "type": "string"
@@ -5290,7 +6107,7 @@
                 "type": "null"
               }
             ],
-            "description": "The task whose form holds the field; or `flow`, for its start form.",
+            "description": "The task whose form holds the field; or `flow`, for its start form; or `case`, for a\ncomment's attachment (`field` is then ignored).",
             "title": "Task Id"
           }
         },
@@ -6101,7 +6918,7 @@
     },
     "/app/cases": {
       "get": {
-        "description": "Every case of the client (newest first, up to 500) with its stage states. Under a preview\ntoken (#42): made-up cases of the draft's flows, one per stage.",
+        "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):\nmade-up cases of the draft's flows, one per stage.",
         "operationId": "list_cases_app_cases_get",
         "parameters": [
           {
@@ -6139,6 +6956,22 @@
                 }
               ],
               "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status Key"
             }
           }
         ],
@@ -6287,6 +7120,368 @@
           }
         },
         "summary": "Get Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/comments": {
+      "get": {
+        "description": "The case's comments, case and task ones, oldest first; `task` (an Operaton task id)\nnarrows them to that task's. 404 for a case outside the user's scope.",
+        "operationId": "list_comments_app_cases__code__comments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CommentOut"
+                  },
+                  "title": "Response List Comments App Cases  Code  Comments Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Comments",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Comment on the case, or on one of its open tasks (`task_id`). Anyone who can see the case\nmay; a mention of someone who can't is 422 at `mentions.<i>`.",
+        "operationId": "post_comment_app_cases__code__comments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Comment",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/comments/people": {
+      "get": {
+        "description": "Whom a comment on the case may mention: the active people who can see it, by name, at\nmost 200; `q` keeps those whose name contains it.",
+        "operationId": "comment_people_app_cases__code__comments_people_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonRef"
+                  },
+                  "title": "Response Comment People App Cases  Code  Comments People Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Comment People",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/comments/{comment_id}": {
+      "patch": {
+        "description": "Change a comment's body: its author only, within 15 minutes (else 409).",
+        "operationId": "edit_comment_app_cases__code__comments__comment_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "comment_id",
+            "required": true,
+            "schema": {
+              "title": "Comment Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Edit Comment",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/fields/{field}/correct": {
+      "post": {
+        "description": "Replace the field's value with a reason; the old one stays in its history. 422 with the\nfield's error at `value` when it refuses the value, and for a value equal to the current.",
+        "operationId": "post_correction_app_cases__code__fields__field__correct_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Correction",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/fields/{field}/correct/preview": {
+      "get": {
+        "description": "What correcting the field to `value` (JSON) touches: whether it reaches the engine, and the\nfinished stages that already went by the old value. 404 out of the user's scope, 403 unless the\nflow's `correct_by` admits them or for a field hidden from them.",
+        "operationId": "preview_correction_app_cases__code__fields__field__correct_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "value",
+            "required": true,
+            "schema": {
+              "title": "Value",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Correction",
         "tags": [
           "app"
         ]
@@ -6841,6 +8036,120 @@
         ]
       }
     },
+    "/app/notifications": {
+      "get": {
+        "description": "My last 50 in-app notifications, newest first (`unread=true`: only the unread).",
+        "operationId": "list_notifications_app_notifications_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "unread",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Unread",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NotificationOut"
+                  },
+                  "title": "Response List Notifications App Notifications Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Notifications",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/notifications/count": {
+      "get": {
+        "operationId": "unread_count_app_notifications_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Unread Count",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/notifications/read": {
+      "post": {
+        "description": "Mark some (or all) of my notifications read; someone else's id is ignored.",
+        "operationId": "mark_read_app_notifications_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Mark Read",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/people/{person_id}/away": {
       "delete": {
         "operationId": "delete_away_app_people__person_id__away_delete",
@@ -7340,6 +8649,59 @@
           }
         },
         "summary": "Delegate Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/follow-up": {
+      "put": {
+        "description": "Put a step I hold aside until `at` (or back with null). 409 \"Take it first\" when nobody\nholds it and \"With <name>\" for another person's; 422 for a time that isn't in the future.",
+        "operationId": "set_follow_up_app_tasks__task_id__follow_up_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FollowUpIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskItem"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Follow Up",
         "tags": [
           "app"
         ]
@@ -8481,6 +9843,149 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
+      "post": {
+        "description": "Correct a value of one of the client's cases as a platform owner (always allowed).",
+        "operationId": "post_correction_owner_clients__client_id__cases__code__fields__field__correct_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Correction",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct/preview": {
+      "get": {
+        "description": "What correcting the field to `value` (JSON) touches; changes nothing.",
+        "operationId": "get_correction_preview_owner_clients__client_id__cases__code__fields__field__correct_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "value",
+            "required": true,
+            "schema": {
+              "title": "Value",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorrectionPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Correction Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/cases/{code}/repair": {
       "post": {
         "description": "Repair one of the client's cases as a platform owner (always allowed).",
@@ -9488,6 +10993,60 @@
           }
         },
         "summary": "Publish Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/templates": {
+      "post": {
+        "description": "Save one of the client's published releases as a template (owner-only): 422 when it\nisn't a valid workflow, 409 when the key is taken (disk or client).",
+        "operationId": "save_template_owner_clients__client_id__templates_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemplateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Save Template",
         "tags": [
           "owner"
         ]

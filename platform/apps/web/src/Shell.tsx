@@ -1,16 +1,17 @@
 // The signed-in client app (#27): one shell; the release from `GET /app/ui` decides the nav and
 // pages, already filtered to this user's departments by the API.
-import { Alert, Anchor, Box, Button, Center, Loader, Menu, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
-import { FilePen, LogOut, UsersRound, Users } from "lucide-react";
+import { Bell, FilePen, LogOut, UsersRound, Users } from "lucide-react";
+import { useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
 import { Team } from "./Team";
 import { applyPreferences, savePreferences } from "./preferences";
-import { api, currentUser, forget, loadUi, signOut, type AppUi, type Workspace } from "./session";
+import { api, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const PEOPLE = "admin/people";
@@ -56,6 +57,85 @@ function CaseRoute({ ui }: { ui: AppUi }) {
   if (!flow) return <NotFound />;
   const page = ui.pages.find((p) => p.layout === "case" && p.flow === flow.key) ?? defaultCasePage(flow.key);
   return <PageRenderer key={code} page={page} ui={ui} />;
+}
+
+const BELL_POLL_MS = 60_000;
+
+/** The bell (S3-33): the unread count, polled every minute; opened, the last 50 with a link each,
+ * "Mark all read" and the switch for notification mail. Preview sessions have none. */
+function NotificationsBell({ me }: { me: Me }) {
+  const queries = useQueryClient();
+  const [opened, setOpened] = useState(false);
+  const count = useQuery({
+    queryKey: ["notifications", "count"],
+    queryFn: async () => (await api.GET("/app/notifications/count")).data?.unread ?? 0,
+    refetchInterval: BELL_POLL_MS,
+    retry: false,
+  });
+  const list = useQuery({
+    queryKey: ["notifications", "list"],
+    queryFn: async () => (await api.GET("/app/notifications")).data ?? [],
+    enabled: opened,
+  });
+  const unread = count.data ?? 0;
+  const refresh = () => queries.invalidateQueries({ queryKey: ["notifications"] });
+  const markAllRead = async () => {
+    await api.POST("/app/notifications/read", { body: { ids: null } });
+    await refresh();
+  };
+  const emailOn = me.preferences.email_notifications !== "off";
+  return (
+    <Popover opened={opened} onChange={setOpened} position="bottom-end" width={360} shadow="md" withArrow>
+      <Popover.Target>
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          size="lg"
+          aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+          onClick={() => setOpened((o) => !o)} // a controlled popover doesn't toggle itself
+        >
+          <Indicator label={unread > 99 ? "99+" : unread} disabled={unread === 0} size={16} offset={2}>
+            <Bell size={18} strokeWidth={1.5} aria-hidden />
+          </Indicator>
+        </ActionIcon>
+      </Popover.Target>
+      <Popover.Dropdown>
+        <Stack gap="xs">
+          <Group justify="space-between">
+            <Text fw={600}>Notifications</Text>
+            <Button variant="subtle" size="compact-sm" disabled={unread === 0} onClick={() => void markAllRead()}>
+              Mark all read
+            </Button>
+          </Group>
+          {list.data?.length === 0 && <Text c="dimmed" size="sm">Nothing yet.</Text>}
+          {list.data?.map((n) => (
+            <Anchor
+              key={n.id}
+              component={Link}
+              to={n.link}
+              size="sm"
+              fw={n.read ? 400 : 600}
+              onClick={() => {
+                setOpened(false);
+                void api.POST("/app/notifications/read", { body: { ids: [n.id] } }).then(refresh);
+              }}
+            >
+              {n.title}
+            </Anchor>
+          ))}
+          <Switch
+            label="Email me about these"
+            checked={emailOn}
+            onChange={(e) => {
+              void api
+                .PUT("/app/me/preferences", { body: { email_notifications: e.currentTarget.checked ? "on" : "off" } })
+                .then(() => queries.invalidateQueries({ queryKey: ["me"] }));
+            }}
+          />
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
 }
 
 function Screen({ label }: { label: string }) {
@@ -112,6 +192,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         activeKey={path === PEOPLE || path === CHANGES || path === TEAM ? path : (section ?? home)}
         onNavigate={(key) => navigate(`/app/${key}`)}
         user={{ name: me.data.name, email: me.data.email }}
+        notifications={me.data.preview ? undefined : <NotificationsBell me={me.data} />}
         userMenu={
           <Menu.Item
             leftSection={<LogOut size={14} strokeWidth={1.5} aria-hidden />}

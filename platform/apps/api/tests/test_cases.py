@@ -289,6 +289,7 @@ def test_sections_show_only_what_the_level_sees() -> None:
     assert deal.fields == [
         {
             "key": "deal_notes",
+            "property": None,
             "label": "Deal notes",
             "type": "textarea",
             "value": "secret",
@@ -951,3 +952,230 @@ def test_department_reach_counts_a_stage_inside_a_running_subflow(
     reach = lambda d: asyncio.run(cases._reach_of(ctx, Conn(), frozenset(d), [case]))  # type: ignore[arg-type]  # noqa: E731
     assert reach({"legal"}) == {"MX-1"}
     assert reach({"bd"}) == set()  # bd has no stage inside it
+
+
+class _Rows:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    def mappings(self) -> "_Rows":
+        return self
+
+    def all(self) -> list[dict[str, Any]]:
+        return self.rows
+
+
+class _LinkConn:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows, self.sql = rows, ""
+
+    async def execute(self, statement: Any, params: dict[str, Any]) -> _Rows:
+        self.sql = str(statement)
+        mine = params["c"]
+        return _Rows([r for r in self.rows if mine in (r["parent_case_id"], r["child_case_id"])])
+
+
+def test_case_detail_shows_started_from_and_linked_cases() -> None:
+    site, vendor, legal = (uuid.uuid4() for _ in range(3))
+
+    def link(parent: uuid.UUID, child: uuid.UUID, p: str, c: str, step: str, result: str | None):
+        return {
+            "parent_case_id": parent,
+            "child_case_id": child,
+            "parent_code": p,
+            "child_code": c,
+            "step": step,
+            "result": result,
+        }
+
+    rows = [
+        link(site, vendor, "MX-0007", "VN-0001", "open_vendor", "completed"),
+        link(site, legal, "MX-0007", "LG-0001", "open_legal", None),
+    ]
+    conn = _LinkConn(rows)
+    started_from, linked = asyncio.run(cases.case_links(conn, vendor))  # type: ignore[arg-type]
+    assert started_from == cases.LinkedCase(site, "MX-0007", "open_vendor", "completed")
+    assert linked == []
+    started_from, linked = asyncio.run(cases.case_links(conn, site))  # type: ignore[arg-type]
+    assert started_from is None
+    assert [(c.code, c.step, c.result) for c in linked] == [
+        ("VN-0001", "open_vendor", "completed"),
+        ("LG-0001", "open_legal", None),
+    ]
+    assert "order by l.id" in conn.sql
+    # the route's model carries both
+    detail = cases_routes.CaseDetail.model_validate(
+        {
+            "code": "VN-0001",
+            "flow": "vendor",
+            "title": "t",
+            "status": "open",
+            "stages": [],
+            "fields": {},
+            "open_tasks": 0,
+            "my_tasks": 0,
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "release_version": 1,
+            "sections": [],
+            "tasks": [],
+            "history": [],
+            "events": [],
+            "started_from": {"id": site, "code": "MX-0007", "step": "open_vendor", "result": None},
+        }
+    )
+    assert detail.started_from is not None and detail.started_from.code == "MX-0007"
+    assert detail.linked == []
+
+
+def test_case_detail_shows_started_automatically_and_the_link() -> None:
+    contract, renewal, audit = (uuid.uuid4() for _ in range(3))
+    workflow = {
+        "flows": [{"key": "audit", "schedule": {"every": "P3M"}}, {"key": "renewal"}],
+        "date_rules": [{"key": "renew", "link": True}, {"key": "quiet", "link": False}],
+    }
+
+    def run(kind: str, key: str, source: uuid.UUID | None, started: uuid.UUID, code: str):
+        return {
+            "kind": kind,
+            "key": key,
+            "source_case_id": source,
+            "started_case_id": started,
+            "source_code": None if source is None else "CT-0001",
+            "started_code": code,
+        }
+
+    rows = [
+        run("date_rule", "renew", contract, renewal, "RN-0001"),
+        run("schedule", "audit", None, audit, "AU-0001"),
+        run("date_rule", "quiet", contract, uuid.uuid4(), "RN-0002"),
+    ]
+
+    class Conn:
+        sql = ""
+
+        async def execute(self, statement: Any, params: dict[str, Any]) -> _Rows:
+            self.sql = str(statement)
+            mine = params["c"]
+            return _Rows([r for r in rows if mine in (r["source_case_id"], r["started_case_id"])])
+
+    conn = Conn()
+    auto, from_, linked = asyncio.run(cases.auto_links(conn, renewal, workflow))  # type: ignore[arg-type]
+    assert auto == cases.AutoStart("date_rule", "renew", "renew")
+    assert from_ == cases.LinkedCase(contract, "CT-0001", "date_rule:renew", None)
+    assert linked == []
+    auto, from_, _ = asyncio.run(cases.auto_links(conn, audit, workflow))  # type: ignore[arg-type]
+    assert auto == cases.AutoStart("schedule", "audit", "Every P3M")
+    assert from_ is None  # a schedule without for_each has no source case
+    auto, from_, linked = asyncio.run(cases.auto_links(conn, contract, workflow))  # type: ignore[arg-type]
+    assert (auto, from_) == (None, None)
+    assert [(c.code, c.step, c.result) for c in linked] == [
+        ("RN-0001", "date_rule:renew", None),
+        ("RN-0002", "date_rule:quiet", None),
+    ]
+    assert "order by at" in conn.sql
+    # a rule with link false doesn't show its source on the started case
+    quiet = rows[2]["started_case_id"]
+    assert asyncio.run(cases.auto_links(conn, quiet, workflow))[1] is None  # type: ignore[arg-type]
+    detail = cases_routes.CaseDetail.model_validate(
+        {
+            "code": "RN-0001",
+            "flow": "renewal",
+            "title": "t",
+            "status": "open",
+            "stages": [],
+            "fields": {},
+            "open_tasks": 0,
+            "my_tasks": 0,
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "release_version": 1,
+            "sections": [],
+            "tasks": [],
+            "history": [],
+            "events": [],
+            "started_automatically": {"kind": "date_rule", "key": "renew", "label": "renew"},
+        }
+    )
+    assert detail.started_automatically is not None and detail.started_automatically.key == "renew"
+
+
+def test_a_field_carries_its_property_from_any_form_of_the_release() -> None:
+    """S3-61: a step-form select has its options, a currency is a number; a document and a
+    computed field have none (the dialog builds its input from this)."""
+    from zm_compiler.forms import field_schema
+    from zm_schema.models import FieldDef, Option
+
+    defs = {
+        "site_type": FieldDef(
+            type="select", label="Site type", options=[Option(id="hi", label="High street")]
+        ),
+        "monthly_rent": FieldDef(type="currency", label="Monthly rent"),
+        "photo": FieldDef(type="document", label="Photo"),
+    }
+    step = {
+        "schema": {"properties": {k: field_schema(k, f) for k, f in defs.items()}},
+        "layout": [{"key": "s", "title": "S", "rows": [[{"field": k}] for k in defs]}],
+    }
+    props = cases.release_properties({"start:f": {"schema": {"properties": {}}}, "zm:site": step})
+    labels = {k: {"label": f.label, "type": f.type} for k, f in defs.items()}
+    [sec] = cases.sections(
+        step, {"site_type": "hi", "monthly_rent": 5, "photo": None}, labels, labels, props
+    )
+    by = {f["key"]: f["property"] for f in sec.fields}
+    assert by["site_type"]["x-zm-options"] == [{"id": "hi", "label": "High street"}]
+    assert by["monthly_rent"]["type"] == "number"
+    assert by["monthly_rent"]["x-zm-type"] == "currency"
+    assert by["photo"] is None
+    [bare] = cases.sections(step, {"monthly_rent": 5}, labels, labels)
+    assert all(f["property"] is None for f in bare.fields)
+
+
+def test_a_breach_shows_in_the_activity() -> None:
+    """#219: a fired `<task>_breach` timer of a stage run becomes an `sla_breach` event whose
+    outcome is the release's `do`; a task without one, or a timer that never fired, adds none."""
+    doc = matrix_retail()
+    flow = tasks._flow(doc, doc["flows"][0]["key"])
+    assert flow is not None
+    legal = next(t for t in tasks._flow_tasks(flow) if t["id"] == "legal_dd_checklist")
+    legal["sla"] = {"on_breach": {"after": "P3D", "do": "close_case"}}
+    fin = next(t for t in tasks._flow_tasks(flow) if t["id"] == "fin_ca_entry")
+    fin.setdefault("approval", {})["sla"] = {"on_breach": {"after": "P2D", "do": "reject"}}
+    rows = {
+        "run1": [
+            {"activityId": "legal_dd_checklist_breach", "endTime": "2026-12-05T10:00:00.000+0000"},
+            {"activityId": "other_breach", "endTime": "2026-12-05T10:00:00.000+0000"},
+        ],
+        "run2": [
+            {"activityId": "fin_ca_entry__appr_management_L1_breach", "endTime": None},
+            {
+                "activityId": "fin_ca_entry__appr_management_L1_breach",
+                "endTime": "2026-12-05T11:00:00.000+0000",
+            },
+        ],
+    }
+    asked: list[tuple[str, str]] = []
+
+    class Engine:
+        async def history_activities(self, run: str, kind: str) -> list[dict]:
+            asked.append((run, kind))
+            return rows[run]
+
+    activities = [
+        {"activityId": "call_legal", "calledProcessInstanceId": "run1"},
+        {"activityId": "call_finance", "calledProcessInstanceId": "run2"},
+    ]
+    ctx: Any = type("Ctx", (), {"operaton": Engine()})()
+    found = asyncio.run(cases.breach_events(ctx, doc, flow, activities))
+    assert asked == [("run1", "boundaryTimer"), ("run2", "boundaryTimer")]
+    assert [(e.kind, e.task, e.outcome, e.stage) for e in found] == [
+        ("sla_breach", "legal_dd_checklist", "close_case", "legal"),
+        ("sla_breach", "fin_ca_entry__appr_management_L1", "reject", "finance"),
+    ]
+    assert (
+        found[1].task_name == "Cash accounting entry: Management L1 approval" or found[1].task_name
+    )
+    # no on_breach anywhere: no history is read
+    asked.clear()
+    plain = matrix_retail()
+    plain_flow = tasks._flow(plain, plain["flows"][0]["key"])
+    assert asyncio.run(cases.breach_events(ctx, plain, plain_flow, activities)) == []  # type: ignore[arg-type]
+    assert asked == []

@@ -30,6 +30,20 @@ from zm_api.logs import request_id
 
 Json = dict[str, Any]
 _log = logging.getLogger("zm_api.operaton")
+# what `TaskDto.updateTask` copies onto the task (`followUp` is TaskDto's name for followUpDate)
+_TASK_FIELDS = (
+    "name",
+    "description",
+    "assignee",
+    "owner",
+    "delegationState",
+    "due",
+    "priority",
+    "parentTaskId",
+    "caseInstanceId",
+    "tenantId",
+)
+_STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
 _NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id")
 
 
@@ -41,6 +55,11 @@ def time_of(value: str) -> datetime:
 
 def time_or_none(value: str | None) -> datetime | None:
     return time_of(value) if value else None
+
+
+def operaton_time(at: datetime) -> str:
+    """A time as Operaton's query parameters read it (`2026-10-18T09:00:00.000+0000`)."""
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
 
 class OperatonError(ApiError):
@@ -199,6 +218,13 @@ class OperatonClient:
         path = f"deployment/{_id(deployment_id)}"
         await self._call("delete_deployment", "DELETE", path, params={"cascade": "true"})
 
+    async def deployments_before(self, source: str, before: datetime) -> list[Json]:
+        """`GET /deployment?source=..&before=..`: the deployments of one source made before
+        `before` (Operaton's date format: `2013-01-23T13:42:42.000+0000`)."""
+        stamp = before.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        params = {"source": source, "before": stamp, "maxResults": 100}
+        return await self._call("deployments_before", "GET", "deployment", params=params)
+
     async def jobs(self, query: Mapping[str, Any]) -> list[Json]:
         """`GET /job` (JobQueryDto), e.g. `processDefinitionId`, `timers`, `executable`."""
         return await self._call("jobs", "GET", "job", params=dict(query))
@@ -321,6 +347,20 @@ class OperatonClient:
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
 
+    async def set_follow_up(self, task_id: str, at: datetime | None) -> None:
+        """Set (or clear, with None) the task's follow-up date. `PUT /task/{id}` replaces every
+        field `TaskDto.updateTask` reads (engine-rest at v2.2.2), so the task is read first and
+        sent back with only `followUp` changed.
+
+        Not atomic: Operaton's PUT replaces every updatable field from the DTO (there is no
+        partial update), so a reassignment or an escalation between our read and our PUT would be
+        reverted. The window is milliseconds and only the holder calls this; the holder's own
+        assignee is what we send back. Left as it is (#277 review)."""
+        task = await self.get_task(task_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS}
+        body["followUp"] = None if at is None else at.astimezone(UTC).strftime(_STAMP)
+        await self._call("set_follow_up", "PUT", f"task/{_id(task_id)}", json=body)
+
     async def variable(self, instance_id: str, name: str) -> Any:
         """`GET /process-instance/{id}/variables/{name}`: its value, or None if it isn't set."""
         path = f"process-instance/{_id(instance_id)}/variables/{_id(name)}"
@@ -395,6 +435,69 @@ class OperatonClient:
     async def complete(self, task_id: str, values: Mapping[str, Any]) -> None:
         body = {"variables": variables(values)}
         await self._call("complete", "POST", f"task/{_id(task_id)}/complete", json=body)
+
+    # External tasks and messages (#223): the worker's start-case steps
+    async def fetch_and_lock(
+        self, worker_id: str, topics: list[str], lock_ms: int, max_tasks: int
+    ) -> list[Json]:
+        """`POST /external-task/fetchAndLock`: up to `max_tasks` open tasks of the topics, locked
+        to `worker_id` for `lock_ms`; each with `id`, `topicName`, `activityId`, `retries`,
+        `processInstanceId` and `businessKey` (the case code)."""
+        body = {
+            "workerId": worker_id,
+            "maxTasks": max_tasks,
+            "topics": [{"topicName": t, "lockDuration": lock_ms} for t in topics],
+        }
+        return await self._call("fetch_and_lock", "POST", "external-task/fetchAndLock", json=body)
+
+    async def complete_external(
+        self, task_id: str, worker_id: str, values: Mapping[str, Any]
+    ) -> None:
+        """`POST /external-task/{id}/complete`; the variables are set on the stage's instance."""
+        body = {"workerId": worker_id, "variables": variables(values)}
+        await self._call(
+            "complete_external", "POST", f"external-task/{_id(task_id)}/complete", json=body
+        )
+
+    async def external_failure(
+        self, task_id: str, worker_id: str, message: str, retries: int, retry_timeout_ms: int
+    ) -> None:
+        """`POST /external-task/{id}/failure`: with `retries` 0 an incident carrying `message`
+        (`errorMessage`); else the task is fetched again after `retry_timeout_ms`."""
+        body = {
+            "workerId": worker_id,
+            "errorMessage": message[:500],
+            "retries": retries,
+            "retryTimeout": retry_timeout_ms,
+        }
+        await self._call(
+            "external_failure", "POST", f"external-task/{_id(task_id)}/failure", json=body
+        )
+
+    async def correlate(
+        self, message: str, process_instance_id: str, values: Mapping[str, Any]
+    ) -> bool:
+        """`POST /message` to one instance. False on a 400: nothing waits for it yet (the stage
+        hasn't reached the catch event); the caller tries again."""
+        body = {
+            "messageName": message,
+            "processInstanceId": process_instance_id,
+            "processVariables": variables(values),
+        }
+        try:
+            await self._call("correlate", "POST", "message", json=body)
+        except OperatonError as e:
+            if e.upstream_status == 400:
+                return False
+            raise
+        return True
+
+    async def history_instance(self, instance_id: str) -> Json:
+        """`GET /history/process-instance/{id}`: its `state` (ACTIVE, COMPLETED,
+        EXTERNALLY_TERMINATED, ...) and `endTime`."""
+        return await self._call(
+            "history_instance", "GET", f"history/process-instance/{_id(instance_id)}"
+        )
 
     async def activity_instances(self, instance_id: str) -> Json:
         """`GET /process-instance/{id}/activity-instances`: the instance's activity tree, each
@@ -509,6 +612,83 @@ class OperatonClient:
         return await self._call(
             "history_activities", "GET", "history/activity-instance", params=params
         )
+
+    async def _paged(
+        self, op: str, path: str, params: Mapping[str, Any], *, page: int = 200
+    ) -> list[Json]:
+        """Every row of a GET list, `page` at a time (the caller sorts, so pages don't shift)."""
+        out: list[Json] = []
+        while True:
+            found = await self._call(
+                op, "GET", path, params={**params, "firstResult": len(out), "maxResults": page}
+            )
+            out += found
+            if len(found) < page:
+                return out
+
+    async def history_tasks_started_after(self, at: datetime) -> list[Json]:
+        """`GET /history/task` of tasks created after `at`, oldest first: id, name,
+        taskDefinitionKey, assignee, startTime, rootProcessInstanceId (#231)."""
+        params = {
+            "startedAfter": operaton_time(at),
+            "sortBy": "startTime",
+            "sortOrder": "asc",
+        }
+        return await self._paged("history_tasks_started_after", "history/task", params)
+
+    async def history_activities_after(
+        self,
+        *,
+        started_after: datetime | None = None,
+        finished_after: datetime | None = None,
+        activity_type: str = "callActivity",
+        activity_id: str | None = None,
+    ) -> list[Json]:
+        """`GET /history/activity-instance` across instances: activities started or finished after
+        a time, oldest first, with `rootProcessInstanceId`, `activityId`, `startTime`, `endTime`,
+        `canceled` (#231: stage starts and ends, a case's completed end event)."""
+        params: dict[str, Any] = {
+            "activityType": activity_type,
+            "sortBy": "startTime" if started_after else "endTime",
+            "sortOrder": "asc",
+        }
+        if started_after:
+            params["startedAfter"] = operaton_time(started_after)
+        if finished_after:
+            params["finishedAfter"] = operaton_time(finished_after)
+            params["finished"] = "true"
+        if activity_id:
+            params["activityId"] = activity_id
+        return await self._paged("history_activities_after", "history/activity-instance", params)
+
+    async def history_ended_externally_after(self, at: datetime) -> list[Json]:
+        """`GET /history/process-instance` of instances someone deleted after `at` (state
+        EXTERNALLY_TERMINATED): id, endTime, deleteReason (#231: a withdrawn case)."""
+        params = {
+            "finishedAfter": operaton_time(at),
+            "externallyTerminated": "true",
+            "sortBy": "endTime",
+            "sortOrder": "asc",
+        }
+        return await self._paged(
+            "history_ended_externally_after", "history/process-instance", params
+        )
+
+    async def identity_link_log_after(self, at: datetime) -> list[Json]:
+        """`GET /history/identity-link-log` of added links after `at`, oldest first (query
+        params at v2.2.2: dateAfter, operationType, sortBy=time): id, time, type, userId,
+        groupId, taskId, operationType, assignerId (#231: an escalation adds a candidate)."""
+        params = {
+            "dateAfter": operaton_time(at),
+            "operationType": "add",
+            "sortBy": "time",
+            "sortOrder": "asc",
+        }
+        return await self._paged("identity_link_log_after", "history/identity-link-log", params)
+
+    async def tasks_follow_up_before(self, at: datetime) -> list[Json]:
+        """Open tasks whose follow-up (#250) has passed: they are due back with their holder."""
+        return await self.all_tasks({"followUpBefore": operaton_time(at)})
 
     # Identity (reads first: creating a user or group twice is a 400, a membership twice a 500)
     async def user_profile(self, user_id: str) -> Json:
