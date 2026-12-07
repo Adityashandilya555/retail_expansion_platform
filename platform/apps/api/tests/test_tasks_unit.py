@@ -7,6 +7,7 @@ import copy
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -725,6 +726,127 @@ def test_the_submitter_of_a_task_cannot_approve_it(
             asyncio.run(run)
     else:
         asyncio.run(run)
+
+
+# --- issue 221: form and document rules --------------------------------------------------------
+
+FIXTURES = Path(__file__).parents[3] / "packages" / "schema" / "tests" / "fixtures"
+RULES_FORM = {"schema": json.loads((FIXTURES / "vendor_rules.schema.json").read_text())}
+
+
+def _doc(n: str) -> dict[str, str]:
+    return {"key": f"c/{n}.jpg", "sha256": "0" * 64, "name": f"{n}.jpg"}
+
+
+def _refused(values: dict[str, Any], **kw: Any) -> dict[str, str]:
+    with pytest.raises(FormInvalid) as e:
+        tasks._validate(RULES_FORM, {"site_name": "Acme Traders", **values}, **kw)
+    return {f.path: f.message for f in e.value.errors}
+
+
+@pytest.mark.parametrize(
+    ("values", "path", "message"),
+    [
+        ({"msme_registered": True, "udyam_no": "U-1"}, "/msme_certificate", "Required"),
+        ({"gstin": "27AAAPL1234C1Z"}, "/gstin", "Enter a 15-character GSTIN"),
+        ({"turnover": -5}, "/turnover", "At least 0"),
+        ({"turnover": 2_000_000_000}, "/turnover", "At most 1000000000"),
+        ({"site_name": "Ab"}, "/site_name", "At least 3 characters"),
+        ({"site_name": "x" * 51}, "/site_name", "At most 50 characters"),
+        (
+            {"signed_on": "2026-12-01", "starts_on": "2026-11-01"},
+            "/starts_on",
+            "On or after 2026-12-01",
+        ),
+        ({"site_photos": [_doc("a")]}, "/site_photos", "Add at least 2 files"),
+        ({"site_photos": [_doc(x) for x in "abcd"]}, "/site_photos", "At most 3 files"),
+    ],
+)
+def test_each_rule_is_a_422_at_its_field(values: dict[str, Any], path: str, message: str) -> None:
+    documents = {"site_photos": [_doc(x) for x in "abcd"]}
+    assert _refused(values, documents=documents) == {path: message}
+
+
+def test_a_hidden_field_is_never_required_and_its_value_is_cleared() -> None:
+    values = {"site_name": "Acme Traders", "msme_registered": False, "udyam_no": "U-1"}
+    tasks._validate(RULES_FORM, tasks._shown(RULES_FORM, values))  # udyam_no is required, hidden
+    assert tasks._shown(RULES_FORM, values) == {
+        "site_name": "Acme Traders",
+        "msme_registered": False,
+    }
+    shown = {**values, "msme_registered": True}
+    assert tasks._shown(RULES_FORM, shown) == shown
+
+
+def test_every_file_of_a_slot_is_one_uploaded_to_it() -> None:
+    photos = [_doc("a"), _doc("b")]
+    tasks._validate(
+        RULES_FORM,
+        {"site_name": "Acme Traders", "site_photos": photos},
+        documents={"site_photos": photos},
+    )
+    said = _refused({"site_photos": [_doc("a"), _doc("z")]}, documents={"site_photos": photos})
+    assert said == {"/site_photos": "Not a file uploaded to this field"}
+    assert tasks._document_keys(RULES_FORM, {"site_photos": photos}) == ["c/a.jpg", "c/b.jpg"]
+
+
+def test_pick_from_narrows_a_user_field_to_a_level_or_above() -> None:
+    flow = matrix_retail()["flows"][0]
+    people = [
+        (ASHA, "Asha Rao", "asha@x.test", ["design:1"]),
+        (DEV, "Dev Menon", "dev@x.test", ["design:2", "pe:1"]),
+        (MANI, "Mani Iyer", "mani@x.test", ["design:3"]),
+    ]
+    rule = {"department": "design", "level": 2, "or_above": True}
+    found = tasks.pickable(flow, ["anyone"], people, {"anyone": rule})
+    assert found == {"anyone": candidates(DEV, MANI)}
+    exact = tasks.pickable(flow, ["anyone"], people, {"anyone": {**rule, "or_above": False}})
+    assert exact == {"anyone": candidates(DEV)}
+    form = {"schema": {"properties": {"anyone": {"x-zm-type": "user", "x-zm-pick-from": rule}}}}
+    assert tasks._listed(matrix_retail(), flow, "anyone", found, form).department == "Design"
+
+
+def _rules_view() -> Any:
+    """An open task whose form is the vendor rules fixture, in a release with no flow."""
+    return SimpleNamespace(
+        form_key="vendor",
+        form=RULES_FORM,
+        release=SimpleNamespace(forms={"vendor": RULES_FORM}, workflow={"flows": []}),
+        case=SimpleNamespace(flow="store_launch", id=uuid.uuid4()),
+        task={"taskDefinitionKey": "vendor"},
+    )
+
+
+def test_a_submit_clears_a_hidden_field_and_refuses_a_rule_at_its_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The submit path itself (`check`), as the acceptance criteria of issue 221 read it."""
+
+    async def documents(*_: Any) -> dict[str, list[dict[str, str]]]:
+        return {}
+
+    monkeypatch.setattr(tasks, "_documents", documents)
+    view, me = _rules_view(), uuid.uuid4()
+
+    def submit(values: dict[str, Any]) -> dict[str, Any]:
+        run = tasks.check(None, view, me, values, None, None, None)  # type: ignore[arg-type]
+        return asyncio.run(run)[0]
+
+    base = {"site_name": "Acme Traders"}
+    # MSME yes and no certificate: 422 at the field
+    with pytest.raises(FormInvalid) as e:
+        submit({**base, "msme_registered": True, "udyam_no": "U-1"})
+    assert [(f.path, f.message) for f in e.value.errors] == [("/msme_certificate", "Required")]
+    # a bad GSTIN: 422 with the field's message
+    with pytest.raises(FormInvalid) as e:
+        submit({**base, "gstin": "27AAAPL1234C1Z"})
+    assert [(f.path, f.message) for f in e.value.errors] == [
+        ("/gstin", "Enter a 15-character GSTIN")
+    ]
+    # MSME no: it passes, and the hidden field's stale value is null, so no route reads it
+    stored = submit({**base, "msme_registered": False, "udyam_no": "U-1"})
+    assert stored["udyam_no"] is None and stored["msme_certificate"] is None
+    assert stored["msme_registered"] is False
 
 
 def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -47,6 +47,7 @@ from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
+from zm_schema import forms as form_rules
 from zm_schema.blocks import steps_in, tasks_in
 from zm_schema.conditions import engine_value
 
@@ -283,15 +284,33 @@ def pickable(
     flow: Mapping[str, Any],
     fields: Iterable[str],
     people: Iterable[tuple[UUID, str, str, Iterable[str]]],
+    pick_from: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[str, Candidate]]:
-    """Each of `fields` → who may be picked for it, by id: the members of its
-    `pickable_department`, else everyone. `people` are the active ones as `(id, name, email,
-    departments)`, by name; each list keeps their order."""
-    found = [(Candidate(str(i), n, e), set(ds)) for i, n, e, ds in people]
+    """Each of `fields` → who may be picked for it, by id: those its `pick_from` names (a
+    department's level, or above: issue 221), else the members of its `pickable_department`,
+    else everyone. `people` are the active ones as `(id, name, email, memberships)`, each
+    membership `<department>:<level>` (or a bare department), by name; each list keeps their
+    order."""
+    found = [(Candidate(str(i), n, e), [m.split(":") for m in ms]) for i, n, e, ms in people]
+
+    def fits(memberships: list[list[str]], rule: Mapping[str, Any]) -> bool:
+        level, above = rule.get("level", 1), rule.get("or_above", True)
+        return any(
+            m[0] == rule["department"]
+            and len(m) > 1
+            and (int(m[1]) == level or (above and int(m[1]) >= level))
+            for m in memberships
+        )
+
     out: dict[str, dict[str, Candidate]] = {}
     for field in fields:
+        if rule := (pick_from or {}).get(field):
+            out[field] = {c.id: c for c, ms in found if fits(ms, rule)}
+            continue
         department = pickable_department(flow, field)
-        out[field] = {c.id: c for c, ds in found if department is None or department in ds}
+        out[field] = {
+            c.id: c for c, ms in found if department is None or department in {m[0] for m in ms}
+        }
     return out
 
 
@@ -307,14 +326,16 @@ async def people_for(
         rows = await conn.execute(
             text(
                 "select u.id, u.name, u.email,"
-                " array_remove(array_agg(m.department), null) as departments"
+                " array_remove(array_agg(m.department || ':' || m.level), null) as departments"
                 " from app.users u left join app.memberships m on m.user_id = u.id"
                 " where u.status = 'active' and not u.is_system"
                 " group by u.id order by u.name, u.email"
             )
         )
         people = [(r.id, r.name, str(r.email), r.departments) for r in rows]
-    return pickable(flow, fields, people)
+    props = form["schema"].get("properties", {})
+    rules = {k: props[k]["x-zm-pick-from"] for k in fields if "x-zm-pick-from" in props[k]}
+    return pickable(flow, fields, people, rules)
 
 
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
@@ -460,7 +481,8 @@ def _validate(
     for field in document_fields(form):
         value = values.get(field)
         failed = any(p == f"/{field}" or p.startswith(f"/{field}/") for p in paths)
-        if value is not None and not failed and value not in (documents or {}).get(field, []):
+        mine = (documents or {}).get(field, [])
+        if not failed and any(f not in mine for f in _files(value)):
             errors.append({"path": f"/{field}", "message": "Not a file uploaded to this field"})
     for field, allowed in (people or {}).items():
         value = values.get(field)  # a string or a list of strings, or the schema has said so
@@ -476,6 +498,16 @@ def _validate(
         raise FormInvalid([FieldError(**e) for e in errors])
 
 
+def _shown(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """`values` without the fields the form's visible_if rules hide (issue 221)."""
+    return form_rules.visible_values(form["schema"], values)
+
+
+def _files(value: Any) -> list[Any]:
+    """A document field's value as its files: a list (a slot with file counts), or one."""
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
 def document_fields(form: Mapping[str, Any]) -> list[str]:
     """The form's `document` fields (#51)."""
     props = form["schema"].get("properties", {})
@@ -486,9 +518,9 @@ def _document_keys(form: Mapping[str, Any], values: Mapping[str, Any]) -> list[s
     """The storage keys the document values in `values` name."""
     out = []
     for field in document_fields(form):
-        value = values.get(field)
-        if isinstance(value, dict) and isinstance(value.get("key"), str):
-            out.append(value["key"])
+        for value in _files(values.get(field)):
+            if isinstance(value, dict) and isinstance(value.get("key"), str):
+                out.append(value["key"])
     return out
 
 
@@ -755,6 +787,7 @@ async def _start_case(
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
     values = without_computed(release.forms[key], values)
+    values = _shown(form, values)  # a field its rule hides is cleared (issue 221)
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -1139,11 +1172,15 @@ def _listed(
     flow: Mapping[str, Any],
     field: str,
     found: Mapping[str, dict[str, Candidate]],
+    form: Mapping[str, Any] | None = None,
 ) -> Pickable:
     """`field`'s list from `people_for`, with its department's name; 404 if the form hasn't it."""
     if field not in found:
         raise NotFound("No such field")
     key = pickable_department(flow, field)
+    props = form["schema"].get("properties", {}) if form else {}
+    if rule := props.get(field, {}).get("x-zm-pick-from"):
+        key = rule["department"]
     names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
     return Pickable(names.get(key, key) if key else None, list(found[field].values()))
 
@@ -1156,7 +1193,7 @@ async def people_for_task(ctx: ClientContext, user_id: UUID, task_id: str, field
     if not view.editable or flow is None:
         raise NotFound("No such field")
     found = await people_for(ctx, flow, view.form)
-    return _listed(view.release.workflow, flow, field, found)
+    return _listed(view.release.workflow, flow, field, found, view.form)
 
 
 async def people_for_start(
@@ -1173,7 +1210,7 @@ async def people_for_start(
     if flow is None or not starter_groups(release.workflow, flow) & me.groups:
         raise NotFound("No such field")
     form = visible_form(release.forms[f"start:{flow_key}"], me.levels)
-    return _listed(release.workflow, flow, field, await people_for(ctx, flow, form))
+    return _listed(release.workflow, flow, field, await people_for(ctx, flow, form), form)
 
 
 UNKNOWN_PERSON = "Unknown person"
@@ -1336,24 +1373,28 @@ async def _set_status(
 async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[str, Any]) -> None:
     """The uploads a committed submission holds become the next version of their (case, field)
     (#51); uploads nobody submitted get none and stay off the case's list. Under the case's row
-    lock, so two submissions can't take the same number."""
+    lock, so two submissions can't take the same number. A slot's list of files (issue 221)
+    takes one number for all its new files: one statement, so each reads the field's newest
+    version from before it."""
     keys = [
-        v["key"] for v in values.values() if isinstance(v, dict) and isinstance(v.get("key"), str)
+        v["key"]
+        for value in values.values()
+        for v in _files(value)
+        if isinstance(v, dict) and isinstance(v.get("key"), str)
     ]
     if not keys:
         return
     await conn.execute(
         text("select 1 from app.cases where id = :c for no key update"), {"c": case_id}
     )
-    for key in keys:
-        await conn.execute(
-            text(
-                "update app.files set version = 1 + coalesce((select max(f.version)"
-                " from app.files f where f.case_id = :c and f.field = app.files.field), 0)"
-                " where key = :k and case_id = :c and status = 'confirmed' and version is null"
-            ),
-            {"c": case_id, "k": key},
-        )
+    await conn.execute(
+        text(
+            "update app.files set version = 1 + coalesce((select max(f.version)"
+            " from app.files f where f.case_id = :c and f.field = app.files.field), 0)"
+            " where key = any(:k) and case_id = :c and status = 'confirmed' and version is null"
+        ),
+        {"c": case_id, "k": keys},
+    )
 
 
 async def _decided(conn: AsyncConnection, sub: Submission) -> None:
@@ -1651,6 +1692,8 @@ async def check(
     if comment is not None:
         merged[f"{key}_comment"] = comment
     flow = _flow(view.release.workflow, view.case.flow)
+    hidden = form_rules.hidden_fields(view.form["schema"], merged)
+    merged = _shown(view.form, merged)  # a field its rule hides is cleared (issue 221)
     uploads = _document_keys(view.form, merged)
     documents = await _documents(
         ctx,
@@ -1677,6 +1720,8 @@ async def check(
     merged = with_computed(
         view.release.forms[key], merged, view.form["schema"].get("properties", {})
     )
+    # null, not left out: an earlier form's value of it must not drive a route
+    merged |= dict.fromkeys(hidden & view.form["schema"].get("properties", {}).keys())
     return merged, outcome, comment, uploads
 
 

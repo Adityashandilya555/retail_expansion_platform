@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { ajv, formErrors, type FormSchema } from "./validate";
 
 // Shared with the API: packages/schema/tests/test_form_fixtures.py runs the same cases (#28).
-type Case = { name: string; values: Record<string, unknown>; paths: string[] };
+type Case = { name: string; values: Record<string, unknown>; paths: string[]; messages?: Record<string, string> };
 const DIR = "../../schema/tests/fixtures/";
 const schemas = import.meta.glob<FormSchema>("../../schema/tests/fixtures/*.schema.json", { eager: true, import: "default" });
 const caseFiles = import.meta.glob<Case[]>("../../schema/tests/fixtures/*.cases.json", { eager: true, import: "default" });
@@ -18,10 +18,12 @@ test("every fixture has cases", () => {
   expect(cases.length).toBeGreaterThanOrEqual(15);
 });
 
-test.each(cases)("$label", ({ schema, values, paths }) => {
+test.each(cases)("$label", ({ schema, values, paths, messages }) => {
   const errors = formErrors(schema, values);
   expect(errors.map((e) => e.path)).toEqual(paths);
   expect(errors.every((e) => e.message)).toBe(true);
+  // issue 221: the rules' own words, the same as the API's
+  for (const [path, message] of Object.entries(messages ?? {})) expect(errors.find((e) => e.path === path)?.message).toBe(message);
 });
 
 test("the exported Ajv knows the x-zm vocabulary and checks formats", () => {
@@ -33,4 +35,15 @@ test("the exported Ajv knows the x-zm vocabulary and checks formats", () => {
 test("pointers escape ~ and /", () => {
   const schema: FormSchema = { type: "object", properties: {}, additionalProperties: false };
   expect(formErrors(schema, { "a/b~c": 1 }).map((e) => e.path)).toEqual(["/a~1b~0c"]);
+});
+
+test("issue 221: a date bound of an offset from today, as the API reads it", () => {
+  const schema: FormSchema = {
+    type: "object",
+    properties: { due: { type: "string", format: "date", "x-zm-type": "date", "x-zm-validate": { min_date: "today", max_date: "P1M" } } },
+  };
+  const today = new Date(2026, 0, 31);
+  expect(formErrors(schema, { due: "2026-03-01" }, today)).toEqual([{ path: "/due", message: "On or before 2026-02-28" }]);
+  expect(formErrors(schema, { due: "2026-01-30" }, today)).toEqual([{ path: "/due", message: "On or after 2026-01-31" }]);
+  expect(formErrors(schema, { due: "2026-02-28" }, today)).toEqual([]);
 });

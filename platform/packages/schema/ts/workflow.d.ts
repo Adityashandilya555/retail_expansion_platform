@@ -341,7 +341,7 @@ export interface FieldCondition {
    * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
    * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
    */
-  value?: number | number | string | (number | number)[] | string[] | FieldRef | null;
+  value?: number | string | number[] | string[] | FieldRef | null;
 }
 export interface FieldRef {
   /**
@@ -748,6 +748,44 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
+  validate?: FieldValidate | null;
+  /**
+   * Shown only when this holds over the form's values (#221); hidden, it is never required
+   * and its value is cleared on submit.
+   */
+  visible_if?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
+  /**
+   * Required when this holds over the form's values (#221).
+   */
+  required_if?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
+  /**
+   * user: who may be picked; unset, the department of the step it assigns, else anyone.
+   */
+  pick_from?: PickFrom | null;
   /**
    * user: several people (a list of user ids), for a `people_from_field` performer (#250).
    */
@@ -762,6 +800,52 @@ export interface DocumentRule {
   accept: [string, ...string[]];
   max_mb?: number;
   keep_versions?: boolean;
+  /**
+   * At least this many files (#221). Either count makes the value a list of files, unless
+   * `max_files` is 1.
+   */
+  min_files?: number | null;
+  /**
+   * At most this many files (#221).
+   */
+  max_files?: number | null;
+}
+/**
+ * Checks on a value (#221), in the form and, authoritatively, in the API.
+ */
+export interface FieldValidate {
+  /**
+   * number, currency, percent: the least value.
+   */
+  min?: number | null;
+  max?: number | null;
+  /**
+   * text, textarea: the fewest characters.
+   */
+  min_length?: number | null;
+  max_length?: number | null;
+  /**
+   * text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no
+   * look-arounds, back-references or nested repeats (RE2-safe).
+   */
+  pattern?: string | null;
+  /**
+   * date: the earliest day.
+   */
+  min_date?: string | FieldRef | null;
+  max_date?: string | FieldRef | null;
+  /**
+   * What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN".
+   */
+  message?: string | null;
+}
+/**
+ * Who a `user` field may pick (#221): members of `department` at `level` (or above).
+ */
+export interface PickFrom {
+  department: string;
+  level?: number;
+  or_above?: boolean;
 }
 export interface Form {
   /**
@@ -782,6 +866,38 @@ export interface Section {
    * @minItems 1
    */
   rows: [Cell[], ...Cell[][]];
+  /**
+   * The section shows only when this holds over the form's values (#221).
+   */
+  visible_if?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
+  /**
+   * Every field of the section is required when this holds (#221).
+   */
+  required_if?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | LegacyRule
+      )
+    | null;
 }
 export interface Cell {
   field: string;

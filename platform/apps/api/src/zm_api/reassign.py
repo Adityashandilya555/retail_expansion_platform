@@ -253,7 +253,7 @@ async def reassignable(
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
-    listed = tasks._listed(workflow, flow, field, found)
+    listed = tasks._listed(workflow, flow, field, found, form)
     listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
     return Reassignable(view, field, listed)
 
