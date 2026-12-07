@@ -2332,6 +2332,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            engine_history?: components["schemas"]["EngineHistory"] | null;
             /**
              * Id
              * Format: uuid
@@ -2683,6 +2684,37 @@ export interface components {
             };
         };
         /**
+         * EngineHistory
+         * @description The newest engine history reading (S3-60, `zm-worker history-size`): sizes and counts.
+         */
+        EngineHistory: {
+            /** Database Bytes */
+            database_bytes: number;
+            /** Disk Bytes */
+            disk_bytes: number | null;
+            /** Disk Share */
+            disk_share: number | null;
+            /** Disk Used Bytes */
+            disk_used_bytes: number | null;
+            /** Disk Warning */
+            disk_warning: boolean;
+            /** Growth Bytes 30D */
+            growth_bytes_30d: number | null;
+            /** History Bytes */
+            history_bytes: number;
+            /** Largest */
+            largest: components["schemas"]["HistoryTableSize"][];
+            /**
+             * Measured At
+             * Format: date-time
+             */
+            measured_at: string;
+            /** Operaton Bytes */
+            operaton_bytes: number;
+            /** Rows 30D */
+            rows_30d: number | null;
+        };
+        /**
          * EngineMessage
          * @description One reason the process engine refused a release's BPMN: owner console only.
          */
@@ -2975,6 +3007,17 @@ export interface components {
             assignee_name: string | null;
             /** Task Id */
             task_id: string;
+        };
+        /** HistoryTableSize */
+        HistoryTableSize: {
+            /** Bytes */
+            bytes: number;
+            /** Name */
+            name: string;
+            /** Rows */
+            rows?: number | null;
+            /** Rows 30D */
+            rows_30d?: number | null;
         };
         /** ImpactOut */
         ImpactOut: {

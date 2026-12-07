@@ -128,10 +128,44 @@ class ClientOut(BaseModel):
     """The newest release's version; null before the first publish."""
 
 
+class HistoryTableSize(BaseModel):
+    name: str
+    """An `act_hi_*` table of the client's engine."""
+    bytes: int
+    rows: int | None = None
+    rows_30d: int | None = None
+    """Rows added in the last 30 days; null when unreadable or the table has no time column."""
+
+
+class EngineHistory(BaseModel):
+    """The newest engine history reading (S3-60, `zm-worker history-size`): sizes and counts."""
+
+    measured_at: datetime
+    operaton_bytes: int
+    """The whole `operaton` schema: tables with their indexes and TOAST."""
+    history_bytes: int
+    """The `act_hi_*` tables."""
+    database_bytes: int
+    growth_bytes_30d: int | None
+    """Estimated history growth over the last 30 days, from the rows added in that window."""
+    rows_30d: int | None
+    disk_bytes: int | None
+    """The project's disk; null when unknown (a local client, or no Management API answer)."""
+    disk_used_bytes: int | None
+    disk_share: float | None
+    """Used disk (or, without that, the database) over the disk, 0–1; null without a disk."""
+    disk_warning: bool
+    """At DISK_WARN of the disk or more: the console warns."""
+    largest: list[HistoryTableSize]
+    """The largest `act_hi_*` tables, largest first."""
+
+
 class ClientDetail(ClientOut):
     steps: list[StepOut]
     releases: list[ReleaseOut]
     """Newest first."""
+    engine_history: EngineHistory | None = None
+    """Null until the worker's first reading."""
 
 
 class UserCounts(BaseModel):
@@ -185,6 +219,25 @@ class ClientOverview(BaseModel):
 
 # --- queries ---------------------------------------------------------------------------------
 
+DISK_WARN = 0.7
+"""The share of a client's disk at which the console warns (S3-60)."""
+
+
+def engine_history(row: Any) -> EngineHistory:
+    """A `platform.engine_history` row as the console shows it, with the disk share worked out."""
+    used = row["disk_used_bytes"] if row["disk_used_bytes"] is not None else row["database_bytes"]
+    share = round(used / row["disk_bytes"], 4) if row["disk_bytes"] else None
+    largest = row["largest"] or []
+    if isinstance(largest, str):  # asyncpg hands an untyped jsonb column over as text
+        largest = json.loads(largest)
+    return EngineHistory(
+        **{k: row[k] for k in EngineHistory.model_fields if k in row and k != "largest"},
+        disk_share=share,
+        disk_warning=share is not None and share >= DISK_WARN,
+        largest=[HistoryTableSize(**t) for t in largest],
+    )
+
+
 _CLIENTS = (
     "select id, slug, name, workspace_code, template_key, status, created_at,"
     " (select max(version) from platform.releases r where r.client_id = c.id) as last_release"
@@ -214,10 +267,26 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
         ),
         {"id": client_id},
     )
+    history = (
+        (
+            await conn.execute(
+                text(
+                    "select measured_at, operaton_bytes, history_bytes, database_bytes,"
+                    " growth_bytes_30d, rows_30d, disk_bytes, disk_used_bytes, largest"
+                    " from platform.engine_history where client_id = :id"
+                    " order by measured_at desc limit 1"
+                ),
+                {"id": client_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
     return ClientDetail(
         **row,
         steps=[StepOut(**s) for s in steps.mappings()],
         releases=[ReleaseOut(**r) for r in releases.mappings()],
+        engine_history=engine_history(history) if history else None,
     )
 
 
