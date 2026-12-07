@@ -72,9 +72,10 @@ export function startFieldText(flow: Flow | undefined, key: string, value: unkno
 
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.
  * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums. */
-export function useCases(flow: string | undefined, status?: string | null) {
+export function useCases(flow: string | undefined, status?: string | null, enabled = true) {
   const api = useBlocksApi();
   return useQuery({
+    enabled,
     queryKey: ["app", "cases", flow ?? null, status ?? null],
     queryFn: async () => {
       const { data, response } = await api.GET("/app/cases", { params: { query: { flow, status_key: status ?? undefined } } });
@@ -119,6 +120,25 @@ export function tableStages(page: UiPage, ui: AppUi, flow: Flow): string[] | und
 export const TILE_KINDS = ["open_cases", "in_stage", "awaiting_me", "overdue", "done"] as const;
 /** A kpi_strip tile (#94), as its manifest allows it. */
 export type Tile = { kind: (typeof TILE_KINDS)[number]; stage?: string; label?: string };
+
+/** A kpi_strip tile showing one of the release's KPIs (S3-41): computed by the API, never in the
+ * browser, so it filters nothing. */
+export type KpiTile = { kind: "kpi"; kpi: string; label?: string };
+export type KpiValue = components["schemas"]["KpiValue"];
+
+/** `GET /app/kpis` for these keys (the user's visible ones of them), one request per strip. */
+export function useKpis(keys: readonly string[]) {
+  const api = useBlocksApi();
+  return useQuery({
+    enabled: keys.length > 0,
+    queryKey: ["app", "kpis", keys.join(",")],
+    queryFn: async () => {
+      const { data, response } = await api.GET("/app/kpis", { params: { query: { keys: keys.join(",") } } });
+      if (!data) throw new Error(`GET /app/kpis answered ${response.status}`);
+      return data;
+    },
+  });
+}
 
 /** A tile in the URL: `?kpi=<kind>` or `?kpi=<kind>.<stage>` (stage keys have no dots). */
 export const tileKey = (t: Tile) => (t.stage ? `${t.kind}.${t.stage}` : t.kind);

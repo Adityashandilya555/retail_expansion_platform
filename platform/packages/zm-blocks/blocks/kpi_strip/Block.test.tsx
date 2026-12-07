@@ -167,6 +167,60 @@ test("a failed load says so with Retry, and Retry loads the counts", async () =>
   await shows("1", /^In Legal/);
 });
 
+// S3-41: tiles showing the release's KPIs, computed by the API
+const KPI_TILES = [
+  { kind: "kpi", kpi: "sites_launched" },
+  { kind: "kpi", kpi: "loi_to_launch", label: "LOI to launch" },
+  { kind: "kpi", kpi: "stage_days" },
+];
+const kpiValues = [
+  { key: "sites_launched", label: "Sites launched", type: "count", unit: "count", value: 6, previous: 2, series: [], stages: [] },
+  { key: "loi_to_launch", label: "LOI to launch (days)", type: "duration", unit: "days", value: 55.5, previous: 60, series: [], stages: [] },
+];
+const kpiRoutes = { "GET /app/kpis": () => kpiValues };
+const card = (name: RegExp) => screen.getByText(name).closest("div") as HTMLElement;
+
+test("kpi tiles show the API's numbers and their change, in one request, and no cases", async () => {
+  const calls = drawPage(stripOnly(KPI_TILES), { routes: kpiRoutes });
+  await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("6"));
+  expect(card(/^Sites launched$/).textContent).toContain("+4 vs the period before");
+  expect(card(/^LOI to launch$/).textContent).toContain("55.5 days");
+  expect(card(/^LOI to launch$/).textContent).toContain("−4.5 vs the period before");
+  // stage_days is management's: the API left it out, so its tile goes
+  expect(screen.queryByText("stage_days")).toBeNull();
+  expect(calls.map((c) => `${new URL(c.url).pathname}?${new URL(c.url).searchParams}`)).toEqual([
+    "/app/kpis?keys=sites_launched%2Cloi_to_launch%2Cstage_days",
+  ]);
+  expect(screen.queryAllByRole("button")).toEqual([]); // a kpi tile filters nothing
+});
+
+test("kpi tiles beside count tiles: both load, and a failed KPI load says so with Retry", async () => {
+  let up = false;
+  drawPage(legalPage([LEGAL[0], KPI_TILES[0]]), {
+    path: "/app/legal",
+    routes: { ...routes, "GET /app/kpis": () => (up ? kpiValues : problem(500)) },
+  });
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Couldn't load the figures.");
+  up = true;
+  await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+  await shows("1", /^In Legal/);
+  await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("6"));
+});
+
+test("a kpi tile needs its kpi", () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  drawPage(stripOnly([{ kind: "kpi" }, { kind: "open_cases" }]));
+  expect(screen.getByRole("alert").textContent).toContain("must have required property 'kpi'");
+  vi.mocked(console.error).mockRestore();
+});
+
+test.each(["light", "dark"] as const)("axe passes in %s with kpi tiles", async (scheme) => {
+  drawPage(stripOnly(KPI_TILES), { routes: kpiRoutes, scheme });
+  await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("6"));
+  await expectNoAxeViolations();
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s with a tile picked", async (scheme) => {
   drawPage(legalPage(LEGAL), { path: "/app/legal?kpi=awaiting_me", routes, scheme });
   await shows("1", /^In Legal/);
