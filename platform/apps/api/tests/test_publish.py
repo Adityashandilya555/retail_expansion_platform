@@ -342,6 +342,51 @@ def test_operaton_down_writes_nothing(clients: Clients) -> None:
     assert index == [{"n": 0}]
 
 
+def test_a_release_the_sandbox_refuses_creates_no_groups_and_no_deployment(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sandbox (issue 226) refuses before `_ensure_groups`: the client's engine is untouched."""
+    import dataclasses
+
+    from zm_api import publish as publish_mod
+    from zm_api.errors import BadRequest
+    from zm_compiler.release import Group
+
+    from .test_sandbox_integration import REFUSED
+
+    port = os.environ.get("OPERATON_SANDBOX_PORT", "8082")
+    monkeypatch.setenv("SANDBOX_OPERATON_URL", f"http://localhost:{port}/engine-rest")
+    monkeypatch.setenv("SANDBOX_OPERATON_USER", "zm-sandbox")
+    monkeypatch.setenv(
+        "SANDBOX_OPERATON_PASSWORD",
+        os.environ.get("ZM_SANDBOX_ADMIN_USER_PASSWORD", "zm-sandbox-local-only"),
+    )
+    group = f"zm-refused-{uuid.uuid4().hex[:8]}"  # no other test creates it
+    compile_it = publish_mod._compile
+
+    def spoiled(*args: Any, **kwargs: Any) -> Any:
+        wf, release = compile_it(*args, **kwargs)
+        bpmn = {"zm_pilot__store_launch__legal.bpmn": REFUSED}
+        return wf, dataclasses.replace(release, bpmn=bpmn, groups=[Group(group, "Refused")])
+
+    monkeypatch.setattr(publish_mod, "_compile", spoiled)
+
+    async def go() -> BadRequest:
+        async with Stack(clients) as stack:
+            ctx = await stack.ctx("pilot")
+            await seed_draft(ctx, "matrix-retail")
+            with pytest.raises(BadRequest) as refused:
+                await publish(ctx, stack.platform(), clients.owner)
+            return refused.value
+
+    refused = asyncio.run(go())
+    assert ["ma_note_gw" in m.elements for m in refused.engine or []] == [True]  # and its flow
+    with engine_client("pilot") as op:
+        assert op.get(f"group/{group}").status_code == 404
+    assert deployments("pilot", f"{clients.slugs['pilot']}-release") == []
+    assert vault_sql("pilot", "select count(*) from app.releases") == [(0,)]
+
+
 def test_concurrent_publishes_make_one_release(clients: Clients) -> None:
     async def go() -> list[Any]:
         async with Stack(clients) as stack:

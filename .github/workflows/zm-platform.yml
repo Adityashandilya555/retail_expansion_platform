@@ -202,6 +202,9 @@ jobs:
           LOCAL_STORAGE_SERVICE_KEY="$(supabase --workdir infra status -o env | sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p')"
           [ -n "$LOCAL_STORAGE_SERVICE_KEY" ] || { echo "::error::supabase status printed no SERVICE_ROLE_KEY"; exit 1; }
           export LOCAL_STORAGE_SERVICE_KEY
+          # the compose sandbox engine (#226): every publish here is tried on it first
+          export SANDBOX_OPERATON_URL=http://localhost:8082/engine-rest
+          export SANDBOX_OPERATON_USER=zm-sandbox SANDBOX_OPERATON_PASSWORD=zm-sandbox-local-only
           uv run pytest -m integration -v --cov --cov-report=xml:coverage-integration.xml
       # Code that needs a real database (vault migrations, registry) is only covered here.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

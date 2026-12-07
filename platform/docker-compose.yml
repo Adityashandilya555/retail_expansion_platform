@@ -4,9 +4,10 @@
 #   pg-iso         second client vault for isolation tests (qsr-local) :5434
 #   operaton-pilot pilot client's engine -> Supabase CLI Postgres       :8080
 #   operaton-iso   isolation client's engine -> pg-iso                   :8081
+#   operaton-sandbox  drafts tried before Publish (#226) -> pg-sandbox    :8082
 #   api, worker    platform API (:8000) and worker
 # Host ports can be moved if taken locally: API_PORT, OPERATON_PILOT_PORT, OPERATON_ISO_PORT,
-# PG_PLATFORM_PORT, PG_ISO_PORT (tests/integration reads the same variables).
+# OPERATON_SANDBOX_PORT, PG_PLATFORM_PORT, PG_ISO_PORT (tests/integration reads the same variables).
 name: zm
 
 x-operaton: &operaton
@@ -77,6 +78,30 @@ services:
       # pilot's don't work here
       DB_PASSWORD: ${ZM_ISO_ENGINE_DB_PASSWORD:-zm-engine-iso-local}
       ZM_ADMIN_USER_PASSWORD: ${ZM_ISO_ADMIN_USER_PASSWORD:-zm-iso-local-only}
+
+  # the sandbox engine (#226): a database of its own, emptied with the container (tmpfs), and a
+  # service account of its own; the API reads SANDBOX_OPERATON_* to use it
+  pg-sandbox:
+    <<: *postgres
+    environment:
+      POSTGRES_PASSWORD: postgres
+    tmpfs: [/var/lib/postgresql/data]
+    volumes:
+      - ./infra/compose/pg-sandbox-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+
+  operaton-sandbox:
+    <<: *operaton
+    ports: ["${OPERATON_SANDBOX_PORT:-8082}:8080"]
+    depends_on:
+      pg-sandbox:
+        condition: service_healthy
+    environment:
+      <<: *operaton-env
+      DB_URL: jdbc:postgresql://pg-sandbox:5432/postgres?currentSchema=operaton
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      ZM_ADMIN_USER_ID: zm-sandbox
+      ZM_ADMIN_USER_PASSWORD: ${ZM_SANDBOX_ADMIN_USER_PASSWORD:-zm-sandbox-local-only}
 
   api:
     build:

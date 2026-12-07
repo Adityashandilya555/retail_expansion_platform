@@ -88,7 +88,9 @@ async def test_an_owner_sees_the_draft_tools_each_taking_client_id_and_no_publis
     async with mcp_client(app, GOOD) as client:
         listed = {t.name: t for t in (await client.list_tools()).tools}
     assert set(listed) == {"list_clients", "preview_link", *tools.TOOLS}
-    assert not [n for n in listed if "publish" in n]
+    # check_publish (#226) only tries the draft on the sandbox engine; nothing here publishes
+    assert [n for n in listed if "publish" in n] == ["check_publish"]
+    assert tools.TOOLS["check_publish"].edit is None
     for name in [*tools.TOOLS, "preview_link"]:
         schema = listed[name].input_schema
         assert "client_id" in schema["required"], name

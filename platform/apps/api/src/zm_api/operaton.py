@@ -213,6 +213,26 @@ class OperatonClient:
         multipart = [(filename, (filename, content)) for filename, content in files.items()]
         return await self._call("deploy", "POST", "deployment/create", data=data, files=multipart)
 
+    async def delete_deployment(self, deployment_id: str) -> None:
+        """`DELETE /deployment/{id}?cascade=true`: the deployment, its instances and history."""
+        path = f"deployment/{_id(deployment_id)}"
+        await self._call("delete_deployment", "DELETE", path, params={"cascade": "true"})
+
+    async def deployments_before(self, source: str, before: datetime) -> list[Json]:
+        """`GET /deployment?source=..&before=..`: the deployments of one source made before
+        `before` (Operaton's date format: `2013-01-23T13:42:42.000+0000`)."""
+        stamp = before.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        params = {"source": source, "before": stamp, "maxResults": 100}
+        return await self._call("deployments_before", "GET", "deployment", params=params)
+
+    async def jobs(self, query: Mapping[str, Any]) -> list[Json]:
+        """`GET /job` (JobQueryDto), e.g. `processDefinitionId`, `timers`, `executable`."""
+        return await self._call("jobs", "GET", "job", params=dict(query))
+
+    async def execute_job(self, job_id: str) -> None:
+        """`POST /job/{id}/execute`: runs it now, due or not (a timer, an async continuation)."""
+        await self._call("execute_job", "POST", f"job/{_id(job_id)}/execute")
+
     async def process_definition(self, key: str) -> Json:
         """The latest version of a process definition."""
         return await self._call("process_definition", "GET", f"process-definition/key/{_id(key)}")
@@ -552,6 +572,14 @@ class OperatonClient:
         params = {"maxResults": max_results, "deserializeValues": "false"}
         return await self._call(
             "history_variables", "POST", "history/variable-instance", params=params, json=body
+        )
+
+    async def history_instances(self, business_key: str) -> list[Json]:
+        """`GET /history/process-instance` of one business key: a case's main process and every
+        stage it ran, ended ones too."""
+        params = {"processInstanceBusinessKey": business_key, "maxResults": 500}
+        return await self._call(
+            "history_instances", "GET", "history/process-instance", params=params
         )
 
     async def history_detail(
