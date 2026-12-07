@@ -30,7 +30,7 @@ from zm_schema.models import (
     SubflowUse,
     Task,
 )
-from zm_schema.semantics import FIELD_KEY, GROUP_ID
+from zm_schema.semantics import FIELD_KEY, GROUP_ID, duration_seconds
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
@@ -123,35 +123,58 @@ class _Compiler:
                 out += [c.field for c in row if c.field not in out]
         return out
 
-    def sla_args(self, sla: Sla | None, tid: str, next_group: str | None) -> dict[str, object]:
+    def sla_args(
+        self, sla: Sla | None, tid: str, next_group: str | None, groups: list[str]
+    ) -> dict[str, object]:
         """`due` and `timeouts` for a user task (#219). Every expression is built from ids that
-        passed validation, never from author text (#213): groups and field keys are re-checked."""
+        passed validation, never from author text (#213): groups and field keys are re-checked.
+        `groups`: the task's own candidate groups, which a `reassign` removes."""
         if sla is None:
             return {}
         due = f"${{{sla.due.field}}}" if isinstance(sla.due, DueField) else sla.due
         timeouts: list[tuple[str, str, str]] = []
-        for i, e in enumerate(sla.escalate):
-            eid, to = f"{tid}_esc{i}", e.to
+
+        def target(to: object) -> tuple[str, str]:
+            """('user' | 'group', the id or variable name) an escalation hands the task to."""
             if to == "initiator" or isinstance(to, FieldPerformer):
                 var = "initiator" if to == "initiator" else to.from_field
                 if not FIELD_KEY.fullmatch(var) and var != "initiator":
                     raise CompileError(f"escalation target {var!r} of {tid} is not a field key")
-                call = "setAssignee" if e.action == "reassign" else "addCandidateUser"
-                timeouts.append((eid, e.after, f"${{task.{call}({var})}}"))
-                continue
+                return "user", var
             if to == "next_level":
                 group = next_group
             elif isinstance(to, DeptLevel):
                 group = group_id(to.department, to.level)
             else:
-                group = role_group(to.role)
+                group = role_group(to.role)  # type: ignore[attr-defined]
             if group is None or not GROUP_ID.fullmatch(group):
                 raise CompileError(f"escalation group {group!r} of {tid} is not allowed")
-            add = f"${{task.addCandidateGroup('{group}')}}"
+            return "group", group
+
+        targets = [target(e.to) for e in sla.escalate]
+        for i, e in enumerate(sla.escalate):
+            eid, (kind, who) = f"{tid}_esc{i}", targets[i]
             if e.action == "reassign":
+                # the task is the target's alone: no assignee, and none of the links it has by
+                # then (its own groups, and what escalations before this one added) can claim it
                 timeouts.append((eid, e.after, "${task.setAssignee(null)}"))
+                mine = duration_seconds(e.after)
+                gone = [("group", g) for g in groups] + [
+                    targets[j]
+                    for j, other in enumerate(sla.escalate)
+                    if j != i and duration_seconds(other.after) <= mine
+                ]
+                links = [x for k, x in enumerate(gone) if x != (kind, who) and x not in gone[:k]]
+                for k, (gk, g) in enumerate(links):
+                    call = "deleteCandidateGroup" if gk == "group" else "deleteCandidateUser"
+                    arg = f"'{g}'" if gk == "group" else g
+                    timeouts.append((f"{eid}_del{k}", e.after, f"${{task.{call}({arg})}}"))
                 eid += "_add"
-            timeouts.append((eid, e.after, add))
+            if kind == "user":
+                call = "setAssignee" if e.action == "reassign" else "addCandidateUser"
+                timeouts.append((eid, e.after, f"${{task.{call}({who})}}"))
+            else:
+                timeouts.append((eid, e.after, f"${{task.addCandidateGroup('{who}')}}"))
         out: dict[str, object] = {"timeouts": timeouts}
         if due:
             out["due"] = due
@@ -384,7 +407,17 @@ class _Compiler:
         if isinstance(perf, LevelPerformer):
             next_group = group_id(perf.department, perf.level + 1)
         p.node(
-            tid, "task", t.name, form=form_key(tid), **who, **self.sla_args(t.sla, tid, next_group)
+            tid,
+            "task",
+            t.name,
+            form=form_key(tid),
+            **who,
+            **self.sla_args(
+                t.sla,
+                tid,
+                next_group,
+                [g for g in str(who.get("groups", "")).split(",") if g],
+            ),
         )
         if t.sla is not None and t.sla.on_breach is not None:  # close_case, checked by the schema
             p.node(
@@ -480,7 +513,12 @@ class _Compiler:
                 f"{t.name}: {dept.name} L{link.level} approval",
                 form=form_key(aid),
                 groups=group_id(link.department, link.level),
-                **self.sla_args(t.approval.sla, aid, group_id(link.department, link.level + 1)),
+                **self.sla_args(
+                    t.approval.sla,
+                    aid,
+                    group_id(link.department, link.level + 1),
+                    [group_id(link.department, link.level)],
+                ),
             )
             gw = aid + "_gw"
             p.node(gw, "xor")

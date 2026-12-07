@@ -320,15 +320,34 @@ def test_escalate_add_is_a_timeout_listener_adding_the_next_level() -> None:
     assert got["bd_small_esc0"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
 
 
-def test_reassign_unassigns_then_adds() -> None:
+def test_reassign_unassigns_drops_the_original_candidates_then_adds() -> None:
     raw = json.loads(EVERY.read_text())
     sla = raw["flows"][0]["stages"][0]["tasks"][2]["sla"]
     sla["escalate"][0]["action"] = "reassign"
     root = ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"])
     got = _timeouts(root, "bd_small")
-    assert list(got)[:2] == ["bd_small_esc0", "bd_small_esc0_add"]
+    first = ["bd_small_esc0", "bd_small_esc0_del0", "bd_small_esc0_add"]
+    assert list(got)[:3] == first
     assert got["bd_small_esc0"] == ("P1D", "${task.setAssignee(null)}")
+    assert got["bd_small_esc0_del0"] == ("P1D", "${task.deleteCandidateGroup('bd__L1')}")
     assert got["bd_small_esc0_add"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
+
+
+def test_reassign_also_drops_what_earlier_escalations_added() -> None:
+    raw = json.loads(EVERY.read_text())
+    raw["fields"]["boss"] = {"type": "user", "label": "Boss"}
+    sla = raw["flows"][0]["stages"][0]["tasks"][2]["sla"]
+    sla["escalate"] = [
+        {"after": "P1D", "to": {"from_field": "boss"}},
+        {"after": "P2D", "to": {"role": "cfo"}, "action": "reassign"},
+    ]
+    got = _timeouts(
+        ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
+    )
+    assert got["bd_small_esc1_del0"][1] == "${task.deleteCandidateGroup('bd__L1')}"
+    assert got["bd_small_esc1_del1"][1] == "${task.deleteCandidateUser(boss)}"
+    assert got["bd_small_esc1_add"][1] == "${task.addCandidateGroup('role__cfo')}"
+    assert "bd_small_esc0_del0" not in got  # an add deletes nothing
 
 
 def test_role_and_person_escalation_targets() -> None:
@@ -344,7 +363,7 @@ def test_role_and_person_escalation_targets() -> None:
     wf = doc(raw)
     got = _timeouts(ET.fromstring(compile(wf, "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small")
     assert got["bd_small_esc0"][1] == "${task.addCandidateUser(boss)}"
-    assert got["bd_small_esc1"][1] == "${task.setAssignee(initiator)}"
+    assert got["bd_small_esc1_add"][1] == "${task.setAssignee(initiator)}"
 
 
 def test_a_task_breach_closes_the_case() -> None:
