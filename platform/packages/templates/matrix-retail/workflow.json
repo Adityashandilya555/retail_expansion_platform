@@ -2371,6 +2371,20 @@
         "key": "home",
         "layout": "standard",
         "regions": {
+          "hero": [
+            {
+              "block": "kpi_strip",
+              "props": {
+                "flow": "store_launch",
+                "tiles": [
+                  {"kind": "kpi", "kpi": "sites_launched"},
+                  {"kind": "kpi", "kpi": "loi_to_launch"},
+                  {"kind": "kpi", "kpi": "open_sites"},
+                  {"kind": "kpi", "kpi": "overdue_sites"}
+                ]
+              }
+            }
+          ],
           "main": [
             {
               "block": "task_inbox",
@@ -2598,5 +2612,12 @@
         }
       }
     ]
-  }
+  },
+  "kpis": [
+    {"key": "sites_launched", "label": "Sites launched", "type": "count", "to": "launch", "flow": "store_launch", "per": "month", "compare": "previous_period"},
+    {"key": "loi_to_launch", "label": "LOI to launch (days)", "type": "duration", "from": "bd_loi", "to": "launch", "flow": "store_launch", "per": "month", "compare": "previous_period"},
+    {"key": "open_sites", "label": "Open sites", "type": "open", "flow": "store_launch", "per": "month", "compare": "previous_period"},
+    {"key": "overdue_sites", "label": "Overdue sites", "type": "overdue", "flow": "store_launch", "compare": "previous_period"},
+    {"key": "stage_days", "label": "Median days per stage", "type": "stage_duration", "flow": "store_launch", "visible_to": ["management"]}
+  ]
 }
