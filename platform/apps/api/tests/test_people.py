@@ -81,8 +81,21 @@ def workflow() -> dict[str, Any]:
             ],
         }
     ]
-    # the template's KPI pack (S3-41) names stages this one-stage flow doesn't have
-    doc.pop("kpis", None)
+    # the template's KPI pack (S3-41): drop the KPIs that name stages this one-stage flow doesn't
+    # have, and the page tiles that show them
+    stages = {s["key"] for s in flow["stages"]}
+    doc["kpis"] = [
+        k for k in doc.get("kpis", []) if {k.get("from"), k.get("to")} - {None} <= stages
+    ]
+    keys = {k["key"] for k in doc["kpis"]}
+    for page in doc.get("apps", {}).get("pages", []):
+        for blocks in page.get("regions", {}).values():
+            for block in blocks:
+                tiles = block.get("props", {}).get("tiles")
+                if tiles is not None:
+                    block["props"]["tiles"] = [
+                        t for t in tiles if t.get("kind") != "kpi" or t.get("kpi") in keys
+                    ]
     return doc
 
 
