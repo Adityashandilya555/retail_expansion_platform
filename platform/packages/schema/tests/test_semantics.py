@@ -309,6 +309,52 @@ def test_start_case_step_id_is_unique_with_the_task_ids(two_flows: dict[str, Any
     assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].id"]
 
 
+def test_start_case_refuses_a_document_field_on_either_side(two_flows: dict[str, Any]) -> None:
+    two_flows["fields"]["scan"] = {
+        "type": "document",
+        "label": "Scan",
+        "document": {"accept": ["pdf"], "max_mb": 5},
+    }
+    msg = "A document can't be copied into another case"
+    for key, value in (("site_name", "scan"), ("scan", "site_name")):
+        doc = _with_start_case(copy.deepcopy(two_flows), map={"site_name": "site_name", key: value})
+        if key == "scan":  # the child's start form must have the document field to be a target
+            doc["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "scan"}])
+        errors = [e for e in validate(doc) if e.message == msg]
+        assert [e.path for e in errors] == [f"flows[0].stages[0].tasks[1].start_case.map.{key}"]
+
+
+def _step_in_subflow(doc: dict[str, Any]) -> dict[str, Any]:
+    """A sub-flow `prep` whose step maps `monthly_rent`, used by both flows: bd_qualify fills
+    it before the use in site_launch; store_closure fills nothing."""
+    step = {
+        "id": "open_closure",
+        "name": "Open a closure",
+        "start_case": {"flow": "store_closure", "map": {"site_name": "monthly_rent"}},
+    }
+    doc["subflows"] = {
+        "prep": {
+            "name": "Prep",
+            "stages": [{"key": "pr", "name": "Pr", "department": "bd", "tasks": [step]}],
+        }
+    }
+    doc["flows"][0]["stages"].append(
+        {"use": "prep", "key": "prep_use", "after": ["bd_qualification"]}
+    )
+    return doc
+
+
+def test_start_case_in_a_subflow_is_checked_for_each_calling_flow(
+    two_flows: dict[str, Any],
+) -> None:
+    doc = _step_in_subflow(copy.deepcopy(two_flows))
+    assert validate(doc) == []  # the one caller fills monthly_rent before the use
+    doc["flows"][1]["stages"].append({"use": "prep", "key": "prep_use2", "after": []})
+    errors = validate(doc)
+    assert [e.path for e in errors] == ["subflows.prep.stages[0].tasks[0].start_case.map.site_name"]
+    assert "store_closure" in errors[0].message and "monthly_rent" in errors[0].message
+
+
 def _skip_on_step(doc: dict[str, Any], result: str = "rejected") -> dict[str, Any]:
     """The step (waiting, first of BD qualification) and a later stage's task skipped on it."""
     doc["flows"][0]["stages"][1]["tasks"][0]["skip_if"] = {
