@@ -81,6 +81,8 @@ def workflow() -> dict[str, Any]:
             ],
         }
     ]
+    # the template's KPI pack (S3-41) names stages this one-stage flow doesn't have
+    doc.pop("kpis", None)
     return doc
 
 

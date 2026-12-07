@@ -272,8 +272,8 @@ def test_a_preview_computes_the_drafts_kpis_over_made_up_history(
 
 
 def test_preview_history_is_the_same_for_the_same_draft_and_day() -> None:
-    row = release()
-    assert preview.kpi_facts(row, NOW) == preview.kpi_facts(row, NOW)
+    first, again = preview.kpi_facts(release(), NOW), preview.kpi_facts(release(), NOW)
+    assert first == again
 
 
 # --- the default pack ----------------------------------------------------------------------------

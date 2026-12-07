@@ -130,7 +130,9 @@ def test_one_row_per_stage_run_with_how_it_ended(seeded: dict[str, uuid.UUID]) -
 def test_parallel_stages_overlap_and_a_skip_takes_no_time(seeded: dict[str, uuid.UUID]) -> None:
     times = {(s, n): (start, end) for s, n, _, start, end in rows(seeded["a"])}
     design, pe = times[("design", 1)], times[("pe", 1)]
-    assert design[0] == pe[0] and pe[1] < design[1]
+    # each stage starts in its own job (async stage starts, S3-57), so parallel stages start
+    # milliseconds apart: they overlap, and PE ends first
+    assert max(design[0], pe[0]) < min(design[1], pe[1]) and pe[1] < design[1]
     skip = times[("finance", 1)]
     assert skip[0] == skip[1]
 
