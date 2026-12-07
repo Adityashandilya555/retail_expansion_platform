@@ -344,7 +344,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         for i in s.tasks
         if isinstance(i, StartCaseStep)
     }
-    outcomes_of |= dict.fromkeys(waits, set(CASE_RESULTS))
+    outcomes_of |= {k: set(CASE_RESULTS) for k in waits}  # a set each: none is shared
     # what a field so named would read instead of its value: EL words, the engine's own objects,
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
