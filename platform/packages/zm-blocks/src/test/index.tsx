@@ -104,6 +104,7 @@ export const sampleUi: AppUi = {
         { key: "city", label: "City", type: "text" },
       ],
       start_form: null,
+      statuses: [],
       document_fields: [
         { key: "loi_file", label: "Signed LOI", type: "document" },
         { key: "dd_report", label: "DD report", type: "document" },

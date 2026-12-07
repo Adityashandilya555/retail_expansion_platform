@@ -55,6 +55,10 @@ keys keep their defaults). `set_delegable` forbids asking a colleague about one 
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 
+A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
+result or stage edge) is what the case header and table show; who is notified of what is
+`set_notifications` (null keeps the defaults).
+
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
 `remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's

@@ -108,6 +108,24 @@ def resynced(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, float]]:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's notifications pass (#231, `notify.send`; its own tests), instead of a
+    database and an engine."""
+    seen: list[str] = []
+
+    async def fake_notify(ctx: SimpleNamespace, mail: object) -> Counter[str]:
+        seen.append(ctx.slug)
+        return Counter()
+
+    async def fake_reminders(ctx: SimpleNamespace, mail: object) -> Counter[str]:
+        return Counter()  # reminders have their own tests
+
+    monkeypatch.setattr(reconcile.notify, "send", fake_notify)
+    monkeypatch.setattr(reconcile.reminders, "send", fake_reminders)
+    return seen
+
+
 @pytest.fixture
 def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each client's running case move, recorded once Operaton finished it (#66), instead of a
@@ -123,7 +141,10 @@ def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_one_clients_failure_doesnt_stop_the_others(
-    monkeypatch: pytest.MonkeyPatch, resynced: list[tuple[str, float]], settled: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    resynced: list[tuple[str, float]],
+    settled: list[str],
+    notified: list[str],
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -152,6 +173,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     }
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
     assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
+    assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
     assert FakeResolver.closed
 
 

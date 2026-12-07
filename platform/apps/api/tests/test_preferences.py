@@ -102,19 +102,39 @@ def test_dark_and_copper_follow_the_user_to_another_browser(pilot: tuple[str, st
 
     with TestClient(create_app(), base_url="https://testserver") as api:
         first = signed_in(api)
-        unset = {"color_scheme": None, "accent": None}
+        unset = {"color_scheme": None, "accent": None, "email_notifications": None}
         assert api.get("/app/me", headers=first).json()["preferences"] == unset
         put = api.put("/app/me/preferences", json={"color_scheme": "dark"}, headers=first)
         assert put.status_code == 200
-        put = api.put("/app/me/preferences", json={"accent": "copper"}, headers=first)
-        assert put.json() == {"color_scheme": "dark", "accent": "copper"}  # only sent keys change
+        put = api.put(
+            "/app/me/preferences",
+            json={"accent": "copper", "email_notifications": None},
+            headers=first,
+        )
+        assert put.json() == {
+            "color_scheme": "dark",
+            "accent": "copper",
+            "email_notifications": None,
+        }  # only sent keys change
 
         other = signed_in(api)
         me = api.get("/app/me", headers=other).json()
-        assert me["preferences"] == {"color_scheme": "dark", "accent": "copper"}
+        assert me["preferences"] == {
+            "color_scheme": "dark",
+            "accent": "copper",
+            "email_notifications": None,
+        }
         # the shell owns the accent list: an id it doesn't know is kept, and skipped there
-        neon = api.put("/app/me/preferences", json={"accent": "neon"}, headers=other)
-        assert neon.json() == {"color_scheme": "dark", "accent": "neon"}
+        neon = api.put(
+            "/app/me/preferences",
+            json={"accent": "neon", "email_notifications": None},
+            headers=other,
+        )
+        assert neon.json() == {
+            "color_scheme": "dark",
+            "accent": "neon",
+            "email_notifications": None,
+        }
 
 
 @pytest.mark.integration
@@ -125,5 +145,9 @@ def test_someone_deactivated_after_signing_in_cant_save(pilot: tuple[str, str, s
         asyncio.run(
             run_sql(VAULT, "update app.users set status = 'deactivated' where email = :e", e=email)
         )
-        r = api.put("/app/me/preferences", json={"accent": "copper"}, headers=auth)
+        r = api.put(
+            "/app/me/preferences",
+            json={"accent": "copper", "email_notifications": None},
+            headers=auth,
+        )
         assert r.status_code == 401
