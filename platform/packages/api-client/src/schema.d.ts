@@ -506,6 +506,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/kpis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Kpis
+         * @description The active release's KPIs the user may see (each KPI's `visible_to`), those named in
+         *     `keys` only when given, over `range`: `12m` is this month and the 11 before, `8w` this week
+         *     and the 7 before. Counts and durations only, from the client's stage history; kept for 5
+         *     minutes per client, keys and range. Under a preview token (S2-08): the draft's KPIs over
+         *     made-up history.
+         */
+        get: operations["get_kpis_app_kpis_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/me": {
         parameters: {
             query?: never;
@@ -3048,6 +3072,70 @@ export interface components {
             /** Removed */
             removed: string[];
         };
+        /** KpiPoint */
+        KpiPoint: {
+            /**
+             * Period
+             * Format: date
+             * @description The first day of the month, or the Monday of the week.
+             */
+            period: string;
+            /** Value */
+            value: number;
+        };
+        /** KpiStageValue */
+        KpiStageValue: {
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Value
+             * @description Days a run of the stage took (the KPI's `stat`); 0 when none ended in the range.
+             */
+            value: number;
+        };
+        /** KpiValue */
+        KpiValue: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Previous
+             * @description The same over the range just before (at its end for `open` and `overdue`); null unless
+             *     the KPI compares (`compare: previous_period`).
+             */
+            previous: number | null;
+            /**
+             * Series
+             * @description One point per month or week of the range, oldest first, 0 where nothing happened; empty
+             *     unless the KPI has `per`.
+             */
+            series: components["schemas"]["KpiPoint"][];
+            /**
+             * Stages
+             * @description `stage_duration`: the value per stage, in flow order.
+             * @default []
+             */
+            stages: components["schemas"]["KpiStageValue"][];
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "count" | "days";
+            /**
+             * Value
+             * @description Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
+             *     for `open` and `overdue`, how many are now.
+             */
+            value: number;
+        };
         /** LastRelease */
         LastRelease: {
             /**
@@ -5274,6 +5362,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_kpis_app_kpis_get: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated KPI keys; none: all. */
+                keys?: string | null;
+                range?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KpiValue"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
