@@ -32,6 +32,7 @@ from zm_api.logs import client as client_var
 from zm_api.operaton import OperatonClient
 from zm_api.registry import Client, get_client
 from zm_api.storage import Storage
+from zm_api.templates import TemplateRow
 
 SERVICE_ACCOUNT = "zm-service"  # ZM_ADMIN_USER_ID on every client's Operaton (#25)
 VAULT_POOL = 5  # connections per client vault engine, in each API process
@@ -52,6 +53,18 @@ class Registry(Protocol):
     async def by_code(self, workspace_code: str) -> Client | None: ...
 
 
+class Sources(Protocol):
+    """What the agent may read beyond its own client (#227): another client's published release
+    and the saved templates. Owners are platform-wide, so any owner may read; never a draft or a
+    case."""
+
+    async def release(self, client: str, version: int) -> dict[str, Any]:
+        """That release's `workflow`; 404 `No release v<n> of <client>`."""
+        ...
+
+    async def templates(self) -> list[TemplateRow]: ...
+
+
 @dataclass(frozen=True)
 class ClientContext:
     client: Client
@@ -60,6 +73,9 @@ class ClientContext:
     bucket: str | None
     storage: Storage | None = None
     """The client's bucket (#51); None for a workspace without Storage (qsr-local, D11)."""
+    sources: Sources | None = None
+    """Cross-client reads for an owner's tools (#227); None where there is no owner (client
+    sign-in). Set by `dataclasses.replace` on a copy that shares the engines."""
 
     async def aclose(self) -> None:
         await self.operaton.aclose()

@@ -8,6 +8,7 @@ console suggests one; after that it never changes. Publishing is `POST /owner/cl
 """
 
 import asyncio
+import json
 import logging
 import re
 import secrets
@@ -26,8 +27,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import registry, releases
+from zm_api import registry, releases, templates
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
+from zm_api.drafts import OwnedClient
 from zm_api.errors import (
     Conflict,
     FieldError,
@@ -36,6 +38,8 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.registry import Client
+from zm_schema import validate
+from zm_schema.models import Id
 
 STEPS = (
     "supabase_project",  # S2-02a (#24)
@@ -74,6 +78,16 @@ def suggest_code(slug: str) -> str:
 class TemplateOut(BaseModel):
     key: str
     name: str
+    origin: Literal["disk", "client"] = "disk"
+    source_client: str | None = None
+    source_version: int | None = None
+
+
+class TemplateIn(BaseModel):
+    key: Id
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    version: int | None = Field(default=None, ge=1)
+    """The release to save; none = the active one."""
 
 
 class ClientIn(BaseModel):
@@ -409,11 +423,71 @@ async def list_templates(request: Request) -> list[TemplateOut]:
     async with _platform(request).connect() as conn:
         rows = await conn.execute(
             text(
-                "select distinct on (key) key, name from platform.templates"
-                " order by key, version desc"
+                "select distinct on (key) key, name, origin, source_client, source_version"
+                " from platform.templates order by key, version desc"
             )
         )
         return [TemplateOut(**r) for r in rows.mappings()]
+
+
+@routes.post("/clients/{client_id}/templates", status_code=201)
+async def save_template(
+    client_id: UUID, body: TemplateIn, ctx: OwnedClient, owner: OwnerCtx, request: Request
+) -> TemplateOut:
+    """Save one of the client's published releases as a template (owner-only): 422 when it
+    isn't a valid workflow, 409 when the key is taken (disk or client)."""
+    async with ctx.db.connect() as conn:
+        release = (
+            await releases.active_release(conn)
+            if body.version is None
+            else await _release_row(conn, body.version)
+        )
+    if release is None:
+        raise NotFound(
+            "No release to save" if body.version is None else f"No release v{body.version}"
+        )
+    errors = validate(release.workflow)
+    if errors:
+        raise UnprocessableContent(
+            "The release isn't a valid workflow",
+            errors=[FieldError(path=e.path, message=e.message) for e in errors],
+        )
+    if body.key in {t.key for t in templates.load_templates()}:
+        raise Conflict(f"Template '{body.key}' exists already")
+    try:
+        async with _platform(request).begin() as conn:
+            await conn.execute(
+                text(
+                    "insert into platform.templates (key, version, name, workflow_json, origin,"
+                    " source_client, source_version, created_by) values (:key, 1, :name,"
+                    " cast(:wf as jsonb), 'client', :client, :v, :by)"
+                ),
+                {
+                    "key": body.key,
+                    "name": body.name,
+                    "wf": json.dumps(release.workflow),
+                    "client": ctx.client.slug,
+                    "v": release.version,
+                    "by": owner.owner_id,
+                },
+            )
+    except IntegrityError:
+        raise Conflict(f"Template '{body.key}' exists already") from None
+    return TemplateOut(
+        key=body.key,
+        name=body.name,
+        origin="client",
+        source_client=ctx.client.slug,
+        source_version=release.version,
+    )
+
+
+async def _release_row(conn: AsyncConnection, version: int) -> releases.ReleaseRow | None:
+    result = await conn.execute(
+        text(f"select {releases._COLUMNS} from app.releases where version = :v"), {"v": version}
+    )
+    mapping = result.mappings().one_or_none()
+    return None if mapping is None else releases._row(mapping)
 
 
 @routes.get("/clients")
