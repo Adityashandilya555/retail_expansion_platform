@@ -358,7 +358,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
 
-    def check_sla(sla: Sla, path: str, task: Task, approval: Approval | None) -> None:
+    def check_sla(
+        sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
+    ) -> None:
         """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
         if sla.remind and sla.due is None:
             err(join(path, "remind"), "reminders need a due")
@@ -366,8 +368,25 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             f = doc.fields.get(sla.due.field)
             if f is None or f.type != "date":
                 err(join(path, "due.field"), f"'{sla.due.field}' is not a date field")
+            elif rules and sla.due.field not in before:
+                # the timers are set when the user task is created, so the date must exist by then
+                err(
+                    join(path, "due.field"),
+                    f"'{sla.due.field}' is not filled before task '{task.id}' starts: collect it "
+                    "on the start form or an earlier task",
+                )
         for ei, e in enumerate(sla.escalate):
             to, ep = e.to, join(path, "escalate", ei, "to")
+            if (
+                e.action == "reassign"
+                and approval is None
+                and isinstance(task.performer, PeopleFromFieldPerformer)
+            ):
+                # its candidates come from a field at run time: a reassign can't name them to remove
+                err(
+                    join(path, "escalate", ei, "action"),
+                    "a task done by people_from_field can't be reassigned: use add",
+                )
             if to == "next_level":
                 links = (
                     approval.chain
@@ -695,10 +714,6 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if t.approval:
                     for ci, link in enumerate(t.approval.chain):
                         check_dept_level(link, join(tp, "approval.chain", ci))
-                if t.sla is not None:
-                    check_sla(t.sla, join(tp, "sla"), t, None)
-                if t.approval and t.approval.sla is not None:
-                    check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval)
 
         # stage order: no cycles
         graph = {s.key: set(s.after) & set(keys) for s in flow.stages if isinstance(s, Stage)}
@@ -741,6 +756,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                 f"field '{key}' is not filled by an earlier step",
                             )
                     mine = form_fields.get(t.form, set()) if t.form else set()
+                    if t.sla is not None:
+                        check_sla(t.sla, join(tp, "sla"), t, None, before)
+                    if t.approval and t.approval.sla is not None:
+                        check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval, before)
                     if t.skip_if is not None:
                         check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
                     for ri, r in enumerate(t.route):

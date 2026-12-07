@@ -1,6 +1,7 @@
 """Due-soon reminders (#219): a frozen clock, a mock engine and a mail sink; no database."""
 
 import asyncio
+import copy
 import json
 import uuid
 from collections import Counter
@@ -11,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from zm_api import releases
 from zm_worker import reminders
 
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
@@ -48,7 +50,7 @@ WORKFLOW = {
 
 
 class Db:
-    """`ctx.db`: the active workflow, the claim table and who sits in which group."""
+    """`ctx.db`: the claim table and who sits in which group."""
 
     def __init__(self) -> None:
         self.claims: set[tuple[str, str]] = set()
@@ -69,8 +71,6 @@ class Db:
 
     async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p = str(query), params or {}
-        if "from app.releases" in sql:
-            return SimpleNamespace(scalar_one_or_none=lambda: WORKFLOW)
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims
@@ -118,6 +118,13 @@ class Engine:
         return [{"id": i, "businessKey": "T-001"} for i in ids]
 
 
+def with_remind(*windows: str) -> dict[str, Any]:
+    """WORKFLOW with the task's reminder windows replaced."""
+    wf = copy.deepcopy(WORKFLOW)
+    wf["flows"][0]["stages"][0]["tasks"][0]["sla"]["remind"] = list(windows)
+    return wf
+
+
 def due_in(**kw: float) -> str:
     return (NOW + timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
@@ -153,8 +160,22 @@ def run(
     return asyncio.run(go()), sent
 
 
+def release_of(by_definition: dict[str, tuple[int, dict[str, Any]]]) -> Any:
+    """A stand-in for `releases.release_for_task`: process definition id -> (version, workflow);
+    any other definition is release 1 of WORKFLOW. Counts its lookups in `.calls`."""
+
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        lookup.calls += 1  # type: ignore[attr-defined]
+        version, workflow = by_definition.get(definition, (1, WORKFLOW))
+        return SimpleNamespace(version=version, workflow=workflow)
+
+    lookup.calls = 0  # type: ignore[attr-defined]
+    return lookup
+
+
 @pytest.fixture(autouse=True)
 def mail_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(releases, "release_for_task", release_of({}))
     monkeypatch.setenv("EMAIL_FROM", "Z <noreply@x.test>")
     monkeypatch.setenv("CLIENT_APP_BASE_URL", "https://app.x.test")
 
@@ -195,3 +216,28 @@ def test_without_mail_the_event_is_emitted_and_the_email_waits() -> None:
     assert list(db.events) == ["due_soon:t1:14400"] and db.claims == set()  # nothing claimed
     done, sent = run(db, soon)  # once mail is configured the reminder goes out, once
     assert done == Counter(reminded=1) and len(sent) == 2 and len(db.events) == 1
+
+
+def test_each_task_is_reminded_by_the_windows_of_its_own_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = release_of({"old": (1, with_remind("PT4H")), "new": (2, with_remind("PT1H"))})
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+    # both are due in 2 h: inside release 1's 4 h window, outside release 2's 1 h window
+    old = task(id="t-old", processDefinitionId="old", due=due_in(hours=2))
+    new = task(id="t-new", processDefinitionId="new", due=due_in(hours=2))
+    db = Db()
+    first, _ = run(db, [old, new])
+    assert first == Counter(reminded=1) and {t for t, _ in db.claims} == {"t-old"}
+    # 40 min before the due: now release 2's window has opened too, and only the new task is left
+    old, new = (dict(t, due=due_in(minutes=40)) for t in (old, new))
+    second, _ = run(db, [old, new])
+    assert second == Counter(reminded=1)
+    assert db.claims == {("t-old", "remind:14400"), ("t-new", "remind:3600")}
+
+
+def test_a_release_is_looked_up_once_per_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    lookup = release_of({})
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+    run(Db(), [task(id=f"t{i}", due=due_in(hours=1), processDefinitionId="d") for i in range(3)])
+    assert lookup.calls == 1  # type: ignore[attr-defined]
