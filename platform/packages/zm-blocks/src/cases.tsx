@@ -44,9 +44,9 @@ export function runsOf<T extends Grouped>(stages: T[]): { via: string | null; na
   return runs;
 }
 
-/** The stage a case is in: its open one, else the last one that ran. */
+/** The stage a case is in: its open one, else the last one that ran (a skipped stage never ran). */
 export const currentStage = (stages: StageOut[]): StageOut | undefined =>
-  stages.find((s) => s.state === "open") ?? stages.findLast((s) => s.state !== "queued");
+  stages.find((s) => s.state === "open") ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
 
 /** A value as text: Yes/No, a file's name, an em dash when empty. */
 export function display(value: unknown): string {
@@ -120,19 +120,33 @@ export const TILE_KINDS = ["open_cases", "in_stage", "awaiting_me", "overdue", "
 /** A kpi_strip tile (#94), as its manifest allows it. */
 export type Tile = { kind: (typeof TILE_KINDS)[number]; stage?: string; label?: string };
 
-/** A tile in the URL: `?kpi=<kind>` or `?kpi=<kind>.<stage>` (stage keys have no dots). */
-export const tileKey = (t: Tile) => (t.stage ? `${t.kind}.${t.stage}` : t.kind);
+/** case_table's tab kinds (S3-36): the tile kinds plus `closed`, cases closed early. */
+export const TAB_KINDS = [...TILE_KINDS, "closed"] as const;
+/** A case_table tab (S3-36), as its v2 manifest allows it. */
+export type Tab = { kind: (typeof TAB_KINDS)[number]; stage?: string; label?: string };
+/** What case_table shows without `tabs`: Active, Completed, Closed. */
+export const DEFAULT_TABS: Tab[] = [
+  { kind: "open_cases", label: "Active" },
+  { kind: "done", label: "Completed" },
+  { kind: "closed", label: "Closed" },
+];
+
+/** A tile in the URL: `?kpi=<kind>` or `?kpi=<kind>.<stage>` (stage keys have no dots); a tab as `?tab=` the same way. */
+export const tileKey = (t: Tile | Tab) => (t.stage ? `${t.kind}.${t.stage}` : t.kind);
 export function tileOf(key: string | null): Tile | null {
   const [name, stage] = (key ?? "").split(".");
   const kind = TILE_KINDS.find((k) => k === name);
   return kind ? { kind, stage } : null;
 }
 
-/** Whether a tile counts the case; case_table shows exactly these cases while the tile is picked.
- * `stage` narrows a tile to cases in that stage; for `done`, to cases past it. */
-export function inTile(t: Tile, c: CaseRow, flow: Flow): boolean {
+/** Whether a tile (or a case_table tab) counts the case; case_table shows exactly these cases while
+ * the tile is picked. `stage` narrows a tile to cases in that stage; for `done`, to cases past it;
+ * for `closed`, to cases closed in it or whose approval there rejected it (issue 216). */
+export function inTile(t: Tile | Tab, c: CaseRow, flow: Flow): boolean {
   const at = (state: StageOut["state"]) => c.stages.some((s) => s.key === t.stage && s.state === state);
   switch (t.kind) {
+    case "closed":
+      return t.stage ? at("closed") || at("rejected") : c.status === "closed";
     case "open_cases":
     case "in_stage":
       return t.stage ? at("open") : c.status === "open";

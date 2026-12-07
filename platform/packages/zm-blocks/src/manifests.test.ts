@@ -14,7 +14,7 @@ const REGION_KEYS = Object.values(layouts).flatMap((l) => l.manifest.regions.map
 const REGIONS = new Set(REGION_KEYS);
 
 type Named = { name: string; version: number };
-const blockFiles = import.meta.glob<Named>("../blocks/*/manifest.json", { eager: true, import: "default" });
+const blockFiles = import.meta.glob<Named>("../blocks/*/manifest*.json", { eager: true, import: "default" });
 const layoutFiles = import.meta.glob<Named>("../layouts/*/manifest.json", { eager: true, import: "default" });
 
 /** [folder, name, version] of each manifest file, sorted. */

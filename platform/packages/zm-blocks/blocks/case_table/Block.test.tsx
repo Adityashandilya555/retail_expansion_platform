@@ -241,7 +241,7 @@ test("S3-36: default tabs Active, Completed and Closed carry their counts; Activ
   expect(screen.getByRole("checkbox", { name: "BD qualification (1)" })).toBeDefined();
   expect(screen.getByRole("checkbox", { name: "Legal (1)" })).toBeDefined();
   expect(screen.getByRole("checkbox", { name: "Design (1)" })).toBeDefined();
-  expect(screen.queryByRole("textbox", { name: "Stage" })).toBeNull();
+  expect(screen.queryAllByLabelText("Stage")).toEqual([]);
 });
 
 test("S3-36: a tab and its stages round-trip through the URL", async () => {
@@ -330,7 +330,7 @@ const longCases: Row[] = HELD.flatMap(([at, n]) =>
 test("S3-36: 14 stages and 30 cases in 6: tabs Active 30, Completed 0, Closed 0 and a Stage dropdown of those 6, no chips", async () => {
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => longCases }, ui: longUi });
   const table = await screen.findByRole("table", { name: "Sites" });
-  await within(table).findByText("Site 2.0");
+  await within(table).findByText("MX-2-0");
   expect(tabs()).toEqual([
     ["Active 30", "true"],
     ["Completed 0", "false"],
@@ -338,7 +338,7 @@ test("S3-36: 14 stages and 30 cases in 6: tabs Active 30, Completed 0, Closed 0 
   ]);
   expect(screen.queryAllByRole("checkbox")).toEqual([]);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("textbox", { name: "Stage" }));
+  await user.click(screen.getAllByLabelText("Stage")[0] as HTMLElement);
   const options = await screen.findAllByRole("option");
   expect(options.map((o) => o.textContent)).toEqual(["Stage 2 (4)", "Stage 3 (6)", "Stage 5 (5)", "Stage 8 (5)", "Stage 10 (5)", "Stage 13 (5)"]);
   await user.click(screen.getByRole("option", { name: "Stage 3 (6)" }));
