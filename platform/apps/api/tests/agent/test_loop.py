@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import drafts
 from zm_api.agent import loop, tools
-from zm_api.context import VAULT_POOL, OwnerContext, Resolver
+from zm_api.context import VAULT_POOL, ClientContext, OwnerContext, Resolver
 from zm_api.errors import Conflict, NotFound
 from zm_api.main import create_app
 
@@ -933,13 +933,18 @@ def sse(body: str) -> list[tuple[str, Doc]]:
     return events
 
 
+def as_context(ctx: Any) -> ClientContext:
+    """`held.ctx` as the dataclass the route copies with its sources (#227)."""
+    return ClientContext(**{"bucket": None, **vars(ctx)})
+
+
 def test_the_console_gets_the_turn_as_server_sent_events(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
     rows: dict[str, Any],
 ) -> None:
     app = create_app(resolver=Resolver(FakeRegistry(rows)))
-    app.dependency_overrides[drafts.owner_client] = lambda: held.ctx
+    app.dependency_overrides[drafts.owner_client] = lambda: as_context(held.ctx)
     app.state.anthropic = fake = Fake(*fire_noc())
     cid = new(chats)
     url = f"/owner/clients/{rows['pilot-local'].id}/agent/conversations/{cid}/messages"
@@ -1000,7 +1005,7 @@ def test_the_dock_reads_a_conversation_back_as_it_streamed(
     fake, cid = Fake(*fire_noc(), refused), new(chats)
     first, second = run(fake, held, cid, FIRE_NOC), run(fake, held, cid, "Add a GST number")
     app = create_app(resolver=Resolver(FakeRegistry(rows)))
-    app.dependency_overrides[drafts.owner_client] = lambda: held.ctx
+    app.dependency_overrides[drafts.owner_client] = lambda: as_context(held.ctx)
     listing = f"/owner/clients/{rows['pilot-local'].id}/agent/conversations"
     url = f"{listing}/{cid}"
     owner = bearer(token("owner", client=None, sub=str(OWNER)))

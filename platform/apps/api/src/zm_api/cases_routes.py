@@ -119,6 +119,8 @@ class EventOut(_Model):
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
+    outcome: Literal["approve", "reject", "send_back", "close_case"] | None = None
+    """`sla_breach`: what the breach did."""
 
 
 class StartingOut(_Model):

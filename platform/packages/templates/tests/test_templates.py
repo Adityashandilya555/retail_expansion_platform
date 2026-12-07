@@ -4,14 +4,32 @@ from typing import Any
 
 import pytest
 
+from zm_compiler import compile as compile_release
 from zm_schema import WorkflowV1, migrate, validate
 
 TEMPLATES = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted(TEMPLATES.glob("*/workflow.json"))
 
 
-def test_both_templates_present() -> None:
-    assert {p.parent.name for p in WORKFLOWS} == {"matrix-retail", "qsr"}
+def test_templates_present() -> None:
+    assert {p.parent.name for p in WORKFLOWS} == {"blank", "matrix-retail", "qsr"}
+
+
+def test_blank_validates_and_compiles() -> None:
+    doc = json.loads((TEMPLATES / "blank" / "workflow.json").read_text())
+    assert validate(doc) == []
+    release = compile_release(WorkflowV1.model_validate(doc), "blank")
+    assert release.process_keys
+    (flow,) = doc["flows"]
+    assert (flow["key"], flow["case_label"], flow["case_code"]["pattern"]) == (
+        "main",
+        "Case",
+        "C-{seq:4}",
+    )
+    assert [d["key"] for d in doc["org"]["departments"]] == ["admin"]
+    assert [s["key"] for s in flow["stages"]] == ["work"]
+    assert doc["fields"]["title"]["required"] is True
+    assert {p["key"] for p in doc["apps"]["pages"]} == {"home", "list", "case"}
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.parent.name)

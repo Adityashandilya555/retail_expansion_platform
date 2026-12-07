@@ -101,3 +101,21 @@ test("S3-61: a correction reads who, from what to what and why; hidden values ar
     "City corrected",
   ]);
 });
+
+test("SLA: an SLA breach reads what it did: Auto-rejected after SLA, or Closed after SLA", async () => {
+  const at = "2026-10-21T09:00:00Z";
+  drawPage(activityPage, {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({
+          events: [
+            { kind: "created", at: "2026-10-18T09:00:00Z", by: "u-bd2", by_name: null },
+            { kind: "sla_breach", at, stage: "legal", task: "legal_review__appr_legal_L2", task_name: "Legal approval", outcome: "reject" },
+            { kind: "sla_breach", at, stage: "legal", task: "legal_review", task_name: "Legal review", outcome: "close_case" },
+          ],
+        }),
+    },
+  });
+  expect(titles(await items())).toEqual(["Site created", "Auto-rejected after SLA: Legal approval", "Closed after SLA: Legal review"]);
+});

@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "org": {
+    "departments": [
+      {"key": "admin", "name": "Admin", "levels": [{"n": 1, "name": "Admin"}]}
+    ]
+  },
+  "flows": [
+    {
+      "key": "main",
+      "name": "Main",
+      "case_label": "Case",
+      "case_code": {"pattern": "C-{seq:4}"},
+      "start": {"performers": [{"department": "admin", "level": 1, "or_above": true}], "form": "start"},
+      "stages": [
+        {
+          "key": "work",
+          "name": "Work",
+          "department": "admin",
+          "tasks": [
+            {"id": "do_work", "name": "Do the work", "performer": {"department": "admin", "level": 1}}
+          ]
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "title": {"type": "text", "label": "Title", "required": true}
+  },
+  "forms": {
+    "start": {"sections": [{"key": "case", "title": "Case", "rows": [[{"field": "title"}]]}]}
+  },
+  "apps": {
+    "theme": "quartz",
+    "nav": [
+      {"page": "home", "label": "Home", "visible_to": ["*"]},
+      {"page": "list", "label": "Cases", "visible_to": ["*"]}
+    ],
+    "pages": [
+      {"key": "home", "layout": "standard", "regions": {"main": [{"block": "task_inbox", "props": {"scope": "mine", "group_by": "case"}}]}},
+      {"key": "list", "layout": "standard", "regions": {"main": [{"block": "case_table", "props": {"flow": "main", "columns": ["code", "title", "stage", "status"]}}]}},
+      {"key": "case", "layout": "case", "flow": "main", "regions": {"header": [{"block": "case_header", "props": {"title_field": "title", "fields": []}}], "tasks": [{"block": "case_tasks"}]}}
+    ]
+  }
+}

@@ -22,7 +22,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { ClientCards } from "./ClientCards";
 import { onWeb } from "./Preview";
-import { PublishDialog } from "./Publish";
+import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
@@ -492,6 +492,7 @@ export function ClientPage() {
                     { key: "version", header: "Version", render: (r) => `v${r.version}` },
                     { key: "published_at", header: "Published", render: (r) => new Date(r.published_at).toLocaleString() },
                     { key: "deployment_id", header: "Deployment", render: (r) => <Code>{r.deployment_id}</Code> },
+                    { key: "template", header: "Template", render: (r) => <SaveAsTemplate clientId={id} version={r.version} /> },
                   ]}
                 />
               </Stack>

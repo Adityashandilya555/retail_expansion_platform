@@ -1504,6 +1504,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save Template
+         * @description Save one of the client's published releases as a template (owner-only): 422 when it
+         *     isn't a valid workflow, 409 when the key is taken (disk or client).
+         */
+        post: operations["save_template_owner_clients__client_id__templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/me": {
         parameters: {
             query?: never;
@@ -2461,11 +2482,16 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
             old?: components["schemas"]["JsonValue"] | null;
+            /**
+             * Outcome
+             * @description `sla_breach`: what the breach did.
+             */
+            outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
              * @description `repaired`, `corrected`: why.
@@ -3639,6 +3665,11 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Due
+             * @description When the task is due (its SLA); null without one.
+             */
+            due?: string | null;
             /** Flow */
             flow: string;
             /**
@@ -3677,6 +3708,11 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Due
+             * @description When the task is due (its SLA); null without one.
+             */
+            due?: string | null;
             /** Flow */
             flow: string;
             /**
@@ -3694,12 +3730,31 @@ export interface components {
              */
             stage: string | null;
         };
+        /** TemplateIn */
+        TemplateIn: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version?: number | null;
+        };
         /** TemplateOut */
         TemplateOut: {
             /** Key */
             key: string;
             /** Name */
             name: string;
+            /**
+             * Origin
+             * @default disk
+             * @enum {string}
+             */
+            origin: "disk" | "client";
+            /** Source Client */
+            source_client?: string | null;
+            /** Source Version */
+            source_version?: number | null;
         };
         /** ThemeIn */
         ThemeIn: {
@@ -6544,6 +6599,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    save_template_owner_clients__client_id__templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

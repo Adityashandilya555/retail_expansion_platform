@@ -7,6 +7,8 @@ import type { BlockProps } from "../../src/registry";
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
 
+const BREACHES = { approve: "Auto-approved", reject: "Auto-rejected", send_back: "Auto-sent back" } as const;
+
 const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at" } as const;
 
 /** "Changes" (S3-53): who changed which field and at which step, without values. */
@@ -44,6 +46,10 @@ export function CaseActivity({ ui, page }: BlockProps) {
       const key = e.field ?? "";
       const values = e.old !== null && e.old !== undefined && e.new !== null && e.new !== undefined ? ` from ${startFieldText(flow, key, e.old)} to ${startFieldText(flow, key, e.new)}` : "";
       return `${e.label ?? key} corrected${values}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    }
+    if (e.kind === "sla_breach") {
+      const what = e.task_name ?? e.task;
+      return e.outcome && e.outcome !== "close_case" ? `${BREACHES[e.outcome]} after SLA: ${what}` : `Closed after SLA: ${what}`;
     }
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;
   };
