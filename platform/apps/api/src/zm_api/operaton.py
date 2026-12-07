@@ -199,6 +199,13 @@ class OperatonClient:
         path = f"deployment/{_id(deployment_id)}"
         await self._call("delete_deployment", "DELETE", path, params={"cascade": "true"})
 
+    async def deployments_before(self, source: str, before: datetime) -> list[Json]:
+        """`GET /deployment?source=..&before=..`: the deployments of one source made before
+        `before` (Operaton's date format: `2013-01-23T13:42:42.000+0000`)."""
+        stamp = before.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        params = {"source": source, "before": stamp, "maxResults": 100}
+        return await self._call("deployments_before", "GET", "deployment", params=params)
+
     async def jobs(self, query: Mapping[str, Any]) -> list[Json]:
         """`GET /job` (JobQueryDto), e.g. `processDefinitionId`, `timers`, `executable`."""
         return await self._call("jobs", "GET", "job", params=dict(query))
