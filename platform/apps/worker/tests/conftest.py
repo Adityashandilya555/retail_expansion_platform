@@ -1,6 +1,7 @@
 import pytest
 
-from zm_worker import away, external_tasks, relay
+import zm_worker.__main__ as worker_main
+from zm_worker import away, external_tasks, relay, schedules
 
 
 @pytest.fixture(autouse=True)
@@ -22,3 +23,11 @@ def no_external(monkeypatch: pytest.MonkeyPatch) -> None:
     """The worker starts the external task loop (#223): never against a real registry in these
     tests (test_external_tasks.py calls the handlers itself)."""
     monkeypatch.setattr(external_tasks, "run_once", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def no_schedules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Date rules and schedules (issue 246) run hourly on the tick: never against a real registry
+    in these tests (test_schedules.py calls `date_rules` and `schedules` itself)."""
+    monkeypatch.setattr(schedules, "run_once", lambda now=None: {})
+    monkeypatch.setattr(worker_main, "_last_schedule", None)

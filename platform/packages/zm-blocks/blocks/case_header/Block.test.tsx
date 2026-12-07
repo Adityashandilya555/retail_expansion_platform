@@ -42,6 +42,22 @@ test("a case opened by another links back to it, and shows the cases it opened",
   expect(screen.getByRole("link", { name: "VN-0001" }).parentElement?.textContent).toContain("completed");
 });
 
+test("S3-48: started automatically", async () => {
+  const auto = sampleCase({
+    started_automatically: { kind: "schedule", key: "audit", label: "Every P3M" },
+    started_from: { id: "c-7", code: "ST-0007", step: "schedule:audit", result: null },
+  });
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => auto } });
+  expect(await screen.findByText("Started automatically: Every P3M")).toBeDefined();
+  expect(screen.getByRole("link", { name: "ST-0007" }).getAttribute("href")).toBe("/app/cases/ST-0007");
+});
+
+test("a case a person started doesn't say it started automatically", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  await screen.findByRole("heading", { level: 1 });
+  expect(screen.queryByText(/Started automatically/)).toBeNull();
+});
+
 test("every case block on the page shares one GET /app/cases/{code}", async () => {
   const calls = drawPage(
     casePage({

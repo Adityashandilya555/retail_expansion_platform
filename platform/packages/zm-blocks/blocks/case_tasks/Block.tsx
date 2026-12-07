@@ -337,6 +337,12 @@ export function CaseTasks({ ui, page }: BlockProps) {
               ) : (
                 <Accordion
                   variant="separated"
+                  // no height animation: a panel's comments, form and people load after it opens, so
+                  // the height measured on open is too short and the panel clips its own fields
+                  // (overflow hidden) until a second animation catches up. A field focused or
+                  // clicked meanwhile scrolls the clipped panel and then jumps back, and a picker's
+                  // dropdown hides while its input is out of view.
+                  transitionDuration={0}
                   value={open}
                   onChange={(id) =>
                     setParams(
