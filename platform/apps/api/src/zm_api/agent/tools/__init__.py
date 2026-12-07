@@ -223,6 +223,58 @@ class DateRuleRef(_Edit):
     key: str
 
 
+class NewKpi(_Edit):
+    key: str
+    """Short id, e.g. `loi_to_launch`; it never changes."""
+    label: str
+    """What the tile says, e.g. "LOI to launch (days)"."""
+    type: Literal["count", "duration", "open", "overdue", "stage_duration"]
+    """count: cases reaching `to` (its first completed run) per period. duration: days from
+    `from` starting to `to` completing, per case reaching `to`. open: cases running at the
+    period's end. overdue: of those, cases longer in an open stage than its sla_days.
+    stage_duration: days a stage run takes, overall and per stage."""
+    from_: str | None = Field(alias="from")
+    """duration only: the stage key it starts at; null for every other type."""
+    to: str | None
+    """count and duration: the stage key it ends at; null for the other types."""
+    flow: str | None
+    """Only this flow's cases; null: every flow's."""
+    per: Literal["month", "week"] | None
+    """A series, one point per month or week (a trend chart); null: the number only."""
+    compare: Literal["previous_period"] | None
+    """previous_period: also the number over the period before (the tile's change)."""
+    stat: Literal["median", "mean"]
+    """How durations are summed up; median unless the owner asks for the average."""
+    visible_to: list[str] | None
+    """As a menu item's `visible_to`; null: everyone who sees the page."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    def value(self) -> Doc:
+        """The KPI as workflow.json holds it, unset members left out; 422 when its milestones
+        don't fit its type."""
+        takes = {"duration": ("from", "to"), "count": ("to",)}.get(self.type, ())
+        for name, given in (("from", self.from_), ("to", self.to)):
+            if (given is None) == (name in takes):
+                need = "needs" if name in takes else "takes no"
+                raise UnprocessableContent(
+                    f"A {self.type} KPI {need} '{name}'",
+                    errors=[FieldError(path=f"/{name}", message=f"{need} '{name}'")],
+                )
+        out = self.model_dump(by_alias=True, exclude={"draft_sha256"})
+        if out["stat"] == "median":
+            del out["stat"]
+        return {k: v for k, v in out.items() if v is not None}
+
+
+class KpiChanges(NewKpi):
+    """Every value is set, the key names the KPI."""
+
+
+class KpiRef(_Edit):
+    key: str
+
+
 class FlowSchedule(_Edit):
     flow: str
     schedule: dict[str, Any] | None
@@ -1220,6 +1272,9 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     for item in doc.get("apps", {}).get("nav", []):
         if _audience_hit(item["visible_to"], key, n):
             uses.append(f"menu item '{item['page']}'")
+    for kpi in doc.get("kpis", []):
+        if _audience_hit(kpi.get("visible_to"), key, n):
+            uses.append(f"KPI '{kpi['key']}' (audience)")
     return uses
 
 
@@ -1318,6 +1373,41 @@ def update_date_rule(doc: Doc, a: DateRuleChanges) -> Patch:
 
 def remove_date_rule(doc: Doc, a: DateRuleRef) -> Patch:
     return [{"op": "remove", "path": _date_rule(doc, a.key)}]
+
+
+def add_kpi(doc: Doc, a: NewKpi) -> Patch:
+    if any(k["key"] == a.key for k in doc.get("kpis", [])):
+        raise Conflict(f"KPI '{a.key}' already exists")
+    if "kpis" in doc:
+        return [{"op": "add", "path": "/kpis/-", "value": a.value()}]
+    return [{"op": "add", "path": "/kpis", "value": [a.value()]}]
+
+
+def _kpi(doc: Doc, key: str) -> str:
+    return _ptr("kpis", _index(doc.get("kpis", []), key, "KPI"))
+
+
+def update_kpi(doc: Doc, a: KpiChanges) -> Patch:
+    return [{"op": "replace", "path": _kpi(doc, a.key), "value": a.value()}]
+
+
+def _kpi_tiles(doc: Doc, key: str) -> list[str]:
+    """The pages whose kpi_strip shows the KPI."""
+    return [
+        f"kpi_strip block on page '{page['key']}'"
+        for page in doc.get("apps", {}).get("pages", [])
+        for blocks in page.get("regions", {}).values()
+        for b in blocks
+        if b["block"] == "kpi_strip"
+        and any(t.get("kpi") == key for t in b.get("props", {}).get("tiles", []))
+    ]
+
+
+def remove_kpi(doc: Doc, a: KpiRef) -> Patch:
+    at = _kpi(doc, a.key)
+    if used := _kpi_tiles(doc, a.key):
+        raise Conflict(f"KPI '{a.key}' is shown by: {', '.join(used)}")
+    return [{"op": "remove", "path": at}]
 
 
 def set_schedule(doc: Doc, a: FlowSchedule) -> Patch:
@@ -1497,12 +1587,14 @@ def set_notifications(doc: Doc, a: Notifications) -> Patch:
 
 
 def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
-    """(index, kpi) of the KPIs measuring a stage only `flow` has: validation checks a KPI's
-    stages against every flow's, so removing the flow would leave them unknown."""
+    """(index, kpi) of the KPIs of `flow` or measuring a stage only `flow` has: validation
+    checks a KPI's stages against every flow's, so removing the flow would leave them unknown."""
     keep = {k for f in doc["flows"] if f["key"] != flow for k in _stage_keys(doc, f)}
     gone = {k for f in doc["flows"] if f["key"] == flow for k in _stage_keys(doc, f)} - keep
     return [
-        (n, k) for n, k in enumerate(doc.get("kpis", [])) if {k.get("from"), k.get("to")} & gone
+        (n, k)
+        for n, k in enumerate(doc.get("kpis", []))
+        if {k.get("from"), k.get("to")} & gone or k.get("flow") == flow
     ]
 
 
@@ -2022,6 +2114,7 @@ def _threshold_uses(doc: Doc, key: str) -> list[str]:
         for n in doc.get("apps", {}).get("nav", [])
         if has(n["visible_to"])
     ]
+    found += [f"KPI '{k['key']}'" for k in doc.get("kpis", []) if has(k.get("visible_to"))]
     return found
 
 
@@ -2372,6 +2465,7 @@ def overview(doc: Doc) -> Doc:
             for p in doc.get("apps", {}).get("pages", [])
         ],
         "nav": doc.get("apps", {}).get("nav", []),
+        "kpis": doc.get("kpis", []),
         "departments": [
             {"key": d["key"], "name": d["name"], "levels": [lv["name"] for lv in d["levels"]]}
             for d in doc["org"]["departments"]
@@ -2853,8 +2947,8 @@ TOOLS: dict[str, Tool] = {
     # read
     "get_overview": Tool(
         "The draft at a glance: the pages (layout, department, flow; get_page has their blocks),"
-        " the menu, departments and levels, each flow's stages (department, `after`) with their"
-        " tasks, every field's type and label, and the form keys.",
+        " the menu, the KPIs, departments and levels, each flow's stages (department, `after`)"
+        " with their tasks, every field's type and label, and the form keys.",
         NoArgs,
         read=get_overview,
     ),
@@ -2958,6 +3052,30 @@ TOOLS: dict[str, Tool] = {
         DateRuleRef,
         edit=remove_date_rule,
         summary=lambda a: f"Removed date rule: {a.key}",
+        strict=False,
+    ),
+    "add_kpi": Tool(
+        "Add a KPI: a number the client app shows (a `kpi` tile of a kpi_strip, by its key)."
+        " Pick its type and stage milestones; it is computed from the client's stage history,"
+        " never by a query you write. E.g. sites launched per month: count, to the launch stage,"
+        " per month; LOI to launch: duration, from the LOI stage to the launch stage.",
+        NewKpi,
+        edit=add_kpi,
+        summary=lambda a: f"Added KPI: {a.label}",
+        strict=False,
+    ),
+    "update_kpi": Tool(
+        "Set every value of a KPI (its key stays), starting from get_overview's `kpis`.",
+        KpiChanges,
+        edit=update_kpi,
+        summary=lambda a: f"Updated KPI: {a.key}",
+        strict=False,
+    ),
+    "remove_kpi": Tool(
+        "Remove a KPI. Refused while a kpi_strip tile shows it; the refusal names the pages.",
+        KpiRef,
+        edit=remove_kpi,
+        summary=lambda a: f"Removed KPI: {a.key}",
         strict=False,
     ),
     "set_schedule": Tool(
