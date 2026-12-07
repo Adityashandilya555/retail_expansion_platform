@@ -109,7 +109,10 @@ def _nav_unknown_page(d: Doc) -> None:
 
 
 def _send_back_unknown(d: Doc) -> None:
-    approval = {"chain": [{"department": "bd", "level": 1}], "send_back_to": "bd_nowhere"}
+    approval = {
+        "chain": [{"approver": {"department": "bd", "level": 1}}],
+        "send_back_to": "bd_nowhere",
+    }
     task(d)["approval"] = approval
 
 

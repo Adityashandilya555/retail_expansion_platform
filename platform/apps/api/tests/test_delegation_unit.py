@@ -147,7 +147,7 @@ def approval_workflow() -> dict[str, Any]:
         {
             "id": "fin_appr",
             "performer": {"department": "finance", "level": 1},
-            "approval": {"chain": [{"department": "finance", "level": 2}]},
+            "approval": {"chain": [{"approver": {"department": "finance", "level": 2}}]},
         }
     )
     tasks_.append(

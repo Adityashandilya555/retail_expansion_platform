@@ -2,8 +2,10 @@
 (platform/prototype/matrix.py:160-334).
 
 Changes from the prototype (#19): no `historyTimeToLive` (D7); form keys are plain `zm:<id>`
-strings, never expressions; a user task takes either an assignee expression or a comma list of
-candidate groups; several listeners can be set on an inline end event. Output is deterministic:
+strings, never expressions; a user task takes an assignee expression, candidate users (an
+expression over a `people_from_field` variable) or a comma list of candidate groups, and may set
+`operaton:priority` (#250: a number, or the one generated attribute expression, built only from a
+validated rule); several listeners can be set on an inline end event. Output is deterministic:
 nodes and flows keep insertion order and coordinates are formatted with fixed precision.
 """
 
@@ -14,6 +16,7 @@ from xml.sax.saxutils import escape, quoteattr
 from zm_schema.semantics import EXPRESSION
 
 NAMESPACE = "https://z-matrix/workflow"
+MESSAGE_PREFIX = "zm_child_done__"
 RETRY_CYCLE = "R3/PT1M"
 """An async point's job (#261): three tries a minute apart, then an incident for the owner."""
 
@@ -48,6 +51,8 @@ class Proc:
         "start": (36, 36),
         "end": (36, 36),
         "boundary": (36, 36),
+        "external": (110, 80),
+        "message": (36, 36),
     }
 
     def __init__(
@@ -69,20 +74,33 @@ class Proc:
         return id_
 
     def flow(
-        self, src: str, tgt: str | End, cond: str | None = None, name: str = "", hint: str = ""
+        self,
+        src: str,
+        tgt: str | End,
+        cond: str | None = None,
+        name: str = "",
+        hint: str = "",
+        listeners: list[tuple[str, str]] | None = None,
     ) -> None:
         if isinstance(tgt, End):
-            listeners = [("start", set_var(k, v)) for k, v in tgt.sets]
+            on_end = [("start", set_var(k, v)) for k, v in tgt.sets]
             tgt = self.node(
                 (hint or src) + "_end",
                 "end",
                 tgt.name,
                 error=tgt.error,
                 terminate=tgt.terminate,
-                listeners=listeners,
+                listeners=on_end,
             )
         self.flows.append(
-            dict(id=f"f{len(self.flows) + 1}", src=src, tgt=tgt, cond=cond, name=name)
+            dict(
+                id=f"f{len(self.flows) + 1}",
+                src=src,
+                tgt=tgt,
+                cond=cond,
+                name=name,
+                listeners=listeners or [],
+            )
         )
 
     def xml(self) -> str:
@@ -99,6 +117,11 @@ class Proc:
                 )
         errors = sorted({n["error"] for n in self.nodes.values() if n.get("error")})
         body = [f'<bpmn:error id="Error_{c}" name="{c}" errorCode="{c}" />' for c in errors]
+        messages = {n["message"] for n in self.nodes.values() if n.get("message")}
+        body += [
+            f'<bpmn:message id="Msg_{m.removeprefix(MESSAGE_PREFIX)}" name={quoteattr(m)} />'
+            for m in sorted(messages)
+        ]
         attrs = f'id="{self.pid}" name={quoteattr(self.name)} isExecutable="true"'
         if self.starters:
             attrs += f' operaton:candidateStarterGroups="{",".join(self.starters)}"'
@@ -110,12 +133,15 @@ class Proc:
             a = f'id="{f["id"]}" sourceRef="{f["src"]}" targetRef="{f["tgt"]}"'
             if f["name"]:
                 a += f" name={quoteattr(f['name'])}"
-            if f["cond"]:
-                body.append(
-                    f"<bpmn:sequenceFlow {a}>"
-                    '<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">'
-                    f"{escape(f['cond'])}</bpmn:conditionExpression></bpmn:sequenceFlow>"
-                )
+            ext = self._ext({"kind": "flow", "listeners": f["listeners"]})
+            cond = (
+                '<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">'
+                f"{escape(f['cond'])}</bpmn:conditionExpression>"
+                if f["cond"]
+                else ""
+            )
+            if ext or cond:
+                body.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
             else:
                 body.append(f"<bpmn:sequenceFlow {a} />")
         body += ["</bpmn:process>", self._di()]
@@ -138,6 +164,13 @@ class Proc:
             f'<operaton:executionListener event="{ev}" expression={quoteattr(ex)} />'
             for ev, ex in n.get("listeners", [])
         )
+        for id_, dur, ex in n.get("timeouts", []):  # #219: escalations, counted from creation
+            inner += (
+                f'<operaton:taskListener event="timeout" id="{id_}" expression={quoteattr(ex)}>'
+                f'<bpmn:timerEventDefinition id="{id_}_timer">'
+                f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
+                "</bpmn:timerEventDefinition></operaton:taskListener>"
+            )
         if n.get("async_before"):
             cycle = "operaton:failedJobRetryTimeCycle"
             inner += f"<{cycle}>{RETRY_CYCLE}</{cycle}>"
@@ -168,10 +201,14 @@ class Proc:
             who = (
                 f" operaton:assignee={quoteattr(n['assignee'])}"
                 if n.get("assignee")
+                else f" operaton:candidateUsers={quoteattr(n['users'])}"
+                if n.get("users")
                 else f' operaton:candidateGroups="{n["groups"]}"'
             )
+            due = f" operaton:dueDate={quoteattr(n['due'])}" if n.get("due") else ""
+            prio = f" operaton:priority={quoteattr(n['priority'])}" if n.get("priority") else ""
             return (
-                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}>'
+                f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}{prio}>'
                 f"{ext}</bpmn:userTask>"
             )
         if k == "xor":
@@ -183,6 +220,26 @@ class Proc:
             return (
                 f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
+            )
+        if k == "external":
+            return (
+                f'<bpmn:serviceTask id="{id_}"{name} operaton:type="external" '
+                f'operaton:topic="{n["topic"]}">{ext}</bpmn:serviceTask>'
+            )
+        if k == "message":
+            ref = f"Msg_{n['message'].removeprefix(MESSAGE_PREFIX)}"
+            return (
+                f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
+                f'<bpmn:messageEventDefinition messageRef="{ref}" />'
+                "</bpmn:intermediateCatchEvent>"
+            )
+        if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
+            return (
+                f'<bpmn:boundaryEvent id="{id_}"{name} attachedToRef="{n["host"]}" '
+                'cancelActivity="true">'
+                f'<bpmn:timerEventDefinition id="{id_}_timer">'
+                f"<bpmn:timeDuration>{n['timer']}</bpmn:timeDuration>"
+                "</bpmn:timerEventDefinition></bpmn:boundaryEvent>"
             )
         if k == "boundary":
             return (

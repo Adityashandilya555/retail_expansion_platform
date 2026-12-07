@@ -233,6 +233,8 @@ def start_every(rest: httpx.Client, release: Release, area: int) -> tuple[str, s
                 "initiator_groups": {"value": ",bd__L1,", "type": "String"},
                 "area": {"value": area, "type": "Long"},
                 "site_owner": {"value": "someone", "type": "String"},
+                # the people_from_field step's candidate users: a comma-joined string of ids
+                "reviewers": {"value": "rev-one,rev-two", "type": "String"},
             },
         },
     )
@@ -274,6 +276,16 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
         if lane == "bd_lane_b":
             assert task["assignee"] == "someone"  # from_field site_owner
         complete(rest, business_key, lane)
+    linked_step(rest, business_key, "completed")  # the worker opens the follow-up; it ends well
+    complete(rest, business_key, "bd_after_follow_up")  # completed: not skipped
+    (peers,) = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_peers"},
+    ).json()
+    links = rest.get(f"/task/{peers['id']}/identity-links").json()
+    assert {x["userId"] for x in links if x["type"] == "candidate"} == {"rev-one", "rev-two"}
+    assert peers["priority"] == 75
+    complete(rest, business_key, "bd_peers")
     appr = "legal_draft__appr_legal_L2"
     complete(rest, business_key, "legal_prep")
     complete(rest, business_key, "legal_draft")
@@ -293,7 +305,131 @@ def test_every_construct_deploys_and_runs(rest, deploy) -> None:
     )
     assert [t["taskDefinitionKey"] for t in lanes] == ["bd_lane_b"]
     complete(rest, business_key, "bd_lane_b")
+    linked_step(rest, business_key, "rejected")
+    complete(rest, business_key, "bd_peers")
     complete(rest, business_key, "legal_prep")
+
+
+def linked_step(rest: httpx.Client, business_key: str, result: str) -> str:
+    """As the worker does (#223): fetch and lock the start-case task of the case, complete it
+    with the child's id, then correlate the child's end to the stage instance."""
+    worker = f"test-{uuid.uuid4().hex[:6]}"
+
+    def fetch() -> list[dict[str, Any]]:
+        topic = {"topicName": "zm-start-case", "lockDuration": 60000, "businessKey": business_key}
+        got = rest.post(
+            "/external-task/fetchAndLock",
+            json={"workerId": worker, "maxTasks": 1, "topics": [topic]},
+        )
+        assert got.status_code == 200, got.text
+        return got.json()
+
+    (task,) = eventually(fetch)
+    assert task["activityId"] == "bd_open_follow_up"
+    assert task["processDefinitionKey"].endswith("__every__bd")
+    child = {"bd_open_follow_up_child": {"value": str(uuid.uuid4()), "type": "String"}}
+    done = rest.post(
+        f"/external-task/{task['id']}/complete", json={"workerId": worker, "variables": child}
+    )
+    assert done.status_code == 204, done.text
+    message = {
+        "messageName": "zm_child_done__bd_open_follow_up",
+        "processInstanceId": task["processInstanceId"],
+        "processVariables": {"bd_open_follow_up_result": {"value": result, "type": "String"}},
+    }
+    sent = eventually(lambda: rest.post("/message", json=message), lambda r: r.status_code < 400)
+    assert sent.status_code == 204, sent.text
+    return task["processInstanceId"]
+
+
+def test_linked_case_walk(rest, deploy) -> None:
+    """#223: a step opens a case of another flow and waits for it. The stage holds at the
+    external task, then at the message catch; the result the message carries is on the stage
+    instance, and the task after it branches on it: done for a child that completed, skipped
+    for one that was rejected."""
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "linked-case-test")
+    for result in ("completed", "rejected"):
+        business_key, _ = start_every(rest, release, 5000)
+        complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+        complete(rest, business_key, "bd_route")
+        complete(rest, business_key, "bd_lane_b")
+        # a message nobody waits for yet is refused (400): the worker retries it next pass
+        early = rest.post("/message", json={"messageName": "zm_child_done__bd_open_follow_up"})
+        assert early.status_code == 400
+        stage_id = linked_step(rest, business_key, result)
+        values = rest.get(
+            "/history/variable-instance",
+            params={"processInstanceId": stage_id, "variableName": "bd_open_follow_up_result"},
+        ).json()
+        assert [v["value"] for v in values] == [result]
+        if result == "completed":  # the completed branch: the task after the step is asked
+            complete(rest, business_key, "bd_after_follow_up")
+        else:  # the rejected branch skips it: Legal is next
+            after = rest.get(
+                "/task",
+                params={
+                    "processInstanceBusinessKey": business_key,
+                    "taskDefinitionKey": "bd_after_follow_up",
+                },
+            ).json()
+            assert after == []
+        complete(rest, business_key, "bd_peers")  # the peer review (#250) comes next either way
+        complete(rest, business_key, "legal_prep")  # then the parent goes on to Legal
+
+
+def run_timers(rest: httpx.Client, task_key: str, business_key: str, kind: str) -> None:
+    """Execute the task's timer jobs of one kind (`timer-task-listener` or `timer-transition`)
+    instead of waiting for them (#219)."""
+    (task,) = rest.get(
+        "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": task_key}
+    ).json()
+    jobs = rest.get("/job", params={"processInstanceId": task["processInstanceId"]}).json()
+    ran = 0
+    for job in jobs:
+        definition = rest.get(f"/job-definition/{job['jobDefinitionId']}").json()
+        if definition["jobType"] == kind:
+            done = rest.post(f"/job/{job['id']}/execute")
+            assert done.status_code == 204, done.text
+            ran += 1
+    assert ran, (kind, jobs)
+
+
+def test_escalation_timer_adds_the_next_level(rest, deploy) -> None:
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "sla-escalation-test")
+    business_key, _ = start_every(rest, release, 50)
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+    complete(rest, business_key, "bd_route")  # area 50: bd_small, done by bd L1
+    run_timers(rest, "bd_small", business_key, "timer-task-listener")
+    (task,) = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_small"},
+    ).json()
+    links = rest.get(f"/task/{task['id']}/identity-links").json()
+    groups = {link["groupId"] for link in links if link["type"] == "candidate"}
+    assert {"bd__L1", "bd__L2", "role__cfo"} <= groups
+    assert task["due"]  # P2D from creation
+
+
+def test_breach_timer_auto_rejects(rest, deploy) -> None:
+    release = compile(doc(json.loads(EVERY.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "sla-breach-test")
+    business_key, main_id = start_every(rest, release, 5000)
+    complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+    complete(rest, business_key, "bd_route")
+    complete(rest, business_key, "bd_lane_b")
+    linked_step(rest, business_key, "rejected")  # the follow-up (#223): rejected skips its task
+    complete(rest, business_key, "bd_peers")
+    complete(rest, business_key, "legal_prep")
+    complete(rest, business_key, "legal_draft")
+    run_timers(rest, "legal_draft__appr_legal_L2", business_key, "timer-transition")
+    assert main_variable(rest, main_id, "case_status") == ["closed:legal"]
+    # the auto-reject went through the gateway, so the outcome and comment are on the instance
+    outcome = rest.get(
+        "/history/variable-instance", params={"variableName": "legal_draft__appr_legal_L2_outcome"}
+    ).json()
+    assert "reject" in [v["value"] for v in outcome]
 
 
 def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:

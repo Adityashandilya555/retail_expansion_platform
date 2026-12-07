@@ -134,12 +134,14 @@ class ClientInfo(BaseModel):
 
 
 class Preferences(BaseModel):
-    """A user's appearance (#93, D19): only colours; null = no choice yet (scheme: auto, accent:
-    the client's, then the preset's). The shell skips accents it doesn't know, so the accent list
-    lives only there."""
+    """A user's appearance (#93, D19) and notification mail (S3-33); null = no choice yet (scheme:
+    auto, accent: the client's, then the preset's). The shell skips accents it doesn't know, so
+    the accent list lives only there."""
 
     color_scheme: Literal["light", "dark", "auto"] | None = None
     accent: str | None = Field(default=None, pattern=r"^[a-z]{2,20}$")
+    email_notifications: Literal["on", "off"] | None = None
+    """`off`: no notification mail (S3-33); the bell still lists them. null: no choice yet (on)."""
 
 
 class PreferencesIn(Preferences):
@@ -360,14 +362,21 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
         user = (
             (
                 await conn.execute(
-                    text("select id, password_hash, status from app.users where email = :e"),
+                    text(
+                        "select id, password_hash, status, is_system from app.users"
+                        " where email = :e"
+                    ),
                     {"e": body.email},
                 )
             )
             .mappings()
             .one_or_none()
         )
-        if not _verify(user and user["password_hash"], body.password) or user["status"] != "active":
+        if (
+            not _verify(user and user["password_hash"], body.password)
+            or user["status"] != "active"
+            or user["is_system"]  # the automatic user (issue 246) never signs in
+        ):
             raise Unauthorized(WRONG_CLIENT)
         raw = await _issue(conn, CLIENT, user["id"])
     _set_cookie(response, CLIENT, f"{row.slug}.{raw}")

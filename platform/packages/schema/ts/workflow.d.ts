@@ -21,6 +21,7 @@ export interface WorkflowV1 {
   };
   apps?: Apps;
   kpis?: Kpi[];
+  date_rules?: DateRule[];
 }
 export interface Org {
   /**
@@ -90,6 +91,20 @@ export interface Flow {
    * Who may correct a submitted value (#260). Unset: client admins only.
    */
   correct_by?: (LevelPerformer | RolePerformer)[] | null;
+  /**
+   * Cases of this flow start by themselves, every period (issue 246).
+   */
+  schedule?: Schedule | null;
+  /**
+   * The business statuses a case of this flow passes through, set by `sets_status` (#231).
+   */
+  statuses?: StatusDef[];
+  /**
+   * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
+   * app, approved and rejected to the initiator by email, escalated to its targets in the app);
+   * `[]`: nobody.
+   */
+  notify?: NotifyRule[] | null;
 }
 export interface CaseCode {
   /**
@@ -102,8 +117,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -127,6 +142,12 @@ export interface FieldPerformer {
    */
   from_field: string;
 }
+export interface PeopleFromFieldPerformer {
+  /**
+   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   */
+  people_from_field: string;
+}
 export interface RolePerformer {
   /**
    * A role of org.roles: whoever holds it when the task is created.
@@ -144,16 +165,17 @@ export interface Stage {
   /**
    * @minItems 1
    */
-  tasks: [Task | ParallelGroup, ...(Task | ParallelGroup)[]];
+  tasks: [Task | ParallelGroup | StartCaseStep, ...(Task | ParallelGroup | StartCaseStep)[]];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
   sla_days?: number | null;
+  sets_status?: StageStatuses | null;
 }
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -165,9 +187,21 @@ export interface Task {
     (FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule) | null;
   route?: Route[];
   /**
+   * Due date, reminders, escalation and breach of the performer's step (#219).
+   */
+  sla?: Sla | null;
+  /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
+  /**
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * A key of the flow's `statuses`: the case shows it once the task completes (#231).
+   */
+  sets_status?: string | null;
 }
 export interface Outcome {
   id: string;
@@ -177,6 +211,10 @@ export interface Outcome {
    */
   to?: string | null;
   comment_required?: boolean;
+  /**
+   * A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's).
+   */
+  sets_status?: string | null;
 }
 export interface Approval {
   /**
@@ -199,6 +237,11 @@ export interface Approval {
    * Reasons an approver picks one of when rejecting (with a comment); none: just the comment.
    */
   reject_reasons?: Option[];
+  /**
+   * Applies to every approval step of the chain (#219).
+   */
+  sla?: Sla | null;
+  sets_status?: ApprovalStatuses | null;
 }
 export interface ApprovalStep {
   approver: DeptLevel | RelativeApprover | FieldApprover;
@@ -297,7 +340,8 @@ export interface OutcomeRule {
 export interface OutcomeRef {
   task: string;
   /**
-   * One of the task's outcome ids.
+   * One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+   * withdrawn.
    */
   is: string;
 }
@@ -312,16 +356,102 @@ export interface Option {
   id: string;
   label: string;
 }
+export interface Sla {
+  /**
+   * A duration from the task's creation, or a date field.
+   */
+  due?: string | DueField | null;
+  /**
+   * Due-soon reminders: how long before `due` the worker sends each.
+   */
+  remind?: string[];
+  escalate?: Escalation[];
+  on_breach?: Breach | null;
+}
+export interface DueField {
+  /**
+   * A `date` field: the task is due on that date.
+   */
+  field: string;
+}
+export interface Escalation {
+  /**
+   * Time since the task was created.
+   */
+  after: string;
+  /**
+   * `next_level`: the level above the performer's (each chain link's, for an approval).
+   */
+  to: "next_level" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  /**
+   * `add`: the target may also do the task. `reassign`: only the target may.
+   */
+  action?: "add" | "reassign";
+}
+export interface Breach {
+  after: string;
+  /**
+   * On a task only `close_case`; on an approval, the outcome it takes.
+   */
+  do: "approve" | "reject" | "send_back" | "close_case";
+}
+/**
+ * Each a key of the flow's `statuses` (#231).
+ */
+export interface ApprovalStatuses {
+  /**
+   * Set by the last approval of the chain.
+   */
+  approved?: string | null;
+  rejected?: string | null;
+  sent_back?: string | null;
+}
 export interface Route {
   when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
   to: string;
   label: string;
+}
+export interface PriorityRule {
+  when: FieldCondition | AllOf | AnyOf | NotOf | InitiatorAtLeastRule | InitiatorInRule | OutcomeRule | LegacyRule;
+  then: "low" | "normal" | "high" | "urgent";
+  otherwise?: "low" | "normal" | "high" | "urgent";
 }
 export interface ParallelGroup {
   /**
    * @minItems 2
    */
   parallel: [Task, Task, ...Task[]];
+}
+/**
+ * A step with no performer: the worker opens a case of another flow (#223).
+ */
+export interface StartCaseStep {
+  id: string;
+  name: string;
+  start_case: StartCase;
+}
+export interface StartCase {
+  /**
+   * The key of the flow whose case this step opens.
+   */
+  flow: string;
+  /**
+   * Child start-form field <- field of this case filled before the step.
+   */
+  map?: {
+    [k: string]: string;
+  };
+  /**
+   * True: the stage waits until the opened case ends, then routes on `<step>_result`.
+   */
+  wait?: boolean;
+}
+/**
+ * Each a key of the flow's `statuses` (#231).
+ */
+export interface StageStatuses {
+  start?: string | null;
+  end?: string | null;
 }
 export interface SubflowUse {
   /**
@@ -340,6 +470,49 @@ export interface SubflowUse {
 export interface ReassignPolicy {
   by?: ("level_above" | "same_or_above") | (LevelPerformer | RolePerformer)[];
   reason_required?: boolean;
+}
+/**
+ * Start a case of the flow every period (issue 246), by the system user.
+ */
+export interface Schedule {
+  /**
+   * `P<n>Y|M|W|D`, one unit, positive, e.g. `P3M`.
+   */
+  every: string;
+  /**
+   * The cycles' anchor; unset, 2000-01-01 (calendar-aligned). A future date runs nothing.
+   */
+  starts?: string | null;
+  /**
+   * One case per matching case of that flow, instead of one case per cycle.
+   */
+  for_each?: ForEach | null;
+  /**
+   * With `for_each`: fields copied from that case, under the same ids.
+   */
+  copy_fields?: string[];
+}
+export interface ForEach {
+  /**
+   * The flow whose cases each get one scheduled case.
+   */
+  flow: string;
+  /**
+   * Which of them: ended well, still running, or every one.
+   */
+  status?: "completed" | "open" | "any";
+}
+export interface StatusDef {
+  key: string;
+  /**
+   * What the case header and the case table show.
+   */
+  label: string;
+}
+export interface NotifyRule {
+  on: string;
+  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  channel: "email" | "in_app";
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.
@@ -407,6 +580,10 @@ export interface FieldDef {
    * Hidden from new forms; stored values are kept.
    */
   hidden?: boolean;
+  /**
+   * user: several people (a list of user ids), for a `people_from_field` performer (#250).
+   */
+  multiple?: boolean;
 }
 export interface DocumentRule {
   /**
@@ -492,4 +669,31 @@ export interface Kpi {
    */
   from?: string | null;
   to?: string | null;
+}
+/**
+ * When a case's date field falls due, start a case of another flow (issue 246).
+ */
+export interface DateRule {
+  key: string;
+  /**
+   * The flow whose cases the rule watches.
+   */
+  flow: string;
+  /**
+   * A `date` field filled in `flow`; its latest value plus `offset` is the due date.
+   */
+  field: string;
+  /**
+   * `[-]P<n>Y|M|W|D`, e.g. `-P30D` for 30 days before.
+   */
+  offset?: string;
+  start_flow: string;
+  /**
+   * Fields copied from the source case, under the same ids.
+   */
+  copy_fields?: string[];
+  /**
+   * Show the new case as started from the source case.
+   */
+  link?: boolean;
 }

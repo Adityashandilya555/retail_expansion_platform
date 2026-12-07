@@ -553,7 +553,7 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     # a case started now: the role's step is in the holder's list and absent for a non-holder
     start = {"flow": "store_launch", "values": {"store_name": "Indiranagar", "city": "Bengaluru"}}
     assert world.http.post("/app/cases", json=start, headers=world.access[PRIYA]).status_code == 201
-    # the stage starts as a job; Priya may already hold an older case's step, so wait for this one
+    # the stage starts as a job: wait for the role's step itself, not just any task of hers
     assert "zm:ppl_cfo" in eventually(lambda: world.tasks(PRIYA), lambda ts: "zm:ppl_cfo" in ts)
     assert "zm:ppl_cfo" not in world.tasks(ADMIN)
 

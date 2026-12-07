@@ -104,6 +104,7 @@ export const sampleUi: AppUi = {
         { key: "city", label: "City", type: "text" },
       ],
       start_form: null,
+      statuses: [],
       document_fields: [
         { key: "loi_file", label: "Signed LOI", type: "document" },
         { key: "dd_report", label: "DD report", type: "document" },
@@ -189,6 +190,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   return {
     ...first,
     can_repair: false,
+    can_correct: false,
     sections: [
       {
         key: "site",
@@ -211,6 +213,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
       { kind: "stage_started", at: AT, stage: "legal" },
     ],
     starting: [],
+    started_from: null,
+    linked: [],
     ...over,
   };
 }
@@ -224,6 +228,7 @@ export const sampleTask: TaskDetail = {
     case_code: "MX-0001",
     stage: "legal",
     created: AT,
+    priority: 50,
     assignee: null,
     form_key: "zm:legal_dd_checklist",
   },
