@@ -21,7 +21,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import files, secrets, tasks
+from zm_api import cases, files, secrets, tasks
 from zm_api import storage as storage_module
 from zm_api.context import Resolver, open_context
 from zm_api.errors import Conflict, FormInvalid, NotFound, UnprocessableContent
@@ -448,6 +448,7 @@ class FakeDb:
 
     def __init__(self, *answers: FakeResult) -> None:
         self.answers, self.statements = list(answers), []
+        self.params: list[Any] = []
 
     @asynccontextmanager
     async def connect(self):
@@ -457,6 +458,7 @@ class FakeDb:
 
     async def execute(self, statement: Any, params: Any = None) -> FakeResult:
         self.statements.append(" ".join(str(statement).split()))
+        self.params.append(params)
         return self.answers.pop(0) if self.answers else FakeResult()
 
 
@@ -484,6 +486,45 @@ def test_committing_a_submission_versions_only_the_uploads_it_holds() -> None:
     empty = FakeDb()
     asyncio.run(tasks._version_files(empty, case_id, {"dd_notes": "x"}))  # type: ignore[arg-type]
     assert empty.statements == []
+
+
+def test_every_file_of_a_slots_list_gets_a_version() -> None:
+    """Issue 221: a slot with file counts holds a list. Left without a version, its files would
+    be only their uploader's to open, and the storage sweep would delete them."""
+    db, case_id = FakeDb(), uuid.uuid4()
+    photos = [{**VALUE, "key": "cases/T-001/t/photos/a.jpg"}, {**VALUE, "key": "b"}]
+    asyncio.run(tasks._version_files(db, case_id, {"dd_report": VALUE, "photos": photos}))  # type: ignore[arg-type]
+    _, update = db.statements
+    assert "where key = any(:k)" in update  # one statement: a list's new files share a version
+    assert db.params[1] == {"c": case_id, "k": [VALUE["key"], photos[0]["key"], "b"]}
+
+
+def test_a_slot_that_takes_a_list_of_files_lists_every_version() -> None:
+    def file(field: str, version: int) -> cases.CaseFile:
+        return cases.CaseFile(
+            uuid.uuid4(),
+            field,
+            version,
+            f"{field}{version}",
+            1,
+            None,
+            uuid.uuid4(),
+            None,
+            datetime.now(UTC),
+        )
+
+    found = [file("photos", 2), file("photos", 1), file("report", 2), file("report", 1)]
+    defs = {
+        "photos": {"document": {"accept": ["jpg"], "min_files": 2}},
+        "report": {"document": {"accept": ["pdf"]}},
+    }
+    assert [(f.field, f.version) for f in cases.kept_versions(defs, found)] == [
+        ("photos", 2),
+        ("photos", 1),
+        ("report", 2),
+    ]
+    defs["photos"]["document"]["max_files"] = 1  # one file at most: a single file, as before
+    assert len(cases.kept_versions(defs, found)) == 2
 
 
 # --- confirm ---------------------------------------------------------------------------------

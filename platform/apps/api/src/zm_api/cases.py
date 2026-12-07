@@ -697,11 +697,19 @@ class CaseFile:
 
 def kept_versions(defs: Mapping[str, Any], files: list[CaseFile]) -> list[CaseFile]:
     """`files` (newest version first per field) without the older versions of a field whose
-    rule doesn't keep them (S3-D1: hidden, never deleted)."""
+    rule doesn't keep them (S3-D1: hidden, never deleted). A slot that takes a list of files
+    (issue 221) lists them all: a rework can keep an earlier file next to new ones, so its newest
+    version alone isn't the slot's files."""
     seen: set[str] = set()
     out = []
     for f in files:
-        if f.field in seen and not defs.get(f.field, {}).get("document", {}).get("keep_versions"):
+        rule = defs.get(f.field, {}).get("document", {})
+        many = (rule.get("min_files") or rule.get("max_files")) is not None
+        if (
+            f.field in seen
+            and not rule.get("keep_versions")
+            and not (many and rule.get("max_files") != 1)
+        ):
             continue
         seen.add(f.field)
         out.append(f)

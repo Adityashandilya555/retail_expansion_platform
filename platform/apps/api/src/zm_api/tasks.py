@@ -1247,24 +1247,28 @@ async def _set_status(
 async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[str, Any]) -> None:
     """The uploads a committed submission holds become the next version of their (case, field)
     (#51); uploads nobody submitted get none and stay off the case's list. Under the case's row
-    lock, so two submissions can't take the same number."""
+    lock, so two submissions can't take the same number. A slot's list of files (issue 221)
+    takes one number for all its new files: one statement, so each reads the field's newest
+    version from before it."""
     keys = [
-        v["key"] for v in values.values() if isinstance(v, dict) and isinstance(v.get("key"), str)
+        v["key"]
+        for value in values.values()
+        for v in _files(value)
+        if isinstance(v, dict) and isinstance(v.get("key"), str)
     ]
     if not keys:
         return
     await conn.execute(
         text("select 1 from app.cases where id = :c for no key update"), {"c": case_id}
     )
-    for key in keys:
-        await conn.execute(
-            text(
-                "update app.files set version = 1 + coalesce((select max(f.version)"
-                " from app.files f where f.case_id = :c and f.field = app.files.field), 0)"
-                " where key = :k and case_id = :c and status = 'confirmed' and version is null"
-            ),
-            {"c": case_id, "k": key},
-        )
+    await conn.execute(
+        text(
+            "update app.files set version = 1 + coalesce((select max(f.version)"
+            " from app.files f where f.case_id = :c and f.field = app.files.field), 0)"
+            " where key = any(:k) and case_id = :c and status = 'confirmed' and version is null"
+        ),
+        {"c": case_id, "k": keys},
+    )
 
 
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
