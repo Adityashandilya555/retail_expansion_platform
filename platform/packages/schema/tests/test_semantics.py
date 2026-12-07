@@ -272,6 +272,122 @@ def test_roles_used_lists_task_and_starter_uses(minimal: dict[str, Any]) -> None
     assert roles_used(wf) == {"cfo": [f"start of {flow['key']}", "task bd_qualify"]}
 
 
+def _with_start_case(doc: dict[str, Any], at: int = 1, **start_case: Any) -> dict[str, Any]:
+    spec = {"flow": "store_closure", "map": {"site_name": "site_name"}, "wait": False}
+    step = {"id": "open_closure", "name": "Open a closure", "start_case": {**spec, **start_case}}
+    doc["flows"][0]["stages"][0]["tasks"].insert(at, step)
+    return doc
+
+
+def test_start_case_step_flow_and_map_must_exist(two_flows: dict[str, Any]) -> None:
+    assert validate(_with_start_case(copy.deepcopy(two_flows))) == []
+    at = "flows[0].stages[0].tasks[1].start_case"
+
+    def paths(**kw: Any) -> list[str]:
+        return [e.path for e in validate(_with_start_case(copy.deepcopy(two_flows), **kw))]
+
+    assert paths(flow="nope") == [f"{at}.flow"]
+    assert paths(flow="site_launch") == [f"{at}.flow"]  # its own flow
+    assert paths(map={"site_name": "site_name", "ghost": "site_name"}) == [f"{at}.map.ghost"]
+    # a value filled only after the step (monthly_rent is bd_qualify's form) is not available
+    doc = _with_start_case(copy.deepcopy(two_flows), at=0, map={"site_name": "monthly_rent"})
+    assert [e.path for e in validate(doc)] == [
+        "flows[0].stages[0].tasks[0].start_case.map.site_name"
+    ]
+    assert paths(map={"site_name": "unknown_field"}) == [f"{at}.map.site_name"]
+
+
+def test_start_case_must_map_every_required_start_field(two_flows: dict[str, Any]) -> None:
+    errors = validate(_with_start_case(copy.deepcopy(two_flows), map={}))
+    assert [e.path for e in errors] == ["flows[0].stages[0].tasks[1].start_case.map"]
+    assert "site_name" in errors[0].message
+
+
+def test_start_case_step_id_is_unique_with_the_task_ids(two_flows: dict[str, Any]) -> None:
+    doc = _with_start_case(copy.deepcopy(two_flows))
+    doc["flows"][0]["stages"][0]["tasks"][1]["id"] = "bd_qualify"
+    assert [e.path for e in validate(doc)] == ["flows[0].stages[0].tasks[1].id"]
+
+
+def test_start_case_refuses_a_document_field_on_either_side(two_flows: dict[str, Any]) -> None:
+    two_flows["fields"]["scan"] = {
+        "type": "document",
+        "label": "Scan",
+        "document": {"accept": ["pdf"], "max_mb": 5},
+    }
+    msg = "A document can't be copied into another case"
+    for key, value in (("site_name", "scan"), ("scan", "site_name")):
+        doc = _with_start_case(copy.deepcopy(two_flows), map={"site_name": "site_name", key: value})
+        if key == "scan":  # the child's start form must have the document field to be a target
+            doc["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "scan"}])
+        errors = [e for e in validate(doc) if e.message == msg]
+        assert [e.path for e in errors] == [f"flows[0].stages[0].tasks[1].start_case.map.{key}"]
+
+
+def _step_in_subflow(doc: dict[str, Any]) -> dict[str, Any]:
+    """A sub-flow `prep` whose step maps `monthly_rent`, used by both flows: bd_qualify fills
+    it before the use in site_launch; store_closure fills nothing."""
+    step = {
+        "id": "open_closure",
+        "name": "Open a closure",
+        "start_case": {"flow": "store_closure", "map": {"site_name": "monthly_rent"}},
+    }
+    doc["subflows"] = {
+        "prep": {
+            "name": "Prep",
+            "stages": [{"key": "pr", "name": "Pr", "department": "bd", "tasks": [step]}],
+        }
+    }
+    doc["flows"][0]["stages"].append(
+        {"use": "prep", "key": "prep_use", "after": ["bd_qualification"]}
+    )
+    return doc
+
+
+def test_start_case_in_a_subflow_is_checked_for_each_calling_flow(
+    two_flows: dict[str, Any],
+) -> None:
+    doc = _step_in_subflow(copy.deepcopy(two_flows))
+    assert validate(doc) == []  # the one caller fills monthly_rent before the use
+    doc["flows"][1]["stages"].append({"use": "prep", "key": "prep_use2", "after": []})
+    errors = validate(doc)
+    assert [e.path for e in errors] == ["subflows.prep.stages[0].tasks[0].start_case.map.site_name"]
+    assert "store_closure" in errors[0].message and "monthly_rent" in errors[0].message
+
+
+def _skip_on_step(doc: dict[str, Any], result: str = "rejected") -> dict[str, Any]:
+    """The step (waiting, first of BD qualification) and a later stage's task skipped on it."""
+    doc["flows"][0]["stages"][1]["tasks"][0]["skip_if"] = {
+        "outcome": {"task": "open_closure", "is": result}
+    }
+    return doc
+
+
+def test_outcome_rule_reads_a_waiting_steps_result(two_flows: dict[str, Any]) -> None:
+    doc = _with_start_case(copy.deepcopy(two_flows), wait=True)
+    for result in ("completed", "rejected", "withdrawn"):
+        assert validate(_skip_on_step(copy.deepcopy(doc), result)) == []
+    errors = validate(_skip_on_step(copy.deepcopy(doc), "approved"))
+    assert [e.path for e in errors] == ["flows[0].stages[1].tasks[0].skip_if.outcome.is"]
+    # a step of the same stage that comes after the rule's task isn't decided yet
+    late = _with_start_case(copy.deepcopy(two_flows), at=1, wait=True)
+    late["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = {
+        "outcome": {"task": "open_closure", "is": "rejected"}
+    }
+    assert [e.path for e in validate(late)] == ["flows[0].stages[0].tasks[0].skip_if.outcome.task"]
+
+
+def test_outcome_rule_on_a_step_that_does_not_wait_is_refused(two_flows: dict[str, Any]) -> None:
+    doc = _skip_on_step(_with_start_case(copy.deepcopy(two_flows), wait=False))
+    errors = validate(doc)
+    assert [(e.path, e.message) for e in errors] == [
+        (
+            "flows[0].stages[1].tasks[0].skip_if.outcome.task",
+            "Step 'open_closure' doesn't wait, so it has no result",
+        )
+    ]
+
+
 # ── SLAs (#219) ──
 
 

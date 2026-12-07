@@ -671,6 +671,20 @@ ARGS |= {  # sub-flows: test_add_use_and_remove_subflow and its neighbours run t
         "use_subflow", {"flow": "store_launch", "subflow": "kyc", "key": "kyc_step", "after": []}
     ),
 }
+# not in EDITS: it needs a second flow, which test_add_step_inserts_a_start_case_step adds
+ARGS["add_step"] = sent(
+    "add_step",
+    {
+        "flow": "store_launch",
+        "stage": "bd_loi",
+        "step": {
+            "id": "open_vendor",
+            "name": "Open a vendor case",
+            "start_case": {"flow": "vendor_onboarding", "map": {}, "wait": False},
+        },
+        "before": None,
+    },
+)
 ARGS["set_sla"] = sent(  # test_set_sla_on_a_task_and_an_approval_and_clear_it runs it
     "set_sla", {"task_id": "bd_upload_loi", "on": "task", "sla": {"due": "P2D"}}
 )
@@ -2411,6 +2425,32 @@ def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNa
         call(held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "nope"}))["ok"]
         is False
     )
+
+
+def test_add_step_inserts_a_start_case_step(held: SimpleNamespace) -> None:
+    flow = next(a for t, a, _, _ in EDITS if t == "add_flow")
+    sent_flow = {**flow, "start_form": "start", "start_performers": [MANAGER]}
+    assert call(held, "add_flow", sent("add_flow", sent_flow))["ok"]
+    step = {
+        "id": "open_vendor",
+        "name": "Open a vendor case",
+        "start_case": {
+            "flow": "vendor_onboarding",
+            "map": {k: k for k in ("site_name", "city", "address", "store_model")},
+            "wait": True,
+        },
+    }
+    args = {"flow": "store_launch", "stage": "bd_loi", "step": step, "before": "bd_send_legal"}
+    result = call(held, "add_step", sent("add_step", args))
+    assert result["ok"], result
+    assert result["summary"].startswith("Added step: Open a vendor case")
+    assert ids(held.doc, "bd_loi") == ["bd_upload_loi", "open_vendor", "bd_send_legal"]
+    assert stage(held.doc, "bd_loi")["tasks"][1] == step
+    # the draft's own validation refuses a step that leaves a required start field unmapped
+    short = {**step, "id": "open_again", "start_case": {**step["start_case"], "map": {}}}
+    bad = call(held, "add_step", sent("add_step", {**args, "step": short}))
+    assert bad["ok"] is False
+    assert ids(held.doc, "bd_loi").count("open_again") == 0
 
 
 def test_set_sla_inside_a_batch_is_one_change(held: SimpleNamespace) -> None:

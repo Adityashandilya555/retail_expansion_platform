@@ -48,6 +48,7 @@ from zm_schema.models import (
     Section,
     Sla,
     Stage,
+    StartCaseStep,
     Subflow,
     SubflowUse,
     Task,
@@ -61,6 +62,8 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@close", "@end"}
+CASE_RESULTS = ("completed", "rejected", "withdrawn")
+"""How a case a waiting start-case step opened can end: what a rule may read of the step."""
 EXPRESSION = ("${", "#{")
 """Operaton evaluates a user task's name (and the approval task names built from department
 names) as an expression, with no sandbox: authors' text must never contain one (#213)."""
@@ -95,6 +98,8 @@ def duration_seconds(s: str) -> int:
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, bool]]:
     """(task, path, in_parallel_group) for every task of a stage, in order."""
     for i, item in enumerate(stage.tasks):
+        if isinstance(item, StartCaseStep):
+            continue  # no performer or form
         if isinstance(item, ParallelGroup):
             for j, t in enumerate(item.parallel):
                 yield t, join(base, "tasks", i, "parallel", j), True
@@ -422,10 +427,19 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     outcomes_of = {
         t.id: {o.id for o in t.outcomes} for s in real_stages for t, _, _ in stage_tasks(s, "")
     }
+    # a start-case step's "outcome" is how the case it opened ended (#223); only a waiting step has
+    waits = {
+        i.id: i.start_case.wait
+        for s in real_stages
+        for i in s.tasks
+        if isinstance(i, StartCaseStep)
+    }
+    outcomes_of |= {k: set(CASE_RESULTS) for k in waits}  # a set each: none is shared
     # what a field so named would read instead of its value: EL words, the engine's own objects,
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
     unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
+    unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
 
     def check_rule(cond: Condition, path: str, before: set[str], decided: set[str]) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
@@ -455,6 +469,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             task, outcome = c.outcome.task, c.outcome.is_
             if task not in outcomes_of:
                 err(join(path, "outcome.task"), f"unknown task '{task}'")
+            elif waits.get(task) is False:
+                err(join(path, "outcome.task"), f"Step '{task}' doesn't wait, so it has no result")
             elif rules and task not in decided:
                 err(join(path, "outcome.task"), f"task '{task}' is not decided before this point")
             elif outcome not in outcomes_of[task]:
@@ -553,6 +569,54 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if key is not None and keys is not None and key not in keys:
             err(path, f"'{key}' is not a status of this flow")
 
+    # (error path, source field, fields filled before the step inside the sub-flow), per sub-flow
+    sub_steps: dict[str, list[tuple[str, str, set[str]]]] = {}
+
+    def check_start_case(
+        step: StartCaseStep, path: str, here: Flow | Subflow, before: set[str], here_key: str = ""
+    ) -> None:
+        """A step that opens a case of another flow (#223): the flow exists and isn't this one,
+        every map key is a field of its start form, every value is filled before the step, and
+        every required start field is mapped."""
+        sc = step.start_case
+        child = next((f for f in doc.flows if f.key == sc.flow), None)
+        if child is None:
+            err(join(path, "flow"), f"unknown flow '{sc.flow}'")
+            return
+        if child is here:
+            err(join(path, "flow"), "a step can't open a case of its own flow")
+            return
+        form = doc.forms.get(child.start.form)
+        accepted = (
+            {c.field for s in form.sections for row in s.rows for c in row} if form else set()
+        )
+        for key, value in sc.map.items():
+            if key not in accepted:
+                err(join(path, "map", key), f"'{key}' is not a field of '{sc.flow}' start form")
+            if value not in doc.fields:
+                err(join(path, "map", key), f"unknown field '{value}'")
+                continue
+            # a start only takes unclaimed uploads, so a document can't be handed across
+            target = doc.fields.get(key)
+            if doc.fields[value].type == "document" or (target and target.type == "document"):
+                err(join(path, "map", key), "A document can't be copied into another case")
+            elif isinstance(here, Flow):
+                if value not in before:
+                    err(join(path, "map", key), f"field '{value}' is not filled before this step")
+            else:  # a sub-flow can't know its user's fields: checked for each flow that uses it
+                sub_steps.setdefault(here_key, []).append((join(path, "map", key), value, before))
+        missing = sorted(
+            k
+            for k in accepted
+            if (f := doc.fields.get(k)) is not None
+            and f.required
+            and not f.hidden
+            and f.type not in {"info", "computed"}
+            and k not in sc.map
+        )
+        if missing:
+            err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
+
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
@@ -640,14 +704,28 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
                 check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))
+            for i, item in enumerate(stage.tasks):
+                if isinstance(item, StartCaseStep):
+                    check_text(item.name, join(sp, "tasks", i, "name"))
+                    tasks_by_stage.setdefault(stage.key, set()).add(item.id)
+            # ids of tasks and steps share one namespace (a step's `<id>_result` is a variable too)
+            for i, item in enumerate(stage.tasks):
+                for pt, ident in (
+                    [
+                        (join(sp, "tasks", i, "parallel", j), t.id)
+                        for j, t in enumerate(item.parallel)
+                    ]
+                    if isinstance(item, ParallelGroup)
+                    else [(join(sp, "tasks", i), item.id)]
+                ):
+                    if ident in task_seen:
+                        err(join(pt, "id"), f"task id '{ident}' already used at {task_seen[ident]}")
+                    else:
+                        task_seen[ident] = join(pt, "id")
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id for t, _, _ in tasks}
             in_parallel = {t.id for t, _, par in tasks if par}
             for t, tp, par in tasks:
-                if t.id in task_seen:
-                    err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
-                else:
-                    task_seen[t.id] = join(tp, "id")
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
                 for oi, o in enumerate(t.outcomes):
@@ -729,6 +807,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for deps in pending.values():
                 deps.difference_update(ready)
 
+        # a start-case step in a used sub-flow reads a field filled before the step in the
+        # sub-flow, or before the use in the calling flow
+        for _, u in uses:
+            outer = set(start_fields)
+            for a in ancestors(graph, u.key):
+                outer |= filled_by_stage.get(a, set())
+            for path, value, inside in sub_steps.get(u.use, []):
+                if isinstance(flow, Flow):
+                    if value not in inside and value not in outer:
+                        msg = f"field '{value}' is not filled before this step (used by {label})"
+                        err(path, msg)
+                else:  # a sub-flow inside a sub-flow: its own callers decide
+                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
+
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
         for si, stage in own:
@@ -739,6 +831,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 before |= filled_by_stage.get(a, set())
                 decided |= tasks_by_stage.get(a, set())
             for i, item in enumerate(stage.tasks):
+                if isinstance(item, StartCaseStep):
+                    check_start_case(
+                        item, join(sp, "tasks", i, "start_case"), flow, before, str(ref)
+                    )
+                    decided.add(item.id)
+                    continue
                 group = item.parallel if isinstance(item, ParallelGroup) else [item]
                 group_filled: set[str] = set()
                 for j, t in enumerate(group):

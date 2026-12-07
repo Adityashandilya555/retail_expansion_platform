@@ -468,6 +468,74 @@ def test_claim_unclaim_delegate_resolve_paths(op: OperatonClient) -> None:
 
 
 @respx.mock
+def test_fetch_and_lock_asks_for_each_topic_with_the_lock_duration(op: OperatonClient) -> None:
+    route = respx.post(f"{BASE}/external-task/fetchAndLock").respond(
+        200, json=[{"id": "t1", "topicName": "zm-start-case"}]
+    )
+    out = run(op.fetch_and_lock("w1", ["zm-start-case", "other"], 300_000, 10))
+    assert out == [{"id": "t1", "topicName": "zm-start-case"}]
+    assert body(route) == {
+        "workerId": "w1",
+        "maxTasks": 10,
+        "topics": [
+            {"topicName": "zm-start-case", "lockDuration": 300_000},
+            {"topicName": "other", "lockDuration": 300_000},
+        ],
+    }
+
+
+@respx.mock
+def test_complete_external_sets_typed_variables_on_the_instance(op: OperatonClient) -> None:
+    route = respx.post(f"{BASE}/external-task/t%2F1/complete").respond(204)
+    run(op.complete_external("t/1", "w1", {"open_vendor_child": "c-1"}))
+    assert body(route) == {
+        "workerId": "w1",
+        "variables": {"open_vendor_child": {"value": "c-1", "type": "String"}},
+    }
+
+
+@respx.mock
+def test_external_failure_carries_a_capped_message_and_the_retries_left(
+    op: OperatonClient,
+) -> None:
+    route = respx.post(f"{BASE}/external-task/t1/failure").respond(204)
+    run(op.external_failure("t1", "w1", "x" * 900, 2, 60_000))
+    assert body(route) == {
+        "workerId": "w1",
+        "errorMessage": "x" * 500,
+        "retries": 2,
+        "retryTimeout": 60_000,
+    }
+    with pytest.raises(OperatonError):
+        respx.post(f"{BASE}/external-task/t1/failure").respond(500, json={"type": "X"})
+        run(op.external_failure("t1", "w1", "m", 0, 1))
+
+
+@respx.mock
+def test_correlate_is_false_when_nothing_waits_and_raises_on_other_errors(
+    op: OperatonClient,
+) -> None:
+    route = respx.post(f"{BASE}/message").respond(204)
+    assert run(op.correlate("zm_child_done__s", "pi-1", {"s_result": "completed"})) is True
+    assert body(route) == {
+        "messageName": "zm_child_done__s",
+        "processInstanceId": "pi-1",
+        "processVariables": {"s_result": {"value": "completed", "type": "String"}},
+    }
+    route.respond(400, json={"type": "MismatchingMessageCorrelationException", "message": "no"})
+    assert run(op.correlate("m", "pi-1", {})) is False
+    route.respond(500, json={"type": "ProcessEngineException", "message": "boom"})
+    with pytest.raises(OperatonError):
+        run(op.correlate("m", "pi-1", {}))
+
+
+@respx.mock
+def test_history_instance_reads_the_state_of_one_instance(op: OperatonClient) -> None:
+    respx.get(f"{BASE}/history/process-instance/pi-1").respond(200, json={"state": "COMPLETED"})
+    assert run(op.history_instance("pi-1")) == {"state": "COMPLETED"}
+
+
+@respx.mock
 def test_set_follow_up_puts_the_whole_task_back(op: OperatonClient) -> None:
     """#250: `PUT /task/{id}` replaces every field `TaskDto.updateTask` reads (Operaton v2.2.2), so
     the task is read first and sent back with only `followUp` changed."""

@@ -576,6 +576,11 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     monkeypatch.setattr(cases, "_task_counts", counts)
     monkeypatch.setattr(cases, "instances", instances)
     monkeypatch.setattr(tasks, "hidden_fields", lambda w, levels: {"secret"})
+
+    async def no_links(conn: Any, case_id: Any) -> tuple[None, list]:
+        return None, []  # linked cases (issue 223): none
+
+    monkeypatch.setattr(cases, "case_links", no_links)
     ctx: Any = SimpleNamespace(db=Db(), operaton=Engine())
     detail = asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
     assert detail.can_correct is True and detail.can_repair is False

@@ -25,7 +25,12 @@ def _tasks(workflow: Mapping[str, Any]) -> Iterable[tuple[dict[str, Any], list[d
     """Each task with the tasks of its stage."""
     for flow in workflow.get("flows", []):
         for stage in flat_stages(workflow, flow):
-            found = [t for item in stage["tasks"] for t in item.get("parallel", [item])]
+            found = [
+                t
+                for item in stage["tasks"]
+                for t in item.get("parallel", [item])
+                if "start_case" not in t
+            ]
             for t in found:
                 yield t, found
 

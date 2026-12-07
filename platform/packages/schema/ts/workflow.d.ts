@@ -160,7 +160,7 @@ export interface Stage {
   /**
    * @minItems 1
    */
-  tasks: [Task | ParallelGroup, ...(Task | ParallelGroup)[]];
+  tasks: [Task | ParallelGroup | StartCaseStep, ...(Task | ParallelGroup | StartCaseStep)[]];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
@@ -364,7 +364,8 @@ export interface OutcomeRule {
 export interface OutcomeRef {
   task: string;
   /**
-   * One of the task's outcome ids.
+   * One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+   * withdrawn.
    */
   is: string;
 }
@@ -390,6 +391,30 @@ export interface ParallelGroup {
    * @minItems 2
    */
   parallel: [Task, Task, ...Task[]];
+}
+/**
+ * A step with no performer: the worker opens a case of another flow (#223).
+ */
+export interface StartCaseStep {
+  id: string;
+  name: string;
+  start_case: StartCase;
+}
+export interface StartCase {
+  /**
+   * The key of the flow whose case this step opens.
+   */
+  flow: string;
+  /**
+   * Child start-form field <- field of this case filled before the step.
+   */
+  map?: {
+    [k: string]: string;
+  };
+  /**
+   * True: the stage waits until the opened case ends, then routes on `<step>_result`.
+   */
+  wait?: boolean;
 }
 /**
  * Each a key of the flow's `statuses` (#231).

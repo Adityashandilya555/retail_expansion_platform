@@ -7,7 +7,7 @@ Every comparison is null-safe and means what `zm_schema.conditions.evaluate` say
 """
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from zm_compiler.bpmn import CompileError
@@ -61,22 +61,28 @@ def juel(
     cond: Condition,
     types: Mapping[str, str],
     groups: Mapping[str, Iterable[int]],
+    steps: Collection[str] = (),
 ) -> str:
     """`cond` as a JUEL expression (without `${}`). `types`: field key → type; `groups`: each
-    department's level numbers (initiator checks read the `initiator_groups` string)."""
+    department's level numbers (initiator checks read the `initiator_groups` string); `steps`:
+    the ids of start-case steps, whose `{outcome: {task, is}}` reads `<step>_result` (#223)."""
     if isinstance(cond, AllOf):
-        return "(" + " && ".join(juel(c, types, groups) for c in cond.all) + ")"
+        return "(" + " && ".join(juel(c, types, groups, steps) for c in cond.all) + ")"
     if isinstance(cond, AnyOf):
-        return "(" + " || ".join(juel(c, types, groups) for c in cond.any) + ")"
+        return "(" + " || ".join(juel(c, types, groups, steps) for c in cond.any) + ")"
     if isinstance(cond, NotOf):
-        return "!(" + juel(cond.not_, types, groups) + ")"  # always: `(a) || (b)` isn't one group
+        return (
+            "!(" + juel(cond.not_, types, groups, steps) + ")"
+        )  # always: `(a) || (b)` isn't one group
     if isinstance(cond, InitiatorAtLeastRule):
         dl = cond.initiator_at_least
         return _initiator(level_groups(groups, dl.department, dl.level, or_above=True))
     if isinstance(cond, InitiatorInRule):
         return _initiator(level_groups(groups, cond.initiator_in, 1, or_above=True))
     if isinstance(cond, OutcomeRule):
-        return f"({_name(cond.outcome.task + '_outcome')} == {literal(cond.outcome.is_)})"
+        task = cond.outcome.task
+        var = f"{task}_result" if task in steps else f"{task}_outcome"
+        return f"({_name(var)} == {literal(cond.outcome.is_)})"
     if isinstance(cond, LegacyRule):
         return f"({cond.legacy})"  # a v1 rule of a live release, emitted as it always was
     assert isinstance(cond, FieldCondition)
