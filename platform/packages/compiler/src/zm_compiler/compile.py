@@ -15,6 +15,8 @@ from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, valid
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     Condition,
+    DeptLevel,
+    DueField,
     FieldPerformer,
     Flow,
     InitiatorPerformer,
@@ -23,11 +25,13 @@ from zm_schema.models import (
     Outcome,
     ParallelGroup,
     RolePerformer,
+    Sla,
     Stage,
     StartCaseStep,
     SubflowUse,
     Task,
 )
+from zm_schema.semantics import FIELD_KEY, GROUP_ID, duration_seconds
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
@@ -38,6 +42,12 @@ def send_back_outcome(task_id: str) -> str:
     """The outcome of sending an approval back to one of several targets (#52)."""
     return f"send_back__{task_id}"
 
+
+BREACH_COMMENTS = {
+    "approve": "Auto-approved after SLA",
+    "reject": "Auto-rejected after SLA",
+    "send_back": "Auto-sent back after SLA",
+}
 
 APPROVAL_OUTCOMES = {
     "approve": "Approve",
@@ -126,6 +136,9 @@ class _Compiler:
                             add(name)
                 if isinstance(t.performer, FieldPerformer):
                     add(t.performer.from_field)
+                for sla in (t.sla, t.approval.sla if t.approval else None):
+                    for key in _sla_fields(sla):  # a due date and a person to escalate to
+                        add(key)
         return found
 
     def form_fields(self, form_id: str | None) -> list[str]:
@@ -135,6 +148,63 @@ class _Compiler:
         for s in self.wf.forms[form_id].sections:
             for row in s.rows:
                 out += [c.field for c in row if c.field not in out]
+        return out
+
+    def sla_args(
+        self, sla: Sla | None, tid: str, next_group: str | None, groups: list[str]
+    ) -> dict[str, object]:
+        """`due` and `timeouts` for a user task (#219). Every expression is built from ids that
+        passed validation, never from author text (#213): groups and field keys are re-checked.
+        `groups`: the task's own candidate groups, which a `reassign` removes."""
+        if sla is None:
+            return {}
+        due = f"${{{sla.due.field}}}" if isinstance(sla.due, DueField) else sla.due
+        timeouts: list[tuple[str, str, str]] = []
+
+        def target(to: object) -> tuple[str, str]:
+            """('user' | 'group', the id or variable name) an escalation hands the task to."""
+            if to == "initiator" or isinstance(to, FieldPerformer):
+                var = "initiator" if to == "initiator" else to.from_field
+                if not FIELD_KEY.fullmatch(var) and var != "initiator":
+                    raise CompileError(f"escalation target {var!r} of {tid} is not a field key")
+                return "user", var
+            if to == "next_level":
+                group = next_group
+            elif isinstance(to, DeptLevel):
+                group = group_id(to.department, to.level)
+            else:
+                group = role_group(to.role)  # type: ignore[attr-defined]
+            if group is None or not GROUP_ID.fullmatch(group):
+                raise CompileError(f"escalation group {group!r} of {tid} is not allowed")
+            return "group", group
+
+        targets = [target(e.to) for e in sla.escalate]
+        for i, e in enumerate(sla.escalate):
+            eid, (kind, who) = f"{tid}_esc{i}", targets[i]
+            if e.action == "reassign":
+                # the task is the target's alone: no assignee, and none of the links it has by
+                # then (its own groups, and what escalations before this one added) can claim it
+                timeouts.append((eid, e.after, "${task.setAssignee(null)}"))
+                mine = duration_seconds(e.after)
+                gone = [("group", g) for g in groups] + [
+                    targets[j]
+                    for j, other in enumerate(sla.escalate)
+                    if j != i and duration_seconds(other.after) <= mine
+                ]
+                links = [x for k, x in enumerate(gone) if x != (kind, who) and x not in gone[:k]]
+                for k, (gk, g) in enumerate(links):
+                    call = "deleteCandidateGroup" if gk == "group" else "deleteCandidateUser"
+                    arg = f"'{g}'" if gk == "group" else g
+                    timeouts.append((f"{eid}_del{k}", e.after, f"${{task.{call}({arg})}}"))
+                eid += "_add"
+            if kind == "user":
+                call = "setAssignee" if e.action == "reassign" else "addCandidateUser"
+                timeouts.append((eid, e.after, f"${{task.{call}({who})}}"))
+            else:
+                timeouts.append((eid, e.after, f"${{task.addCandidateGroup('{who}')}}"))
+        out: dict[str, object] = {"timeouts": timeouts}
+        if due:
+            out["due"] = due
         return out
 
     # ── main process per flow (compile_main) ──
@@ -377,7 +447,27 @@ class _Compiler:
             who = {"groups": role_group(perf.role)}
         else:
             who = {"groups": ",".join(self.groups_for(perf.department, perf.level, perf.or_above))}
-        p.node(tid, "task", t.name, form=form_key(tid), **who)
+        next_group = None
+        if isinstance(perf, LevelPerformer):
+            next_group = group_id(perf.department, perf.level + 1)
+        p.node(
+            tid,
+            "task",
+            t.name,
+            form=form_key(tid),
+            **who,
+            **self.sla_args(
+                t.sla,
+                tid,
+                next_group,
+                [g for g in str(who.get("groups", "")).split(",") if g],
+            ),
+        )
+        if t.sla is not None and t.sla.on_breach is not None:  # close_case, checked by the schema
+            p.node(
+                f"{tid}_breach", "boundary", "SLA breached", host=tid, timer=t.sla.on_breach.after
+            )
+            p.flow(f"{tid}_breach", CLOSED)
 
         outcome_var = f"{tid}_outcome" if t.outcomes else None
         form = self.wf.forms.get(t.form) if t.form else None
@@ -463,10 +553,33 @@ class _Compiler:
                 f"{t.name}: {dept.name} L{link.level} approval",
                 form=form_key(aid),
                 groups=group_id(link.department, link.level),
+                **self.sla_args(
+                    t.approval.sla,
+                    aid,
+                    group_id(link.department, link.level + 1),
+                    [group_id(link.department, link.level)],
+                ),
             )
             gw = aid + "_gw"
             p.node(gw, "xor")
             p.flow(aid, gw)
+            breach = t.approval.sla.on_breach if t.approval.sla else None
+            if breach is not None:
+                p.node(f"{aid}_breach", "boundary", "SLA breached", host=aid, timer=breach.after)
+                if breach.do == "close_case":
+                    p.flow(f"{aid}_breach", CLOSED)
+                else:
+                    oid = breach.do
+                    if oid == "send_back" and backs is not None:
+                        oid = send_back_outcome(backs[0])  # one target, checked by the schema
+                    p.flow(
+                        f"{aid}_breach",
+                        gw,
+                        listeners=[
+                            ("take", set_var(f"{aid}_outcome", oid)),
+                            ("take", set_var(f"{aid}_comment", BREACH_COMMENTS[breach.do])),
+                        ],
+                    )
             approve_to = ids[i + 1] if i + 1 < len(ids) else nxt
             p.flow(
                 gw, approve_to, f"${{{aid}_outcome == 'approve'}}", "Approve", hint=f"{aid}_approve"
@@ -504,6 +617,14 @@ class _Compiler:
                 self.wf, None, outcome_var=f"{aid}_outcome", outcomes=outcomes, show=self.judged(t)
             )
             self.routing[aid] = [f"{aid}_outcome", f"{aid}_comment"]
+
+
+def _sla_fields(sla: Sla | None) -> list[str]:
+    """Field keys an SLA reads: a due date, a person to escalate to."""
+    if sla is None:
+        return []
+    keys = [sla.due.field] if isinstance(sla.due, DueField) else []
+    return keys + [e.to.from_field for e in sla.escalate if isinstance(e.to, FieldPerformer)]
 
 
 def _filled(wf: WorkflowV1, t: Task) -> list[str]:

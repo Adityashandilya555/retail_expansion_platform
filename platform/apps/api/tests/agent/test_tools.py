@@ -663,6 +663,9 @@ ARGS["add_step"] = sent(
         "before": None,
     },
 )
+ARGS["set_sla"] = sent(  # test_set_sla_on_a_task_and_an_approval_and_clear_it runs it
+    "set_sla", {"task_id": "bd_upload_loi", "on": "task", "sla": {"due": "P2D"}}
+)
 # not in EDITS: removing the only flow is refused, so it has no row that applies on its own
 ARGS["remove_flow"] = sent("remove_flow", {"flow": "store_launch"})
 ADD_FIELD = {k: v for k, v in ARGS["add_field"].items() if k != "draft_sha256"}
@@ -792,7 +795,9 @@ def malformed(rng: random.Random, args: Doc) -> Doc:
         inside = list(nodes(args))
         objects = [args, *(c[k] for c, k in inside if isinstance(c[k], dict))]
         target, fault = rng.choice(objects), rng.choice(["drop", "add", "swap"])
-        props = any(target is c[k] for c, k in inside if k == "props")
+        props = any(
+            target is c[k] for c, k in inside if k in ("props", "sla")
+        )  # free-form, all optional
         if fault == "drop" and not props and (own := [k for k in target if not k.startswith("zz")]):
             del target[rng.choice(own)]  # never an added one: that would undo a fault
         elif fault == "swap" and inside:
@@ -1102,6 +1107,40 @@ def test_load_template_only_replaces_an_untouched_draft(held: SimpleNamespace) -
     refused = call(held, "load_template", sent("load_template", {"template": "qsr"}))
     assert refused["ok"] is False and "unchanged template" in refused["summary"]
     assert [c["tool"] for c in held.log] == ["add_field"]
+
+
+def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -> None:
+    sla = {"due": "P2D", "remind": ["PT4H"], "on_breach": {"after": "P3D", "do": "close_case"}}
+    done = call(held, "set_sla", {**ARGS["set_sla"], "sla": sla})
+    assert done["ok"] and done["summary"] == "SLA set on bd_upload_loi"
+    assert task(held.doc, "bd_upload_loi")["sla"] == sla
+    briefs = [
+        b
+        for st in tools.overview(held.doc)["flows"][0]["stages"]
+        for b in st["tasks"]
+        if b.get("id") == "bd_upload_loi"
+    ]
+    assert "sla" in briefs[0]["flags"].split(",")
+    # an approval step: a task without an approval has none to put an SLA on
+    on_approval = {**ARGS["set_sla"], "task_id": "fc_send", "on": "approval"}
+    refused = call(held, "set_sla", {**on_approval, "sla": {"due": "P1D"}})
+    assert refused["ok"] is False and "Task fc_send has no approval" in refused["summary"]
+    assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
+    breach = {"due": "P1D", "on_breach": {"after": "P2D", "do": "approve"}}
+    assert call(held, "set_sla", {**on_approval, "sla": breach})["ok"]
+    assert task(held.doc, "fc_send")["approval"]["sla"] == breach
+    # replacing the chain keeps the approval's SLA; a task's own breach can't reject
+    assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
+    assert task(held.doc, "fc_send")["approval"]["sla"] == breach
+    bad = {"due": "P1D", "on_breach": {"after": "P2D", "do": "reject"}}
+    assert call(held, "set_sla", {**ARGS["set_sla"], "sla": bad})["ok"] is False
+    # null clears each, and clearing again changes nothing
+    for args in (ARGS["set_sla"], on_approval):
+        cleared = call(held, "set_sla", {**args, "sla": None})
+        assert cleared["ok"] and cleared["summary"] == f"SLA cleared on {args['task_id']}"
+    assert "sla" not in task(held.doc, "bd_upload_loi")
+    assert "sla" not in task(held.doc, "fc_send")["approval"]
+    assert call(held, "set_sla", {**ARGS["set_sla"], "sla": None})["summary"] == "Nothing changed"
 
 
 def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> None:
@@ -2490,6 +2529,29 @@ def test_remove_flow_refuses_when_a_date_rule_names_it(held: SimpleNamespace) ->
     assert still["summary"].endswith("schedule of vendor_onboarding")
     removed = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
     assert removed["ok"], removed
+
+
+def test_set_sla_inside_a_batch_is_one_change(held: SimpleNamespace) -> None:
+    undoable(held)
+    before = sha(held.doc)
+    ops = [
+        {
+            "tool": "set_sla",
+            "args": {"task_id": "bd_upload_loi", "on": "task", "sla": {"due": "P2D"}},
+        },
+        {
+            "tool": "set_sla",
+            "args": {"task_id": "bd_send_legal", "on": "task", "sla": {"due": "PT8H"}},
+        },
+    ]
+    result = call(held, "apply_batch", batch(ops, "SLAs"))
+    assert result["ok"] and len(held.log) == 1 and held.log[0]["tool"] == "apply_batch", result
+    assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P2D"}
+    assert task(held.doc, "bd_send_legal")["sla"] == {"due": "PT8H"}
+    bad = [*ops, {"tool": "set_sla", "args": {**ops[0]["args"], "sla": {"due": "P1M"}}}]
+    assert call(held, "apply_batch", batch(bad, "SLAs"))["ok"] is False
+    assert len(held.log) == 1
+    assert call(held, "undo_change", {})["ok"] and sha(held.doc) == before
 
 
 # --- #227: reset_draft, list_templates with another client's templates ---------------------------

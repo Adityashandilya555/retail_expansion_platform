@@ -181,6 +181,11 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch.setattr(reconcile.invites, "client", Mail)
     monkeypatch.setattr(reconcile.invites, "send", fake_send)
 
+    async def no_reminders(ctx: SimpleNamespace, mail: Mail) -> Counter[str]:
+        return Counter()  # reminders have their own tests
+
+    monkeypatch.setattr(reconcile.reminders, "send", no_reminders)
+
     out = asyncio.run(reconcile.reconcile_all())
     assert out == {"pilot": Counter(sent=2), "qsr": Counter(mirrored=1)}
     assert Mail.closed
