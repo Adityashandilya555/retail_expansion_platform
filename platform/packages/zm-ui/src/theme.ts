@@ -134,8 +134,9 @@ export function createZmTheme({
   const { gray, dark, radius, headingsFontWeight } = preset.overrides;
   return createTheme({
     other: { motion },
-    // Mantine's own transitions (menus, modals, tabs) stop for prefers-reduced-motion too
-    respectReducedMotion: true,
+    // Mantine's own transitions stop for prefers-reduced-motion through motion.css (its `*` rule
+    // zeroes every transition), not `respectReducedMotion`: that flag reads matchMedia in a hook
+    // after the first render, which remounted the appearance menu mid-open in tests (S3-37)
     primaryColor: accent,
     primaryShade: { light: 6, dark: 8 },
     autoContrast: true,
