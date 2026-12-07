@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "org": {
     "departments": [
       {
@@ -1007,33 +1007,38 @@
               ]
             },
             {
-              "parallel": [
-                {
-                  "id": "nso_signoff",
-                  "name": "NSO sign-off",
-                  "performer": {
-                    "department": "nso",
-                    "level": 2
-                  },
-                  "show": [
-                    "staff_hired",
-                    "pos_ready",
-                    "inventory_stocked"
-                  ]
-                },
-                {
-                  "id": "nso_project_signoff",
-                  "name": "Project sign-off for NSO",
-                  "performer": {
-                    "department": "project",
-                    "level": 2
-                  },
-                  "show": [
-                    "staff_hired",
-                    "pos_ready",
-                    "inventory_stocked"
-                  ]
-                }
+              "key": "nso_signoff_lanes",
+              "lanes": [
+                [
+                  {
+                    "id": "nso_signoff",
+                    "name": "NSO sign-off",
+                    "performer": {
+                      "department": "nso",
+                      "level": 2
+                    },
+                    "show": [
+                      "staff_hired",
+                      "pos_ready",
+                      "inventory_stocked"
+                    ]
+                  }
+                ],
+                [
+                  {
+                    "id": "nso_project_signoff",
+                    "name": "Project sign-off for NSO",
+                    "performer": {
+                      "department": "project",
+                      "level": 2
+                    },
+                    "show": [
+                      "staff_hired",
+                      "pos_ready",
+                      "inventory_stocked"
+                    ]
+                  }
+                ]
               ]
             },
             {

@@ -37,6 +37,7 @@ from zm_api.errors import ApiError, ServiceUnavailable
 from zm_api.operaton import OperatonError
 from zm_api.registry import ready_clients
 from zm_compiler.compile import START_CASE_TOPIC, child_done_message
+from zm_schema.blocks import steps_in
 
 log = logging.getLogger("zm_worker.external_tasks")
 
@@ -84,7 +85,7 @@ def find_step(workflow: Mapping[str, Any], flow_key: str, step_id: str) -> dict[
     """The `start_case` of the step in the flow's stages (sub-flow stages included)."""
     flow = tasks._flow(workflow, flow_key)
     for stage in flow["stages"] if flow else []:
-        for item in stage["tasks"]:
+        for item in steps_in(stage["tasks"]):  # in a block too (#215)
             if item.get("id") == step_id and "start_case" in item:
                 return dict(item["start_case"])
     return None

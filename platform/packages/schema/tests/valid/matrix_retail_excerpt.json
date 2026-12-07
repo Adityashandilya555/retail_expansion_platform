@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "org": {
     "departments": [
       {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "BD Executive"}, {"n": 2, "name": "BD Supervisor"}]},
@@ -66,9 +66,10 @@
           "tasks": [
             {"id": "legal_dd_checklist", "name": "DD checklist", "performer": {"department": "legal", "level": 1}, "form": "dd", "show": ["loi_file"]},
             {
-              "parallel": [
-                {"id": "legal_fire_noc", "name": "Fire NOC", "performer": {"department": "legal", "level": 1}, "form": "fire_noc"},
-                {"id": "legal_agreement", "name": "Lease agreement", "performer": {"department": "legal", "level": 2}}
+              "key": "legal_fire_noc_lanes",
+              "lanes": [
+                [{"id": "legal_fire_noc", "name": "Fire NOC", "performer": {"department": "legal", "level": 1}, "form": "fire_noc"}],
+                [{"id": "legal_agreement", "name": "Lease agreement", "performer": {"department": "legal", "level": 2}}]
               ]
             },
             {

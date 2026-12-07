@@ -4,9 +4,10 @@ A chain link is `{approver, when}` from schema v3; a v2 link (still in releases 
 is the approver itself, `{department, level}`. Each step is the user task
 `<task>__appr_<key>` (a repeat gets `_<i>`), keyed by its approver."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
+from zm_schema.blocks import is_block, sequences
 from zm_schema.subflows import flat_stages
 
 ALLOW_SELF_FROM = 3
@@ -64,6 +65,22 @@ def start_department(flow: Mapping[str, Any]) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
+def _tasks_maybe(
+    items: Iterable[Any] | None, maybe: bool = False
+) -> Iterator[tuple[dict[str, Any], bool]]:
+    """(task, maybe) for every task of `items`, in order, those in blocks included; `maybe`: it
+    is inside a decision's branch or otherwise, so it may not run."""
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        if is_block(item):
+            inner = maybe or "branches" in item
+            for seq in sequences(item):
+                yield from _tasks_maybe(seq, inner)
+        else:
+            yield item, maybe
+
+
 def relative_ups(
     workflow: Mapping[str, Any], flow: Mapping[str, Any], *, sure: bool = False
 ) -> list[int]:
@@ -71,22 +88,22 @@ def relative_ups(
     `sure`: only those of steps that will certainly run, so a case that has nobody to send them
     to is refused at start. A step is sure when it has no `when`, its task has no `skip_if`, and
     nothing in its stage can jump past it: no `route`, and no outcome going forward (`@end`, or a
-    later task; `@close` and a send-back end or repeat the case, they skip nothing)."""
+    later task; `@close` and a send-back end or repeat the case, they skip nothing), and it is not
+    inside a decision block's branch (#215), which may not run."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
-        items = [item.get("parallel", [item]) for item in stage.get("tasks", [])]
-        where = {t["id"]: i for i, group in enumerate(items) for t in group if "id" in t}
+        found = list(_tasks_maybe(stage.get("tasks")))
+        where = {t["id"]: i for i, (t, _) in enumerate(found) if "id" in t}
         jumps = any(
             t.get("route")
             or any(
                 o.get("to") == "@end" or where.get(o.get("to"), -1) > i
                 for o in t.get("outcomes", [])
             )
-            for i, group in enumerate(items)
-            for t in group
+            for i, (t, _) in enumerate(found)
         )
-        for t in (t for group in items for t in group):
-            unsure = jumps or bool(t.get("skip_if"))
+        for t, maybe in found:
+            unsure = jumps or maybe or bool(t.get("skip_if"))
             for link in (t.get("approval") or {}).get("chain", []):
                 a = approver(link)
                 if "relative" in a and not (sure and (unsure or link.get("when"))):

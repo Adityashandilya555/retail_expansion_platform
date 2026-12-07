@@ -2,7 +2,7 @@
   "expected_path": "apps.nav[0].page",
   "expected_message": "unknown page 'sites'",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {

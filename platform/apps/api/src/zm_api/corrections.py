@@ -40,6 +40,7 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.repair import Kind
+from zm_schema.blocks import tasks_in
 
 _log = logging.getLogger(__name__)
 
@@ -224,15 +225,11 @@ def _reads(flow: Mapping[str, Any], names: set[str]) -> list[Mapping[str, Any]]:
     """The stages of `flow` with a task whose route or skip rule reads one of `names`."""
     out = []
     for stage in flow["stages"]:
-        for item in stage["tasks"]:
-            for t in item.get("parallel", [item]):
-                rules = [r["when"] for r in t.get("route", [])] + [t.get("skip_if")]
-                if any(isinstance(r, str) and names & set(IDENT.findall(r)) for r in rules):
-                    out.append(stage)
-                    break
-            else:
-                continue
-            break
+        for t in tasks_in(stage["tasks"]):
+            rules = [r["when"] for r in t.get("route", [])] + [t.get("skip_if")]
+            if any(isinstance(r, str) and names & set(IDENT.findall(r)) for r in rules):
+                out.append(stage)
+                break
     return out
 
 

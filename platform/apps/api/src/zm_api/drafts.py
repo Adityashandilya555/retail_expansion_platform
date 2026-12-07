@@ -45,7 +45,8 @@ from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
 from zm_schema.errors import join
-from zm_schema.semantics import stage_tasks
+from zm_schema.models import Decision, Parallel
+from zm_schema.semantics import Place, stage_items, stage_tasks
 from zm_schema.versioning import upgrade
 
 Patch = list[dict[str, Any]]
@@ -273,11 +274,19 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
         for stage in flat_stage_models(wf, flow):
             where = f"{flow.key}.{stage.key}"
             placed = list(stage_tasks(stage, ""))
-            # the stage without its tasks' bodies: their paths give their order and parallel groups
+            # the stage without its tasks' bodies: their paths give their order and blocks; a
+            # block (#215) by what it says itself (its steps are tasks here)
             stages[where] = stage.model_dump(exclude={"tasks"})
             stages[where]["tasks"] = {t.id: path for t, path, _ in placed}
-            for t, _, parallel in placed:
-                tasks[t.id] = {**t.model_dump(), "stage": where, "parallel": parallel}
+            stages[where]["blocks"] = {
+                b.key: b.model_dump(
+                    exclude={"lanes": True, "otherwise": True, "branches": {"__all__": {"steps"}}}
+                )
+                for b, _, _ in stage_items(stage.tasks, "", Place(()))
+                if isinstance(b, Parallel | Decision)
+            }
+            for t, _, _ in placed:
+                tasks[t.id] = {**t.model_dump(), "stage": where}
     return {
         "stages": stages,
         "tasks": tasks,

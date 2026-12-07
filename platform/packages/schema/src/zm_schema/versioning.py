@@ -9,6 +9,7 @@ import copy
 from collections.abc import Callable
 from typing import Any
 
+from zm_schema.blocks import tasks_in
 from zm_schema.conditions import from_v1
 from zm_schema.models import WorkflowV1
 
@@ -24,16 +25,14 @@ def _v1_to_v2(doc: dict[str, Any]) -> dict[str, Any]:
     units += list(subflows.values()) if isinstance(subflows, dict) else []  # #252
     for flow in units:
         for stage in (flow.get("stages") or []) if isinstance(flow, dict) else []:
-            for item in (stage.get("tasks") or []) if isinstance(stage, dict) else []:
-                group = item.get("parallel", [item]) if isinstance(item, dict) else []
-                for task in group if isinstance(group, list) else []:
-                    if not isinstance(task, dict):
-                        continue
-                    if isinstance(task.get("skip_if"), str):
-                        task["skip_if"] = from_v1(task["skip_if"], types)
-                    for route in task.get("route") or []:
-                        if isinstance(route, dict) and isinstance(route.get("when"), str):
-                            route["when"] = from_v1(route["when"], types)
+            for task in tasks_in(stage.get("tasks") if isinstance(stage, dict) else None):
+                if not isinstance(task, dict):
+                    continue
+                if isinstance(task.get("skip_if"), str):
+                    task["skip_if"] = from_v1(task["skip_if"], types)
+                for route in task.get("route") or []:
+                    if isinstance(route, dict) and isinstance(route.get("when"), str):
+                        route["when"] = from_v1(route["when"], types)
     return doc
 
 
@@ -45,11 +44,7 @@ def _tasks(doc: dict[str, Any]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for unit in units:
         for stage in (unit.get("stages") or []) if isinstance(unit, dict) else []:
-            for item in (stage.get("tasks") or []) if isinstance(stage, dict) else []:
-                group = item.get("parallel", [item]) if isinstance(item, dict) else []
-                out += [
-                    t for t in (group if isinstance(group, list) else []) if isinstance(t, dict)
-                ]
+            out += tasks_in(stage.get("tasks") if isinstance(stage, dict) else None)
     return out
 
 
@@ -74,8 +69,35 @@ def _v2_to_v3(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-CURRENT_VERSION = 3
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _v1_to_v2, 2: _v2_to_v3}
+def _v3_to_v4(doc: dict[str, Any]) -> dict[str, Any]:
+    """#215: a parallel group `{parallel: [task…]}` becomes a `Parallel` with one task per lane,
+    keyed by its first task."""
+    doc = copy.deepcopy(doc)
+
+    def items(seq: Any) -> None:
+        for i, item in enumerate(seq if isinstance(seq, list) else []):
+            if isinstance(item, dict) and isinstance(item.get("parallel"), list):
+                group = item["parallel"]
+                first = group[0].get("id") if group and isinstance(group[0], dict) else None
+                key = f"{first if isinstance(first, str) else 'group'}"[:58] + "_lanes"
+                seq[i] = {"key": key, "lanes": [[t] for t in group]}
+
+    subflows = doc.get("subflows")
+    units = [*(doc.get("flows") or [])]
+    units += list(subflows.values()) if isinstance(subflows, dict) else []
+    for unit in units:
+        for stage in (unit.get("stages") or []) if isinstance(unit, dict) else []:
+            if isinstance(stage, dict):
+                items(stage.get("tasks"))
+    return doc
+
+
+CURRENT_VERSION = 4
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    1: _v1_to_v2,
+    2: _v2_to_v3,
+    3: _v3_to_v4,
+}
 
 
 class SchemaVersionError(ValueError):

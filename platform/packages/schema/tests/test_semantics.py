@@ -48,7 +48,9 @@ def _two_task_stage(minimal: dict[str, Any], *, parallel: bool) -> dict[str, Any
         "performer": {"department": "bd", "level": 1},
         "show": ["monthly_rent"],
     }
-    stage["tasks"] = [{"parallel": [first, second]}] if parallel else [first, second]
+    stage["tasks"] = (
+        [{"key": "both", "lanes": [[first], [second]]}] if parallel else [first, second]
+    )
     return doc
 
 
@@ -58,7 +60,7 @@ def test_show_from_earlier_task_in_same_stage(minimal: dict[str, Any]) -> None:
 
 def test_show_from_parallel_sibling_is_not_earlier(minimal: dict[str, Any]) -> None:
     errors = validate(_two_task_stage(minimal, parallel=True))
-    assert [e.path for e in errors] == ["flows[0].stages[0].tasks[0].parallel[1].show[0]"]
+    assert [e.path for e in errors] == ["flows[0].stages[0].tasks[0].lanes[1][0].show[0]"]
 
 
 def test_show_from_start_form_and_ancestor_stage(two_flows: dict[str, Any]) -> None:
@@ -188,10 +190,10 @@ def test_branch_target_inside_parallel_group(minimal: dict[str, Any]) -> None:
     p1 = {"id": "p_one", "name": "One", "performer": {"initiator": True}}
     p2 = {"id": "p_two", "name": "Two", "performer": {"initiator": True}}
     first["outcomes"] = [{"id": "x", "label": "X", "to": "p_one"}]
-    stage["tasks"] = [first, {"parallel": [p1, p2]}]
+    stage["tasks"] = [first, {"key": "both", "lanes": [[p1], [p2]]}]
     errors = validate(minimal)
     assert [e.path for e in errors] == ["flows[0].stages[0].tasks[0].outcomes[0].to"]
-    assert "parallel group" in errors[0].message
+    assert "another lane or branch" in errors[0].message
 
 
 def test_unknown_form_and_show_field(minimal: dict[str, Any]) -> None:

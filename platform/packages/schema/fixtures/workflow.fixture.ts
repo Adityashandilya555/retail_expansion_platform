@@ -16,7 +16,7 @@ const review: Task = {
 const initiator: Performer = { initiator: true };
 
 export const twoFlows: WorkflowV1 = {
-  schema_version: 3,
+  schema_version: 4,
   org: {
     departments: [
       { key: "bd", name: "Business development", levels: [{ n: 1, name: "BD Executive" }] },
@@ -47,9 +47,22 @@ export const twoFlows: WorkflowV1 = {
           department: "legal",
           tasks: [
             {
-              parallel: [
-                { id: "cl_a", name: "A", performer: initiator },
-                { id: "cl_b", name: "B", performer: { from_field: "owner" } },
+              key: "cl_both",
+              lanes: [
+                [{ id: "cl_a", name: "A", performer: initiator }],
+                [{ id: "cl_b", name: "B", performer: { from_field: "owner" } }],
+              ],
+            },
+            {
+              key: "cl_spend",
+              name: "Spend",
+              mode: "first",
+              branches: [
+                {
+                  label: "Big",
+                  when: { field: "monthly_rent", op: "gt", value: 100000 },
+                  steps: [{ id: "cl_cfo", name: "CFO", performer: initiator }],
+                },
               ],
             },
           ],

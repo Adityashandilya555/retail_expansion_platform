@@ -95,7 +95,10 @@ def test_route_has_an_otherwise_flow() -> None:
     xml = r.bpmn["zm_matrix_retail__store_launch__legal.bpmn"].decode()
     assert 'name="Some pending"' in xml and 'name="Otherwise"' in xml
     pending = "!(((lic_fssai == true) &amp;&amp; (lic_health_trade == true)"
-    assert f"${{{pending}" in xml and f"${{!({pending}" in xml  # the route, then Otherwise
+    assert f"${{{pending}" in xml and f"${{!({pending}" not in xml  # the route only
+    # Otherwise is the gateway's default flow (#215), not a negated condition
+    gw = re.search(r'<bpmn:exclusiveGateway id="legal_licensing_gw" default="(f\d+)"', xml)
+    assert gw and re.search(f'id="{gw[1]}"[^>]*name="Otherwise"', xml)
     assert {"lic_fssai", "lic_fire_noc"} <= set(r.routing_vars["legal_licensing"])
 
 
@@ -209,8 +212,10 @@ def test_a_parallel_split_has_one_incoming_flow() -> None:
     # engine waited for both and never started the lanes (#213's engine test)
     root = ET.fromstring(compile(every_construct(), "ec").bpmn["zm_ec__every__bd.bpmn"])
     flows = list(root.iter(f"{{{NS['bpmn']}}}sequenceFlow"))
-    assert [f.get("sourceRef") for f in flows if f.get("targetRef") == "split4"] == ["enter4"]
-    assert sorted(f.get("sourceRef") for f in flows if f.get("targetRef") == "enter4") == [
+    # the migrated parallel group (#215): keyed by its first task
+    k = "bd_lane_a_lanes"
+    assert [f.get("sourceRef") for f in flows if f.get("targetRef") == f"{k}__split"] == [k]
+    assert sorted(f.get("sourceRef") for f in flows if f.get("targetRef") == k) == [
         "bd_large",
         "bd_large_skip",
     ]
@@ -223,9 +228,14 @@ def test_a_lane_task_with_a_skip_rule_enters_and_leaves_through_gateways() -> No
     flows = [
         (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
     ]
-    assert ("split4", "bd_lane_a_skip") in flows and ("split4", "bd_lane_a") not in flows
-    assert sorted(src for src, tgt in flows if tgt == "join4") == ["bd_lane_a_out", "bd_lane_b"]
-    assert sorted(src for src, tgt in flows if tgt == "bd_lane_a_out") == [
+    k = "bd_lane_a_lanes"  # each lane ends in its own merge (#215)
+    assert (f"{k}__split", "bd_lane_a_skip") in flows and (f"{k}__split", "bd_lane_a") not in flows
+    assert sorted(src for src, tgt in flows if tgt == f"{k}__join") == [
+        f"{k}__lane0",
+        f"{k}__lane1",
+    ]
+    assert ("bd_lane_b", f"{k}__lane1") in flows
+    assert sorted(src for src, tgt in flows if tgt == f"{k}__lane0") == [
         "bd_lane_a",
         "bd_lane_a_skip",
     ]

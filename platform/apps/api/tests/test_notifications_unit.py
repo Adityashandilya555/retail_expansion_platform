@@ -16,7 +16,7 @@ from zm_schema import WorkflowV1
 CASE_ID, RAJ, ANA, TAL = (uuid.uuid4() for _ in range(4))
 LABEL = "Vendor requested changes"
 RAW = {
-    "schema_version": 3,
+    "schema_version": 4,
     "org": {
         "departments": [
             {

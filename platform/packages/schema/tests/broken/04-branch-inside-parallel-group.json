@@ -1,8 +1,8 @@
 {
-  "expected_path": "flows[0].stages[0].tasks[0].parallel[0]",
-  "expected_message": "cannot branch",
+  "expected_path": "flows[0].stages[0].tasks[0].lanes[0][0].outcomes[0].to",
+  "expected_message": "is in another lane or branch",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {
@@ -41,32 +41,37 @@
             "department": "bd",
             "tasks": [
               {
-                "parallel": [
-                  {
-                    "id": "bd_qualify",
-                    "name": "Qualify the site",
-                    "performer": {
-                      "initiator": true
-                    },
-                    "form": "qualify",
-                    "show": [
-                      "site_name"
-                    ],
-                    "outcomes": [
-                      {
-                        "id": "drop",
-                        "label": "Drop",
-                        "to": "@close"
-                      }
-                    ]
-                  },
-                  {
-                    "id": "bd_photos",
-                    "name": "Site photos",
-                    "performer": {
-                      "initiator": true
+                "key": "both",
+                "lanes": [
+                  [
+                    {
+                      "id": "bd_qualify",
+                      "name": "Qualify the site",
+                      "performer": {
+                        "initiator": true
+                      },
+                      "form": "qualify",
+                      "show": [
+                        "site_name"
+                      ],
+                      "outcomes": [
+                        {
+                          "id": "photos",
+                          "label": "Photos",
+                          "to": "bd_photos"
+                        }
+                      ]
                     }
-                  }
+                  ],
+                  [
+                    {
+                      "id": "bd_photos",
+                      "name": "Site photos",
+                      "performer": {
+                        "initiator": true
+                      }
+                    }
+                  ]
                 ]
               }
             ]

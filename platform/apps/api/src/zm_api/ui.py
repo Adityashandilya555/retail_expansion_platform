@@ -23,7 +23,8 @@ from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
-from zm_schema.models import Apps, NavItem, Page, StartCaseStep
+from zm_schema.models import Apps, NavItem, Page
+from zm_schema.semantics import stage_tasks
 from zm_schema.versioning import upgrade
 
 
@@ -106,11 +107,7 @@ def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField
     """A flow's document fields, start form first then its steps' forms in stage order, each once,
     without those hidden from the user (#53)."""
     forms = [flow.start.form] + [
-        t.form
-        for s in flat_stage_models(wf, flow)
-        for item in s.tasks
-        for t in (item.parallel if hasattr(item, "parallel") else [item])
-        if not isinstance(t, StartCaseStep) and t.form
+        t.form for s in flat_stage_models(wf, flow) for t, _, _ in stage_tasks(s, "") if t.form
     ]
     seen: dict[str, UiField] = {}
     for form in forms:

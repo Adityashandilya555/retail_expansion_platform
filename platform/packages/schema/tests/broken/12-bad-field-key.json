@@ -2,7 +2,7 @@
   "expected_path": "fields.SiteCode",
   "expected_message": "must match",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {

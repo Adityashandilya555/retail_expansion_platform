@@ -3,6 +3,8 @@
 import re
 from typing import Any
 
+from zm_schema.blocks import tasks_in
+
 # D4: prototype roles -> (department, level)
 ROLES = {
     "bdExecutive": ("bd", 1),
@@ -27,11 +29,11 @@ def snake(name: str) -> str:
 
 
 def task_seq(items: list[dict[str, Any]]) -> list[str]:
-    return [t["id"] for i in items for t in (i["parallel"] if "parallel" in i else [i])]
+    return [t["id"] for t in tasks_in(items)]
 
 
 def tasks(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [t for i in items for t in (i["parallel"] if "parallel" in i else [i])]
+    return list(tasks_in(items))
 
 
 def test_stages_and_order(matrix_retail: dict, prototype: dict) -> None:
@@ -46,7 +48,7 @@ def test_task_ids_and_order(matrix_retail: dict, prototype: dict) -> None:
         matrix_retail["flows"][0]["stages"], prototype["modules"], strict=True
     ):
         assert task_seq(stage["tasks"]) == task_seq(module["tasks"]), stage["key"]
-        groups = [len(i["parallel"]) for i in stage["tasks"] if "parallel" in i]
+        groups = [len(i["lanes"]) for i in stage["tasks"] if "lanes" in i]  # #215
         assert groups == [len(i["parallel"]) for i in module["tasks"] if "parallel" in i]
 
 

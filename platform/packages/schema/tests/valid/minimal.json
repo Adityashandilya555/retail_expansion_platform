@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "org": {
     "departments": [
       {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "BD Executive"}]}

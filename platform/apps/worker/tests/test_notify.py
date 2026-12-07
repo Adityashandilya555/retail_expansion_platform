@@ -21,7 +21,7 @@ from zm_worker import notify
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 ANA, BEN, CFO, EXEC = (str(uuid.uuid4()) for _ in range(4))
 RAW = {
-    "schema_version": 3,
+    "schema_version": 4,
     "org": {
         "departments": [
             {

@@ -42,9 +42,10 @@ def _outcome_other_stage(d: Doc) -> None:
 def _parallel_branch(d: Doc) -> None:
     stage = d["flows"][0]["stages"][0]
     first = stage["tasks"][0]
-    first["outcomes"] = [{"id": "drop", "label": "Drop", "to": "@close"}]
+    # #215: a lane may branch, but not into another lane
+    first["outcomes"] = [{"id": "photos", "label": "Photos", "to": "bd_photos"}]
     second = {"id": "bd_photos", "name": "Site photos", "performer": {"initiator": True}}
-    stage["tasks"] = [{"parallel": [first, second]}]
+    stage["tasks"] = [{"key": "both", "lanes": [[first], [second]]}]
 
 
 def _after_unknown(d: Doc) -> None:
@@ -148,8 +149,8 @@ CASES: list[tuple[str, str, Callable[[Doc], None], str, str]] = [
         "branch-inside-parallel-group",
         "minimal",
         _parallel_branch,
-        "flows[0].stages[0].tasks[0].parallel[0]",
-        "cannot branch",
+        "flows[0].stages[0].tasks[0].lanes[0][0].outcomes[0].to",
+        "is in another lane or branch",
     ),
     (
         "after-unknown-stage",

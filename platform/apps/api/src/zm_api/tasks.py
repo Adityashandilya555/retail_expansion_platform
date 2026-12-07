@@ -47,6 +47,7 @@ from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
+from zm_schema.blocks import steps_in, tasks_in
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
@@ -191,9 +192,7 @@ def startable_flow(
 def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     """Every task of the flow; a start-case step (#223) has no performer and isn't one."""
     for stage in flow["stages"]:
-        for item in stage["tasks"]:
-            if "start_case" not in item:
-                yield from item.get("parallel", [item])
+        yield from tasks_in(stage["tasks"])
 
 
 def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str, Any]) -> set[str]:
@@ -201,7 +200,7 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     them set to null, so a rule reading one that no form has filled yet sees null instead of
     failing, and a later form that leaves it out doesn't overwrite it."""
     ids = {t["id"] for t in _flow_tasks(flow)}
-    ids |= {i["id"] for st in flow["stages"] for i in st["tasks"] if "start_case" in i}
+    ids |= {i["id"] for st in flow["stages"] for i in steps_in(st["tasks"]) if "start_case" in i}
     names: set[str] = set()
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
@@ -256,13 +255,11 @@ def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
     # ponytail: one department per field, from its first stage; add a per-field constraint if a
     # client needs another list
     for stage in flow["stages"]:
-        for item in stage["tasks"]:
-            if any(
-                field in (t["performer"].get("from_field"), t["performer"].get("people_from_field"))
-                for t in item.get("parallel", [item])
-                if "start_case" not in t
-            ):
-                return stage["department"]
+        if any(
+            field in (t["performer"].get("from_field"), t["performer"].get("people_from_field"))
+            for t in tasks_in(stage["tasks"])
+        ):
+            return stage["department"]
     return None
 
 
@@ -325,9 +322,8 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
     task_id = task_def_key.split("__appr_", 1)[0]
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
-            for item in stage["tasks"]:
-                if any(t["id"] == task_id for t in item.get("parallel", [item])):
-                    return stage
+            if any(t["id"] == task_id for t in tasks_in(stage["tasks"])):
+                return stage
     return None
 
 

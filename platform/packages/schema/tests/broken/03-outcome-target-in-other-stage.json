@@ -2,7 +2,7 @@
   "expected_path": "flows[0].stages[1].tasks[0].outcomes[0].to",
   "expected_message": "is not a task in stage 'legal_dd'",
   "document": {
-    "schema_version": 1,
+    "schema_version": 4,
     "org": {
       "departments": [
         {

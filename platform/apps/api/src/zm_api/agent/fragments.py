@@ -20,6 +20,7 @@ from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_compiler.compile import IDENT
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
+from zm_schema.blocks import blocks_in, is_block, sequences, tasks_in
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -47,7 +48,8 @@ class _Maps:
 
 
 def _tasks(stage: Doc) -> list[Doc]:
-    return [t for i in stage["tasks"] for t in i.get("parallel", [i])]
+    """Every task of a stage, those in blocks (#215) included."""
+    return list(tasks_in(stage["tasks"]))
 
 
 _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\b[a-z][a-z0-9_]*\b""")
@@ -146,6 +148,9 @@ class _Needs:
                 self.level(approver)
                 self.field(approver.get("from_field"))
                 self.rule(step.get("when"))
+        for b in blocks_in(stage["tasks"]):  # a decision's branch rules (#215)
+            for br in b.get("branches", []):
+                self.rule(br.get("when"))
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -269,18 +274,29 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
         or _definition(have[f]) == _definition(src["fields"][f])
     }
     dropped: list[str] = []
-    for item in entry["tasks"]:
-        group = item.get("parallel", [item])
-        filled: set[str] = set()
-        for t in group:
-            keep = [k for k in t.get("show", []) if k in before]
-            dropped += [k for k in t.get("show", []) if k not in before and k not in dropped]
-            if keep:
-                t["show"] = keep
-            else:
-                t.pop("show", None)
-            filled |= _cells(src, t.get("form"))
-        before |= filled
+
+    def walk(items: list[Any], before: set[str]) -> set[str]:
+        """Drops what a sequence shows before it is filled; returns what is filled after it. A
+        block's sequences each see what came before it; after a parallel block every lane's work
+        is done, after a decision only what every way through it did (#215)."""
+        before = set(before)
+        for item in items:
+            if is_block(item):
+                ends = [walk(seq, before) for seq in sequences(item)]
+                before = set.intersection(*ends) if "branches" in item else before.union(*ends)
+            elif "start_case" not in item:
+                keep = [k for k in item.get("show", []) if k in before]
+                for k in item.get("show", []):
+                    if k not in before and k not in dropped:
+                        dropped.append(k)
+                if keep:
+                    item["show"] = keep
+                else:
+                    item.pop("show", None)
+                before |= _cells(src, item.get("form"))
+        return before
+
+    walk(entry["tasks"], before)
     return dropped
 
 
