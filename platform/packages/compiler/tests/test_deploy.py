@@ -802,3 +802,85 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
         ).json()
     )
     assert len(legal) == 1
+
+
+def _start_multi(rest: httpx.Client, release: Release, **values: Any) -> tuple[str, str]:
+    business_key = f"M-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", **values}),
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key, started.json()["id"]
+
+
+def _open(rest: httpx.Client, business_key: str, key: str, n: int) -> list[dict[str, Any]]:
+    query = {"processInstanceBusinessKey": business_key, "taskDefinitionKey": key}
+    found = eventually(lambda: rest.get("/task", params=query).json(), lambda t: len(t) == n)
+    assert len(found) == n, (key, found)
+    return found
+
+
+def _decide(rest: httpx.Client, task: dict[str, Any], name: str, value: str) -> None:
+    body = {"variables": _engine_variables({name: value})}
+    done = rest.post(f"/task/{task['id']}/complete", json=body)
+    assert done.status_code == 204, done.text
+
+
+@pytest.mark.parametrize("answers", [["approve", "approve"], ["approve", "reject"]])
+def test_two_of_three_approve_and_the_third_task_closes(rest, deploy, answers) -> None:
+    """Issue 218: `at_least {k: 2, of: 3}` opens three Legal L2 tasks. Two approvals complete the
+    case and close the third task; one reject ends the step with the reject policy (close)."""
+    from .test_multi import STEP, n_of_m
+
+    release = compile(doc(n_of_m()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "n-of-m-test")
+    business_key, main_id = _start_multi(rest, release)
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "legal_review", legal_review_outcome="approve")
+    three = _open(rest, business_key, STEP, 3)
+    assert {t["name"] for t in three} == {"Legal review: Legal L2 approval (2 of 3)"}
+    for task, answer in zip(three, answers, strict=False):
+        _decide(rest, task, f"{STEP}_outcome", answer)
+    expected = "completed" if answers[-1] == "approve" else "closed:legal"
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda v: expected in v
+    )
+    assert expected in status
+    query = {"processInstanceBusinessKey": business_key}
+    assert rest.get("/task", params=query).json() == []  # the third one too
+
+
+def test_a_for_each_opens_one_task_per_item_then_goes_on(rest, deploy) -> None:
+    """Issue 218: three stores picked, three "Fit-out review" tasks open at once, each with its
+    `loopCounter`; Legal's review opens only once all three are done."""
+    from .test_multi import per_store
+
+    release = compile(doc(per_store()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,s3,", stores_count=3)
+    complete(rest, business_key, "bd_task")
+    reviews = _open(rest, business_key, "fit_out", 3)
+    counters = sorted(
+        rest.get(f"/task/{t['id']}/variables/loopCounter").json()["value"] for t in reviews
+    )
+    assert counters == [0, 1, 2]
+    for task in reviews[:2]:
+        _decide(rest, task, "note", "ok")
+    _open(rest, business_key, "fit_out", 1)
+    _decide(rest, reviews[2], "note", "ok")
+    _open(rest, business_key, "legal_review", 1)
+
+
+def test_a_for_each_over_nothing_goes_straight_on(rest, deploy) -> None:
+    """Issue 218: a list never filled (its count still null) runs no item."""
+    from .test_multi import per_store
+
+    release = compile(doc(per_store()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-none-test")
+    business_key, _ = _start_multi(rest, release, stores=None, stores_count=None)
+    complete(rest, business_key, "bd_task")
+    _open(rest, business_key, "legal_review", 1)

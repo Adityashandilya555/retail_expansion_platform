@@ -55,6 +55,8 @@ class TaskItem(_Model):
     """Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent."""
     follow_up: datetime | None = None
     """Until when the holder put it aside; null: no follow-up."""
+    item: str | None = None
+    """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
 
 
 class FormOut(_Model):

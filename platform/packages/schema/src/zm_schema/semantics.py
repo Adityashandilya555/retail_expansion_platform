@@ -14,6 +14,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula
+from zm_schema.blocks import FOR_EACH_TYPES, count_var
 from zm_schema.conditions import (
     LIST,
     MAX_DEPTH,
@@ -33,6 +34,7 @@ from zm_schema.models import (
     AllOf,
     AnyOf,
     Approval,
+    ApprovalStep,
     Condition,
     Decision,
     DeptLevel,
@@ -43,6 +45,7 @@ from zm_schema.models import (
     FieldRef,
     FieldValidate,
     Flow,
+    ForEachBlock,
     InitiatorAtLeastRule,
     InitiatorInRule,
     InitiatorPerformer,
@@ -112,14 +115,14 @@ class Place:
 
 RESERVED_BLOCK_KEYS = {"start", "done"}
 RESERVED_KEY_ENDS = ("_gw", "_skip", "_wait")
-RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b")
+RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b", "__fe_")
 
 
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
-    step's wait (`<step>_wait`, #223), and the `__appr_`, `__split`, `__join`, `__lane` and `__b`
-    ids of approvals and blocks."""
+    step's wait (`<step>_wait`, #223), and the `__appr_`, `__split`, `__join`, `__lane`, `__b` and
+    `__fe_` ids of approvals and blocks."""
     return (
         key in RESERVED_BLOCK_KEYS
         or key.endswith(RESERVED_KEY_ENDS)
@@ -147,6 +150,9 @@ def stage_items(
             for steps, sp in [*seqs, (item.otherwise, join(ip, "otherwise"))]:
                 lane = len(place.seqs) if item.mode == "all" else place.lane
                 yield from stage_items(steps, sp, Place((*place.seqs, sp), lane))
+        elif isinstance(item, ForEachBlock):  # issue 218: its items run at once, as lanes
+            sp = join(ip, "steps")
+            yield from stage_items(item.steps, sp, Place((*place.seqs, sp), len(place.seqs)))
 
 
 PERIOD = re.compile(r"^(-?)P([0-9]{1,4})([YMWD])$")
@@ -345,6 +351,55 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "from_field"), msg)
         elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
             check_relative(a, path, unit)
+
+    def check_mode(step: ApprovalStep, path: str) -> None:
+        """Issue 218: `of` and `k` fit the step's mode, and several people can be asked."""
+        if step.mode == "one":
+            for name in ("of", "k"):
+                if getattr(step, name) is not None:
+                    err(join(path, name), f"'{name}' is only for mode all or at_least")
+            return
+        if step.of is None:
+            err(join(path, "of"), f"mode {step.mode} needs 'of': how many people decide")
+        if step.mode == "all" and step.k is not None:
+            err(join(path, "k"), "mode all takes no 'k': each of 'of' people must approve")
+        if step.mode == "at_least":
+            if step.k is None:
+                err(join(path, "k"), "mode at_least needs 'k': how many approvals are enough")
+            elif step.of is not None and step.k > step.of:
+                err(join(path, "k"), f"k ({step.k}) is more than of ({step.of})")
+        if isinstance(step.approver, FieldApprover):
+            err(join(path, "mode"), "a field names one person: only mode one fits it")
+
+    def check_for_each(b: ForEachBlock, path: str, before: set[str]) -> None:
+        """Issue 218: a list field filled before the block; inside, nothing the engine would share
+        between the items at once (a case opened, an N-of-M count) or that ends the stage."""
+        at = join(path, "for_each")
+        f = doc.fields.get(b.for_each)
+        if f is None or f.type not in FOR_EACH_TYPES:
+            err(at, f"'{b.for_each}' is not a multi_select, checklist or line_items field")
+        elif b.for_each not in before:
+            err(at, f"field '{b.for_each}' is not filled by an earlier step")
+        if count_var(b.for_each) in doc.fields:
+            err(at, f"'{count_var(b.for_each)}' is a field: the block counts its items under it")
+        for inner, ip, _ in stage_items(b.steps, join(path, "steps"), Place(())):
+            if isinstance(inner, ForEachBlock):
+                err(ip, "a for-each can't hold another for-each")
+            elif isinstance(inner, StartCaseStep):
+                err(ip, "a step inside a for-each can't open a case")
+            elif isinstance(inner, Task) and inner.approval is not None:
+                if inner.approval.on_reject == "end_stage":
+                    err(
+                        join(ip, "approval.on_reject"),
+                        "inside a for-each a reject can't end the stage: close the case, or send "
+                        "it back to a step of the block",
+                    )
+                for ci, step in enumerate(inner.approval.chain):
+                    if step.mode != "one":
+                        err(
+                            join(ip, "approval.chain", ci, "mode"),
+                            "inside a for-each an approval step has one approver",
+                        )
 
     def check_audience(visible_to: list[str] | None, path: str) -> None:
         """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
@@ -966,7 +1021,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             step_ids = set(in_stage) | starts
             block_keys: dict[str, str] = {}
             for item, ip, _ in stage_items(stage.tasks, join(sp, "tasks"), Place(())):
-                if isinstance(item, Parallel | Decision):
+                if isinstance(item, Parallel | Decision | ForEachBlock):
                     # a block's key names its gateways in the stage's process, beside the tasks
                     if item.key in block_keys or item.key in step_ids:
                         err(join(ip, "key"), f"'{item.key}' is already a step or block here")
@@ -1041,8 +1096,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     if to == "@end" and "outcomes" in path and place.lane > 0:
                         err(
                             path,
-                            "A step inside parallel lanes can't end the stage: its other lanes "
-                            "would wait forever",
+                            "A step inside parallel lanes or a for-each can't end the stage: "
+                            "its other lanes or items would wait forever",
                         )
                     if to is None or (to in TERMINALS and "outcomes" in path):
                         continue
@@ -1056,6 +1111,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     for ci, step in enumerate(t.approval.chain):
                         at = join(tp, "approval.chain", ci, "approver")
                         check_approver(step.approver, at, flow)
+                        check_mode(step, join(tp, "approval.chain", ci))
 
         # stage order: no cycles
         graph = {s.key: set(s.after) & set(keys) for s in flow.stages if isinstance(s, Stage)}
@@ -1154,6 +1210,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     # mode all: a branch may not run, so only what all of them did is sure
                     before = set.intersection(*(f for f, _ in ends))
                     decided = set.intersection(*(d for _, d in ends))
+                elif isinstance(item, ForEachBlock):  # none of it is sure to run: no items
+                    check_for_each(item, ip, before)
+                    walk(item.steps, join(ip, "steps"), before, decided)
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)

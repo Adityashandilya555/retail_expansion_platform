@@ -73,6 +73,8 @@ Stages that several flows share are a sub-flow (`get_overview` lists each with t
 
 A step that opens a case of another flow (a site case starting a vendor case) is `add_step` with `{id, name, start_case: {flow, map, wait}}`: `map` is the other flow's start-form field to a field of this case filled before the step, every required start field must be mapped, and with `wait: true` the stage waits until that case ends.
 
+Several people deciding one step ("2 of 3 directors", "all department heads") is a chain step's `mode` in `set_approval_chain`: `all` with `of`, or `at_least` with `k` of `of`, each a different person of that level. Work done once per item of a list ("review each selected store", "a quote from each vendor") is `add_for_each` over a multi_select, checklist or line_items field filled before it: its new tasks run for every item at once, each showing its item.
+
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. `check_publish` then asks the process
 engine itself (on a sandbox, nothing reaches the client); `simulate_case` walks a made-up case

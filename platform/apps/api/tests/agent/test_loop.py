@@ -195,7 +195,7 @@ SLOT = {
 }
 L2 = {
     "task_id": "legal_licensing",
-    "chain": [{"department": "legal", "level": 2}],
+    "chain": [{"department": "legal", "level": 2, "mode": "one", "of": 1, "k": 1}],
     "send_back_to": [],
     "allow_reject": True,
     "reject_reasons": [],
@@ -352,7 +352,7 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
     ]
     assert held.doc["fields"]["fire_noc"]["type"] == "document"
     assert task(held.doc, "legal_licensing")["approval"]["chain"] == [
-        {"approver": c} for c in L2["chain"]
+        {"approver": {"department": c["department"], "level": c["level"]}} for c in L2["chain"]
     ]
     assert [(c["tool"], c["conversation_id"]) for c in held.log] == [
         ("add_document_slot", cid),
@@ -1144,7 +1144,7 @@ def test_a_turn_edits_the_vaults_draft_and_stores_the_conversation(
     [(draft,)] = vault_sql("pilot", "select workflow from app.drafts")
     assert draft["fields"]["fire_noc"]["type"] == "document"
     assert task(draft, "legal_licensing")["approval"]["chain"] == [
-        {"approver": c} for c in L2["chain"]
+        {"approver": {"department": c["department"], "level": c["level"]}} for c in L2["chain"]
     ]
     changes = vault_sql(
         "pilot", "select id, conversation_id::text from app.draft_changes order by id"

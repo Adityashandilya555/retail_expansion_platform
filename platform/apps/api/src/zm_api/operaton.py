@@ -432,6 +432,24 @@ class OperatonClient:
         owner. Sends no variables: only routing variables reach Operaton (D5)."""
         await self._call("resolve", "POST", f"task/{_id(task_id)}/resolve", json={"variables": {}})
 
+    async def task_variable(self, task_id: str, name: str) -> Any:
+        """`GET /task/{id}/variables/{name}`: the value as the task sees it (its execution's
+        scopes included, e.g. a for-each instance's `loopCounter`, issue 218); None if unset."""
+        try:
+            found = await self._call(
+                "task_variable", "GET", f"task/{_id(task_id)}/variables/{_id(name)}"
+            )
+        except NotFound:
+            return None
+        return found.get("value") if isinstance(found, dict) else None
+
+    async def set_task_local(self, task_id: str, values: Mapping[str, Any]) -> None:
+        """`POST /task/{id}/localVariables`: variables kept on the task itself, in history after
+        it completes (issue 218: an N-of-M decision's audit, which process variables would
+        overwrite)."""
+        body = {"modifications": variables(values)}
+        await self._call("set_task_local", "POST", f"task/{_id(task_id)}/localVariables", json=body)
+
     async def complete(self, task_id: str, values: Mapping[str, Any]) -> None:
         body = {"variables": variables(values)}
         await self._call("complete", "POST", f"task/{_id(task_id)}/complete", json=body)

@@ -48,7 +48,14 @@ from zm_compiler import level_groups
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
 from zm_schema import forms as form_rules
-from zm_schema.blocks import steps_in, tasks_in
+from zm_schema.blocks import (
+    blocks_in,
+    count_var,
+    for_each_count,
+    for_each_items,
+    steps_in,
+    tasks_in,
+)
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
@@ -348,6 +355,20 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
     return None
 
 
+def for_each_field(workflow: Mapping[str, Any], task_def_key: str) -> str | None:
+    """The field a for-each block holding the task (or its approval step) runs over (issue 218);
+    None outside one."""
+    task_id = task_def_key.split("__appr_", 1)[0]
+    for flow in flat_flows(workflow):
+        for stage in flow["stages"]:
+            for block in blocks_in(stage["tasks"]):
+                if "for_each" in block and any(
+                    t["id"] == task_id for t in steps_in(block["steps"])
+                ):
+                    return str(block["for_each"])
+    return None
+
+
 def counter_key(pattern: str) -> str:
     """`MX-{seq:4}` → `MX-{seq}`: widening a pattern keeps its sequence, so codes stay unique."""
     return _SEQ.sub("{seq}", pattern)
@@ -576,6 +597,9 @@ def routing_values(
     out: dict[str, Any] = {}
     for name in names:
         if name not in values:
+            base = name.removesuffix("_count")  # issue 218: a for-each's items, as a Long
+            if name == count_var(base) and base in values:
+                out[name] = for_each_count(values[base])
             continue
         value = values[name]
         if (ids := _joined_ids(value)) is not None:
@@ -924,6 +948,8 @@ class TaskItem:
     """Operaton's task priority (#250): 25 low, 50 normal (the default), 75 high, 100 urgent."""
     follow_up: datetime | None = None
     """Until when the holder put it aside (#250); None: no follow-up."""
+    item: str | None = None
+    """The item it is for, inside a for-each block (issue 218): a store, a vendor; else None."""
 
 
 def priority_label(priority: int) -> str:
@@ -945,7 +971,8 @@ async def _items(
 ) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
     """Tasks → (item, case, stage), in one Operaton call and two queries whatever the count.
     `TaskDto` has no business key, so it comes from the tasks' process instances (stage processes
-    get it from their call activity). Tasks of no case of ours are left out."""
+    get it from their call activity). Tasks of no case of ours are left out. A task inside a
+    for-each block costs one more call and one query (`_for_each_items`)."""
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
     )
@@ -957,6 +984,7 @@ async def _items(
             conn, {u for t in tasks if (u := _person_uuid(t.get("assignee"))) is not None}
         )
     out = []
+    in_blocks: dict[str, str] = {}
     for t in tasks:
         case = cases.get(business.get(t.get("processInstanceId")) or "")
         if case is None or (flow is not None and case.flow != flow):
@@ -977,6 +1005,44 @@ async def _items(
             priority=t.get("priority", 50),
             follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
         )
+        out.append((item, case, stage))
+        field = for_each_field(workflow, t["taskDefinitionKey"]) if workflow else None
+        if field is not None:
+            in_blocks[t["id"]] = field
+    return await _for_each_items(ctx, out, workflows, in_blocks) if in_blocks else out
+
+
+async def _for_each_items(
+    ctx: ClientContext,
+    found: list[tuple[TaskItem, Case, dict[str, Any] | None]],
+    workflows: Mapping[int, dict[str, Any]],
+    keys: Mapping[str, str],
+) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
+    """Each task inside a for-each block (`keys`: task id → the block's field) named with its
+    item (issue 218): the case's value of the field at the task's `loopCounter`, the engine's
+    instance number."""
+    counters = await asyncio.gather(
+        *(ctx.operaton.task_variable(task_id, "loopCounter") for task_id in keys)
+    )
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select distinct on (case_id, field) case_id, field, value from app.case_values"
+                " where case_id = any(:c) and field = any(:f) order by case_id, field, at desc,"
+                " id desc"
+            ),
+            {"c": sorted({c.id for _, c, _ in found}), "f": sorted(set(keys.values()))},
+        )
+        values = {(r.case_id, r.field): r.value for r in rows}
+    at = dict(zip(keys, counters, strict=True))
+    out = []
+    for item, case, stage in found:
+        n, field = at.get(item.id), keys.get(item.id)
+        if isinstance(n, int) and field is not None:
+            defs = workflows[case.release_version].get("fields", {})
+            labels = for_each_items(defs.get(field) or {}, values.get((case.id, field)))
+            if 0 <= n < len(labels):
+                item = replace(item, item=labels[n])
         out.append((item, case, stage))
     return out
 
@@ -1126,11 +1192,11 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
-    reason = None
-    if editable and user_id in await _barred(
-        ctx, release.workflow, task["taskDefinitionKey"], case
-    ):
+    reason, tdk = None, task["taskDefinitionKey"]
+    if editable and user_id in await _barred(ctx, release.workflow, tdk, case):
         editable, reason = False, SELF_APPROVAL  # they may read it, not claim or submit it
+    elif editable and user_id in await _deciders(ctx, release.workflow, tdk, case):
+        editable, reason = False, ALREADY_DECIDED  # issue 218: one instance of a step each
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
@@ -1502,6 +1568,24 @@ async def _barred(
     return barred | ({initiator} if initiator else set())
 
 
+ALREADY_DECIDED = "You already decided this step; someone else must decide the others"
+
+
+async def _deciders(
+    ctx: ClientContext, workflow: Mapping[str, Any], key: str, case: "Case"
+) -> Counter[UUID]:
+    """Issue 218: of an N-of-M approval step, how many of its instances each person decided this
+    round (since its task was last submitted): one person may decide one. Empty for any other
+    step."""
+    step = approvals.step_of(workflow, key)
+    if step is None or policy.mode(step.approval["chain"][step.ids.index(key)]) == "one":
+        return Counter()
+    seen = await decisions(ctx, case.id)
+    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
+    this_round = seen[starts[-1] + 1 :] if starts else seen
+    return Counter(d["submitted_by"] for d in this_round if d["task_def_key"] == key)
+
+
 async def _fallen_back_to(
     ctx: ClientContext, workflow: Mapping[str, Any], step: Any, key: str, case: "Case"
 ) -> UUID | None:
@@ -1610,13 +1694,23 @@ async def submit(
     except FileTaken:
         raise Conflict(FILE_GONE) from None
     sub = Submission(**row)
+    tdk = view.task["taskDefinitionKey"]
+    deciders = await _deciders(ctx, view.release.workflow, tdk, view.case)
+    if deciders.get(user_id, 0) > 1:  # issue 218: two instances at once by one person
+        await _set_status(ctx, sub.id, "failed", ALREADY_DECIDED)
+        raise Forbidden(ALREADY_DECIDED)
 
     claimed = False
     try:
         if view.task.get("assignee") is None:
             await ctx.operaton.claim(task_id, str(user_id))
             claimed = True
-        await ctx.operaton.complete(
+        if deciders:  # an N-of-M step: its decision, on the task itself for the audit
+            await ctx.operaton.set_task_local(
+                task_id, {"zm_decided_by": str(user_id), "zm_outcome": outcome}
+            )
+        await _complete(
+            ctx,
             task_id,
             sub.engine_values(
                 view.release.routing_vars.get(key, []),
@@ -1647,6 +1741,22 @@ async def submit(
         raise
     await _set_status(ctx, sub.id, "completed")
     return await commit(ctx, sub.id)
+
+
+LOCK_RETRIES = 3
+
+
+async def _complete(ctx: ClientContext, task_id: str, values: Mapping[str, Any]) -> None:
+    """Complete the task, again on an `OptimisticLockingException`: parallel instances of one
+    step (issue 218) update the same counters, and the engine took none of the losing try."""
+    for attempt in range(LOCK_RETRIES):
+        try:
+            await ctx.operaton.complete(task_id, values)
+            return
+        except OperatonError as e:
+            if e.upstream_type != "OptimisticLockingException" or attempt == LOCK_RETRIES - 1:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
 
 
 def refuse_if_with_another(view: TaskView, user_id: UUID) -> None:
@@ -1806,7 +1916,7 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     try:
         if assignee is None:
             await ctx.operaton.claim(sub.operaton_task_id, str(sub.submitted_by))
-        await ctx.operaton.complete(sub.operaton_task_id, await _engine_values(ctx, sub))
+        await _complete(ctx, sub.operaton_task_id, await _engine_values(ctx, sub))
     except ApiError as e:
         if refused(e):
             return await _fail(ctx, sub, f"retry refused: {_reason(e)}")

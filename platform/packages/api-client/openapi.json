@@ -3680,6 +3680,18 @@
             "title": "Id",
             "type": "string"
           },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
+            "title": "Item"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -5488,6 +5500,18 @@
             "title": "Id",
             "type": "string"
           },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
+            "title": "Item"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -5608,6 +5632,18 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
+            "title": "Item"
           },
           "name": {
             "title": "Name",

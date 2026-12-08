@@ -82,6 +82,8 @@ class OpenTaskOut(_Model):
     can_reassign: bool = False
     """The user may hand it to someone else (S3-12): it is assigned from a person field, and they
     are level 2 in its stage's department. `POST /app/tasks/{id}/assignee`."""
+    item: str | None = None
+    """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
 
 
 class DecisionOut(_Model):

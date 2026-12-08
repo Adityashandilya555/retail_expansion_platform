@@ -165,7 +165,10 @@ export interface Stage {
   /**
    * @minItems 1
    */
-  tasks: [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]];
+  tasks: [
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+  ];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
@@ -295,6 +298,20 @@ export interface ApprovalStep {
         | LegacyRule
       )
     | null;
+  /**
+   * Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+   * group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+   * is a different person; a reject or a send-back by any one of them ends the step.
+   */
+  mode?: "one" | "all" | "at_least";
+  /**
+   * `all` and `at_least`: how many people decide.
+   */
+  of?: number | null;
+  /**
+   * `at_least`: how many approvals are enough, at most `of`.
+   */
+  k?: number | null;
 }
 export interface DeptLevel {
   department: string;
@@ -553,9 +570,18 @@ export interface Parallel {
    * @minItems 2
    */
   lanes: [
-    [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]],
-    [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]],
-    ...[Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]][]
+    [
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+    ],
+    [
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+    ],
+    ...[
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+    ][]
   ];
 }
 /**
@@ -571,7 +597,7 @@ export interface Decision {
    * @minItems 1
    */
   branches: [Branch, ...Branch[]];
-  otherwise?: (Task | Parallel | Decision | StartCaseStep)[];
+  otherwise?: (Task | Parallel | Decision | StartCaseStep | ForEachBlock)[];
 }
 export interface Branch {
   label: string;
@@ -588,7 +614,10 @@ export interface Branch {
   /**
    * @minItems 1
    */
-  steps: [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]];
+  steps: [
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+  ];
 }
 /**
  * A step with no performer: the worker opens a case of another flow (#223).
@@ -613,6 +642,25 @@ export interface StartCase {
    * True: the stage waits until the opened case ends, then routes on `<step>_result`.
    */
   wait?: boolean;
+}
+/**
+ * The steps once per item of a list, every item at once (issue 218); the stage goes on once
+ * each item's steps are done. Its steps can't jump out of the block.
+ */
+export interface ForEachBlock {
+  key: string;
+  /**
+   * A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+   * field filled before the block.
+   */
+  for_each: string;
+  /**
+   * @minItems 1
+   */
+  steps: [
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+  ];
 }
 /**
  * Each a key of the flow's `statuses` (#231).

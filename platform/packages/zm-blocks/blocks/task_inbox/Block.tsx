@@ -60,12 +60,14 @@ export function TaskInbox({ props, ui }: BlockProps) {
   // `mine` lists a task with an assignee only when it is the user's own: those can be put aside
   const mine = (tasks.data?.scope ?? scope) === "mine";
 
+  const taskName = (t: TaskItem) => (t.item ? `${t.name} · ${t.item}` : t.name);
   // ponytail: no case title in the header until GET /app/tasks sends one (#91 defines it)
   const stageName = (t: TaskItem) =>
     ui.flows.find((f) => f.key === t.flow)?.stages.find((s) => s.key === t.stage)?.name ?? t.stage;
   const all: Record<ColumnKey, Column<TaskItem>> = {
     case: { key: "case", header: "Case", render: (t) => <Code style={{ whiteSpace: "nowrap" }}>{t.case_code}</Code>, sortValue: (t) => t.case_code },
-    task: { key: "task", header: "Task", render: (t) => t.name, sortValue: (t) => t.name },
+    // issue 218: a for-each step's tasks differ only by their item
+    task: { key: "task", header: "Task", render: (t) => taskName(t), sortValue: (t) => taskName(t) },
     stage: { key: "stage", header: "Stage", render: (t) => stageName(t) ?? "—" },
     created: { key: "created", header: "Created", render: (t) => new Date(t.created).toLocaleDateString(), sortValue: (t) => Date.parse(t.created) },
     due: {

@@ -27,6 +27,11 @@ def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"department": a["department"], "level": a["level"]} if "department" in a else None
 
 
+def mode(link: Mapping[str, Any]) -> str:
+    """The link's mode (issue 218): `one`, `all` or `at_least`; a link from before it is `one`."""
+    return str(link.get("mode") or "one")
+
+
 def up_var(n: int) -> str:
     """The case variable holding the group `n` levels above the initiator, set at case start."""
     return f"initiator_up_{n}"
@@ -74,7 +79,7 @@ def _tasks_maybe(
         if not isinstance(item, dict):
             continue
         if is_block(item):
-            inner = maybe or "branches" in item
+            inner = maybe or "branches" in item or "for_each" in item  # none, or no items
             for seq in sequences(item):
                 yield from _tasks_maybe(seq, inner)
         else:

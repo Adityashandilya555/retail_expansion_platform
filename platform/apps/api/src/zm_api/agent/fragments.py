@@ -283,6 +283,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
         for item in items:
             if is_block(item):
                 ends = [walk(seq, before) for seq in sequences(item)]
+                if "for_each" in item:  # issue 218: with no items, none of it ran
+                    continue
                 before = set.intersection(*ends) if "branches" in item else before.union(*ends)
             elif "start_case" not in item:
                 keep = [k for k in item.get("show", []) if k in before]

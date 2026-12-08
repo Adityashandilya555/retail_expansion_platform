@@ -525,6 +525,11 @@ def _items(
             out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "for_each" in item:  # issue 218: every item at once, then wait for all
+            key = item["for_each"]
+            label = (fields.get(key) or {}).get("label") or key
+            out.append(f"{pad}- For each item of {label}, at once, then wait for all:")
+            out += _items(item["steps"], fields, names, pad + "  ", steps, version)
         elif "start_case" in item:  # #223: no performer, the worker opens the case
             sc = item["start_case"]
             wait = ", and waits until it ends" if sc.get("wait") else ""
@@ -559,6 +564,11 @@ def _task(
         approvers = []
         for link in approval["chain"]:
             words = _approver(link, fields, names)
+            mode = link.get("mode", "one")
+            if mode == "all":  # issue 218
+                words += f" (all {link['of']} of them, each a different person)"
+            elif mode == "at_least":
+                words += f" ({link['k']} of {link['of']}, each a different person)"
             if link.get("when"):
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
