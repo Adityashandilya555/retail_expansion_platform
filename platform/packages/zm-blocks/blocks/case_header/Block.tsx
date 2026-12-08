@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Code, Group, Menu, Stack, Text, Title } from "@mantine/core";
+import { Anchor, Badge, Button, Code, Group, Menu, Modal, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
@@ -73,8 +73,8 @@ function Repair({ c }: { c: CaseDetail }) {
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
-          {c.status !== "closed" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
-          {c.status !== "closed" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
+          {c.status !== "closed" && c.status !== "withdrawn" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
+          {c.status !== "closed" && c.status !== "withdrawn" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
           {c.status === "closed" && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
@@ -91,6 +91,87 @@ function Repair({ c }: { c: CaseDetail }) {
         busy={sending}
         onConfirm={(reason) => void send(reason)}
       />
+    </>
+  );
+}
+
+/** withdraw (behind a reason) and hold or resume an open case (issue 220), as the flow's `controls`
+ * allow: offered when the API says `can_withdraw` / `can_hold`. */
+function Controls({ c }: { c: CaseDetail }) {
+  const api = useBlocksApi();
+  const queries = useQueryClient();
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [reason, setReason] = useState("");
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string | undefined>();
+  if (c.status !== "open" || (!c.can_withdraw && !c.can_hold)) return null;
+  const refresh = () => Promise.all(["case", "tasks", "cases"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+  const post = async (path: "withdraw" | "hold" | "resume", body: { reason?: string }) => {
+    if (sending) return;
+    setSending(true);
+    setRefused(undefined);
+    try {
+      const params = { path: { code: c.code } };
+      const { data, error } =
+        path === "withdraw"
+          ? await api.POST("/app/cases/{code}/withdraw", { params, body })
+          : path === "hold"
+            ? await api.POST("/app/cases/{code}/hold", { params, body })
+            : await api.POST("/app/cases/{code}/resume", { params, body });
+      if (!data) {
+        const message = error?.detail ?? "Couldn't change this case.";
+        setRefused(message);
+        notifyError(message);
+        return;
+      }
+      notifyInfo(path === "withdraw" ? "Withdrawn" : path === "hold" ? "On hold" : "Resumed", c.code);
+      setWithdrawing(false);
+      await refresh();
+    } finally {
+      setSending(false);
+    }
+  };
+  const close = () => {
+    setWithdrawing(false);
+    setReason("");
+    setRefused(undefined);
+  };
+  const needsReason = c.withdraw_reason_required && !reason.trim();
+  return (
+    <>
+      <Menu position="bottom-end">
+        <Menu.Target>
+          <Button variant="default" size="compact-sm">
+            Case
+          </Button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          {c.can_hold && (
+            <Menu.Item onClick={() => void post(c.on_hold ? "resume" : "hold", {})}>{c.on_hold ? "Resume" : "Put on hold"}</Menu.Item>
+          )}
+          {c.can_withdraw && <Menu.Item onClick={() => setWithdrawing(true)}>Withdraw</Menu.Item>}
+        </Menu.Dropdown>
+      </Menu>
+      <Modal opened={withdrawing} onClose={close} title={`Withdraw: ${c.code}`}>
+        <Stack gap="sm">
+          <Text size="sm">Every open task of this case goes, and the case ends as withdrawn.</Text>
+          <Textarea
+            label="Reason"
+            required={c.withdraw_reason_required}
+            value={reason}
+            onChange={(e) => setReason(e.currentTarget.value)}
+            error={refused}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={close}>
+              Cancel
+            </Button>
+            <Button color="red" disabled={needsReason} loading={sending} onClick={() => void post("withdraw", reason.trim() ? { reason: reason.trim() } : {})}>
+              Withdraw
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
     </>
   );
 }
@@ -146,7 +227,13 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                   {c.status_label}
                 </Badge>
               )}
+              {c.on_hold && (
+                <Badge variant="light" color="yellow">
+                  On hold
+                </Badge>
+              )}
               {c.can_repair && <Repair c={c} />}
+              <Controls c={c} />
             </Group>
             <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
             {fields.length > 0 && (

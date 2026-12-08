@@ -171,6 +171,7 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     fields: { site_name: site, city },
     open_tasks: 1,
     my_tasks: 0,
+    on_hold: false,
     created_at: AT,
     release_version: 1,
     ...over,
@@ -191,6 +192,9 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     ...first,
     can_repair: false,
     can_correct: false,
+    can_withdraw: false,
+    withdraw_reason_required: false,
+    can_hold: false,
     sections: [
       {
         key: "site",

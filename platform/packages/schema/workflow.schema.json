@@ -400,6 +400,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -564,6 +567,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -1340,6 +1346,18 @@
           },
           "type": "array"
         },
+        "controls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowControls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Withdraw and hold a running case (issue 220). Unset: neither."
+        },
         "notify": {
           "anyOf": [
             {
@@ -1365,6 +1383,38 @@
         "stages"
       ],
       "title": "Flow",
+      "type": "object"
+    },
+    "FlowControls": {
+      "additionalProperties": false,
+      "description": "What may be done to a running case besides its steps (issue 220); unset: nothing.",
+      "properties": {
+        "withdraw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WithdrawControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ends the case as `withdrawn`: every open task goes."
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pauses the case (its tasks can't be done and its timers wait) until resumed."
+        }
+      },
+      "title": "FlowControls",
       "type": "object"
     },
     "ForEach": {
@@ -1406,6 +1456,33 @@
         "sections"
       ],
       "title": "Form",
+      "type": "object"
+    },
+    "HoldControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "HoldControl",
       "type": "object"
     },
     "InitiatorAtLeastRule": {
@@ -1898,6 +1975,9 @@
                 },
                 {
                   "$ref": "#/$defs/StartCaseStep"
+                },
+                {
+                  "$ref": "#/$defs/WaitStep"
                 }
               ]
             },
@@ -2455,6 +2535,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -2925,6 +3008,94 @@
         "performer"
       ],
       "title": "Task",
+      "type": "object"
+    },
+    "WaitFor": {
+      "additionalProperties": false,
+      "properties": {
+        "until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A `date` field filled before the step: the stage goes on on that date."
+        },
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long the stage waits, from when it reaches the step."
+        }
+      },
+      "title": "WaitFor",
+      "type": "object"
+    },
+    "WaitStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the stage waits until a date, or for a while (issue 220).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "wait": {
+          "$ref": "#/$defs/WaitFor"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "wait"
+      ],
+      "title": "WaitStep",
+      "type": "object"
+    },
+    "WithdrawControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "reason_required": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "WithdrawControl",
       "type": "object"
     }
   },

@@ -238,3 +238,57 @@ test("S3-33: the business status shows beside the status pill, and only when the
   expect(await screen.findByLabelText("Business status: Vendor requested changes")).toBeDefined();
   expect(screen.getByText("Open")).toBeDefined();
 });
+
+test("issue 220: withdraw asks for the reason the flow requires, and posts it", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_withdraw: true, withdraw_reason_required: true }),
+      "POST /app/cases/MX-0001/withdraw": (req) => {
+        sent.push(req);
+        return { code: "MX-0001", status: "withdrawn" };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  expect(screen.queryByRole("menuitem", { name: "Put on hold" })).toBeNull(); // no can_hold
+  await user.click(await screen.findByRole("menuitem", { name: "Withdraw" }));
+  const dialog = await screen.findByRole("dialog", { name: "Withdraw: MX-0001" });
+  const confirm = within(dialog).getByRole("button", { name: "Withdraw" });
+  expect(confirm.hasAttribute("disabled")).toBe(true); // no reason yet
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Landlord backed out");
+  await user.click(confirm);
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ reason: "Landlord backed out" });
+});
+
+test("issue 220: a held case shows On hold and offers Resume", async () => {
+  const user = userEvent.setup();
+  const sent: string[] = [];
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_hold: true, on_hold: true }),
+      "POST /app/cases/MX-0001/resume": () => {
+        sent.push("resume");
+        return { code: "MX-0001", status: "open" };
+      },
+    },
+  });
+  expect(await screen.findByText("On hold")).toBeDefined();
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Resume" }));
+  await vi.waitFor(() => expect(sent).toEqual(["resume"]));
+});
+
+test("issue 220: a withdrawn case reads Withdrawn, with no Case menu", async () => {
+  drawPage(header(), {
+    path: PATH,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ status: "withdrawn", can_withdraw: true, can_hold: true }) },
+  });
+  expect(await screen.findByText("Withdrawn")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Case" })).toBeNull();
+});

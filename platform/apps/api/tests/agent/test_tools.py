@@ -711,6 +711,31 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda d: "nso" in [n["page"] for n in d["apps"]["nav"]],
         False,
     ),
+    (
+        "set_flow_controls",
+        {
+            "flow": "store_launch",
+            "withdraw": {"who": [{"initiator": True}], "reason_required": True},
+            "hold": None,
+        },
+        lambda d: d["flows"][0]["controls"],
+        {"withdraw": {"who": [{"initiator": True}], "reason_required": True}},
+    ),
+    (
+        "add_wait",
+        {
+            "flow": "store_launch",
+            "stage": "bd_loi",
+            "before": "bd_send_legal",
+            "into": None,
+            "id": "cool_off",
+            "name": "Cooling off",
+            "until": None,
+            "after": "P2D",
+        },
+        lambda d: stage(d, "bd_loi")["tasks"][1],
+        {"id": "cool_off", "name": "Cooling off", "wait": {"after": "P2D"}},
+    ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
 ]
 

@@ -1,0 +1,218 @@
+"""Withdraw, hold and resume a case (issue 220), as the flow's `controls` allow.
+
+Withdraw correlates the flow's withdraw message (`zm_withdraw__<process key>`) to the case's main
+instance: its interrupting event subprocess cancels every running stage and ends the case with
+`case_status = withdrawn`. The engine answers 400 when nothing waits for the message (the case has
+ended): that is 409 here.
+
+Hold suspends every running instance of the case (the main one and each stage, sub-flow and
+lane: they share the case's business key; a case another step opened has its own) and sets
+`case_on_hold` on the main one, which the case list reads from history. A suspended task can't be
+completed and its timers don't fire. Resume activates them again.
+
+Like `corrections`: the engine first, then one short write recording who did it and why for the
+case's activity; a hold that fails part-way activates what it suspended.
+"""
+
+import logging
+from collections.abc import Mapping
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, StringConstraints
+from sqlalchemy import text
+
+from zm_api import cases, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import ApiError, Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
+from zm_compiler import process_key, withdraw_message
+
+_log = logging.getLogger(__name__)
+
+Control = Literal["withdraw", "hold"]
+ON_HOLD = "case_on_hold"
+"""The main instance's variable while the case is held."""
+HELD = "The case is on hold"
+
+
+class WithdrawIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    """Shown in the case's activity; required when the flow's `withdraw.reason_required`."""
+
+
+class HoldIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+
+
+class ControlOut(BaseModel):
+    code: str
+    status: Literal["withdrawn", "on_hold", "open"]
+
+
+# --- who may (pure) ------------------------------------------------------------------------------
+
+
+def control_of(workflow: Mapping[str, Any], flow_key: str, kind: Control) -> dict[str, Any] | None:
+    flow = tasks._flow(workflow, flow_key) or {}
+    return (flow.get("controls") or {}).get(kind)
+
+
+def may(
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    kind: Control,
+    *,
+    user_id: UUID,
+    initiator: UUID | None,
+    memberships: Mapping[str, int],
+    roles: frozenset[str] | set[str],
+) -> bool:
+    """True if some entry of the flow's `controls.<kind>.who` admits the user: the initiator, a
+    role's holder, or a member of the department at the entry's level or above. No control: no."""
+    control = control_of(workflow, flow_key, kind)
+    for e in control["who"] if control else []:
+        if e.get("initiator"):
+            if initiator == user_id:
+                return True
+        elif "role" in e:
+            if e["role"] in roles:
+                return True
+        elif memberships.get(e["department"], 0) >= e["level"]:
+            return True
+    return False
+
+
+# --- the case ------------------------------------------------------------------------------------
+
+
+async def _load(
+    ctx: ClientContext, user_id: UUID, code: str, kind: Control
+) -> tuple[tasks.Case, dict[str, Any]]:
+    """The case and its release's workflow: 404 outside the user's scope (before any 403), 403
+    unless the flow's control admits them."""
+    async with ctx.db.connect() as conn:
+        case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            raise NotFound("No such case")
+        me = await tasks.person(conn, user_id)
+    if not await cases.visible(ctx, user_id, case, me.levels):
+        raise NotFound("No such case")
+    async with ctx.db.connect() as conn:
+        workflow = (
+            await conn.execute(
+                text("select workflow from app.releases where version = :v"),
+                {"v": case.release_version},
+            )
+        ).scalar_one()
+        initiator = (
+            await conn.execute(
+                text("select created_by from app.cases where id = :c"), {"c": case.id}
+            )
+        ).scalar_one()
+    if not may(
+        workflow,
+        case.flow,
+        kind,
+        user_id=user_id,
+        initiator=initiator,
+        memberships=me.levels,
+        roles=me.roles,
+    ):
+        verb = "withdraw" if kind == "withdraw" else "hold or resume"
+        raise Forbidden(f"You can't {verb} this case")
+    return case, workflow
+
+
+async def _record(
+    ctx: ClientContext, case: tasks.Case, action: str, reason: str | None, user_id: UUID
+) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "insert into app.case_controls (case_id, action, reason, by_user)"
+                " values (:c, :a, :r, :u)"
+            ),
+            {"c": case.id, "a": action, "r": reason, "u": user_id},
+        )
+
+
+async def _running(ctx: ClientContext, case: tasks.Case) -> list[dict[str, Any]]:
+    """The case's running instances, its main one first; 409 when it has ended."""
+    found = await ctx.operaton.find_instances({"businessKey": case.code})
+    if not any(i["id"] == case.process_instance_id for i in found):
+        raise Conflict("The case has already ended")
+    return sorted(found, key=lambda i: i["id"] != case.process_instance_id)
+
+
+async def _set_suspended(
+    ctx: ClientContext, instances: list[dict[str, Any]], suspended: bool
+) -> None:
+    """Suspend (or activate) each instance; one failing puts the others back."""
+    done: list[str] = []
+    try:
+        for i in instances:
+            if bool(i.get("suspended")) != suspended:
+                await ctx.operaton.suspend(i["id"], suspended)
+                done.append(i["id"])
+    except BaseException:
+        for instance_id in reversed(done):
+            try:
+                await ctx.operaton.suspend(instance_id, not suspended)
+            except ApiError:
+                _log.exception("case control: couldn't put %s back", instance_id)
+        raise
+
+
+# --- the actions ---------------------------------------------------------------------------------
+
+
+async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawIn) -> ControlOut:
+    """End the case as withdrawn: every open task goes. 422 at `reason` when the flow needs one,
+    409 when the case has ended. A held case is resumed first: a suspended instance takes no
+    message."""
+    case, workflow = await _load(ctx, user_id, code, "withdraw")
+    control = control_of(workflow, case.flow, "withdraw") or {}
+    if control.get("reason_required") and not body.reason:
+        raise UnprocessableContent(
+            "Say why the case is withdrawn",
+            errors=[FieldError(path="/reason", message="A reason is required")],
+        )
+    instances = await _running(ctx, case)
+    await _set_suspended(ctx, instances, False)
+    values = {"withdraw_reason": body.reason, "withdrawn_by": str(user_id), ON_HOLD: False}
+    message = withdraw_message(process_key(ctx.client.slug, case.flow))
+    if not await ctx.operaton.correlate(message, case.process_instance_id, values):
+        raise Conflict("The case has already ended")
+    await _record(ctx, case, "withdraw", body.reason, user_id)
+    return ControlOut(code=code, status="withdrawn")
+
+
+async def hold(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
+    """Pause the case: its tasks can't be done and its timers wait. 409 when it is already on
+    hold or has ended."""
+    case, _ = await _load(ctx, user_id, code, "hold")
+    instances = await _running(ctx, case)
+    if instances[0].get("suspended"):
+        raise Conflict("The case is already on hold")
+    # shortcut: a stage starting in this very moment (its async job already taken) may start after
+    # the listing, unsuspended; resume and hold again if a held case still shows a task
+    await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})
+    try:
+        await _set_suspended(ctx, instances, True)
+    except BaseException:
+        await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: False})
+        raise
+    await _record(ctx, case, "hold", body.reason, user_id)
+    return ControlOut(code=code, status="on_hold")
+
+
+async def resume(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
+    """Go on with a held case. 409 when it isn't on hold."""
+    case, _ = await _load(ctx, user_id, code, "hold")
+    instances = await _running(ctx, case)
+    if not instances[0].get("suspended"):
+        raise Conflict("The case isn't on hold")
+    await _set_suspended(ctx, instances, False)
+    await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: False})
+    await _record(ctx, case, "resume", body.reason, user_id)
+    return ControlOut(code=code, status="open")

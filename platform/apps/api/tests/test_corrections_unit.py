@@ -524,6 +524,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "is_client_admin": [True],
         "value_corrections": fixes,
         "case_repairs": [],
+        "case_controls": [],
         "from app.submissions": [],
         "task_reassignments": [],
         "from app.cases c": [SimpleNamespace(created_by=ASHA, name="Asha")],

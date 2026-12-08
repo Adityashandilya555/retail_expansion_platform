@@ -1,0 +1,239 @@
+"""Issue 220 without the stack: who may withdraw or hold a case, and what reaches the engine and
+the database, against a fake database and a fake engine."""
+
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import case_controls, cases, tasks
+from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
+from zm_compiler import process_key, withdraw_message
+
+CASE = tasks.Case(
+    id=uuid.uuid4(),
+    code="MX-0001",
+    flow="f",
+    release_version=1,
+    process_instance_id="pi-1",
+    created_at=None,  # type: ignore[arg-type]
+)
+ASHA, RAVI = uuid.uuid4(), uuid.uuid4()
+CONTROLS = {
+    "withdraw": {"who": [{"initiator": True}], "reason_required": True},
+    "hold": {"who": [{"department": "bd", "level": 2}, {"role": "cfo"}]},
+}
+
+
+def workflow(controls: Any = CONTROLS) -> dict[str, Any]:
+    return {"flows": [{"key": "f", "stages": [], **({"controls": controls} if controls else {})}]}
+
+
+class Result:
+    def __init__(self, row: Any) -> None:
+        self.row = row
+
+    def scalar_one(self) -> Any:
+        return self.row
+
+
+class FakeDb:
+    def __init__(self, wf: dict[str, Any]) -> None:
+        self.workflow = wf
+        self.writes: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        db = self
+
+        class Conn:
+            async def execute(self, stmt: Any, params: dict[str, Any]) -> Result:
+                sql = str(stmt)
+                if "from app.releases" in sql:
+                    return Result(db.workflow)
+                if "from app.cases" in sql:
+                    return Result(ASHA)  # the initiator
+                if "insert into app.case_controls" in sql:
+                    db.writes.append(params)
+                    return Result(None)
+                raise AssertionError(sql)
+
+        yield Conn()
+
+    begin = connect
+
+
+class Engine:
+    def __init__(self, *, ended: bool = False, correlates: bool = True, held: bool = False) -> None:
+        self.instances = (
+            [] if ended else [{"id": "pi-2", "suspended": held}, {"id": "pi-1", "suspended": held}]
+        )
+        self.correlates = correlates
+        self.calls: list[tuple[Any, ...]] = []
+
+    async def find_instances(self, query: dict) -> list[dict]:
+        assert query == {"businessKey": "MX-0001"}
+        return self.instances
+
+    async def suspend(self, instance: str, suspended: bool) -> None:
+        self.calls.append(("suspend", instance, suspended))
+
+    async def set_variables(self, instance: str, values: dict) -> None:
+        self.calls.append(("vars", instance, values))
+
+    async def correlate(self, message: str, instance: str, values: dict) -> bool:
+        self.calls.append(("correlate", message, instance, values))
+        return self.correlates
+
+
+def world(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    controls: Any = CONTROLS,
+    levels: dict[str, int] | None = None,
+    roles: frozenset[str] = frozenset(),
+    visible: bool = True,
+    engine: Engine | None = None,
+) -> Any:
+    async def by_code(conn: Any, codes: Any) -> dict:
+        return {"MX-0001": CASE}
+
+    async def person(conn: Any, uid: Any) -> Any:
+        return SimpleNamespace(levels=levels or {}, roles=roles)
+
+    async def is_visible(*_: Any) -> bool:
+        return visible
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(cases, "visible", is_visible)
+    return SimpleNamespace(
+        db=FakeDb(workflow(controls)),
+        operaton=engine or Engine(),
+        client=SimpleNamespace(slug="acme"),
+    )
+
+
+def test_may_admits_the_initiator_a_role_holder_and_a_level_or_above() -> None:
+    wf = workflow()
+
+    def may(kind: Any, user: uuid.UUID, levels: dict[str, int], roles: set[str]) -> bool:
+        return case_controls.may(
+            wf, "f", kind, user_id=user, initiator=ASHA, memberships=levels, roles=roles
+        )
+
+    assert may("withdraw", ASHA, {}, set())
+    assert not may("withdraw", RAVI, {"bd": 9}, {"cfo"})
+    assert may("hold", RAVI, {"bd": 2}, set())
+    assert may("hold", RAVI, {}, {"cfo"})
+    assert not may("hold", RAVI, {"bd": 1, "legal": 3}, set())
+    assert not may("hold", ASHA, {}, set())  # the initiator isn't named for hold
+    no = workflow(None)
+    assert not case_controls.may(
+        no, "f", "withdraw", user_id=ASHA, initiator=ASHA, memberships={}, roles=set()
+    )
+
+
+def test_the_initiator_withdraws_with_a_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch)
+    body = case_controls.WithdrawIn(reason="landlord backed out")
+    out = asyncio.run(case_controls.withdraw(ctx, ASHA, "MX-0001", body))
+    assert out.status == "withdrawn"
+    correlate = [c for c in ctx.operaton.calls if c[0] == "correlate"]
+    assert correlate == [
+        (
+            "correlate",
+            withdraw_message(process_key("acme", "f")),
+            "pi-1",
+            {
+                "withdraw_reason": "landlord backed out",
+                "withdrawn_by": str(ASHA),
+                "case_on_hold": False,
+            },
+        )
+    ]
+    assert ctx.db.writes == [{"c": CASE.id, "a": "withdraw", "r": "landlord backed out", "u": ASHA}]
+
+
+def test_withdraw_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
+    other = world(monkeypatch)
+    with pytest.raises(Forbidden):
+        asyncio.run(case_controls.withdraw(other, RAVI, "MX-0001", case_controls.WithdrawIn()))
+    no_reason = world(monkeypatch)
+    with pytest.raises(UnprocessableContent):
+        asyncio.run(case_controls.withdraw(no_reason, ASHA, "MX-0001", case_controls.WithdrawIn()))
+    hidden = world(monkeypatch, visible=False)
+    with pytest.raises(NotFound):
+        asyncio.run(case_controls.withdraw(hidden, ASHA, "MX-0001", case_controls.WithdrawIn()))
+    body = case_controls.WithdrawIn(reason="x")
+    for engine in (Engine(ended=True), Engine(correlates=False)):
+        ctx = world(monkeypatch, engine=engine)
+        with pytest.raises(Conflict):
+            asyncio.run(case_controls.withdraw(ctx, ASHA, "MX-0001", body))
+        assert ctx.db.writes == []
+
+
+def test_withdraw_resumes_a_held_case_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch, engine=Engine(held=True))
+    asyncio.run(case_controls.withdraw(ctx, ASHA, "MX-0001", case_controls.WithdrawIn(reason="x")))
+    kinds = [c[0] for c in ctx.operaton.calls]
+    assert kinds == ["suspend", "suspend", "correlate"]
+
+
+def test_hold_suspends_every_instance_and_resume_activates_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = world(monkeypatch, roles=frozenset({"cfo"}))
+    out = asyncio.run(
+        case_controls.hold(ctx, RAVI, "MX-0001", case_controls.HoldIn(reason="audit"))
+    )
+    assert out.status == "on_hold"
+    assert ctx.operaton.calls == [
+        ("vars", "pi-1", {"case_on_hold": True}),
+        ("suspend", "pi-1", True),  # the main instance first
+        ("suspend", "pi-2", True),
+    ]
+    with pytest.raises(Conflict):  # nothing to resume
+        asyncio.run(case_controls.resume(ctx, RAVI, "MX-0001", case_controls.HoldIn()))
+
+    held = world(monkeypatch, roles=frozenset({"cfo"}), engine=Engine(held=True))
+    with pytest.raises(Conflict):
+        asyncio.run(case_controls.hold(held, RAVI, "MX-0001", case_controls.HoldIn()))
+    out = asyncio.run(case_controls.resume(held, RAVI, "MX-0001", case_controls.HoldIn()))
+    assert out.status == "open"
+    assert held.operaton.calls == [
+        ("suspend", "pi-1", False),
+        ("suspend", "pi-2", False),
+        ("vars", "pi-1", {"case_on_hold": False}),
+    ]
+    assert [w["a"] for w in ctx.db.writes + held.db.writes] == ["hold", "resume"]
+
+
+def test_hold_by_someone_not_named_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = world(monkeypatch, levels={"bd": 1})
+    with pytest.raises(Forbidden):
+        asyncio.run(case_controls.hold(ctx, ASHA, "MX-0001", case_controls.HoldIn()))
+    assert ctx.operaton.calls == []
+
+
+def test_a_failing_suspend_puts_the_others_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = Engine()
+    real = engine.suspend
+
+    async def suspend(instance: str, suspended: bool) -> None:
+        if instance == "pi-2" and suspended:
+            raise RuntimeError("engine down")
+        await real(instance, suspended)
+
+    engine.suspend = suspend  # type: ignore[method-assign]
+    ctx = world(monkeypatch, roles=frozenset({"cfo"}), engine=engine)
+    with pytest.raises(RuntimeError):
+        asyncio.run(case_controls.hold(ctx, RAVI, "MX-0001", case_controls.HoldIn()))
+    assert engine.calls[-2:] == [
+        ("suspend", "pi-1", False),
+        ("vars", "pi-1", {"case_on_hold": False}),
+    ]
+    assert ctx.db.writes == []

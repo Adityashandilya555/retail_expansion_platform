@@ -35,7 +35,9 @@ from zm_schema.blocks import tasks_in
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
 StageState = Literal["queued", "open", "done", "closed", "skipped", "rejected"]
-CaseStatus = Literal["open", "completed", "closed"]
+CaseStatus = Literal["open", "completed", "closed", "withdrawn"]
+ON_HOLD = "case_on_hold"
+"""The main instance's variable while the case is held (issue 220, `case_controls.ON_HOLD`)."""
 STAGE_MARKS = (("m_", ""), ("", "_result"))
 """A stage's variables on the main process: `m_<stage>`, `<stage>_result` (issue 216)."""
 MAX_CASES = 500  # shortcut: the newest 500 (after ?status=); paging comes with #92
@@ -60,9 +62,13 @@ class Stage:
 
 def case_status(variables: Mapping[str, Any]) -> CaseStatus:
     status = str(variables.get("case_status") or "open")
-    if status == "completed":
-        return "completed"
+    if status in ("completed", "withdrawn"):  # withdrawn: issue 220
+        return status  # type: ignore[return-value]
     return "closed" if status.startswith("closed") else "open"
+
+
+def _held(variables: Mapping[str, Any]) -> bool:
+    return case_status(variables) == "open" and bool(variables.get(ON_HOLD))
 
 
 def _after(stages: list[Mapping[str, Any]], key: str) -> set[str]:
@@ -223,6 +229,8 @@ class CaseRow:
     status_key: str | None = None
     status_label: str | None = None
     """The business status (#231): what the flow's `sets_status` last set."""
+    on_hold: bool = False
+    """Held (issue 220): set while an open case's main instance has `case_on_hold`."""
 
 
 async def _start_values(conn: AsyncConnection, case_ids: Iterable[UUID]) -> dict[UUID, dict]:
@@ -322,7 +330,7 @@ async def list_cases(
         newly = await tasks.hidden_now(conn, None, me.levels)  # the active release's rules too
     if not cases:
         return [], False
-    names = {"case_status"} | {
+    names = {"case_status", ON_HOLD} | {
         f"{prefix}{s['key']}{suffix}"
         for wf in workflows.values()
         for fl in tasks.flat_flows(wf)
@@ -416,6 +424,7 @@ async def list_cases(
                 release_version=c.release_version,
                 status_key=c.status_key,
                 status_label=c.status_label,
+                on_hold=_held(variables),
             )
         )
     return out, truncated
@@ -862,6 +871,9 @@ EventKind = Literal[
     "repaired",
     "corrected",
     "sla_breach",
+    "withdrawn",
+    "held",
+    "resumed",
 ]
 
 
@@ -1050,6 +1062,11 @@ class CaseDetail:
     can_correct: bool = False
     """The user may correct a submitted value (#260): `corrections.may_correct`, whatever the
     field."""
+    can_withdraw: bool = False
+    """The user may withdraw the open case (issue 220): `case_controls.may`."""
+    withdraw_reason_required: bool = False
+    can_hold: bool = False
+    """The user may hold the open case, or resume it while held."""
 
 
 async def starting(
@@ -1166,7 +1183,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
     # repair imports this module; the other way round is a call-time import
-    from zm_api import corrections, repair
+    from zm_api import case_controls, corrections, repair
 
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
@@ -1255,6 +1272,16 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        controls = (
+            await conn.execute(
+                text(
+                    "select r.action, r.reason, r.by_user, r.at, b.name as by_name"
+                    " from app.case_controls r left join app.users b on b.id = r.by_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         repairs = (
             await conn.execute(
                 text(
@@ -1273,7 +1300,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         raise NotFound("No such case")
     marks = [f"{p}{s['key']}{x}" for s in flow_def["stages"] for p, x in STAGE_MARKS]
     variables = _by_instance(
-        await ctx.operaton.history_variables([case.process_instance_id], ["case_status", *marks])
+        await ctx.operaton.history_variables(
+            [case.process_instance_id], ["case_status", ON_HOLD, *marks]
+        )
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
     if uses := uses_of(flow_def):
@@ -1303,7 +1332,19 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         release_version=case.release_version,
         status_key=case.status_key,
         status_label=case.status_label,
+        on_hold=_held(variables),
     )
+
+    def controlled(kind: case_controls.Control) -> bool:
+        return case_controls.may(
+            workflow,
+            case.flow,
+            kind,
+            user_id=user_id,
+            initiator=creator.created_by,
+            memberships=me.levels,
+            roles=me.roles,
+        )
 
     seen = {t.id: t for t in mine}
     if any(n >= 2 for n in me.levels.values()):
@@ -1345,6 +1386,11 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         linked=linked,
         started_automatically=auto,
         can_correct=corrections.may_correct(workflow, case.flow, me.levels, me.roles, bool(admin)),
+        can_withdraw=row.status == "open" and controlled("withdraw"),
+        withdraw_reason_required=bool(
+            (case_controls.control_of(workflow, case.flow, "withdraw") or {}).get("reason_required")
+        ),
+        can_hold=row.status == "open" and controlled("hold"),
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
@@ -1404,6 +1450,16 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     to_name=None if m.field in hidden else m.to_name,
                 )
                 for m in moves
+            ]
+            + [
+                Event(
+                    {"withdraw": "withdrawn", "hold": "held", "resume": "resumed"}[c.action],
+                    c.at,
+                    by=c.by_user,
+                    by_name=c.by_name,
+                    reason=c.reason,
+                )
+                for c in controls
             ]
             + [
                 Event(

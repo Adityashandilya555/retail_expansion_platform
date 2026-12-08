@@ -287,6 +287,12 @@ class OperatonClient:
             return []
         return await self.find_instances({"processInstanceIds": ids})
 
+    async def suspend(self, instance_id: str, suspended: bool) -> None:
+        """`PUT /process-instance/{id}/suspended`: suspend (or activate) one instance. A suspended
+        instance's tasks can't be completed and its jobs, timers included, don't run (issue 220)."""
+        path = f"process-instance/{_id(instance_id)}/suspended"
+        await self._call("suspend", "PUT", path, json={"suspended": suspended})
+
     async def count_instances(self, key: str) -> int:
         """Running instances of every version of process `key` (`GET /process-instance/count`,
         ProcessInstanceRestService.java:84-87 at v2.1.5)."""

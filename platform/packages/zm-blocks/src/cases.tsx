@@ -25,6 +25,7 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
   open: ["open", "Open"],
   completed: ["done", "Completed"],
   closed: ["closed", "Closed"],
+  withdrawn: ["closed", "Withdrawn"],
 };
 
 export const trackerStages = (stages: StageOut[]): Stage[] => stages.map((s) => ({ key: s.key, label: s.name, state: s.state }));

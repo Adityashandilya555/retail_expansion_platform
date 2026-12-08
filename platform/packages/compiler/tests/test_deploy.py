@@ -802,3 +802,85 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
         ).json()
     )
     assert len(legal) == 1
+
+
+def _controlled_case(rest: httpx.Client, release: Release, contract_start: str) -> tuple[str, str]:
+    business_key = f"W-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "contract_start": {"value": contract_start, "type": "String"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key, started.json()["id"]
+
+
+def test_a_wait_until_a_date_opens_the_next_task_only_then(rest, deploy) -> None:
+    """Issue 220: Legal waits until `contract_start` (tomorrow), then two days; each timer is a
+    job due then. Executed early here, the review opens only after both."""
+    from datetime import date, timedelta
+
+    from .test_case_controls import controlled
+
+    release = compile(doc(controlled()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "wait-test")
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    business_key, _ = _controlled_case(rest, release, tomorrow)
+    complete(rest, business_key, "bd_task")
+
+    def timer_jobs() -> list[dict[str, Any]]:
+        key = f"{release.process_keys['store_launch']}__legal"
+        legal = rest.get(
+            "/process-instance", params={"businessKey": business_key, "processDefinitionKey": key}
+        ).json()
+        if not legal:
+            return []
+        query = {"processInstanceId": legal[0]["id"], "timers": "true"}
+        return rest.get("/job", params=query).json()
+
+    for kind in ("until", "after"):
+        (job,) = eventually(timer_jobs, lambda jobs: len(jobs) == 1)
+        assert rest.get("/task", params={"processInstanceBusinessKey": business_key}).json() == []
+        if kind == "until":
+            assert job["duedate"].startswith(tomorrow)
+        done = rest.post(f"/job/{job['id']}/execute")
+        assert done.status_code == 204, done.text
+    open_now = eventually(
+        lambda: [
+            t["taskDefinitionKey"]
+            for t in rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
+        ]
+    )
+    assert open_now == ["legal_review"]
+
+
+def test_withdraw_ends_the_case_and_every_open_task(rest, deploy) -> None:
+    """Issue 220: the flow's withdraw message, correlated to the main instance, cancels the
+    running stage (its tasks go) and ends the case as `withdrawn`; a second one finds nothing."""
+    from zm_compiler import withdraw_message
+
+    from .test_case_controls import controlled
+
+    release = compile(doc(controlled()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "withdraw-test")
+    business_key, main_id = _controlled_case(rest, release, "2099-01-01")
+    query = {"processInstanceBusinessKey": business_key}
+    assert eventually(lambda: rest.get("/task", params=query).json())  # BD's step is open
+    message = withdraw_message(release.process_keys["store_launch"])
+    body = {
+        "messageName": message,
+        "processInstanceId": main_id,
+        "processVariables": {"withdraw_reason": {"value": "Landlord pulled out", "type": "String"}},
+    }
+    sent = rest.post("/message", json=body)
+    assert sent.status_code == 204, sent.text
+    assert rest.get("/task", params={"processInstanceBusinessKey": business_key}).json() == []
+    assert rest.get("/process-instance", params={"businessKey": business_key}).json() == []
+    assert main_variable(rest, main_id, "case_status") == ["withdrawn"]
+    assert main_variable(rest, main_id, "withdraw_reason") == ["Landlord pulled out"]
+    assert rest.post("/message", json=body).status_code == 400  # already ended

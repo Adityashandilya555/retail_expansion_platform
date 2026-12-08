@@ -291,6 +291,42 @@ class FlowPolicy(_Edit):
     """Who may correct a submitted value; unset: client admins only."""
 
 
+class WithdrawControl(_Args):
+    who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+    """Who may withdraw: a department level (that level or above), a role's holders, or whoever
+    started the case."""
+    reason_required: bool
+
+
+class HoldControl(_Args):
+    who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+
+
+class FlowControlsIn(_Edit):
+    flow: str
+    withdraw: WithdrawControl | None
+    """Who may end a running case as withdrawn (every open task goes); null = nobody."""
+    hold: HoldControl | None
+    """Who may put a case on hold (its tasks and timers wait) and resume it; null = nobody."""
+
+
+class WaitIn(_Edit):
+    flow: str
+    stage: str
+    before: str | None
+    """Insert before this task or block; null = the end of the sequence."""
+    into: Into | None
+    """Inside a block; null = the stage's own sequence."""
+    id: str
+    """Unique among the draft's task and step ids."""
+    name: str
+    """What the case shows while it waits, e.g. "Until the contract starts"."""
+    until: str | None
+    """A date field filled before the wait: the stage goes on on that date. Null with `after`."""
+    after: str | None
+    """How long to wait from reaching it, as an ISO duration (P7D, PT4H). Null with `until`."""
+
+
 class Delegable(_Edit):
     flow: str
     task: str
@@ -986,7 +1022,7 @@ def _seq_tasks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
             for bi, branch in enumerate(item["branches"]):
                 yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"])
             yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []))
-        elif "start_case" in item:  # a step has no performer or form (#223)
+        elif "start_case" in item or "wait" in item:  # no performer or form (#223, issue 220)
             continue
         elif "parallel" in item:  # a draft from before #215
             yield from ((f"{here}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
@@ -1542,6 +1578,28 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
         elif key in current:
             patch.append({"op": "remove", "path": f"{at}/{key}"})
     return patch
+
+
+def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
+    """The flow's `controls`, replaced; neither given removes them."""
+    fi = _flow(doc, a.flow)
+    at = f"{_ptr('flows', fi)}/controls"
+    value = {
+        k: v.model_dump() for k, v in (("withdraw", a.withdraw), ("hold", a.hold)) if v is not None
+    }
+    if any(not c["who"] for c in value.values()):
+        raise UnprocessableContent("Name who may: `who` needs an entry")
+    if value:
+        return [{"op": "add", "path": at, "value": value}]
+    return [{"op": "remove", "path": at}] if "controls" in doc["flows"][fi] else []
+
+
+def add_wait(doc: Doc, a: WaitIn) -> Patch:
+    if (a.until is None) == (a.after is None):
+        raise UnprocessableContent("A wait needs exactly one of `until` and `after`")
+    wait = {"until": a.until} if a.until is not None else {"after": a.after}
+    value = {"id": a.id, "name": a.name, "wait": wait}
+    return _insert(_place(doc, a.flow, a.stage, a.before, a.into), value)
 
 
 def set_delegable(doc: Doc, a: Delegable) -> Patch:
@@ -3150,6 +3208,28 @@ TOOLS: dict[str, Tool] = {
     ),
     # #226: explain_flow isn't on this base; when it lands it should list a flow's statuses,
     # `sets_status` and notify rules next to its stages.
+    "set_flow_controls": Tool(
+        "Set who may withdraw a flow's running cases (they end as withdrawn, every open task"
+        " goes; optionally with a required reason) and who may put one on hold and resume it"
+        " (its tasks can't be done and its timers wait). Both replace what the flow has; null ="
+        " nobody.",
+        FlowControlsIn,
+        edit=set_flow_controls,
+        summary=lambda a: (
+            f"Case controls of {a.flow}: "
+            + (", ".join(k for k in ("withdraw", "hold") if getattr(a, k) is not None) or "none")
+        ),
+        strict=False,
+    ),
+    "add_wait": Tool(
+        "Add a wait to a stage: the stage pauses until a date field's date (`until`, a date"
+        " filled earlier, e.g. the contract start) or for a while (`after`, e.g. P7D), then goes"
+        " on with the next step.",
+        WaitIn,
+        edit=add_wait,
+        summary=lambda a: f"Added wait: {a.name}",
+        strict=False,
+    ),
     "set_statuses": Tool(
         "Set a flow's business statuses (key and label, e.g. Vendor requested changes), replacing"
         " any it has. The case header and table show the latest one a step or stage set.",

@@ -38,6 +38,7 @@ from zm_schema.models import (
     StartCaseStep,
     SubflowUse,
     Task,
+    WaitStep,
 )
 from zm_schema.semantics import (
     FIELD_KEY,
@@ -77,6 +78,12 @@ START_CASE_TOPIC = "zm-start-case"
 def child_done_message(step_id: str) -> str:
     """The message a worker correlates when the case a waiting step opened has ended (#223)."""
     return f"zm_child_done__{step_id}"
+
+
+def withdraw_message(process_key: str) -> str:
+    """The message that withdraws a case of the process (issue 220): one name per process key, as
+    the engine wants a message start event's name unique and expression-free."""
+    return f"zm_withdraw__{process_key}"
 
 
 def process_key(client_slug: str, flow_key: str) -> str:
@@ -153,6 +160,8 @@ class _Compiler:
                 if isinstance(item, StartCaseStep):  # the worker reads the map's values
                     for name in item.start_case.map.values():
                         add(name)
+                if isinstance(item, WaitStep) and item.wait.until is not None:  # issue 220
+                    add(item.wait.until)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
                 if isinstance(t.priority, PriorityRule):  # read when the task is created (#250)
@@ -296,6 +305,15 @@ class _Compiler:
             End("Completed", sets=[("stage", "Completed"), ("case_status", "completed")]),
             hint="completed",
         )
+        if flow.controls is not None and flow.controls.withdraw is not None:
+            # issue 220: an interrupting event subprocess; it cancels every running stage
+            p.node(
+                "withdraw",
+                "withdraw",
+                "Withdrawn",
+                message=withdraw_message(key),
+                sets=[("stage", "Withdrawn"), ("case_status", "withdrawn")],
+            )
 
         start_form = self.wf.forms.get(flow.start.form)
         self.forms[f"start:{flow.key}"] = build_form(self.wf, start_form)
@@ -444,18 +462,18 @@ class _Compiler:
         return p
 
     @staticmethod
-    def entry(item: Task | Parallel | Decision | StartCaseStep) -> str:
+    def entry(item: Task | Parallel | Decision | StartCaseStep | WaitStep) -> str:
         """Where the flow enters a step or block (#215)."""
         if isinstance(item, Parallel | Decision):
             return item.key
-        if isinstance(item, StartCaseStep):
+        if isinstance(item, StartCaseStep | WaitStep):
             return item.id
         return f"{item.id}_skip" if item.skip_if is not None else item.id
 
     def seq(
         self,
         p: Proc,
-        items: Sequence[Task | Parallel | Decision | StartCaseStep],
+        items: Sequence[Task | Parallel | Decision | StartCaseStep | WaitStep],
         nxt: str,
         rule_fields: list[str],
         skips: set[str],
@@ -470,6 +488,8 @@ class _Compiler:
                 self.decision(p, item, after, rule_fields, skips)
             elif isinstance(item, StartCaseStep):
                 self.start_case(p, item, after)
+            elif isinstance(item, WaitStep):
+                self.wait(p, item, after)
             else:
                 self.task(p, item, after, rule_fields, skips)
         return self.entry(items[0]) if items else nxt
@@ -543,6 +563,16 @@ class _Compiler:
         p.node(f"{sid}_wait", "message", step.name, message=child_done_message(sid))
         p.flow(sid, f"{sid}_wait")
         p.flow(f"{sid}_wait", nxt)
+
+    @staticmethod
+    def wait(p: Proc, step: WaitStep, nxt: str) -> None:
+        """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date
+        string) or a duration from reaching it."""
+        if step.wait.until is not None:
+            p.node(step.id, "timer", step.name, date=f"${{{step.wait.until}}}")
+        else:
+            p.node(step.id, "timer", step.name, duration=step.wait.after)
+        p.flow(step.id, nxt)
 
     def task(
         self,
