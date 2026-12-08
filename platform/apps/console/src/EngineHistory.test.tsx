@@ -45,6 +45,13 @@ test("the client page shows the engine history size and its 30-day growth", asyn
 test("at 70% of the disk the page warns, naming the client", () => {
   renderWithZm(<EngineHistory clientName="QSR" reading={reading({ disk_share: 0.74, disk_warning: true, disk_used_bytes: 5.92 * GB })} />);
   expect(screen.getByText("QSR is at 74% of its disk")).toBeDefined();
+  expect(screen.getByText(/Its 8 GB disk is 74% full \(the database, its WAL and everything else on it\)/)).toBeDefined();
+  expect(screen.queryByText(/Its database uses/)).toBeNull();
+});
+
+test("without the disk's used bytes, the warning says the share is the database's alone", () => {
+  renderWithZm(<EngineHistory clientName="QSR" reading={reading({ disk_share: 0.71, disk_warning: true, disk_used_bytes: null })} />);
+  expect(screen.getByText(/Its database alone fills 71% of the project's 8 GB disk/)).toBeDefined();
 });
 
 test("before the first reading, and without a disk or a growth, it says so", () => {

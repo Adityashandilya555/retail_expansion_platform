@@ -26,7 +26,6 @@ CLEANUP_RETRY = 3600.0  # seconds before a client whose cleanup failed is tried 
 _next_cleanup: float | None = None
 _retry: dict[str, float] = {}  # client slug → when its failed cleanup is tried again
 HISTORY_EVERY = 3600.0  # seconds between checks for clients due an engine history reading (S3-60)
-_last_history: float | None = None
 
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
@@ -59,7 +58,7 @@ def tick() -> None:
     """One pass of the worker loop: the submission reconciler (#26) at most every minute, once
     PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set. Provisioning and the warehouse relay
     (#50) have their own threads. The storage cleanup (#178) needs the same and runs after the
-    reconciler, once a day."""
+    reconciler, once a day. The engine history reading (S3-60) has its own thread too."""
     global _last_reconcile, _last_schedule, _warned
     log.info("tick")
     now = time.monotonic()
@@ -95,22 +94,6 @@ def tick() -> None:
         except Exception:
             log.exception("schedules pass failed")
     clean_storage(now)  # after the reconciler: listing buckets must not hold up stuck submissions
-    measure_history(now)
-
-
-def measure_history(now: float) -> None:
-    """Engine history size (S3-60): hourly, measure the clients without a reading in the last
-    day (history_size.DUE), so a restart doesn't add readings. A failure waits for the next hour."""
-    global _last_history
-    if _last_history is not None and now - _last_history < HISTORY_EVERY:
-        return
-    _last_history = now
-    try:
-        from zm_worker import history_size  # imports zm_api, like the reconciler
-
-        history_size.run_once(due_only=True)
-    except Exception:
-        log.exception("history size pass failed")
 
 
 def clean_storage(now: float) -> None:
@@ -173,6 +156,34 @@ def start_relay(stop: threading.Event) -> threading.Thread | None:
     return thread
 
 
+def history_pass() -> None:
+    """Engine history size (S3-60): measure the clients without a reading in the last day
+    (history_size.DUE), so a restart doesn't add readings. A failure waits for the next check."""
+    try:
+        from zm_worker import history_size  # imports zm_api, like the reconciler
+
+        history_size.run_once(due_only=True)
+    except Exception:
+        log.exception("history size pass failed")
+
+
+def history_loop(stop: threading.Event, every: float = HISTORY_EVERY) -> None:
+    """The engine history reading in its own thread, checked hourly (the first at start): a
+    client's counts can take minutes, which must hold up neither the reconciler nor shutdown."""
+    while not stop.is_set():
+        history_pass()
+        stop.wait(every)
+
+
+def start_history(stop: threading.Event) -> threading.Thread | None:
+    """None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
+        return None
+    thread = threading.Thread(target=history_loop, args=(stop,), name="history", daemon=True)
+    thread.start()
+    return thread
+
+
 def external_pass() -> None:
     """One pass over the engines' external tasks (#223); a failure is logged and waits."""
     try:
@@ -204,10 +215,12 @@ def run(stop: threading.Event, interval: float) -> None:
     provisioner = start_provisioner(stop, interval)
     relay = start_relay(stop)
     external = start_external(stop)
+    history = start_history(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
-    for thread in (provisioner, relay, external):  # each hands itself back at its next wait or call
+    # each hands itself back at its next wait or call
+    for thread in (provisioner, relay, external, history):
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")

@@ -1,5 +1,6 @@
 // Engine history size on the client page (S3-60): the worker's newest reading of the client's
-// Operaton history, and a warning once its database fills 70% of the project's disk.
+// Operaton history, and a warning once 70% of the project's disk is used (the disk's own used bytes
+// when Supabase gives them, which count WAL and everything else on it; else the database alone).
 import { Stack, Text, Title } from "@mantine/core";
 import type { components } from "@zm/api-client";
 import { Notice } from "@zm/ui";
@@ -43,7 +44,10 @@ export function EngineHistory({ clientName, reading }: { clientName: string; rea
       {reading.disk_warning && percent !== null && reading.disk_bytes !== null && (
         <Notice tone="warning" title={`${clientName} is at ${percent}% of its disk`}>
           <Text size="sm">
-            Its database uses {percent}% of the project's {formatBytes(reading.disk_bytes)} disk. Plan more disk or a retention decision before it fills.
+            {reading.disk_used_bytes !== null
+              ? `Its ${formatBytes(reading.disk_bytes)} disk is ${percent}% full (the database, its WAL and everything else on it).`
+              : `Its database alone fills ${percent}% of the project's ${formatBytes(reading.disk_bytes)} disk.`}{" "}
+            Plan more disk or a retention decision before it fills.
           </Text>
         </Notice>
       )}

@@ -5,15 +5,25 @@ Per ready client, read-only in its vault as zm_api (the role the API and the rel
 - the `operaton` schema's size and the whole database's (`pg_total_relation_size`: tables with
   their indexes and TOAST; `pg_database_size`);
 - every `act_hi_*` table's size, its rows and the rows added in the last WINDOW (by its own time
-  column: start, create, eval or event time). A table zm_api can't read (or that times out) keeps
-  its size and has no row counts;
+  column: start, create, eval or event time). The rows are Postgres's own estimate
+  (`pg_stat_user_tables.n_live_tup`, else `pg_class.reltuples`), never a `count(*)` over the whole
+  table; the rows added in WINDOW are counted, one statement per table with only the time bound,
+  so Operaton's time index answers it where the table has one (9 of the 18 tables, e.g.
+  ACT_IDX_HI_DETAIL_TIME, ACT_IDX_HI_ACT_INST_START_END). A table zm_api can't read (or that
+  times out) keeps its size and rows and has no count for WINDOW;
 - the 30-day growth, estimated per table as size × rows added in WINDOW / rows;
+Not in "history": the history's byte arrays (variable values, job and external task error
+details, attachments) live in `act_ge_bytearray` with the runtime's and the repository's, so they
+count in the `operaton` schema's size only. Telling them apart needs `TYPE_ = 3` (HISTORY), and
+that column has no index: a daily scan of the largest table, which this job avoids. Small under
+D5, where only routing variables reach the engine.
 - the project's disk, from the Supabase Management API's disk utilization (cloud clients, with
   SUPABASE_ACCESS_TOKEN); unknown otherwise.
 One row per client goes into `platform.engine_history`. Sizes and counts only: never a row of the
 vault. Nothing here changes the history level, time-to-live or cleanup.
 
-The worker runs it from its tick (hourly check, a client measured at most once per DUE); by hand:
+The worker runs it in its own thread (hourly check, a client measured at most once per DUE), so a
+slow vault never holds up the reconciler; by hand:
 
     zm-worker history-size [--client SLUG]
 """
@@ -26,6 +36,7 @@ import os
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
+from typing import Any
 
 import httpx
 from sqlalchemy import text
@@ -40,11 +51,11 @@ log = logging.getLogger("zm_worker.history_size")
 SCHEMA = "operaton"
 WINDOW = timedelta(days=30)
 DUE = timedelta(hours=23)
-"""The tick measures a client again once its newest reading is this old: daily, give or take."""
+"""The worker measures a client again once its newest reading is this old: daily, give or take."""
 TOP = 5
 """The largest act_hi_* tables kept in a reading."""
 VAULT_TIMEOUT = 120
-"""Seconds one count may take in a client's vault (one scan per history table)."""
+"""Seconds one statement may take in a client's vault."""
 TIME_COLUMNS = ("start_time_", "create_time_", "eval_time_", "time_", "timestamp_")
 """A history table's row time, in this order of preference (activiti.postgres.create.history.sql:
 procinst/actinst/taskinst start_time_, varinst/incident create_time_, decinst eval_time_, detail
@@ -57,6 +68,7 @@ class HistoryTable:
     name: str
     bytes: int
     rows: int | None = None
+    """Postgres's estimate (n_live_tup, else reltuples), never less than rows_30d."""
     rows_30d: int | None = None
     """Rows added in WINDOW; None when the table has no time column or couldn't be read."""
 
@@ -101,15 +113,28 @@ _SIZES = text(
     " from pg_class c join pg_namespace n on n.oid = c.relnamespace"
     " where n.nspname = :schema and c.relkind in ('r', 'p', 'm')"
 )
-_TABLES = text(
+_TABLES = text(  # rows: the statistics' live rows, else the planner's (-1: never analyzed)
     "select c.relname as name, pg_total_relation_size(c.oid) as bytes,"
+    " cast(coalesce(nullif(s.n_live_tup, 0), greatest(c.reltuples, 0)) as bigint)"
+    "  as estimated_rows,"
     " (select a.attname from pg_attribute a where a.attrelid = c.oid and not a.attisdropped"
     "  and a.attname = any(cast(:columns as text[]))"
     "  order by array_position(cast(:columns as text[]), a.attname::text) limit 1) as time_column"
     " from pg_class c join pg_namespace n on n.oid = c.relnamespace"
+    " left join pg_stat_user_tables s on s.relid = c.oid"
     " where n.nspname = :schema and c.relkind = 'r' and c.relname like 'act\\_hi\\_%'"
     " order by bytes desc, name"
 )
+
+
+def recent_count(schema: str, row: Any) -> str:
+    """The rows `row`'s table added in WINDOW: a bound on its time column alone, so its time
+    index (where Operaton has one) answers it. Operaton writes JVM-local `timestamp` values and
+    `localtimestamp` is the session's TimeZone: both UTC on Supabase and in our image."""
+    return (
+        f"select count(*) from {_ident(schema)}.{_ident(row['name'])}"
+        f" where {_ident(row['time_column'])} >= localtimestamp - interval '{WINDOW.days} days'"
+    )
 
 
 async def measure(conn: AsyncConnection, schema: str = SCHEMA) -> Reading:
@@ -122,24 +147,19 @@ async def measure(conn: AsyncConnection, schema: str = SCHEMA) -> Reading:
     ).mappings()
     reading = Reading(int(sizes["operaton_bytes"]), int(sizes["database_bytes"]))
     for row in found.all():
-        table = HistoryTable(row["name"], int(row["bytes"]))
-        where = f"{_ident(schema)}.{_ident(table.name)}"
-        recent = (
-            f"count(*) filter (where {_ident(row['time_column'])} >= localtimestamp - interval"
-            f" '{WINDOW.days} days')"
-            if row["time_column"]
-            else "null"
-        )
-        try:
-            async with conn.begin_nested():  # a refused or slow table fails alone
-                counted = (
-                    await conn.execute(text(f"select count(*), {recent} from {where}"))
-                ).one()
-            table.rows, table.rows_30d = counted[0], counted[1]
-        except Exception as exc:
-            log.warning(
-                "history table not counted (%s)", type(exc).__name__, extra={"table": table.name}
-            )
+        table = HistoryTable(row["name"], int(row["bytes"]), int(row["estimated_rows"]))
+        if row["time_column"]:
+            try:
+                async with conn.begin_nested():  # a refused or slow table fails alone
+                    recent = (await conn.execute(text(recent_count(schema, row)))).scalar_one()
+                table.rows_30d = int(recent)
+                table.rows = max(table.rows or 0, table.rows_30d)  # an estimate can lag
+            except Exception as exc:
+                log.warning(
+                    "history table not counted (%s)",
+                    type(exc).__name__,
+                    extra={"table": table.name},
+                )
         reading.tables.append(table)
     return reading
 
@@ -208,8 +228,8 @@ async def _due(conn: AsyncConnection) -> set[str]:
 
 async def measure_all(only: str | None = None, due_only: bool = False) -> dict[str, bool]:
     """Client slug → whether its reading was recorded: every ready client, the one with slug
-    `only`, or (`due_only`, the tick) those without a reading in DUE. One client failing (its
-    vault down) is logged and doesn't stop the others."""
+    `only`, or (`due_only`, the worker's thread) those without a reading in DUE. One client
+    failing (its vault down) is logged and doesn't stop the others."""
     registry = PlatformRegistry()
     token = os.environ.get("SUPABASE_ACCESS_TOKEN")
     mgmt = (

@@ -1,6 +1,7 @@
 """Engine history size (S3-60, #259).
 
-Unit: the growth estimate, the disk lookup, the per-client loop, the hourly tick and the command.
+Unit: the growth estimate, the statements issued in a vault, the disk lookup, the per-client
+loop, the worker's own thread and the command.
 Integration (`-m integration`, the local stack): the size query against a seeded schema in the
 pilot vault (a throwaway schema, never `operaton` itself), and two registered clients measured
 into `platform.engine_history`.
@@ -10,6 +11,8 @@ import argparse
 import asyncio
 import logging
 import os
+import re
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -54,6 +57,99 @@ def test_with_no_table_counted_rows_and_growth_are_unknown_not_zero() -> None:
     assert reading.history_bytes == 8
     assert reading.rows_30d is None
     assert reading.growth_bytes_30d is None
+
+
+class FakeVault:
+    """An AsyncConnection that records every statement and answers from canned rows: the sizes,
+    three history tables (one without a time column) and each count for WINDOW."""
+
+    def __init__(self, recent: dict[str, Any]) -> None:
+        self.recent = recent  # table → its count for WINDOW, or an exception to raise
+        self.statements: list[str] = []
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        sql = str(statement)
+        self.statements.append(sql)
+        if "pg_database_size" in sql:
+            return Result(mapping={"operaton_bytes": 5_000, "database_bytes": 9_000})
+        if "pg_stat_user_tables" in sql:
+            return Result(
+                rows=[
+                    {"name": "act_hi_detail", "bytes": 3_000, "estimated_rows": 1_000,
+                     "time_column": "time_"},
+                    {"name": "act_hi_varinst", "bytes": 1_000, "estimated_rows": 10,
+                     "time_column": "create_time_"},
+                    {"name": "act_hi_attachment", "bytes": 100, "estimated_rows": 4,
+                     "time_column": None},
+                ]
+            )  # fmt: skip
+        found = re.search(r'from "operaton"\."(act_hi_\w+)"', sql)
+        if found:
+            answer = self.recent[found.group(1)]
+            if isinstance(answer, Exception):
+                raise answer
+            return Result(scalar=answer)
+        return Result()
+
+    def begin_nested(self) -> Any:
+        class Savepoint:
+            async def __aenter__(self) -> None:
+                return None
+
+            async def __aexit__(self, *_: object) -> None:
+                return None
+
+        return Savepoint()
+
+
+class Result:
+    def __init__(self, mapping: Any = None, rows: Any = None, scalar: Any = None) -> None:
+        self.mapping, self.rows, self.scalar = mapping, rows, scalar
+
+    def mappings(self) -> "Result":
+        return self
+
+    def one(self) -> Any:
+        return self.mapping
+
+    def all(self) -> Any:
+        return self.rows
+
+    def scalar_one(self) -> Any:
+        return self.scalar
+
+
+def test_rows_come_from_the_statistics_and_only_the_30_days_are_counted() -> None:
+    conn = FakeVault({"act_hi_detail": 250, "act_hi_varinst": 12})
+    reading = asyncio.run(history_size.measure(conn))  # type: ignore[arg-type]
+    tables = {t.name: t for t in reading.tables}
+    assert (tables["act_hi_detail"].rows, tables["act_hi_detail"].rows_30d) == (1_000, 250)
+    # the estimate lags the count: never fewer rows than were added in 30 days
+    assert (tables["act_hi_varinst"].rows, tables["act_hi_varinst"].rows_30d) == (12, 12)
+    assert (tables["act_hi_attachment"].rows, tables["act_hi_attachment"].rows_30d) == (4, None)
+    assert reading.growth_bytes_30d == 750 + 1_000
+    [found] = [s for s in conn.statements if "pg_stat_user_tables" in s]
+    assert "n_live_tup" in found and "reltuples" in found
+    counts = [s for s in conn.statements if "count(" in s]
+    assert counts == [
+        'select count(*) from "operaton"."act_hi_detail"'
+        " where \"time_\" >= localtimestamp - interval '30 days'",
+        'select count(*) from "operaton"."act_hi_varinst"'
+        " where \"create_time_\" >= localtimestamp - interval '30 days'",
+    ]  # one statement per table, each bounded by its time column: none over a whole table
+    assert not any("filter" in s for s in conn.statements)
+
+
+def test_a_table_that_cant_be_counted_keeps_its_rows_and_has_no_30_days(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    conn = FakeVault({"act_hi_detail": TimeoutError("slow"), "act_hi_varinst": 3})
+    with caplog.at_level(logging.WARNING, logger="zm_worker.history_size"):
+        reading = asyncio.run(history_size.measure(conn))  # type: ignore[arg-type]
+    detail = reading.tables[0]
+    assert (detail.rows, detail.rows_30d) == (1_000, None)
+    assert reading.rows_30d == 3
+    assert [r.getMessage() for r in caplog.records] == ["history table not counted (TimeoutError)"]
 
 
 def mgmt(handler: Any) -> httpx.AsyncClient:
@@ -160,7 +256,7 @@ def test_one_client_only_and_the_tick_only_those_due(world: dict[str, Any]) -> N
     )
 
 
-# --- unit: the tick and the command --------------------------------------------------------------
+# --- unit: the worker's own thread and the command ---------------------------------------------
 
 
 @pytest.fixture
@@ -180,22 +276,66 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return calls
 
 
-def test_the_tick_measures_the_clients_due_at_start_then_checks_hourly(
+class Stop:
+    """A stop event that ends a loop after `passes` waits, recording each wait."""
+
+    def __init__(self, passes: int) -> None:
+        self.left = passes
+        self.waits: list[float] = []
+
+    def is_set(self) -> bool:
+        return self.left <= 0
+
+    def wait(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.left -= 1
+
+
+def test_the_thread_measures_the_clients_due_at_start_then_checks_hourly(
+    passes: list[Any],
+) -> None:
+    stop = Stop(2)
+    worker_main.history_loop(stop)  # type: ignore[arg-type]
+    assert passes == [("history", None, True), ("history", None, True)]
+    assert stop.waits == [worker_main.HISTORY_EVERY] * 2
+
+
+def test_the_tick_no_longer_measures(passes: list[Any]) -> None:
+    worker_main.tick()
+    assert passes == ["reconcile"]
+
+
+def test_a_slow_reading_doesnt_hold_up_the_reconciler(
     passes: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = [1000.0]
-    monkeypatch.setattr(worker_main.time, "monotonic", lambda: now[0])
-    worker_main.tick()
-    assert passes == ["reconcile", ("history", None, True)]
-    now[0] += 30 * 60
-    worker_main.tick()
-    assert passes[2:] == ["reconcile"]
-    now[0] += 30 * 60
-    worker_main.tick()
-    assert passes[3:] == ["reconcile", ("history", None, True)]
+    started, release = threading.Event(), threading.Event()
+
+    def slow(only: str | None = None, due_only: bool = False) -> dict[str, bool]:
+        started.set()
+        release.wait(10)  # a vault taking its time over its counts
+        return {}
+
+    monkeypatch.setattr(history_size, "run_once", slow)
+    stop = threading.Event()
+    thread = worker_main.start_history(stop)
+    assert thread is not None and thread.name == "history" and thread.daemon
+    try:
+        assert started.wait(5)
+        worker_main.tick()  # returns while the reading is still running
+        assert passes == ["reconcile"] and thread.is_alive()
+    finally:
+        stop.set()
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
 
 
-def test_a_history_pass_that_fails_is_logged_and_the_tick_goes_on(
+def test_the_thread_waits_until_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY", raising=False)
+    assert worker_main.start_history(threading.Event()) is None
+
+
+def test_a_history_pass_that_fails_is_logged(
     passes: list[Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     def boom(only: str | None = None, due_only: bool = False) -> dict[str, bool]:
@@ -203,7 +343,7 @@ def test_a_history_pass_that_fails_is_logged_and_the_tick_goes_on(
 
     monkeypatch.setattr(history_size, "run_once", boom)
     with caplog.at_level(logging.ERROR, logger="zm_worker"):
-        worker_main.tick()
+        worker_main.history_pass()
     assert [r.getMessage() for r in caplog.records] == ["history size pass failed"]
 
 
@@ -271,6 +411,7 @@ def seeded() -> Iterator[str]:
         vault(f"insert into {schema}.act_hi_detail values (%s, %s, %s)", f"d{i}", old, "x" * 500)
     vault(f"insert into {schema}.act_hi_attachment values ('a')")
     vault(f"insert into {schema}.act_ru_task values ('t', %s)", utc(1))
+    vault(f"analyze {schema}.act_hi_procinst, {schema}.act_hi_detail, {schema}.act_hi_attachment")
     yield schema
     vault(f"drop schema {schema} cascade")
 
