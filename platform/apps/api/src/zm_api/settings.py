@@ -40,6 +40,19 @@ def console_base_url() -> str | None:
     return os.environ.get("CONSOLE_BASE_URL") or None
 
 
+def mcp_oauth_issuer() -> str | None:
+    """`MCP_OAUTH_ISSUER`: the API's public origin, e.g. https://api.retailexpansion.in, where
+    `/mcp`'s OAuth sign-in (S3-06) lives; None while unset (sign-in off: owner tokens only). Only
+    https, or http on a loopback host for local work."""
+    raw = (os.environ.get("MCP_OAUTH_ISSUER") or "").rstrip("/")
+    if not raw:
+        return None
+    local = raw.startswith(("http://localhost", "http://127.0.0.1"))
+    if not (raw.startswith("https://") or local) or "?" in raw or "#" in raw:
+        raise RuntimeError("MCP_OAUTH_ISSUER must be an https origin")
+    return raw
+
+
 def agent_model() -> str:
     """`AGENT_MODEL`: the admin agent's model (default claude-opus-5-5). The SDK reads
     `ANTHROPIC_API_KEY` itself."""
