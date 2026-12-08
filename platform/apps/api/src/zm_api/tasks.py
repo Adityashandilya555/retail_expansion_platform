@@ -48,7 +48,7 @@ from zm_compiler import level_groups
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
 from zm_schema import forms as form_rules
-from zm_schema.blocks import steps_in, tasks_in
+from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger("zm_api.tasks")
@@ -193,7 +193,7 @@ def startable_flow(
 def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
     """Every task of the flow; a start-case step (#223) has no performer and isn't one."""
     for stage in flow["stages"]:
-        yield from tasks_in(stage["tasks"])
+        yield from tasks_in(stage_steps(stage))
 
 
 def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str, Any]) -> set[str]:
@@ -258,7 +258,7 @@ def pickable_department(flow: Mapping[str, Any], field: str) -> str | None:
     for stage in flow["stages"]:
         if any(
             field in (t["performer"].get("from_field"), t["performer"].get("people_from_field"))
-            for t in tasks_in(stage["tasks"])
+            for t in tasks_in(stage_steps(stage))
         ):
             return stage["department"]
     return None
@@ -343,7 +343,7 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
     task_id = task_def_key.split("__appr_", 1)[0]
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
-            if any(t["id"] == task_id for t in tasks_in(stage["tasks"])):
+            if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
                 return stage
     return None
 

@@ -38,14 +38,19 @@ from zm_schema.models import (
     StartCaseStep,
     SubflowUse,
     Task,
+    Watch,
 )
 from zm_schema.semantics import (
     FIELD_KEY,
     GROUP_ID,
     Place,
     duration_seconds,
+    stage_fills,
     stage_items,
     stage_tasks,
+    watch_flag,
+    watch_node,
+    watched_fields,
 )
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
@@ -181,6 +186,12 @@ class _Compiler:
                 for b in item.branches if isinstance(item, Decision) else []:  # #215
                     for name in fields_read(b.when):
                         add(name)
+            for w in stage.watch:  # issue 249: a form's value reaches the stage's process
+                for name in fields_read(w.when):
+                    add(name)
+        for w in flow.watch:
+            for name in fields_read(w.when):
+                add(name)
         return found
 
     def priority_args(self, t: Task) -> dict[str, object]:
@@ -441,7 +452,49 @@ class _Compiler:
         done = [("start", set_var(f"{stage.key}_result", "completed"))] if self.results else []
         p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, skips)
+        for w in self.watches(flow, stage):
+            self.watch(p, w, rule_fields, skips)
         return p
+
+    def watches(self, flow: Flow | str, stage: Stage) -> list[Watch]:
+        """The stage's own watches, then the flow's that read a field the stage's forms fill."""
+        if not isinstance(flow, Flow):  # shortcut: a flow's watch skips sub-flow stages
+            return list(stage.watch)
+        fills = stage_fills(self.wf, stage)
+        return [*stage.watch, *(w for w in flow.watch if watched_fields(w) & fills)]
+
+    def watch(self, p: Proc, w: Watch, rule_fields: list[str], skips: set[str]) -> None:
+        """A non-interrupting conditional event subprocess (issue 249): it starts when a write of
+        a field it reads leaves `when` holding (or `when` holds as the stage starts). Once per
+        case unless `repeat`: it sets its flag first, and the rule reads the flag."""
+        sid, flag = watch_node(w.key), watch_flag(w.key)
+        cond = self.cond(w.when)
+        if not w.repeat:
+            cond = f"({cond}) && execution.getVariable('{flag}') != 'true'"
+        read = fields_read(w.when)
+        p.node(
+            sid,
+            "watch",
+            f"Watch {w.key}",
+            listeners=[] if w.repeat else [("start", set_var(flag, "true"))],
+        )
+        p.scope = sid
+        start = p.node(
+            f"{sid}_start",
+            "start",
+            "Value changed",
+            condition=f"${{{cond}}}",
+            # the engine takes one name: a rule over several fields runs on every write
+            variable=read[0] if len(read) == 1 else None,
+        )
+        end = p.node(f"{sid}_end", "end", "Done")
+        step = w.then.add_step
+        if step is None:  # notify: the worker reads the start event from history
+            p.flow(start, end)
+        else:
+            p.flow(start, self.entry(step))
+            self.task(p, step, end, rule_fields, skips)
+        p.scope = None
 
     @staticmethod
     def entry(item: Task | Parallel | Decision | StartCaseStep) -> str:

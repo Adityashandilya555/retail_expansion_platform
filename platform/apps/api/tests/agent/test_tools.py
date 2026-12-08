@@ -139,7 +139,22 @@ def _nso(d: Doc) -> list[Doc]:
     return stage(d, "nso")["tasks"]
 
 
+CIVIL_HIGH = {"field": "bud_civil", "op": "gt", "value": 5000000}
+CFO_STEP = {"id": "cfo_ok", "name": "CFO approval", "performer": MANAGER, "form": None, "show": []}
+WATCH = {
+    "key": "civil_high",
+    "when": CIVIL_HIGH,
+    "then": {"add_step": {k: v for k, v in CFO_STEP.items() if v is not None}},
+}
+
+
+def _watching(d: Doc) -> None:
+    stage(d, "pe_budget")["watch"] = [copy.deepcopy(WATCH)]
+
+
 PREP: dict[str, Callable[[Doc], None]] = {
+    "update_watch": _watching,  # issue 249: a watch the template doesn't have
+    "remove_watch": _watching,
     # #215: blocks the template doesn't have
     "remove_lane": lambda d: blk(d, SIGNOFF)["lanes"].append([dict(PAIR["lanes"][0][0])]),
     "update_decision": lambda d: _nso(d).insert(3, copy.deepcopy(DECISION)),
@@ -298,6 +313,47 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"flow": "store_launch", "stage": "launch", "after": ["nso", "project"]},
         lambda d: stage(d, "launch")["after"],
         ["nso", "project"],
+    ),
+    (
+        "add_watch",
+        {
+            "flow": "store_launch",
+            "stage": "pe_budget",
+            "key": "civil_high",
+            "when": CIVIL_HIGH,
+            "add_step": CFO_STEP,
+            "notify": None,
+            "repeat": False,
+        },
+        lambda d: stage(d, "pe_budget")["watch"],
+        [WATCH],
+    ),
+    (
+        "update_watch",  # null keeps a value
+        {
+            "flow": "store_launch",
+            "stage": "pe_budget",
+            "key": "civil_high",
+            "when": None,
+            "add_step": None,
+            "notify": [{"to": "initiator", "channel": "in_app"}],
+            "repeat": True,
+        },
+        lambda d: stage(d, "pe_budget")["watch"],
+        [
+            {
+                "key": "civil_high",
+                "when": CIVIL_HIGH,
+                "then": {"notify": [{"to": "initiator", "channel": "in_app"}]},
+                "repeat": True,
+            }
+        ],
+    ),
+    (
+        "remove_watch",
+        {"flow": "store_launch", "stage": "pe_budget", "key": "civil_high"},
+        lambda d: stage(d, "pe_budget")["watch"],
+        [],
     ),
     (
         "update_stage",  # null keeps a value
@@ -3188,3 +3244,15 @@ def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNames
     result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
     assert result["ok"], result
     assert held.doc["apps"]["accent"] == "slate"
+
+
+def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamespace) -> None:
+    """Issue 249: a watch on a field only the start form fills is valid, with a warning."""
+    assert "warnings" not in call(held, "validate_draft", {})
+    watch = {**WATCH, "when": {"field": "city", "op": "eq", "value": "Pune"}}
+    stage(held.doc, "pe_budget")["watch"] = [watch]
+    result = call(held, "validate_draft", {})
+    assert result["ok"], result
+    [warning] = result["warnings"]
+    assert "no stage fills 'city'" in warning["message"]
+    assert warning["path"].endswith("watch[0].when")

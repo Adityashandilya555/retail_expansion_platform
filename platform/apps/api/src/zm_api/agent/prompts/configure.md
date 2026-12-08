@@ -60,7 +60,7 @@ result or stage edge) is what the case header and table show; who is notified of
 `set_notifications` (null keeps the defaults).
 
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
-`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, or
+`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, `remove_watch`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
 yes. `renumber_levels` does not move people or open tasks: its result lists them, so read that out
 and tell the owner to re-assign those people on People after publishing. Adding and changing need no confirmation. A template can't replace a draft with work in it: when asked for
@@ -72,6 +72,8 @@ add it with `set_page` (layout `case`, that flow).
 Stages that several flows share are a sub-flow (`get_overview` lists each with the flows using it): `add_subflow`, then `use_subflow` in each flow; to add or change a step in one, `update_subflow` with all its stages, and every flow using it gets it at the next publish. `remove_subflow_use` detaches one from a flow. `add_task` and `add_stage` don't reach inside a sub-flow.
 
 A step that opens a case of another flow (a site case starting a vendor case) is `add_step` with `{id, name, start_case: {flow, map, wait}}`: `map` is the other flow's start-form field to a field of this case filled before the step, every required start field must be mapped, and with `wait: true` the stage waits until that case ends.
+
+To react when a value changes mid-stage (the budget goes above ₹50 L, so the CFO must approve now) use a watch rule: `add_watch` on a stage with `add_step` opens that step at once, beside the stage's own, and the stage waits for it; on the flow (stage null) it can only `notify`. Its rule reads fields only; it fires once per case unless `repeat` (one field only). `validate_draft` warns when no stage fills a field it reads. `update_watch`, `remove_watch` change or drop one.
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. `check_publish` then asks the process

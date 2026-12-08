@@ -3,8 +3,9 @@
 1. **Poll.** Events the API can't emit come from Operaton's history over REST: tasks started
    (`task_assigned`), stage start and end (`call_<stage>` activities; they also apply
    `Stage.sets_status`), the main process's completed end event (`case_completed`), a main
-   instance ended externally (`case_withdrawn`), escalations (`escalated`) and follow-ups now due
-   (`follow_up_due`). Each source has a watermark in `app.event_cursors`; a pass re-reads a
+   instance ended externally (`case_withdrawn`), escalations (`escalated`), follow-ups now due
+   (`follow_up_due`) and watches that fired (`watch_fired`, issue 249: to whom the watch's
+   `notify` names). Each source has a watermark in `app.event_cursors`; a pass re-reads a
    2-minute overlap and relies on the outbox's unique `dedupe`.
 2. **Fan out.** Every unprocessed `app.events` row becomes `app.notifications` rows, by the case's
    release (`Flow.notify`; unset: the defaults), unique by (event, user, channel).
@@ -36,7 +37,8 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
 from zm_schema import approvals as policy
-from zm_schema import group_id, role_group
+from zm_schema import flat_stages, group_id, role_group
+from zm_schema.semantics import watch_node
 from zm_worker import invites, reminders
 
 log = logging.getLogger("zm_worker.notify")
@@ -50,8 +52,12 @@ SOURCES = (
     "case_completed",
     "case_withdrawn",
     "escalated",
+    "watch_fired",
 )
 BATCH = 500
+WATCH_PREFIX = watch_node("")
+WATCH_START = "conditionalStartEvent"
+"""The history activity type of a watch's start event (Operaton's `ActivityTypes`)."""
 
 DEFAULTS: list[dict[str, Any]] = [
     {"on": "task_assigned", "to": "performer", "channel": "in_app"},
@@ -184,6 +190,37 @@ async def _stages(ctx: ClientContext, now: datetime, out: Counter[str], *, end: 
                     at=at,
                 )
                 out["events"] += 1
+
+
+async def _watches(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    """A watch fired (issue 249): its event subprocess's conditional start event ran."""
+    found = await ctx.operaton.history_activities_after(
+        started_after=await _since(ctx, "watch_fired", now), activity_type=WATCH_START
+    )
+    found = [a for a in found if a["activityId"].startswith(WATCH_PREFIX)]
+    cases = await _cases(ctx, {a["rootProcessInstanceId"] for a in found})
+    async with ctx.db.begin() as conn:
+        for a in found:
+            case = cases.get(a["rootProcessInstanceId"])
+            if case is None:
+                continue
+            key = a["activityId"].removeprefix(WATCH_PREFIX).removesuffix("_start")
+            if await notifications.emit(
+                conn,
+                "watch_fired",
+                case["id"],
+                f"watch_fired:{a['id']}",
+                payload={"watch": key},
+                at=time_of(a["startTime"]),
+            ):
+                out["events"] += 1
+
+
+def _watch(flow: Mapping[str, Any], workflow: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """The flow's watch `key`, or one of its stages' (a sub-flow's too); {} when gone."""
+    stages = flat_stages(workflow, flow)
+    every = [*(flow.get("watch") or []), *(w for st in stages for w in st.get("watch") or [])]
+    return next((w for w in every if w["key"] == key), {})
 
 
 async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
@@ -340,6 +377,7 @@ async def poll(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
         ("case_completed", "case_withdrawn"): lambda: _case_ends(ctx, now, out),
         ("escalated",): lambda: _escalated(ctx, now, out),
         ("follow_up_due",): lambda: _follow_ups(ctx, now, out),
+        ("watch_fired",): lambda: _watches(ctx, now, out),
     }
     for sources, step in steps.items():
         try:
@@ -385,6 +423,7 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         "follow_up_due": f"Back on your list: {name} ({code})",
+        "watch_fired": f"{code}: a watched value changed ({(event['payload'] or {}).get('watch')})",
     }.get(kind, f"{code}: {kind}")
 
 
@@ -440,6 +479,9 @@ async def _wanted(
     pairs: list[tuple[Any, str]]
     if kind in ("mentioned", "follow_up_due"):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
+    elif kind == "watch_fired":  # whom the watch names, not the flow's rules (issue 249)
+        then = _watch(flow, case["workflow"], payload.get("watch", "")).get("then") or {}
+        pairs = [(n["to"], n["channel"]) for n in then.get("notify") or []]
     else:
         rules = DEFAULTS if flow.get("notify") is None else flow["notify"]
         pairs = [(r["to"], r["channel"]) for r in rules if r["on"] == kind]
@@ -488,7 +530,9 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
         case = cases.get(event["case_id"])
         workflow = workflows.get(case["release_version"]) if case else None
         flow = tasks._flow(workflow, case["flow_key"]) if workflow else None
-        wanted = await _wanted(ctx, event, case, flow) if case and flow else {}
+        wanted = (
+            await _wanted(ctx, event, {**case, "workflow": workflow}, flow) if case and flow else {}
+        )
         async with ctx.db.begin() as conn:
             for (user, channel), _ in wanted.items():
                 await conn.execute(

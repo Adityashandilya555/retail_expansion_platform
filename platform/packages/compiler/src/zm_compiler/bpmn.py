@@ -53,6 +53,7 @@ class Proc:
         "boundary": (36, 36),
         "external": (110, 80),
         "message": (36, 36),
+        "watch": (120, 80),
     }
 
     def __init__(
@@ -61,6 +62,8 @@ class Proc:
         self.pid, self.name, self.starters, self.startable = pid, name, starters, startable
         self.nodes: dict[str, dict[str, Any]] = {}
         self.flows: list[dict[str, Any]] = []
+        self.scope: str | None = None
+        """The event subprocess (issue 249) that `node` and `flow` add to; None: the process."""
 
     def node(self, id_: str, kind: str, name: str = "", **kw: Any) -> str:
         if id_ in self.nodes:
@@ -70,7 +73,7 @@ class Proc:
         if kind == "task" and any(e in name for e in EXPRESSION):
             # Operaton evaluates a user task's name when it creates the task (TaskDecorator)
             raise CompileError(f"task name {name!r} of {id_} must not contain an expression")
-        self.nodes[id_] = dict(kind=kind, name=name, **kw)
+        self.nodes[id_] = dict(kind=kind, name=name, scope=self.scope, **kw)
         return id_
 
     def flow(
@@ -102,13 +105,23 @@ class Proc:
                 raise CompileError(f"'{src}': only an exclusive gateway has a default flow")
             self.nodes[src]["default"] = fid
         self.flows.append(
-            dict(id=fid, src=src, tgt=tgt, cond=cond, name=name, listeners=listeners or [])
+            dict(
+                id=fid,
+                src=src,
+                tgt=tgt,
+                cond=cond,
+                name=name,
+                listeners=listeners or [],
+                scope=self.scope,
+            )
         )
 
     def xml(self) -> str:
         for f in self.flows:
             if f["src"] not in self.nodes or f["tgt"] not in self.nodes:
                 raise ValueError(f"dangling flow {f} in {self.pid}")
+            if not self.nodes[f["src"]]["scope"] == self.nodes[f["tgt"]]["scope"] == f["scope"]:
+                raise CompileError(f"flow {f['src']} -> {f['tgt']} crosses a subprocess")
         for gw, n in self.nodes.items():
             outs = [f for f in self.flows if f["src"] == gw]
             if n["kind"] == "xor" and len(outs) == 1 and outs[0]["cond"]:
@@ -130,8 +143,27 @@ class Proc:
         if not self.startable:
             attrs += ' operaton:isStartableInTasklist="false"'
         body.append(f"<bpmn:process {attrs}>")
-        body += [self._node_xml(i, n) for i, n in self.nodes.items()]
+        body += self._scope_xml(None)
+        body += ["</bpmn:process>", self._di()]
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" '
+            'xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" '
+            'xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" '
+            'xmlns:di="http://www.omg.org/spec/DD/20100524/DI" '
+            'xmlns:operaton="http://operaton.org/schema/1.0/bpmn" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+            f'id="defs_{self.pid}" targetNamespace="{NAMESPACE}">\n'
+            + "\n".join(body)
+            + "\n</bpmn:definitions>\n"
+        )
+
+    def _scope_xml(self, scope: str | None) -> list[str]:
+        """The nodes, then the flows, of the process (None) or of one event subprocess."""
+        body = [self._node_xml(i, n) for i, n in self.nodes.items() if n["scope"] == scope]
         for f in self.flows:
+            if f["scope"] != scope:
+                continue
             a = f'id="{f["id"]}" sourceRef="{f["src"]}" targetRef="{f["tgt"]}"'
             if f["name"]:
                 a += f" name={quoteattr(f['name'])}"
@@ -146,19 +178,7 @@ class Proc:
                 body.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
             else:
                 body.append(f"<bpmn:sequenceFlow {a} />")
-        body += ["</bpmn:process>", self._di()]
-        return (
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" '
-            'xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" '
-            'xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" '
-            'xmlns:di="http://www.omg.org/spec/DD/20100524/DI" '
-            'xmlns:operaton="http://operaton.org/schema/1.0/bpmn" '
-            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
-            f'id="defs_{self.pid}" targetNamespace="{NAMESPACE}">\n'
-            + "\n".join(body)
-            + "\n</bpmn:definitions>\n"
-        )
+        return body
 
     @staticmethod
     def _ext(n: dict[str, Any]) -> str:
@@ -186,6 +206,22 @@ class Proc:
     def _node_xml(self, id_: str, n: dict[str, Any]) -> str:
         name = f" name={quoteattr(n['name'])}" if n["name"] else ""
         k, ext = n["kind"], self._ext(n)
+        if k == "start" and n.get("condition"):  # issue 249: a watch's conditional start
+            var = f' operaton:variableName="{n["variable"]}"' if n.get("variable") else ""
+            return (
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="false">{ext}'
+                f'<bpmn:conditionalEventDefinition id="{id_}_cond"{var} '
+                'operaton:variableEvents="create, update">'
+                '<bpmn:condition xsi:type="bpmn:tFormalExpression">'
+                f"{escape(n['condition'])}</bpmn:condition>"
+                "</bpmn:conditionalEventDefinition></bpmn:startEvent>"
+            )
+        if k == "watch":  # issue 249: a non-interrupting event subprocess
+            inner = "\n".join(self._scope_xml(id_))
+            return (
+                f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">{ext}\n'
+                f"{inner}\n</bpmn:subProcess>"
+            )
         if k == "start":
             form = f' operaton:formKey="{n["form"]}"' if n.get("form") else ""
             init = ' operaton:initiator="initiator"' if n.get("initiator") else ""

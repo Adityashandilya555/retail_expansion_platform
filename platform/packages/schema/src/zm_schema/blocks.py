@@ -5,7 +5,7 @@ branches: [{label, when, steps: [item…]}], otherwise: [item…]}` picks among 
 parallel group `{parallel: [task…]}` still reads here: stored releases keep their shape.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 
@@ -56,3 +56,13 @@ def blocks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
             yield item
             for seq in sequences(item):
                 yield from blocks_in(seq)
+
+
+def stage_steps(stage: Mapping[str, Any]) -> list[Any]:
+    """A stage's items, then the steps its watches add (issue 249): what `tasks_in` and
+    `steps_in` take to find every step of the stage."""
+    then = [w.get("then") for w in _list(stage.get("watch")) if isinstance(w, dict)]
+    return [
+        *_list(stage.get("tasks")),
+        *(t["add_step"] for t in then if isinstance(t, dict) and "add_step" in t),
+    ]

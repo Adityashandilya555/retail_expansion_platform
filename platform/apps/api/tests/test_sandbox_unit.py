@@ -512,3 +512,49 @@ def test_explain_reads_start_case_steps_and_people_from_a_field() -> None:
         lines
     )
     assert "    - Review: one of the people in Reviewers" in lines
+
+
+def test_explain_reads_watch_rules() -> None:
+    """Issue 249: a stage's watch under its steps, a flow's at the end."""
+    who = {"department": "bd", "level": 1}
+    big = {"field": "bud", "op": "gt", "value": 5000000}
+    flow = {
+        "key": "f",
+        "name": "Sites",
+        "start": {"performers": [who]},
+        "stages": [
+            {
+                "key": "pe",
+                "name": "PE",
+                "department": "bd",
+                "tasks": [{"id": "b", "name": "Budget", "performer": who}],
+                "watch": [
+                    {
+                        "key": "big",
+                        "when": big,
+                        "then": {"add_step": {"id": "cfo", "name": "CFO", "performer": who}},
+                    }
+                ],
+            }
+        ],
+        "watch": [
+            {
+                "key": "tell",
+                "when": big,
+                "repeat": True,
+                "then": {"notify": [{"to": "initiator", "channel": "email"}]},
+            }
+        ],
+    }
+    wf = {
+        "flows": [flow],
+        "org": {"departments": [{"key": "bd", "name": "BD"}]},
+        "fields": {"bud": {"label": "Budget total"}},
+    }
+    lines = sandbox.explain(wf, "f").splitlines()
+    assert lines[-3:] == [
+        "  - Watch big: the first time Budget total is more than 5000000 mid-stage, opens at once:",
+        "    - CFO: BD L1",
+        "- Watch tell: each time Budget total is more than 5000000 mid-stage, notifies the "
+        "initiator",
+    ]

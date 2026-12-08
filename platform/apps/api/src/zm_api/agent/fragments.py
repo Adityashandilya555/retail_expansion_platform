@@ -20,7 +20,7 @@ from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_compiler.compile import IDENT
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import blocks_in, is_block, sequences, tasks_in
+from zm_schema.blocks import blocks_in, is_block, sequences, stage_steps, tasks_in
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -49,7 +49,7 @@ class _Maps:
 
 def _tasks(stage: Doc) -> list[Doc]:
     """Every task of a stage, those in blocks (#215) included."""
-    return list(tasks_in(stage["tasks"]))
+    return list(tasks_in(stage_steps(stage)))
 
 
 _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\b[a-z][a-z0-9_]*\b""")

@@ -1,0 +1,167 @@
+"""Watch rules: react when a value changes mid-stage (issue 249)."""
+
+import copy
+import re
+
+import pytest
+
+from zm_compiler import compile
+from zm_schema import validate
+from zm_schema.semantics import watch_warnings
+
+from .conftest import TWO_STAGE, doc, watched
+
+BD = "zm_t__store_launch__bd.bpmn"
+INITIATOR = {"initiator": True}
+LEGAL = "zm_t__store_launch__legal.bpmn"
+
+
+def test_a_stage_watch_is_a_non_interrupting_conditional_event_subprocess() -> None:
+    r = compile(doc(watched()), "t")
+    xml = r.bpmn[BD].decode()
+    sub = re.search(r'<bpmn:subProcess id="watch__bud_high".*?</bpmn:subProcess>', xml, re.S)
+    assert sub is not None
+    body = sub[0]
+    assert 'triggeredByEvent="true"' in body
+    assert "setVariable('zm_watch_bud_high_fired', 'true')" in body  # the flag, first
+    assert 'isInterrupting="false"' in body
+    assert 'operaton:variableName="bud_total"' in body
+    assert 'operaton:variableEvents="create, update"' in body
+    assert (
+        "${((bud_total != null &amp;&amp; bud_total &gt; 5000000)) &amp;&amp; "
+        "execution.getVariable('zm_watch_bud_high_fired') != 'true'}"
+    ) in body
+    # the step, inside it, between its start and end
+    assert '<bpmn:userTask id="cfo_ok" name="CFO approval"' in body
+    assert 'sourceRef="watch__bud_high_start" targetRef="cfo_ok"' in body
+    assert 'sourceRef="cfo_ok" targetRef="watch__bud_high_end"' in body
+    # the stage's own flow doesn't touch it
+    assert 'sourceRef="bd_revise" targetRef="done"' in xml
+    # the field reaches the engine from both forms, and the step has a form of its own
+    assert "bud_total" in r.routing_vars["bd_task"]
+    assert "bud_total" in r.routing_vars["bd_revise"]
+    assert "cfo_ok" in r.forms
+
+
+def test_repeat_drops_the_flag() -> None:
+    xml = compile(doc(watched(repeat=True)), "t").bpmn[BD].decode()
+    assert "zm_watch_bud_high_fired" not in xml
+    assert "${(bud_total != null &amp;&amp; bud_total &gt; 5000000)}" in xml
+
+
+def test_a_flow_watch_notifies_from_the_stages_that_fill_its_field() -> None:
+    data = watched()
+    del data["flows"][0]["stages"][0]["watch"]
+    data["flows"][0]["watch"] = [
+        {
+            "key": "bud_note",
+            "when": {"field": "bud_total", "op": "gt", "value": 5000000},
+            "then": {"notify": [{"to": "initiator", "channel": "in_app"}]},
+        }
+    ]
+    r = compile(doc(data), "t")
+    bd = r.bpmn[BD].decode()
+    assert 'sourceRef="watch__bud_note_start" targetRef="watch__bud_note_end"' in bd
+    assert b"watch__" not in r.bpmn[LEGAL]  # Legal fills no budget
+
+
+def test_a_draft_without_watches_compiles_as_before() -> None:
+    assert all(b"watch__" not in x for x in compile(doc(TWO_STAGE), "t").bpmn.values())
+
+
+def errors(data: dict) -> list[str]:
+    return [f"{e.path}: {e.message}" for e in validate(data)]
+
+
+def test_the_watch_is_valid() -> None:
+    assert errors(watched()) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "found"),
+    [
+        (
+            {"when": {"outcome": {"task": "bd_task", "is": "x"}}},
+            "a watch reads only fields",
+        ),
+        ({"when": {"field": "nope", "op": "gt", "value": 1}}, "unknown field 'nope'"),
+        (
+            {
+                "when": {
+                    "all": [
+                        {"field": "bud_total", "op": "gt", "value": 1},
+                        {"field": "site_name", "op": "is_set"},
+                    ]
+                },
+                "repeat": True,
+            },
+            "repeat needs a rule that reads one field",
+        ),
+        (
+            {"then": {"notify": [{"to": "performer", "channel": "email"}]}},
+            "a watch has no performer",
+        ),
+        (
+            {
+                "then": {
+                    "add_step": {"id": "bd_task", "name": "X", "performer": {"initiator": True}}
+                }
+            },
+            "task id 'bd_task' already used",
+        ),
+        (
+            {
+                "then": {
+                    "add_step": {
+                        "id": "cfo_ok",
+                        "name": "CFO",
+                        "performer": {"initiator": True},
+                        "outcomes": [{"id": "a", "label": "A", "to": "bd_revise"}],
+                    }
+                }
+            },
+            "'bd_revise' is in another lane or branch",
+        ),
+        (
+            {
+                "then": {
+                    "add_step": {
+                        "id": "cfo_ok",
+                        "name": "CFO",
+                        "performer": {"initiator": True},
+                        "outcomes": [{"id": "a", "label": "A", "to": "@end"}],
+                    }
+                }
+            },
+            "can't end the stage",
+        ),
+    ],
+)
+def test_watch_errors(change: dict, found: str) -> None:
+    assert any(found in e for e in errors(watched(**change))), errors(watched(**change))
+
+
+def test_a_step_can_not_jump_into_a_watch() -> None:
+    data = watched()
+    data["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
+        {"id": "a", "label": "A", "to": "cfo_ok"}
+    ]
+    assert any("'cfo_ok' is in another lane or branch" in e for e in errors(data))
+
+
+def test_a_flow_watch_can_not_add_a_step_and_keys_are_unique() -> None:
+    data = watched()
+    data["flows"][0]["watch"] = [copy.deepcopy(data["flows"][0]["stages"][0]["watch"][0])]
+    data["flows"][0]["watch"][0]["then"]["add_step"]["id"] = "other"
+    found = errors(data)
+    assert any("a flow's watch only notifies" in e for e in found)
+    assert any("watch key 'bud_high' already used" in e for e in found)
+
+
+def test_a_watch_on_a_field_no_stage_fills_warns() -> None:
+    data = watched(when={"field": "site_name", "op": "is_set"})
+    assert errors(data) == []  # only the start form fills it: valid, but it warns
+    (w,) = watch_warnings(doc(data))
+    assert w.path == "flows[0].stages[0].watch[0].when"
+    assert "no stage fills 'site_name'" in w.message
+    assert watch_warnings(doc(watched())) == []
