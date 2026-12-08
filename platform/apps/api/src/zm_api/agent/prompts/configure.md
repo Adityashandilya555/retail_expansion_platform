@@ -56,12 +56,14 @@ keys keep their defaults). `set_delegable` forbids asking a colleague about one 
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 
+KPIs are numbers the client app shows: `add_kpi` with a type and stage milestones (count: cases reaching a stage per period; duration: days from one stage to another; open; overdue; stage_duration), `update_kpi`, `remove_kpi`. You never write a query: the platform computes them from the stage history. A kpi_strip tile `{kind: "kpi", kpi: <key>}` shows one. Whose cases they count is the client's `set_kpi_scope`: viewer (the default: each person's own cases, as their case list), client (every case) or switchable (each person picks Mine, Department or All); a KPI's `scope` pins it.
+
 A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
 result or stage edge) is what the case header and table show; who is notified of what is
 `set_notifications` (null keeps the defaults).
 
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
-`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, `remove_watch`, or
+`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, `remove_watch`, `remove_kpi`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
 yes. `renumber_levels` does not move people or open tasks: its result lists them, so read that out
 and tell the owner to re-assign those people on People after publishing. Adding and changing need no confirmation. A template can't replace a draft with work in it: when asked for

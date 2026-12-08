@@ -39,7 +39,15 @@ VAULT_POOL = 5  # connections per client vault engine, in each API process
 PREVIEW = "preview"
 """`Problem.code` of every 403 a preview token gets (#185): the shell says "off in preview"."""
 PREVIEW_ROUTES = frozenset(
-    {"/app/me", "/app/ui", "/app/tasks", "/app/tasks/{task_id}", "/app/cases", "/app/cases/{code}"}
+    {
+        "/app/me",
+        "/app/ui",
+        "/app/tasks",
+        "/app/tasks/{task_id}",
+        "/app/cases",
+        "/app/cases/{code}",
+        "/app/kpis",
+    }
 )
 """The only routes a preview token (#42) reaches, GET/HEAD only: each answers it from the draft
 and fixtures (`zm_api.preview`). Add a route here only once it does."""

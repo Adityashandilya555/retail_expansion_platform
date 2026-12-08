@@ -29,7 +29,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from datetime import datetime
-from typing import Annotated, Any, get_args
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
 import jsonpatch
@@ -519,6 +519,14 @@ class ThemeIn(BaseModel):
     """The client's default accent; null = the preset's own."""
 
 
+class KpiScopeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+
+    kpi_scope: Literal["viewer", "client", "switchable"] | None
+    """Whose cases the client's KPIs count (S3-41): `viewer`, each person's own (their case
+    list's); `client`, every case; `switchable`, each person picks. Null: back to `viewer`."""
+
+
 routes = owner_router()
 DRAFT = "/clients/{client_id}/draft"
 
@@ -592,4 +600,20 @@ async def set_theme(body: ThemeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOu
         patch = jsonpatch.make_patch(before, after).patch
         change = {"author_owner_id": owner.owner_id, "tool": "set_theme", "patch": patch}
         await _change(conn, before, {**change, "summary": summary})
+    return await _draft_out(ctx)
+
+
+@routes.patch(DRAFT + "/kpi-scope")
+async def set_kpi_scope(body: KpiScopeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
+    """Whose cases the client's KPIs count (S3-41), as the agent's `set_kpi_scope` sets it."""
+    async with ctx.db.begin() as conn:
+        before = await _draft(conn, lock=True)
+        after = {k: v for k, v in before.items() if k != "kpi_scope"}
+        if body.kpi_scope is not None:
+            after["kpi_scope"] = body.kpi_scope
+        patch = jsonpatch.make_patch(before, after).patch
+        change = {"author_owner_id": owner.owner_id, "tool": "set_kpi_scope", "patch": patch}
+        await _change(
+            conn, before, {**change, "summary": f"KPI scope: {body.kpi_scope or 'viewer'}"}
+        )
     return await _draft_out(ctx)

@@ -259,6 +259,16 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
+def _kpi_tiles(block: str, props: dict[str, Any], kpis: set[str]) -> Iterator[tuple[str, str]]:
+    """(path under `props`, message) for each `kpi` tile of a kpi_strip naming no KPI of the
+    document (S3-41)."""
+    if block != "kpi_strip":
+        return
+    for i, t in enumerate(props.get("tiles", [])):
+        if t.get("kind") == "kpi" and t.get("kpi") not in kpis:
+            yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
+
+
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each case_table tab (S3-36) with the same kind and stage
     as an earlier one: both would be the same `?tab=`, so picking one would pick both."""
@@ -1582,6 +1592,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
                         )
+                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}):
+                        err(
+                            join(bp, "props", at),
+                            f"{on}, region '{key}': block '{ref.block}': {msg}",
+                        )
                     continue
                 newest = max(versions.values(), key=lambda m: m["version"])
                 for e in Draft202012Validator(newest["props"]).iter_errors(ref.props):
@@ -1607,9 +1622,30 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if k.key in kpi_keys:
             err(join(kp, "key"), f"duplicate kpi key '{k.key}'")
         kpi_keys.add(k.key)
+        of_flow = next((f for f in doc.flows if f.key == k.flow), None)
+        if k.flow is not None and of_flow is None:
+            err(join(kp, "flow"), f"unknown flow '{k.flow}'")
+        in_flow = (
+            None
+            if of_flow is None
+            else {
+                *(s.key for s in flat_stage_models(doc, of_flow)),
+                *(s.key for s in of_flow.stages),
+            }
+        )
+        # count and duration's milestones are checked by the agent's KPI tools, not here: releases
+        # published before S3-41 hold KPIs (a count with only `from`) the live gate must pass.
+        # The types S3-41 added take none, and no release before it has them.
         for name, value in (("from", k.from_), ("to", k.to)):
-            if value is not None and value not in stage_keys_all:
+            if value is None:
+                continue
+            if k.type not in ("count", "duration"):
+                err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
+            elif value not in stage_keys_all:
                 err(join(kp, name), f"unknown stage '{value}'")
+            elif in_flow is not None and value not in in_flow:
+                err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
+        check_audience(k.visible_to, join(kp, "visible_to"))
 
     return errs
 

@@ -18,6 +18,7 @@ dependencies = [
     "pyyaml>=6.0",
     "sentry-sdk[fastapi]>=2.75,<3",
     "sqlalchemy[asyncio]>=2.0",
+    "tzdata>=2024.1",  # zoneinfo on slim images without the system zone files (S3-41)
     "uvicorn[standard]>=0.54",
     "zm-compiler",
     "zm-schema",

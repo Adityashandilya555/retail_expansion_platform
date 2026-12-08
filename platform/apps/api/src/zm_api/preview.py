@@ -12,6 +12,8 @@ live release, Operaton and the client's cases:
   numbers, so codes stay unique), open in its stage with the stages before it
   done, start values made up from the start form's field types, and the stage's tasks open.
   A task's id is its id in the draft.
+- KPIs (S3-41) are computed by `kpis.compute`, as live, over a made-up stage history
+  (`kpi_facts`).
 
 No Operaton call and no read of a real case happens in preview.
 """
@@ -27,7 +29,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import auth, cases, publish, releases, scope, tasks
+from zm_api import auth, cases, kpis, publish, releases, scope, tasks
 from zm_api.context import ClientContext, OwnerCtx, Preview, owner_router
 from zm_api.drafts import NO_DRAFT, OwnedClient
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
@@ -328,6 +330,51 @@ def open_task(release: ReleaseRow, who: Preview, task_id: str) -> tuple[tasks.Ta
         view = tasks.TaskView(_item(row, task), {}, case, release, me, False, task_id, form)
         return view, _values(release.workflow, shown, n)
     raise NotFound("No such task")
+
+
+HISTORY = 18
+"""Made-up finished cases per flow behind a preview's KPIs, about one every 20 days."""
+
+
+def kpi_facts(release: ReleaseRow, now: datetime) -> kpis.Facts:
+    """A made-up stage history for the draft's KPIs (S3-41), which `kpis.compute` reads as it
+    reads a client's facts: per flow, HISTORY finished cases spread over the past year, each
+    through every stage in turn, and the fixture cases (one open in each stage, the stages
+    before it done, under the fixtures' codes so a role's scope keeps those it sees: the
+    finished ones are nobody's). Stage lengths vary from 2 to 8 days; the same draft and day give
+    the same numbers."""
+    cases_: list[kpis.CaseSpan] = []
+    runs: list[kpis.Run] = []
+    seqs: Counter[str] = Counter()  # numbered as `_fixtures` numbers them
+
+    def walk(case: str, flow: str, stages: list[dict[str, Any]], end: datetime, i: int) -> None:
+        at = end
+        for j, s in reversed(list(enumerate(stages))):
+            took = timedelta(days=2 + (i * 3 + j * 5) % 7)
+            runs.append(kpis.Run(case, flow, s["key"], at - took, at, "completed"))
+            at -= took
+        cases_.append(kpis.CaseSpan(case, flow, at - timedelta(hours=1), end))
+
+    for flow in tasks.flat_flows(release.workflow):
+        stages, key = flow["stages"], flow["key"]
+        for i in range(HISTORY):
+            walk(f"{key}:done:{i}", key, stages, now - timedelta(days=5 + 20 * i), i)
+        pattern = flow["case_code"]["pattern"]
+        for k, stage in enumerate(stages):
+            seqs[tasks.counter_key(pattern)] += 1
+            case = tasks.case_code(pattern, seqs[tasks.counter_key(pattern)])
+            since = now - timedelta(days=1 + (3 + 4 * k) % 11)
+            walk(case, key, stages[:k], since, k)
+            runs.append(kpis.Run(case, key, stage["key"], since, None, None))
+            opened = min([since, *(r.started_at for r in runs if r.case == case)])
+            cases_ = [c for c in cases_ if c.case != case]
+            cases_.append(kpis.CaseSpan(case, key, opened - timedelta(hours=1), None))
+    return kpis.Facts(cases_, runs)
+
+
+def seen_codes(release: ReleaseRow, who: Preview) -> frozenset[str]:
+    """The fixture cases the role's scope admits, as its case list shows them."""
+    return frozenset(row.code for row, _, _ in _fixtures(release, who))
 
 
 # --- API: POST /owner/clients/{client_id}/preview-token ----------------------------------------
