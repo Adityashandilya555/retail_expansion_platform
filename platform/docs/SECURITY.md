@@ -11,7 +11,7 @@ Where every secret lives, who reads it, and how to rotate it, plus the recurring
 | `SECRETS_ENCRYPTION_KEY_PREVIOUS` | api, worker | the same, only during a key rotation | removed at the end of one |
 | `JWT_SECRET` | api | api: signs and checks access tokens | `openssl rand -hex 32`, set it, redeploy api: everyone signs in again |
 | `PLATFORM_DATABASE_URL` | api, worker | the control plane (registry, owners, provisioning queue) | follow-up (Supabase database passwords are out of scope here) |
-| `SUPABASE_ACCESS_TOKEN` | worker | provisioning, deprovisioning, `check-exposure` | supabase.com → Account → Access Tokens: create, set, then revoke the old one. Test and production share the org token (D16) |
+| `SUPABASE_ACCESS_TOKEN` | worker | provisioning, deprovisioning, `check-exposure`, `history-size` (disk size only, `GET /v1/projects/{ref}/config/disk/util`) | supabase.com → Account → Access Tokens: create, set, then revoke the old one. Test and production share the org token (D16) |
 | `SUPABASE_PLATFORM_SERVICE_ROLE_KEY` | listed in `.env.example` | no code reads it | delete it wherever it is set; a follow-up if something starts needing it |
 | `RAILWAY_API_TOKEN` | worker | provisioning, rotation's variable update | Railway → Project → Settings → Tokens: create, set, delete the old one. A project token works in its own environment only |
 | `ANTHROPIC_API_KEY` | api | the agent loop | console.anthropic.com → API keys: create, set, revoke |
