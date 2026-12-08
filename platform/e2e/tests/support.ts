@@ -101,23 +101,31 @@ export class People {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** Picks `iso` (YYYY-MM-DD) in a date picker (S3-55): opens it, goes up to the decade, then down by year, month, day. */
+/** Picks `iso` (YYYY-MM-DD) in a date picker (S3-55): opens it, goes up to the decade, then down by year, month, day.
+ * Clicks inside the picker are dispatched: a popover near the bottom of the page may reposition as its level changes,
+ * which Playwright's stability wait reads as never settling. */
 async function pickDate(input: Locator, iso: string): Promise<void> {
   const [year = 0, month = 1, day = 1] = iso.split("-").map(Number);
   const page = input.page();
   await input.click();
   // a popover from sm up, a modal at phone width
   const picker = page.locator("[data-dates-dropdown], .mantine-Modal-content").last();
-  await picker.getByRole("button", { name: "Pick a month" }).click(); // month → year
-  await picker.getByRole("button", { name: "Pick a year" }).click(); // year → decade
+  const press = async (name: string | RegExp) => {
+    const button = picker.getByRole("button", { name, exact: true }).first();
+    await button.waitFor();
+    await button.dispatchEvent("click");
+  };
+  await press("Pick a month"); // month → year
+  await press("Pick a year"); // year → decade
+  await picker.getByRole("button", { name: /^\d{4}$/ }).first().waitFor();
   for (let i = 0; i < 20 && (await picker.getByRole("button", { name: String(year), exact: true }).count()) === 0; i++) {
     const first = Number(await picker.getByRole("button", { name: /^\d{4}$/ }).first().textContent());
-    await picker.getByRole("button", { name: year < first ? "Previous decade" : "Next decade" }).click();
+    await press(year < first ? "Previous decade" : "Next decade");
   }
-  await picker.getByRole("button", { name: String(year), exact: true }).click();
-  await picker.getByRole("button", { name: MONTHS[month - 1], exact: true }).click();
-  const label = `${day} ${new Date(year, month - 1, 1).toLocaleString("en-GB", { month: "long" })} ${year}`;
-  await picker.getByRole("button", { name: label, exact: true }).first().click();
+  await press(String(year));
+  await press(MONTHS[month - 1] ?? "");
+  await press(`${day} ${new Date(year, month - 1, 1).toLocaleString("en-GB", { month: "long" })} ${year}`);
+  await picker.waitFor({ state: "hidden" });
 }
 
 /** Fills each field by its label, whatever input draws it; a date as YYYY-MM-DD. */
