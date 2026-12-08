@@ -29,7 +29,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
 import jsonpatch
@@ -45,36 +45,20 @@ from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
 from zm_schema.errors import join
-from zm_schema.models import Decision, Parallel
+from zm_schema.models import Decision, FieldType, Parallel
 from zm_schema.semantics import Place, stage_items, stage_tasks
 from zm_schema.versioning import upgrade
 
 Patch = list[dict[str, Any]]
 NO_DRAFT = "This client has no draft yet"
 
-# The field types @zm/forms draws (`Field` in packages/zm-forms/src/ZmForm.tsx); the rest of
-# zm_schema's FieldType are valid in a draft but show as "Not available in the app yet". A test
-# keeps the two in step.
-V1_RENDERS = frozenset(
-    {
-        "text",
-        "textarea",
-        "number",
-        "currency",
-        "date",
-        "select",
-        "yes_no",
-        "document",
-        "user",
-        # #53: drawn by @zm/forms; a computed field is filled by the API from its formula
-        "checklist",
-        "line_items",
-        "computed",
-    }
-)
-# What a person can fill in the client app: a required field of any other type stops every case
-# at the form that places it (`fill_errors`).
-FILLABLE = V1_RENDERS
+# The field types @zm/forms draws as an input (`Field` in packages/zm-forms/src/ZmForm.tsx): every
+# type since S3-55 but `info`, which the form shows as guidance text with no value. A test keeps
+# the two in step.
+V1_RENDERS = frozenset(get_args(FieldType)) - {"info"}
+# What a person can fill in the client app: a required field of any other type would stop every
+# case at the form that places it (`fill_errors`). `info` holds no value, so it never stops one.
+FILLABLE = V1_RENDERS | {"info"}
 
 
 class ChangeOut(BaseModel):
@@ -523,6 +507,14 @@ class ThemeIn(BaseModel):
     """The client's default accent; null = the preset's own."""
 
 
+class KpiScopeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+
+    kpi_scope: Literal["viewer", "client", "switchable"] | None
+    """Whose cases the client's KPIs count (S3-41): `viewer`, each person's own (their case
+    list's); `client`, every case; `switchable`, each person picks. Null: back to `viewer`."""
+
+
 routes = owner_router()
 DRAFT = "/clients/{client_id}/draft"
 
@@ -596,4 +588,20 @@ async def set_theme(body: ThemeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOu
         patch = jsonpatch.make_patch(before, after).patch
         change = {"author_owner_id": owner.owner_id, "tool": "set_theme", "patch": patch}
         await _change(conn, before, {**change, "summary": summary})
+    return await _draft_out(ctx)
+
+
+@routes.patch(DRAFT + "/kpi-scope")
+async def set_kpi_scope(body: KpiScopeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
+    """Whose cases the client's KPIs count (S3-41), as the agent's `set_kpi_scope` sets it."""
+    async with ctx.db.begin() as conn:
+        before = await _draft(conn, lock=True)
+        after = {k: v for k, v in before.items() if k != "kpi_scope"}
+        if body.kpi_scope is not None:
+            after["kpi_scope"] = body.kpi_scope
+        patch = jsonpatch.make_patch(before, after).patch
+        change = {"author_owner_id": owner.owner_id, "tool": "set_kpi_scope", "patch": patch}
+        await _change(
+            conn, before, {**change, "summary": f"KPI scope: {body.kpi_scope or 'viewer'}"}
+        )
     return await _draft_out(ctx)

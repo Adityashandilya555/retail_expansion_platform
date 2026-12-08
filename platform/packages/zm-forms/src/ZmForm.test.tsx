@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
 import vendorRules from "../../schema/tests/fixtures/vendor_rules.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
+import { pickDate } from "./test/pickDate";
 import type { FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
@@ -200,7 +201,7 @@ describe("legal_dd_checklist", () => {
     renderForm({ schema: { type: "object", properties: {}, "x-zm-show": Object.keys(shapes) }, layout: [], caseLabel: "Site", caseData });
     const panel = screen.getByRole("region", { name: "Site data" });
     const shown = [...panel.querySelectorAll("dd")].map((dd) => dd.textContent);
-    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "2026-11-01 – 2027-10-31", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "1 yes · 0 no · 1 N/A"]);
+    expect(shown).toEqual(["Asha Rao", "12th Main, Indiranagar", "1 Nov 2026 – 31 Oct 2027 (1 yr)", "Rent: 90,000, Deposit: 1,80,000", "corner, metro", "1 yes · 0 no · 1 N/A"]);
   });
 });
 
@@ -467,7 +468,7 @@ describe("field types", () => {
       rent: { type: "number", title: "Rent", "x-zm-type": "currency" },
       opened: { type: "string", format: "date", title: "Opened", "x-zm-type": "date" },
       model: { type: "string", enum: ["kiosk", "cafe"], title: "Model", "x-zm-type": "select", "x-zm-options": [{ id: "kiosk", label: "Kiosk" }, { id: "cafe", label: "Café" }] },
-      checks: { type: "object", title: "Checks", "x-zm-type": "address" },
+      checks: { type: "object", title: "Checks", "x-zm-type": "map" }, // a type this app doesn't know
     },
   };
   const layout = [
@@ -478,9 +479,9 @@ describe("field types", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { user, onSubmit } = renderForm({ schema: ALL, layout, values: { rent: 250000 } });
     expect((screen.getByLabelText(/Rent/) as HTMLInputElement).value).toBe("₹ 2,50,000");
-    expect(screen.getByLabelText(/Opened/).getAttribute("type")).toBe("date");
+    expect((await screen.findByLabelText(/Opened/)).tagName).toBe("BUTTON"); // @mantine/dates' DatePickerInput (S3-55)
     expect(screen.getByLabelText("Checks").getAttribute("placeholder")).toBe("Not available in the app yet");
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("address"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("map"));
     expect(columnCss("Name")).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("50%") });
     expect(columnCss("Rent").sm).toContain("33.3");
 
@@ -488,7 +489,8 @@ describe("field types", () => {
     await user.type(screen.getByLabelText(/Area/), "1200");
     await user.click(screen.getByLabelText(/Model/, { selector: "input" }));
     await user.click(await screen.findByRole("option", { name: "Café" }));
-    await user.type(screen.getByLabelText(/Opened/), "2026-11-01");
+    await user.click(screen.getByLabelText(/Opened/));
+    await pickDate(user, "2026-11-01");
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ name: "Indiranagar", area: 1200, rent: 250000, opened: "2026-11-01", model: "cafe" });
     warn.mockRestore();
@@ -506,14 +508,15 @@ describe("field types", () => {
     warn.mockRestore();
   });
 
-  describe("a required field the app can't fill", () => {
+  // every workflow.json type is drawn since S3-55: these stand for a type a newer release could bring
+  describe("a required field of a type the app doesn't know", () => {
     const CANT: FormSchema = {
       type: "object",
       additionalProperties: false,
       required: ["where", "rooms"],
       properties: {
-        where: { type: "object", title: "Shop address", "x-zm-type": "address" },
-        rooms: { type: "object", title: "Room list", "x-zm-type": "date_range" },
+        where: { type: "object", title: "Shop address", "x-zm-type": "map" },
+        rooms: { type: "object", title: "Room list", "x-zm-type": "floor_plan" },
       },
     };
     const rows = [{ key: "a", title: "Site", rows: [[{ field: "where" }], [{ field: "rooms" }]] }];

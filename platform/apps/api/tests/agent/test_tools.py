@@ -585,6 +585,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "visible_if": None,
             "required_if": None,
             "formula": "",
+            "help": "",
         },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
@@ -602,6 +603,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "visible_if": None,
             "required_if": None,
             "formula": "",
+            "help": "",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -835,6 +837,25 @@ ARGS |= {  # test_date_rule_tools_and_set_schedule runs them on a draft with a d
     "update_date_rule": sent("update_date_rule", {**DATE_RULE, "offset": "P0D"}),
     "remove_date_rule": sent("remove_date_rule", {"key": "renewal"}),
     "set_schedule": sent("set_schedule", {"flow": "store_launch", "schedule": {"every": "P1M"}}),
+}
+KPI = {
+    "key": "legal_days",
+    "label": "Days in Legal",
+    "type": "duration",
+    "from": "legal",
+    "to": "legal",
+    "flow": "store_launch",
+    "per": "month",
+    "compare": None,
+    "stat": "mean",
+    "visible_to": ["management"],
+    "scope": None,
+}
+ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
+    "add_kpi": sent("add_kpi", KPI),
+    "update_kpi": sent("update_kpi", {**KPI, "stat": "median", "compare": "previous_period"}),
+    "remove_kpi": sent("remove_kpi", {"key": "legal_days"}),
+    "set_kpi_scope": sent("set_kpi_scope", {"scope": "switchable"}),
 }
 # every key but `flow` is optional there (a key not given is unchanged): the argument checks below
 # drop and mistype each key, so its row is the bare call, which the other keys' rows extend
@@ -1249,6 +1270,7 @@ def test_update_field_never_changes_a_key(held: SimpleNamespace) -> None:
     assert held.doc == matrix_retail() and held.log == []
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional_one_isnt(
     held: SimpleNamespace,
 ) -> None:
@@ -1263,6 +1285,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "visible_if": None,
         "required_if": None,
         "formula": "",
+        "help": "",
     }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
@@ -1282,6 +1305,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
     assert [c["tool"] for c in held.log] == ["add_field", "update_field", "arrange_form"]
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_validate_lists_a_field_the_app_cant_fill_written_outside_the_log(
     held: SimpleNamespace,
 ) -> None:
@@ -1671,6 +1695,10 @@ NEW_TOOLS = [
     "set_statuses",
     "set_sets_status",
     "set_notifications",
+    "add_kpi",
+    "update_kpi",
+    "remove_kpi",
+    "set_kpi_scope",
 ]
 
 
@@ -2705,6 +2733,34 @@ def test_removing_a_lane_with_tasks_needs_the_owners_yes(held: SimpleNamespace) 
     assert held.doc == matrix_retail()
 
 
+def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespace) -> None:
+    """S3-55: guidance under any field, and an `info` field's text."""
+    note = {
+        "key": "noc_note",
+        "type": "info",
+        "label": "Landlord's NOC",
+        "required": False,
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "help": "Attach the landlord's NOC **on letterhead**.",
+        "validate": None,
+        "visible_if": None,
+        "required_if": None,
+    }
+    assert call(held, "add_field", sent("add_field", note))["ok"]
+    assert held.doc["fields"]["noc_note"] == {
+        "type": "info",
+        "label": "Landlord's NOC",
+        "required": False,
+        "help": "Attach the landlord's NOC **on letterhead**.",
+    }
+    cleared = {k: v for k, v in note.items() if k != "type"} | {"help": ""}
+    assert call(held, "update_field", sent("update_field", cleared))["ok"]
+    assert "help" not in held.doc["fields"]["noc_note"]
+
+
 def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> None:
     """Issue 221: add_field takes validate, visible_if and required_if (a null one is left out);
     add_document_slot takes required_if and the file counts; update_field clears a null rule."""
@@ -2717,6 +2773,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "template_rows": [],
         "seed_from": "",
         "formula": "",
+        "help": "",
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,
@@ -2827,6 +2884,71 @@ def test_date_rule_tools_and_set_schedule(held: SimpleNamespace) -> None:
     bad = {"flow": "vendor_onboarding", "schedule": {"every": "P1M", "zz": 1}}
     assert call(held, "set_schedule", sent("set_schedule", bad))["ok"] is False
     assert "schedule" not in flow()
+
+
+def test_kpi_tools_add_update_and_remove(held: SimpleNamespace) -> None:
+    """S3-41: the agent picks a type and milestones, never SQL; the draft keeps them as given."""
+    kpi = lambda: next((k for k in held.doc["kpis"] if k["key"] == "legal_days"), None)  # noqa: E731
+    added = call(held, "add_kpi", ARGS["add_kpi"])
+    assert added["summary"] == "Added KPI: Days in Legal"
+    assert kpi() == {k: v for k, v in KPI.items() if v is not None}
+    again = call(held, "add_kpi", ARGS["add_kpi"])
+    assert again["ok"] is False and "already exists" in again["summary"]
+    changed = call(held, "update_kpi", ARGS["update_kpi"])
+    assert changed["summary"] == "Updated KPI: legal_days"
+    # median is the default: not written
+    assert kpi() == {
+        **{k: v for k, v in KPI.items() if v is not None and k != "stat"},
+        "compare": "previous_period",
+    }
+    assert call(held, "update_kpi", {**ARGS["update_kpi"], "key": "nope"})["ok"] is False
+    assert call(held, "remove_kpi", ARGS["remove_kpi"])["summary"] == "Removed KPI: legal_days"
+    assert kpi() is None
+    assert call(held, "remove_kpi", ARGS["remove_kpi"])["ok"] is False  # gone
+
+
+def test_the_kpi_scope_is_the_clients_and_a_kpi_can_pin_its_own(held: SimpleNamespace) -> None:
+    """S3-41: viewer (absent), client or switchable for the client; viewer or client per KPI."""
+    assert "kpi_scope" not in held.doc
+    said = call(held, "set_kpi_scope", ARGS["set_kpi_scope"])
+    assert said["summary"] == "KPI scope: switchable" and held.doc["kpi_scope"] == "switchable"
+    call(held, "add_kpi", {**ARGS["add_kpi"], "scope": "client"})
+    assert next(k for k in held.doc["kpis"] if k["key"] == "legal_days")["scope"] == "client"
+    assert call(held, "set_kpi_scope", sent("set_kpi_scope", {"scope": "everyone"}))["ok"] is False
+    assert call(held, "set_kpi_scope", sent("set_kpi_scope", {"scope": None}))["ok"] is True
+    assert "kpi_scope" not in held.doc
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"type": "count"}, "A count KPI takes no 'from'"),
+        ({"type": "duration", "from": None}, "A duration KPI needs 'from'"),
+        ({"type": "open", "from": None}, "A open KPI takes no 'to'"),
+        ({"to": "nowhere"}, "unknown stage 'nowhere'"),
+        ({"flow": "nope"}, "unknown flow 'nope'"),
+        ({"visible_to": ["ghosts"]}, "unknown department 'ghosts'"),
+    ],
+)
+def test_a_kpi_that_cant_be_computed_is_refused(
+    held: SimpleNamespace, change: Doc, said: str
+) -> None:
+    result = call(held, "add_kpi", sent("add_kpi", {**KPI, **change}))
+    assert result["ok"] is False
+    assert said in json.dumps(result), result
+    assert "legal_days" not in [k["key"] for k in held.doc["kpis"]]
+
+
+def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:
+    said = refused(held, "remove_kpi", {"key": "sites_launched"})
+    assert said == "KPI 'sites_launched' is shown by: kpi_strip block on page 'home'"
+    # a KPI no tile shows goes
+    assert call(held, "remove_kpi", sent("remove_kpi", {"key": "stage_days"}))["ok"]
+
+
+def test_remove_department_is_refused_while_a_kpi_shows_to_it(held: SimpleNamespace) -> None:
+    said = refused(held, "remove_department", {"key": "management"})
+    assert "KPI 'stage_days' (audience)" in said
 
 
 def test_remove_flow_refuses_when_a_date_rule_names_it(held: SimpleNamespace) -> None:

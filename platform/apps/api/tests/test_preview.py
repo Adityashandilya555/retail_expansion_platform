@@ -174,6 +174,7 @@ def test_a_preview_never_calls_operaton(
         "/app/tasks/legal_dd_checklist",
         "/app/cases",
         f"/app/cases/{code}",
+        "/app/kpis",
     ):
         assert api.get(path, headers=who).status_code == 200, path
     assert calls == []
@@ -342,6 +343,33 @@ def test_sample_values_follow_the_field_types() -> None:
     assert preview.sample({"type": "select", "label": "S", "options": options}, 1) == "a"
     assert preview.sample({"type": "multi_select", "label": "S", "options": options}, 1) == ["a"]
     assert preview.sample({"type": "document", "label": "LOI"}, 1) is None
+
+
+def test_sample_values_of_the_six_types_the_app_draws_now_are_valid() -> None:
+    """S3-55: each mock value passes its compiled schema and rules, so the preview shows it."""
+    from zm_compiler.forms import field_schema
+    from zm_schema import submission_errors
+    from zm_schema.models import FieldDef
+
+    options = [{"id": "a", "label": "A"}]
+    kinds: list[dict[str, Any]] = [
+        {"type": kind, "label": "X", **({"options": options} if "select" in kind else {})}
+        for kind in ("multi_select", "date_range", "percent", "rating", "address")
+    ]
+    # a percent's own bounds (S3-55 review): above 100, a cut only, a narrow band
+    kinds += [
+        {"type": "percent", "label": "X", "validate": v}
+        for v in ({"min": 150}, {"max": -5}, {"min": 10, "max": 50})
+    ]
+    for field in kinds:
+        kind = field["type"]
+        for n in (1, 7, 250):
+            value = preview.sample(field, n)
+            prop = field_schema("x", FieldDef.model_validate(field))
+            form = {"type": "object", "properties": {"x": prop}}
+            assert value is not None and submission_errors(form, {"x": value}) == [], (kind, n)
+    assert preview.sample({"type": "rating", "label": "R"}, 7) == 2
+    assert preview.sample({"type": "address", "label": "A"}, 3)["pin"] == "560001"
 
 
 # --- criterion 4: preview equals what publish makes live ---------------------------------------

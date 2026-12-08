@@ -29,6 +29,7 @@ from pydantic import (
 # Ids that end up in BPMN element ids and form keys (`zm:<task id>`): an XML-name-safe subset.
 Id = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 Text = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+HelpText = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
 LevelNo = Annotated[int, Field(ge=1)]
 
 
@@ -852,6 +853,9 @@ class FieldDef(_Model):
     """user: who may be picked; unset, the department of the step it assigns, else anyone."""
     multiple: bool = False
     """user: several people (a list of user ids), for a `people_from_field` performer (#250)."""
+    help: HelpText | None = None
+    """Guidance shown under the field's input; an `info` field's body (S3-55). Light formatting:
+    paragraphs (a blank line), `**bold**`, `[links](https://...)` and `- ` bullets."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -913,13 +917,43 @@ class Apps(_Model):
     pages: list[Page] = []
 
 
+KpiScope = Literal["viewer", "client"]
+"""Over whose cases a KPI is counted (S3-41): `viewer`, the cases the person may see (their
+level's scope, as their case list); `client`, every case of the client."""
+
+KpiScopeSetting = Literal["viewer", "client", "switchable"]
+"""The client's KPI scope (S3-41): `viewer` or `client` for everyone, or `switchable`: each
+person picks Mine (`viewer`), Department (the cases that reached their departments) or All."""
+
+
 class Kpi(_Model):
+    """A number the client app shows (blueprint §12), computed in the client's database from
+    stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
+    period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
+    `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
+    open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
+    stage."""
+
     key: Id
     label: Text
-    type: Literal["duration", "count"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
     from_: str | None = Field(default=None, alias="from")
-    """Stage key the measurement starts at."""
+    """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
+    """Stage key the measurement ends at (`count`, `duration`)."""
+    flow: str | None = None
+    """Only this flow's cases; null: every flow's."""
+    per: Literal["month", "week"] | None = None
+    """A series of one point per month or week over the range; null: the value only."""
+    compare: Literal["previous_period"] | None = None
+    """Also the value over the range just before (the tile's delta)."""
+    stat: Literal["median", "mean"] = "median"
+    """How durations are summed up."""
+    visible_to: Audience | None = Field(default=None, min_length=1)
+    """Who gets the KPI, as a nav item's (S3-41); absent: every user."""
+    scope: KpiScope | None = None
+    """Over whose cases, for this KPI only, whatever the person picks; absent: the document's
+    `kpi_scope`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -957,6 +991,9 @@ class WorkflowV1(_Model):
     forms: dict[str, Form] = {}
     apps: Apps = Apps()
     kpis: list[Kpi] = []
+    kpi_scope: KpiScopeSetting | None = None
+    """Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
+    `scope` wins."""
     date_rules: list[DateRule] = []
 
     @model_validator(mode="after")

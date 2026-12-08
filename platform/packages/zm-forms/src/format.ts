@@ -1,0 +1,85 @@
+// How a stored value reads (S3-55), by its field's compiled schema: the form's case data panel and @zm/blocks'
+// case_fields, case_table, case_header and activity all draw values with these.
+import type { FieldSchema } from "./validate";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const number = (n: number) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(n);
+
+/** `YYYY-MM-DD` as its parts, or null for anything else. */
+function parts(iso: unknown): [number, number, number] | null {
+  const m = typeof iso === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso) : null;
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** `2027-04-01` → "1 Apr 2027" (the same everywhere, whatever the browser's locale); anything else as it is. */
+export function dateText(iso: unknown): string {
+  const p = parts(iso);
+  return p ? `${p[2]} ${MONTHS[p[1] - 1]} ${p[0]}` : String(iso ?? "");
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** How long a range lasts, both days counted: "3 yrs", "1 yr 6 mos", "2 mos", "10 days". */
+export function rangeLength(from: string, to: string): string | null {
+  const a = parts(from);
+  const b = parts(to);
+  if (!a || !b || to < from) return null;
+  const end = new Date(Date.UTC(b[0], b[1] - 1, b[2] + 1)); // the day after the last
+  const start = new Date(Date.UTC(a[0], a[1] - 1, a[2]));
+  let months = (end.getUTCFullYear() - start.getUTCFullYear()) * 12 + end.getUTCMonth() - start.getUTCMonth();
+  if (end.getUTCDate() < start.getUTCDate()) months -= 1;
+  if (months <= 0) return plural(Math.round((end.getTime() - start.getTime()) / 86_400_000), "day", "days");
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  return [years && plural(years, "yr", "yrs"), rest && plural(rest, "mo", "mos")].filter(Boolean).join(" ");
+}
+
+/** A date range `{from, to}`: "1 Apr 2027 – 31 Mar 2030 (3 yrs)". */
+export function rangeText(v: { from?: unknown; to?: unknown }): string {
+  const length = typeof v.from === "string" && typeof v.to === "string" ? rangeLength(v.from, v.to) : null;
+  return `${dateText(v.from) || "…"} – ${dateText(v.to) || "…"}${length ? ` (${length})` : ""}`;
+}
+
+export type Address = { text?: string; line1?: string; line2?: string; city?: string; state?: string; pin?: string; lat?: number; lng?: number };
+
+/** The one line an address's parts make: "12 SV Road, Andheri West, Mumbai, Maharashtra 400058". */
+export function composeAddress(a: Address): string {
+  const region = [a.state, a.pin].filter(Boolean).join(" ");
+  return [a.line1, a.line2, a.city, region].map((s) => (s ?? "").trim()).filter(Boolean).join(", ");
+}
+
+/** An address on one line with its PIN: its `text` (an address stored before its parts has only that). */
+export function addressText(a: Address): string {
+  const line = a.text || composeAddress(a);
+  return a.pin && !line.includes(a.pin) ? `${line} ${a.pin}` : line;
+}
+
+/** A rating out of 5: "★ 4/5". */
+export const ratingText = (n: number) => `★ ${n}/5`;
+
+/** A percent as stored (12.5 means 12.5 %): "12.5 %". */
+export const percentText = (n: number) => `${number(n)} %`;
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A value as text by its field's type (`x-zm-type`) and options; null when the type doesn't decide it, so the caller
+ * draws it its own way. */
+export function typedText(field: FieldSchema | undefined, value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const label = (id: unknown) => field?.["x-zm-options"]?.find((o) => o.id === id)?.label;
+  switch (field?.["x-zm-type"]) {
+    case "percent":
+      return typeof value === "number" ? percentText(value) : null;
+    case "rating":
+      return typeof value === "number" ? ratingText(value) : null;
+    case "date_range":
+      return isObject(value) ? rangeText(value) : null;
+    case "address":
+      return isObject(value) ? addressText(value as Address) : null;
+    case "multi_select":
+      return Array.isArray(value) ? value.map((id) => label(id) ?? String(id)).join(", ") : null;
+    default:
+      return null;
+  }
+}
