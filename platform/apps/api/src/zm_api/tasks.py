@@ -18,7 +18,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Container, Iterable, Iterator, Mapping
+from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -361,7 +361,7 @@ def for_each_field(workflow: Mapping[str, Any], task_def_key: str) -> str | None
     task_id = task_def_key.split("__appr_", 1)[0]
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
-            for block in blocks_in(stage["tasks"]):
+            for block in blocks_in(stage.get("tasks", [])):
                 if "for_each" in block and any(
                     t["id"] == task_id for t in steps_in(block["steps"])
                 ):
@@ -585,21 +585,62 @@ def encodes_lists(workflow: Mapping[str, Any]) -> bool:
     return isinstance(version, int) and version >= 2
 
 
+def count_names(workflow: Mapping[str, Any]) -> set[str]:
+    """Issue 218: the routing names that are a for-each's item count (`<field>_count`), sent
+    from the list field's value; never a field of that name (semantics refuses one)."""
+    return {
+        count_var(str(block["for_each"]))
+        for flow in flat_flows(workflow)
+        for stage in flow["stages"]
+        for block in blocks_in(stage.get("tasks", []))
+        if "for_each" in block
+    }
+
+
+async def case_counts(
+    conn: AsyncConnection, case_ids: list[UUID], workflow: Mapping[str, Any]
+) -> dict[UUID, dict[str, int]]:
+    """Issue 218: each case's item count of every for-each of `workflow`, from its field's latest
+    value. A form sends it as it fills the field; a case that got the field before the for-each
+    (a move to a newer release, a reopen) gets it from here instead."""
+    names = sorted(count_names(workflow))
+    out: dict[UUID, dict[str, int]] = {c: dict.fromkeys(names, 0) for c in case_ids}
+    if not names or not case_ids:
+        return out
+    rows = await conn.execute(
+        text(
+            "select distinct on (case_id, field) case_id, field, value from app.case_values"
+            " where case_id = any(:c) and field = any(:f) order by case_id, field, at desc, id desc"
+        ),
+        {"c": case_ids, "f": [n.removesuffix("_count") for n in names]},
+    )
+    for r in rows:
+        out[r.case_id][count_var(r.field)] = for_each_count(r.value)
+    return out
+
+
 def routing_values(
-    names: Iterable[str], values: Mapping[str, Any], *, encode: bool = True
+    names: Iterable[str],
+    values: Mapping[str, Any],
+    *,
+    encode: bool = True,
+    counts: Collection[str] = (),
 ) -> dict[str, Any]:
     """The routing variables (D5) present in `values`; a name left out is not sent, so it keeps
     what an earlier form set (every one starts as null with the case). With `encode` (a v2
     release, `encodes_lists`), options and checklists go comma-wrapped and a document as its key
     (`engine_value`, #214); other objects and lists, and a string longer than Operaton's text
     column, go as null: the full value stays with us. A list of user ids (a `multiple` user
-    field, #250) goes comma-joined, as `operaton:candidateUsers` reads it."""
+    field, #250) goes comma-joined, as `operaton:candidateUsers` reads it. A name in `counts`
+    (`count_names`) goes as its list field's item count, a Long, when that field is present."""
     out: dict[str, Any] = {}
     for name in names:
-        if name not in values:
-            base = name.removesuffix("_count")  # issue 218: a for-each's items, as a Long
-            if name == count_var(base) and base in values:
+        if name in counts:
+            base = name.removesuffix("_count")
+            if base in values:
                 out[name] = for_each_count(values[base])
+            continue
+        if name not in values:
             continue
         value = values[name]
         if (ids := _joined_ids(value)) is not None:
@@ -835,7 +876,10 @@ async def _start_case(
     engine_values = {
         **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
         **routing_values(
-            release.routing_vars.get(key, []), values, encode=encodes_lists(release.workflow)
+            release.routing_vars.get(key, []),
+            values,
+            encode=encodes_lists(release.workflow),
+            counts=count_names(release.workflow),
         ),
         # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
         "initiator": str(user_id),
@@ -972,7 +1016,7 @@ async def _items(
     """Tasks → (item, case, stage), in one Operaton call and two queries whatever the count.
     `TaskDto` has no business key, so it comes from the tasks' process instances (stage processes
     get it from their call activity). Tasks of no case of ours are left out. A task inside a
-    for-each block costs one more call and one query (`_for_each_items`)."""
+    for-each block costs one engine call each and one query (`_for_each_items`)."""
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
     )
@@ -1012,6 +1056,10 @@ async def _items(
     return await _for_each_items(ctx, out, workflows, in_blocks) if in_blocks else out
 
 
+LABEL_CALLS = 8
+"""How many `loopCounter` reads one task list sends to the engine at once (issue 218)."""
+
+
 async def _for_each_items(
     ctx: ClientContext,
     found: list[tuple[TaskItem, Case, dict[str, Any] | None]],
@@ -1020,10 +1068,21 @@ async def _for_each_items(
 ) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
     """Each task inside a for-each block (`keys`: task id → the block's field) named with its
     item (issue 218): the case's value of the field at the task's `loopCounter`, the engine's
-    instance number."""
-    counters = await asyncio.gather(
-        *(ctx.operaton.task_variable(task_id, "loopCounter") for task_id in keys)
-    )
+    instance number. One engine call per such task, `LABEL_CALLS` at a time; a task whose call
+    fails keeps no label rather than failing the list.
+    shortcut: the label reads the field's latest value, so a correction of the list while the
+    block runs shifts the labels; snapshot the items at the block's start if that happens."""
+    gate = asyncio.Semaphore(LABEL_CALLS)
+
+    async def counter(task_id: str) -> Any:
+        async with gate:
+            try:
+                return await ctx.operaton.task_variable(task_id, "loopCounter")
+            except ApiError:
+                _log.warning("no item label for a for-each task: the engine call failed")
+                return None
+
+    counters = await asyncio.gather(*(counter(task_id) for task_id in keys))
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
@@ -1382,13 +1441,15 @@ class Submission:
     submitted_by: UUID
     idempotency_key: str
 
-    def engine_values(self, names: Iterable[str], *, encode: bool = True) -> dict[str, Any]:
+    def engine_values(
+        self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
+    ) -> dict[str, Any]:
         merged = dict(self.values)
         if self.outcome is not None:
             merged[f"{self.form_key}_outcome"] = self.outcome
         if self.comment is not None:
             merged[f"{self.form_key}_comment"] = self.comment
-        return routing_values(names, merged, encode=encode)
+        return routing_values(names, merged, encode=encode, counts=counts)
 
 
 _SUB_COLUMNS = (
@@ -1524,18 +1585,23 @@ async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
     """The case's submissions the engine took or may have taken, oldest first, as approval
     progress reads them (#52); a failed one never happened."""
     async with ctx.db.connect() as conn:
-        rows = await conn.execute(
-            text(
-                "select s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
-                " from app.submissions s left join app.users u on u.id = s.submitted_by"
-                # a submission the engine took but not committed yet still starts a round, so a
-                # resubmission awaiting the reconciler never shows the old round's decisions
-                " where s.case_id = :c and s.status in ('pending', 'completed', 'committed')"
-                " order by s.created_at, s.id"
-            ),
-            {"c": case_id},
-        )
-        return [dict(r) for r in rows.mappings()]
+        return await decisions_in(conn, case_id)
+
+
+async def decisions_in(conn: AsyncConnection, case_id: UUID) -> list[dict[str, Any]]:
+    """`decisions` in the caller's transaction, each with its submission `id`."""
+    rows = await conn.execute(
+        text(
+            "select s.id, s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
+            " from app.submissions s left join app.users u on u.id = s.submitted_by"
+            # a submission the engine took but not committed yet still starts a round, so a
+            # resubmission awaiting the reconciler never shows the old round's decisions
+            " where s.case_id = :c and s.status in ('pending', 'completed', 'committed')"
+            " order by s.created_at, s.id"
+        ),
+        {"c": case_id},
+    )
+    return [dict(r) for r in rows.mappings()]
 
 
 SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
@@ -1580,9 +1646,7 @@ async def _deciders(
     step = approvals.step_of(workflow, key)
     if step is None or policy.mode(step.approval["chain"][step.ids.index(key)]) == "one":
         return Counter()
-    seen = await decisions(ctx, case.id)
-    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
-    this_round = seen[starts[-1] + 1 :] if starts else seen
+    this_round = approvals.this_round(step, await decisions(ctx, case.id))
     return Counter(d["submitted_by"] for d in this_round if d["task_def_key"] == key)
 
 
@@ -1715,6 +1779,7 @@ async def submit(
             sub.engine_values(
                 view.release.routing_vars.get(key, []),
                 encode=encodes_lists(view.release.workflow),
+                counts=count_names(view.release.workflow),
             ),
         )
     except ApiError as e:
@@ -1747,14 +1812,14 @@ LOCK_RETRIES = 3
 
 
 async def _complete(ctx: ClientContext, task_id: str, values: Mapping[str, Any]) -> None:
-    """Complete the task, again on an `OptimisticLockingException`: parallel instances of one
+    """Complete the task, again when it lost an optimistic lock: parallel instances of one
     step (issue 218) update the same counters, and the engine took none of the losing try."""
     for attempt in range(LOCK_RETRIES):
         try:
             await ctx.operaton.complete(task_id, values)
             return
         except OperatonError as e:
-            if e.upstream_type != "OptimisticLockingException" or attempt == LOCK_RETRIES - 1:
+            if not e.locked or attempt == LOCK_RETRIES - 1:
                 raise
             await asyncio.sleep(0.05 * (attempt + 1))
 
@@ -1863,14 +1928,16 @@ async def _engine_values(ctx: ClientContext, sub: Submission) -> dict[str, Any]:
         row = (
             await conn.execute(
                 text(
-                    "select routing_vars -> :k as names, workflow -> 'schema_version' as version"
-                    " from app.releases where version = :v"
+                    "select routing_vars -> :k as names, workflow from app.releases"
+                    " where version = :v"
                 ),
                 {"k": sub.form_key, "v": sub.release_version},
             )
         ).one_or_none()
-    names, version = (row.names, row.version) if row else (None, None)
-    return sub.engine_values(list(names or []), encode=encodes_lists({"schema_version": version}))
+    names, workflow = (row.names, row.workflow) if row else (None, {})
+    return sub.engine_values(
+        list(names or []), encode=encodes_lists(workflow), counts=count_names(workflow)
+    )
 
 
 async def _bump_attempts(ctx: ClientContext, submission_id: UUID) -> None:

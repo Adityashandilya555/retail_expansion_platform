@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, tasks
 from zm_api.context import ClientContext
+from zm_schema import approvals as policy
 
 BELL = 50
 """How many notifications the bell lists."""
@@ -51,16 +52,26 @@ def _task(workflow: Mapping[str, Any], flow_key: str, task_id: str) -> dict[str,
 
 
 def effects(
-    workflow: Mapping[str, Any], flow_key: str, task_def_key: str, outcome: str | None
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    task_def_key: str,
+    outcome: str | None,
+    ends: bool = True,
 ) -> Effects:
     """The status and events of a decision on `task_def_key` (a task, or one of an approval's
     steps) with `outcome`. An outcome's `sets_status` wins over its task's; an approval sets
-    `approved` only on the last step of its chain, `rejected` and `sent_back` on any."""
+    `approved` only on the last step of its chain, `rejected` and `sent_back` on any. Issue 218:
+    an approve that doesn't end its N-of-M step (`ends` False) sets nothing, nor does one item's
+    approval inside a for-each: it doesn't approve the case."""
     step = approvals.step_of(workflow, task_def_key)
     if step is not None:
         sets = step.approval.get("sets_status") or {}
         if outcome == "approve":
-            if task_def_key != step.ids[-1]:
+            if (
+                task_def_key != step.ids[-1]
+                or not ends
+                or tasks.for_each_field(workflow, task_def_key) is not None
+            ):
                 return Effects()
             return Effects(sets.get("approved"), ["approved"])
         if outcome == "reject":
@@ -143,7 +154,14 @@ async def record_commit(
 ) -> None:
     """A committed decision's status and events, in the commit's transaction."""
     at = at or datetime.now(UTC)
-    found = effects(workflow, flow_key, task_def_key, outcome)
+    step = approvals.step_of(workflow, task_def_key)
+    ends = True
+    if step is not None and outcome == "approve" and task_def_key == step.ids[-1]:
+        link = step.approval["chain"][-1]
+        if policy.mode(link) != "one":
+            seen = await tasks.decisions_in(conn, case_id)
+            ends = approvals.ends_step(step, task_def_key, seen, submission_id)
+    found = effects(workflow, flow_key, task_def_key, outcome, ends)
     stage = tasks.stage_of(workflow, task_def_key)
     where: dict[str, Any] = {
         "task_id": task_id,

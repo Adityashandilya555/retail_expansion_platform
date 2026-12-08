@@ -32,6 +32,13 @@ def mode(link: Mapping[str, Any]) -> str:
     return str(link.get("mode") or "one")
 
 
+def needed(link: Mapping[str, Any]) -> int:
+    """How many approvals end the link's step (issue 218): its `k`, every one of its `of`, or 1."""
+    if mode(link) == "at_least":
+        return int(link.get("k") or 1)
+    return int(link.get("of") or 1) if mode(link) == "all" else 1
+
+
 def up_var(n: int) -> str:
     """The case variable holding the group `n` levels above the initiator, set at case start."""
     return f"initiator_up_{n}"

@@ -111,13 +111,23 @@ def test_a_form_filling_a_for_each_field_sends_its_count_as_a_long() -> None:
         "rows": [{"label": "x", "amount": 1}],
         "empty": None,
     }
-    names = ["stores_count", "checks_count", "rows_count", "empty_count", "other_count"]
-    assert tasks.routing_values(names, values) == {
+    counts = ["stores_count", "checks_count", "rows_count", "empty_count", "other_count"]
+    assert tasks.routing_values(counts, values, counts=counts) == {
         "stores_count": 3,
         "checks_count": 2,
         "rows_count": 1,
         "empty_count": 0,  # cleared: no item, not "keep the old count"
     }
+    # a real field named `<x>_count`, left empty, keeps its value: it's no for-each's count
+    assert tasks.routing_values(["stores_count"], values) == {}
+
+
+def test_the_count_names_are_the_for_each_fields() -> None:
+    wf, _, _ = _step([{"approver": {"department": "bd", "level": 2}}])
+    assert tasks.count_names(wf) == set()
+    stage = wf["flows"][0]["stages"][0]
+    stage["tasks"] = [{"key": "each", "for_each": "stores", "steps": stage["tasks"][:1]}]
+    assert tasks.count_names(wf) == {"stores_count"}
 
 
 def test_a_task_inside_a_for_each_is_named_with_its_item() -> None:
@@ -165,7 +175,9 @@ def test_a_parallel_completion_is_tried_again_after_an_optimistic_lock() -> None
         async def complete(self, task_id: str, _values: Any) -> None:
             calls.append(task_id)
             if len(calls) == 1:
-                raise OperatonError("complete", 500, "OptimisticLockingException")
+                lost = OperatonError("complete", 500, "RestException")
+                lost.upstream_code = 1  # what the engine sends for a lost lock
+                raise lost
 
     asyncio.run(tasks._complete(SimpleNamespace(operaton=Engine()), "t", {}))  # type: ignore[arg-type]
     assert calls == ["t", "t"]
@@ -176,3 +188,99 @@ def test_a_parallel_completion_is_tried_again_after_an_optimistic_lock() -> None
 
     with pytest.raises(OperatonError):
         asyncio.run(tasks._complete(SimpleNamespace(operaton=Refusing()), "t", {}))  # type: ignore[arg-type]
+
+
+def test_a_failing_item_lookup_leaves_the_task_unlabelled() -> None:
+    """Issue 218 review: one engine error must not fail the whole inbox."""
+    wf, tid, _ = _step([{"approver": {"department": "bd", "level": 2}}])
+    wf["fields"]["stores"] = {"type": "multi_select", "label": "Stores", "options": []}
+
+    class Engine:
+        async def task_variable(self, _task_id: str, _name: str) -> Any:
+            raise OperatonError("task_variable", 502, None)
+
+    item = SimpleNamespace(id="t1")
+    case = SimpleNamespace(id=uuid.uuid4(), release_version=7)
+
+    class Conn:
+        async def execute(self, *_a: Any, **_k: Any) -> list[Any]:
+            return []
+
+    class Db:
+        def connect(self) -> Any:
+            class Ctx:
+                async def __aenter__(self) -> Conn:
+                    return Conn()
+
+                async def __aexit__(self, *_a: Any) -> None:
+                    return None
+
+            return Ctx()
+
+    ctx = SimpleNamespace(operaton=Engine(), db=Db())
+    out = asyncio.run(
+        tasks._for_each_items(ctx, [(item, case, None)], {7: wf}, {"t1": "stores"})  # type: ignore[arg-type]
+    )
+    assert out == [(item, case, None)]
+
+
+def _round(tid: str, step: str, *outcomes: str) -> list[dict[str, Any]]:
+    """The task submitted, then one decision of `step` per outcome, oldest first."""
+    rows = [{"id": "s0", "task_def_key": tid, "outcome": None}]
+    return rows + [
+        {
+            "id": f"s{i}",
+            "task_def_key": step,
+            "outcome": o,
+            "submitted_by": uuid.uuid4(),
+            "name": f"P{i}",
+            "created_at": None,
+        }
+        for i, o in enumerate(outcomes, 1)
+    ]
+
+
+def test_only_the_kth_approval_ends_an_n_of_m_step_and_sets_approved() -> None:
+    """Review of issue 218: 2 of 3 is approved at the second approval, not the first."""
+    from zm_api import approvals, notifications
+
+    wf, tid, step = _step(N_OF_M)
+    s = approvals.step_of(wf, step)
+    assert s is not None
+    seen = _round(tid, step, "approve", "approve", "approve")
+    assert [approvals.ends_step(s, step, seen, f"s{i}") for i in (1, 2, 3)] == [
+        False,
+        True,
+        False,
+    ]
+    flow = wf["flows"][0]["key"]
+    assert notifications.effects(wf, flow, step, "approve", ends=False).kinds == []
+    assert notifications.effects(wf, flow, step, "approve").kinds == ["approved"]
+    assert notifications.effects(wf, flow, step, "reject").kinds == ["rejected"]
+
+
+def test_an_n_of_m_step_shows_pending_until_its_kth_approval() -> None:
+    """Review of issue 218: one approval of 2-of-3 isn't the step approved."""
+    from zm_api import approvals
+
+    wf, tid, step = _step(N_OF_M)
+    s = approvals.step_of(wf, step)
+    assert s is not None
+    [one] = approvals.chain(s, _round(tid, step, "approve"))
+    assert one.status == "pending" and one.by is None
+    seen = _round(tid, step, "approve", "approve")
+    [two] = approvals.chain(s, seen)
+    assert two.status == "approved" and two.by == seen[2]["submitted_by"]
+    [no] = approvals.chain(s, _round(tid, step, "approve", "reject"))
+    assert no.status == "rejected"
+
+
+def test_one_items_approval_inside_a_for_each_doesnt_approve_the_case() -> None:
+    from zm_api import notifications
+
+    wf, tid, step = _step([{"approver": {"department": "bd", "level": 2}}])
+    stage = wf["flows"][0]["stages"][0]
+    stage["tasks"] = [{"key": "each", "for_each": "stores", "steps": stage["tasks"][:1]}]
+    flow = wf["flows"][0]["key"]
+    assert notifications.effects(wf, flow, step, "approve").kinds == []
+    assert notifications.effects(wf, flow, step, "reject").kinds == ["rejected"]

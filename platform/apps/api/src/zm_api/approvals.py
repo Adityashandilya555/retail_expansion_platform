@@ -127,6 +127,30 @@ def approver_name(
     return fields.get(a["from_field"], a["from_field"])
 
 
+def this_round(step: Step, decisions: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The decisions after the approved task's last submission: a send back, and the task
+    again, starts a new round."""
+    seen = list(decisions)
+    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
+    return seen[starts[-1] + 1 :] if starts else seen
+
+
+def ends_step(
+    step: Step, key: str, decisions: Iterable[Mapping[str, Any]], submission_id: Any
+) -> bool:
+    """Issue 218: whether approval `submission_id` on step `key` ends it: always for mode one;
+    for an N-of-M step only the round's k-th approval (the engine then closes the others)."""
+    link = step.approval["chain"][step.ids.index(key)]
+    if policy.mode(link) == "one":
+        return True
+    approves = [
+        d["id"]
+        for d in this_round(step, decisions)
+        if d["task_def_key"] == key and d["outcome"] == "approve"
+    ]
+    return submission_id in approves and approves.index(submission_id) == policy.needed(link) - 1
+
+
 def chain(
     step: Step,
     decisions: Iterable[Mapping[str, Any]],
@@ -135,15 +159,25 @@ def chain(
     current_step: str | None = None,
 ) -> list[Link]:
     """Each approver's state in the current round: the decisions after the approved task's last
-    submission (a send back, and the task again, starts a new round). `decisions`: the case's
+    submission (a send back, and the task again, starts a new round). An N-of-M step (issue 218)
+    is pending until its k-th approval or its first other decision. `decisions`: the case's
     submissions the engine took or may have taken (not failed), oldest first, with
     `task_def_key`, `outcome`, `submitted_by`, `name`, `created_at`. `current_step`: the open
     step, so the conditional steps before it that were never decided show as skipped."""
-    seen = list(decisions)
-    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
-    current = seen[starts[-1] + 1 :] if starts else seen
-    latest = {d["task_def_key"]: d for d in current if d["task_def_key"] in step.ids}
     links = step.approval["chain"]
+    current = this_round(step, decisions)
+    latest: dict[str, Mapping[str, Any]] = {}
+    for aid, link in zip(step.ids, links, strict=True):
+        mine = [d for d in current if d["task_def_key"] == aid]
+        if mine and policy.mode(link) == "one":
+            latest[aid] = mine[-1]
+            continue
+        approves = [d for d in mine if d["outcome"] == "approve"]
+        ending = next((d for d in mine if d["outcome"] != "approve"), None)
+        if ending is None and len(approves) >= policy.needed(link):
+            ending = approves[policy.needed(link) - 1]  # issue 218: decided at the k-th approve
+        if ending is not None:
+            latest[aid] = ending
     reached = step.ids.index(current_step) if current_step in step.ids else 0
     out = []
     for i, (aid, link) in enumerate(zip(step.ids, links, strict=True)):

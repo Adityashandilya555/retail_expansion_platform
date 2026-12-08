@@ -392,7 +392,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
     def check_for_each(b: ForEachBlock, path: str, before: set[str]) -> None:
         """Issue 218: a list field filled before the block; inside, nothing the engine would share
-        between the items at once (a case opened, an N-of-M count) or that ends the stage."""
+        between the items at once (a case opened, an N-of-M count, a chain's rounds, the case's
+        approved status) or that ends the stage."""
         at = join(path, "for_each")
         f = doc.fields.get(b.for_each)
         if f is None or f.type not in FOR_EACH_TYPES:
@@ -412,6 +413,17 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         join(ip, "approval.on_reject"),
                         "inside a for-each a reject can't end the stage: close the case, or send "
                         "it back to a step of the block",
+                    )
+                if len(inner.approval.chain) > 1:  # rounds are per task id, not per item
+                    err(
+                        join(ip, "approval.chain"),
+                        "inside a for-each an approval has one step: chain the steps after it",
+                    )
+                if inner.approval.sets_status and inner.approval.sets_status.approved:
+                    err(
+                        join(ip, "approval.sets_status.approved"),
+                        "one item's approval doesn't approve the case: set the status after the "
+                        "block",
                     )
                 for ci, step in enumerate(inner.approval.chain):
                     if step.mode != "one":
@@ -663,6 +675,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     # what a field so named would read instead of its value: EL words, the engine's own objects,
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
+    # issue 218: the fields filled inside the for-each being walked. Every item writes them to
+    # the one case at once, so nothing inside may read them back (rules, show, assignees, SLAs)
+    each_filled: set[str] = set()
+    EACH_WHY = "is filled inside the for-each, and every item overwrites it"
     unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
     unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
     all_stage_keys = {s.key for s in units_stages}
@@ -763,6 +779,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
+        for key, read in (("field", c.field), ("value.field", getattr(c.value, "field", None))):
+            if rules and read in each_filled:
+                err(join(path, key), f"'{read}' {EACH_WHY}: a rule inside it can't read it")
 
     # ── form rules (#221): a field's or a section's visible_if and required_if read only the
     # fields of each form that places it (the form shows and hides them as it is filled), and a
@@ -1169,6 +1188,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     err(join(tp, "show", shi), f"unknown field '{key}'")
                 elif key not in before:
                     err(join(tp, "show", shi), f"field '{key}' is not filled by an earlier step")
+                elif key in each_filled:
+                    err(join(tp, "show", shi), f"'{key}' {EACH_WHY}: show it after the block")
+            assignees = [(join(tp, "performer"), t.performer)] + [
+                (join(tp, "approval.chain", ci, "approver"), step.approver)
+                for ci, step in enumerate(t.approval.chain if t.approval else [])
+            ]
+            for at, who in assignees:
+                for attr in ("from_field", "people_from_field"):
+                    read = getattr(who, attr, None)
+                    if rules and read in each_filled:
+                        err(join(at, attr), f"'{read}' {EACH_WHY}: it can't assign a step")
+            due = getattr(t.sla.due if t.sla else None, "field", None)
+            if rules and due in each_filled:
+                err(join(tp, "sla.due.field"), f"'{due}' {EACH_WHY}: it can't set a due date")
             mine = form_fields.get(t.form, set()) if t.form else set()
             if t.sla is not None:
                 check_sla(t.sla, join(tp, "sla"), t, None, before)
@@ -1231,7 +1264,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     decided = set.intersection(*(d for _, d in ends))
                 elif isinstance(item, ForEachBlock):  # none of it is sure to run: no items
                     check_for_each(item, ip, before)
+                    each_filled.update(
+                        f
+                        for t, _, _ in stage_items(item.steps, ip, Place(()))
+                        if isinstance(t, Task) and t.form
+                        for f in form_fields.get(t.form, set())
+                    )
                     walk(item.steps, join(ip, "steps"), before, decided)
+                    each_filled.clear()  # a for-each holds no for-each
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)

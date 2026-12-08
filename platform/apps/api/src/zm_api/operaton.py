@@ -87,6 +87,17 @@ class OperatonError(ApiError):
         self.upstream_message: str | None = None
         """What the engine said (`message`), set where the answer was read; for callers that show
         it to a person (a refused repair, #243)."""
+        self.upstream_code: int | None = None
+        """The engine's error `code`, set with the message: a RestException's is its cause's
+        (rest/exception/ExceptionHandlerHelper.java:58-72 at v2.2.2)."""
+
+    @property
+    def locked(self) -> bool:
+        """Lost an optimistic lock: another transaction changed the same rows. Task complete
+        rethrows it as a RestException (sub/task/impl/TaskResourceImpl.java:130-132 at v2.2.2),
+        so the type alone misses it; the code survives (OPTIMISTIC_LOCKING is 1,
+        impl/errorcode/BuiltinExceptionCode.java:36 at v2.2.2)."""
+        return self.upstream_type == "OptimisticLockingException" or self.upstream_code == 1
 
 
 def variables(values: Mapping[str, Any]) -> dict[str, Json]:
@@ -165,6 +176,8 @@ class OperatonClient:
                     op, status, kind, details if isinstance(details, dict) else None
                 )
                 refused.upstream_message = message or None
+                code = upstream.get("code")
+                refused.upstream_code = code if isinstance(code, int) else None
                 raise refused
             if not response.content:
                 return None
@@ -309,7 +322,7 @@ class OperatonClient:
                 return
             except OperatonError as e:
                 # a stage start runs as a job (#261): the job executor may hold the instance's row
-                if e.upstream_type != "OptimisticLockingException" or attempt == 4:
+                if not e.locked or attempt == 4:
                     raise
                 await asyncio.sleep(0.2 * (attempt + 1))
 

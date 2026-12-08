@@ -18,6 +18,7 @@ an edit's `summary` is its change chip, and a done edit adds its `change_id` (th
 
 import copy
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
@@ -1147,8 +1148,14 @@ def _take(doc: Doc, task_id: str) -> Patch:
     seq = path.rpartition("/")[0]
     if len(JsonPointer(seq).resolve(doc)) > 1:
         return [{"op": "remove", "path": path}]
-    block_at, _, lane = seq.rpartition("/lanes/")
-    if block_at:
+    if seq.endswith("/steps") and "for_each" in JsonPointer(seq[: -len("/steps")]).resolve(doc):
+        block = JsonPointer(seq[: -len("/steps")]).resolve(doc)["key"]
+        raise UnprocessableContent(
+            f"'{task_id}' is the only step of for-each '{block}': add another step to it first,"
+            " or remove the block with remove_step_block"
+        )
+    if in_lane := re.fullmatch(r"(.*)/lanes/(\d+)", seq):  # the lane's own sequence
+        block_at, lane = in_lane.groups()
         lanes = JsonPointer(block_at).resolve(doc)["lanes"]
         if len(lanes) > 2:
             return [{"op": "remove", "path": seq}]
@@ -1790,7 +1797,8 @@ def add_decision(doc: Doc, a: DecisionIn) -> Patch:
 def update_decision(doc: Doc, a: DecisionChanges) -> Patch:
     at, block = _step_block(doc, a.flow, a.stage, a.key)
     if "branches" not in block:
-        raise UnprocessableContent(f"'{a.key}' is a parallel block, not a decision")
+        kind = "for-each" if "for_each" in block else "parallel block"
+        raise UnprocessableContent(f"'{a.key}' is a {kind}, not a decision")
     old = block["branches"]
     if not a.branches:
         raise UnprocessableContent("A decision needs a branch: remove it with remove_step_block")

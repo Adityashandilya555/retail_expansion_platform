@@ -267,8 +267,11 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
     if step is not None:
-        decided = [] if made_up is not None else await tasks.decisions(ctx, view.case.id)
         wf = view.release.workflow
+        # issue 218: inside a for-each the chain has one step, this open one, and the decisions
+        # of the same id are other items'
+        each = tasks.for_each_field(wf, view.form_key) is not None
+        decided = [] if made_up is not None or each else await tasks.decisions(ctx, view.case.id)
         approval = ApprovalOut(
             chain=[
                 ApprovalLinkOut(**link.__dict__)

@@ -3258,3 +3258,21 @@ def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNames
     result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
     assert result["ok"], result
     assert held.doc["apps"]["accent"] == "slate"
+
+
+def test_the_only_step_of_a_for_each_is_not_taken_out(held: SimpleNamespace) -> None:
+    """Issue 218: removing it would leave the block empty; the answer names the block."""
+    PREP["add_for_each"](held.doc)
+    each = {"key": "per_store", "for_each": "stores", "steps": [new("nso_store")]}
+    _nso(held.doc).insert(3, each)
+    result = call(held, "remove_task", sent("remove_task", {"task_id": "nso_store"}))
+    assert not result["ok"] and "for-each 'per_store'" in str(result), result
+    # inside a lane too: its sequence is the for-each's steps, not the lane
+    lane = blk(held.doc, SIGNOFF)["lanes"][0]
+    lane.append(_nso(held.doc).pop(3))
+    result = call(held, "remove_task", sent("remove_task", {"task_id": "nso_store"}))
+    assert not result["ok"] and "for-each 'per_store'" in str(result), result
+    # update_decision names a for-each as one
+    changes = {**ARGS["update_decision"], "key": "per_store"}
+    result = call(held, "update_decision", sent("update_decision", changes))
+    assert not result["ok"] and "is a for-each, not a decision" in str(result), result

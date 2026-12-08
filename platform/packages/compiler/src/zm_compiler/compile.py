@@ -552,10 +552,10 @@ class _Compiler:
         self, p: Proc, b: ForEachBlock, nxt: str, rule_fields: list[str], skips: set[str]
     ) -> None:
         """Issue 218: an embedded sub-process, parallel multi-instance, one instance per item. The
-        cardinality is `<field>_count`, which the API sends with the form that fills the field (a
-        collection would have to be a `java.util.Collection`, MultiInstanceActivityBehavior.java
-        :111-131); null (never filled) runs none. Each instance has its `loopCounter`, by which
-        the API names the item on its tasks."""
+        cardinality is `<field>_count`, which the API sends with the form that fills the field
+        (a collection would have to be a `java.util.Collection`,
+        MultiInstanceActivityBehavior.java:110-131 at v2.2.2); null (never filled) runs none.
+        Each instance has its `loopCounter`, by which the API names the item on its tasks."""
         if not FIELD_KEY.fullmatch(b.for_each):
             raise CompileError(f"{b.for_each!r} of {b.key} is not a field key")
         n = count_var(b.for_each)
@@ -767,9 +767,10 @@ class _Compiler:
                 name += f" (all {step.of})" if step.mode == "all" else f" ({k} of {step.of})"
                 ap, rj, out = f"{aid}_ap", f"{aid}_rj", f"{aid}_outcome"
                 many = {
-                    # checked on the instance that just ended (ParallelMultiInstanceActivity
-                    # Behavior.java:101): enough approvals, or any other answer, ends the step,
-                    # and the gateway reads that last answer
+                    # checked on the instance that just ended
+                    # (ParallelMultiInstanceActivityBehavior.java:101 at v2.2.2): enough
+                    # approvals, or any other answer, ends the step, and the gateway reads that
+                    # last answer
                     "mi": (str(step.of), f"${{{ap} >= {k} || {rj} >= 1}}"),
                     "task_listeners": [
                         (

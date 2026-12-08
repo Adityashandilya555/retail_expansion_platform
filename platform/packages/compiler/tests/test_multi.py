@@ -207,3 +207,52 @@ def test_a_for_each_key_is_a_block_key() -> None:
     data = per_store()
     data["flows"][0]["stages"][1]["tasks"][0]["key"] = "fit_out"
     assert f"{EACH}.key" in _paths(data)
+
+
+def test_inside_a_for_each_an_approval_is_one_step_and_sets_no_approved_status() -> None:
+    """Review of issue 218: a chain's rounds are per task id, not per item, and one item's
+    approval doesn't approve the case."""
+    data = per_store()
+    review = data["flows"][0]["stages"][1]["tasks"][0]["steps"][0]
+    review["approval"] = {
+        "chain": [
+            {"approver": {"department": "legal", "level": 1}},
+            {"approver": {"department": "legal", "level": 2}},
+        ],
+        "sets_status": {"approved": "ok"},
+        "allow_self": True,
+    }
+    paths = _paths(data)
+    assert f"{EACH}.steps[0].approval.chain" in paths
+    assert f"{EACH}.steps[0].approval.sets_status.approved" in paths
+
+
+def test_nothing_inside_a_for_each_reads_a_field_filled_inside_it() -> None:
+    """Review of issue 218: every item writes the block's fields to the one case at once."""
+    data = per_store()
+    data["fields"]["amount"] = {"type": "number", "label": "Amount"}
+    data["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    data["forms"]["quote"] = {
+        "sections": [
+            {"key": "q", "title": "Q", "rows": [[{"field": "amount"}, {"field": "owner"}]]}
+        ]
+    }
+    steps = data["flows"][0]["stages"][1]["tasks"][0]["steps"]
+    steps[0]["form"] = "quote"
+    steps[0]["approval"] = {
+        "chain": [
+            {
+                "approver": {"department": "legal", "level": 2},
+                "when": {"field": "amount", "op": "gt", "value": 1000000},
+            }
+        ],
+        "allow_self": True,
+    }
+    steps.append(
+        {"id": "sign", "name": "Sign", "performer": {"from_field": "owner"}, "show": ["amount"]}
+    )
+    paths = _paths(data)
+    assert f"{EACH}.steps[0].approval.chain[0].when.field" in paths
+    assert f"{EACH}.steps[1].performer.from_field" in paths
+    assert f"{EACH}.steps[1].show[0]" in paths
+    assert any("every item overwrites it" in e.message for e in validate(data))

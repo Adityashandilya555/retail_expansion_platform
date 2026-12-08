@@ -151,6 +151,11 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "Stage Finance (BD), after kyc, only if stage kyc was completed (else skipped):" in text
     approval["on_reject"] = {"to": "k"}
     assert "; a reject sends it back to Check" in sandbox.explain(wf, "f")  # named
+    # issue 218: an N-of-M step; a stored draft may lack its count (no KeyError)
+    approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3, "k": 2}]
+    assert "BD L1 (2 of 3, each a different person)" in sandbox.explain(wf, "f")
+    approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3}]
+    assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
 
 
 class FakeEngine:
