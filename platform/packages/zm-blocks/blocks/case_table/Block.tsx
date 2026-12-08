@@ -1,22 +1,47 @@
-import { Chip, Code, Group, Select, Stack, Text, TextInput } from "@mantine/core";
+import { Badge, Chip, Code, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { ageStage, currentStage, daysSince, FieldValue, flowOf, inTableScope, inTile, overdueStage, startFieldText, STATUS, tileOf, trackerStages, useCases, type CaseRow } from "../../src/cases";
+import {
+  ageStage,
+  currentStage,
+  daysSince,
+  DEFAULT_TABS,
+  FieldValue,
+  flowOf,
+  inTableScope,
+  inTile,
+  overdueStage,
+  stagesOf,
+  startFieldText,
+  STATUS,
+  tileKey,
+  tileOf,
+  trackerStages,
+  useCases,
+  type CaseRow,
+  type Tab,
+} from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
-/** `props` as manifest.json allows them (the renderer has already validated them). */
-type Props = { flow?: string; columns?: string[]; stages?: string[] };
+/** `props` as manifest.v2.json allows them (v1 has no `tabs`; the renderer has already validated them). */
+type Props = { flow?: string; columns?: string[]; stages?: string[]; tabs?: Tab[] };
 
+/** Up to this many stages (after `stages`) the stage filter is chips; past it, a dropdown (S3-36). */
+const MAX_CHIPS = 5;
 
-/** case_table v1 (S1-25, #92): a flow's cases, e.g. the Sites list. A row opens the case page. The
- * `status_label` column and a status Select (`?status=<key>`) show the business status (S3-33).
- * A kpi_strip tile picked in the URL (`?kpi=`, #94) shows the cases it counts instead of the stage
- * chips, so the table and the tile agree; the table's own `stages` still apply. A user who may
- * start the flow gets "New <case>" (S3-02). */
+/** case_table v1 (S1-25, #92) and v2 (S3-36): a flow's cases, e.g. the Sites list. A row opens the
+ * case page. Tabs with counts (`?tab=`, default Active / Completed / Closed) split the cases as
+ * kpi_strip tiles count them; the stage filter (`?stage=`) is chips with counts for a short flow and
+ * a searchable Stage dropdown of the stages holding the tab's cases for a long one; a case counts
+ * and filters under every stage it is open in (parallel lanes). The `status_label` column
+ * and a status Select (`?status=<key>`) show the business status (S3-33). A kpi_strip tile picked in
+ * the URL (`?kpi=`, #94) shows the cases it counts instead of the tab and stage filter, so the table
+ * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
+ * "New <case>" (S3-02). */
 export function CaseTable({ props, ui }: BlockProps) {
-  const { flow: flowKey, columns = ["code", "title", "stage", "status", "open_tasks"], stages: only } = props as Props;
+  const { flow: flowKey, columns = ["code", "title", "stage", "status", "open_tasks"], stages: only, tabs = DEFAULT_TABS } = props as Props;
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -26,6 +51,7 @@ export function CaseTable({ props, ui }: BlockProps) {
 
   const label = flow.case_label;
   const plural = `${label.toLowerCase()}s`;
+  const plus = cases.data?.truncated ? "+" : "";
   const choices = flow.stages.filter((s) => !only || only.includes(s.key));
   const picked = params.getAll("stage");
   const tile = tileOf(params.get("kpi"));
@@ -33,14 +59,57 @@ export function CaseTable({ props, ui }: BlockProps) {
   // the flow's business statuses (S3-33): one Select option each; the API filters by the chosen one
   const statuses = flow.statuses.map((x) => ({ value: x.key, label: x.label }));
   const business = params.get("status");
-  const rows = (cases.data?.rows ?? []).filter((c) => {
-    const at = currentStage(c.stages)?.key ?? "";
-    return (
-      inTableScope(c, only) &&
-      (tile ? inTile(tile, c, flow) : picked.length === 0 || picked.includes(at)) &&
-      (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term))
+
+  // tabs (S3-36): the one in `?tab=`, else the first; none while a kpi_strip tile has taken over
+  const stageName = (key: string) => flow.stages.find((s) => s.key === key)?.name ?? key;
+  const tabLabel = (t: Tab) => {
+    const at = t.stage && stageName(t.stage);
+    const named = {
+      open_cases: at ? `In ${at}` : "Active",
+      in_stage: `In ${at}`,
+      awaiting_me: at ? `Awaiting me in ${at}` : "Awaiting me",
+      overdue: at ? `Overdue in ${at}` : "Overdue",
+      done: at ? `Past ${at}` : "Completed",
+      closed: at ? `Closed in ${at}` : "Closed",
+    };
+    return t.label ?? named[t.kind];
+  };
+  const tab = tabs.find((t) => tileKey(t) === params.get("tab")) ?? tabs[0];
+  const scoped = (cases.data?.rows ?? []).filter((c) => inTableScope(c, only));
+  const inTab = scoped.filter((c) => !tab || inTile(tab, c, flow));
+  const inView = tile ? scoped.filter((c) => inTile(tile, c, flow)) : inTab;
+  // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them.
+  // A case counts under every stage it is open in (parallel lanes), so they can add up past the tab's.
+  const held = new Map<string, number>();
+  for (const c of inTab) for (const key of stagesOf(c.stages)) held.set(key, (held.get(key) ?? 0) + 1);
+  const counted = (key: string) => `${stageName(key)} (${held.get(key) ?? 0}${plus})`;
+  const rows = inView.filter(
+    (c) =>
+      (tile || picked.length === 0 || stagesOf(c.stages).some((key) => picked.includes(key))) &&
+      (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term)),
+  );
+  const pickTab = (key: string | null) =>
+    setParams(
+      (p) => {
+        // a tab takes over from a picked tile, and starts with every stage
+        p.delete("kpi");
+        p.delete("stage");
+        if (key && tabs[0] && key !== tileKey(tabs[0])) p.set("tab", key);
+        else p.delete("tab");
+        return p;
+      },
+      { replace: true },
     );
-  });
+  const pickStages = (keys: string[]) =>
+    setParams(
+      (p) => {
+        p.delete("stage");
+        p.delete("kpi"); // the stage filter takes over from a picked tile
+        for (const key of keys) p.append("stage", key);
+        return p;
+      },
+      { replace: true },
+    );
 
   /** Whole days in the stage the case is overdue in, else in its current stage. */
   const daysIn = (c: CaseRow): number | null => {
@@ -90,68 +159,9 @@ export function CaseTable({ props, ui }: BlockProps) {
       },
   );
 
-  return (
-    <Stack gap="sm">
-      <Group justify="space-between" align="flex-end" gap="sm">
-        {choices.length > 1 ? (
-          <Chip.Group
-            multiple
-            value={picked}
-            onChange={(keys) =>
-              setParams(
-                (p) => {
-                  p.delete("stage");
-                  p.delete("kpi"); // the chips take over from a picked tile
-                  for (const key of keys) p.append("stage", key);
-                  return p;
-                },
-                { replace: true },
-              )
-            }
-          >
-            <Group gap="xs">
-              {choices.map((s) => (
-                <Chip key={s.key} value={s.key} size="sm">
-                  {s.name}
-                </Chip>
-              ))}
-            </Group>
-          </Chip.Group>
-        ) : (
-          <span />
-        )}
-        <Group gap="sm" align="flex-end">
-          {statuses.length > 0 && (
-            <Select
-              aria-label="Filter by business status"
-              placeholder="Any status"
-              data={statuses}
-              value={business}
-              clearable
-              onChange={(key) =>
-                setParams(
-                  (p) => {
-                    if (key) p.set("status", key);
-                    else p.delete("status");
-                    return p;
-                  },
-                  { replace: true },
-                )
-              }
-              w={200}
-            />
-          )}
-          <TextInput
-            type="search"
-            aria-label={`Search ${plural}`}
-            placeholder="Search by code or name"
-            value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
-            w={240}
-          />
-          <StartCase flow={flow} />
-        </Group>
-      </Group>
+  const tabKey = tile ? null : tab ? tileKey(tab) : null;
+  const body = (
+    <>
       <DataTable
         caption={`${label}s`}
         columns={shown}
@@ -161,13 +171,105 @@ export function CaseTable({ props, ui }: BlockProps) {
         loading={cases.isPending}
         error={cases.isError ? `Couldn't load the ${plural}.` : null}
         onRetry={() => void cases.refetch()}
-        emptyText={`No ${plural} yet`}
+        emptyText={scoped.length === 0 ? `No ${plural} yet` : `No ${plural} here`}
       />
       {cases.data?.truncated && (
         <Text size="xs" c="dimmed">
           {`Showing the newest ${cases.data.rows.length} ${plural}.`}
         </Text>
       )}
-    </Stack>
+    </>
+  );
+
+  let stageFilter = <span />;
+  if (choices.length > 1 && choices.length <= MAX_CHIPS) {
+    stageFilter = (
+      <Chip.Group multiple value={picked} onChange={pickStages}>
+        <Group gap="xs">
+          {choices.map((s) => (
+            <Chip key={s.key} value={s.key} size="sm">
+              {counted(s.key)}
+            </Chip>
+          ))}
+        </Group>
+      </Chip.Group>
+    );
+  } else if (choices.length > MAX_CHIPS) {
+    // only the stages holding the tab's cases (and any still picked), in flow order
+    const listed = choices.filter((s) => held.has(s.key) || picked.includes(s.key));
+    stageFilter = (
+      <MultiSelect
+        label="Stage"
+        placeholder={picked.length ? undefined : "Any stage"}
+        data={listed.map((s) => ({ value: s.key, label: counted(s.key) }))}
+        value={picked}
+        onChange={pickStages}
+        clearable
+        searchable
+        w={{ base: "100%", sm: 320 }}
+      />
+    );
+  }
+
+  return (
+    <Tabs value={tabKey} onChange={pickTab}>
+      <Stack gap="sm">
+        {/* at phone width the tabs scroll sideways (S3-36) */}
+        <ScrollArea scrollbars="x" type="auto" offsetScrollbars="x">
+          <Tabs.List style={{ flexWrap: "nowrap" }}>
+            {tabs.map((t) => {
+              const n = `${scoped.filter((c) => inTile(t, c, flow)).length}${plus}`;
+              return (
+                // the count is part of the tab's own text ("Active 30"), so its accessible name is
+                // exactly what it shows: no separate label that could differ from it (axe
+                // label-content-name-mismatch)
+                <Tabs.Tab key={tileKey(t)} value={tileKey(t)} style={{ whiteSpace: "nowrap" }}>
+                  {tabLabel(t)}{" "}
+                  <Badge component="span" size="sm" variant="light" circle={n.length < 3} ml={4}>
+                    {n}
+                  </Badge>
+                </Tabs.Tab>
+              );
+            })}
+          </Tabs.List>
+        </ScrollArea>
+        <Group justify="space-between" align="flex-end" gap="sm">
+          {stageFilter}
+          <Group gap="sm" align="flex-end">
+            {statuses.length > 0 && (
+              <Select
+                aria-label="Filter by business status"
+                placeholder="Any status"
+                data={statuses}
+                value={business}
+                clearable
+                onChange={(key) =>
+                  setParams(
+                    (p) => {
+                      if (key) p.set("status", key);
+                      else p.delete("status");
+                      return p;
+                    },
+                    { replace: true },
+                  )
+                }
+                w={200}
+              />
+            )}
+            <TextInput
+              type="search"
+              aria-label={`Search ${plural}`}
+              placeholder="Search by code or name"
+              value={search}
+              onChange={(e) => setSearch(e.currentTarget.value)}
+              w={240}
+            />
+            <StartCase flow={flow} />
+          </Group>
+        </Group>
+        {/* one table for every tab (no Tabs.Panel: the tabs filter it), so its sort survives a tab change */}
+        {body}
+      </Stack>
+    </Tabs>
   );
 }

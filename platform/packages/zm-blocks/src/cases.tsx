@@ -1,7 +1,7 @@
 // What the case blocks share (#92): one `GET /app/cases/{code}` per page (the code comes from the
 // route), its loading and error states, and how stages, statuses and values read; one
 // `GET /app/cases` per flow, and which cases a KPI tile counts (#94).
-import { Alert, Badge, Button, Group, Loader, Text } from "@mantine/core";
+import { Alert, Badge, Button, Group, Skeleton, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { typedText, type FieldSchema } from "@zm/forms";
@@ -45,9 +45,17 @@ export function runsOf<T extends Grouped>(stages: T[]): { via: string | null; na
   return runs;
 }
 
-/** The stage a case is in: its open one, else the last one that ran. */
+/** The stage a case is in: its open one, else the last one that ran (a skipped stage never ran). */
 export const currentStage = (stages: StageOut[]): StageOut | undefined =>
-  stages.find((s) => s.state === "open") ?? stages.findLast((s) => s.state !== "queued");
+  stages.find((s) => s.state === "open") ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
+
+/** The stages the case is in: every open one (parallel lanes too), else its current stage (where
+ * it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
+ * counts under both. */
+export function stagesOf(stages: StageOut[]): string[] {
+  const open = stages.filter((s) => s.state === "open").map((s) => s.key);
+  return open.length > 0 ? open : [currentStage(stages)?.key ?? ""];
+}
 
 /** A value as text: Yes/No, a file's name, an em dash when empty. */
 export function display(value: unknown): string {
@@ -145,19 +153,35 @@ export const TILE_KINDS = ["open_cases", "in_stage", "awaiting_me", "overdue", "
 /** A kpi_strip tile (#94), as its manifest allows it. */
 export type Tile = { kind: (typeof TILE_KINDS)[number]; stage?: string; label?: string };
 
-/** A tile in the URL: `?kpi=<kind>` or `?kpi=<kind>.<stage>` (stage keys have no dots). */
-export const tileKey = (t: Tile) => (t.stage ? `${t.kind}.${t.stage}` : t.kind);
+/** case_table's tab kinds (S3-36): the tile kinds plus `closed`, cases closed early. */
+export const TAB_KINDS = [...TILE_KINDS, "closed"] as const;
+/** A case_table tab (S3-36), as its v2 manifest allows it. */
+export type Tab = { kind: (typeof TAB_KINDS)[number]; stage?: string; label?: string };
+/** What case_table shows without `tabs`: Active, Completed, Closed. */
+export const DEFAULT_TABS: Tab[] = [
+  { kind: "open_cases", label: "Active" },
+  { kind: "done", label: "Completed" },
+  { kind: "closed", label: "Closed" },
+];
+
+/** A tile in the URL: `?kpi=<kind>` or `?kpi=<kind>.<stage>` (stage keys have no dots); a tab as `?tab=` the same way. */
+export const tileKey = (t: Tile | Tab) => (t.stage ? `${t.kind}.${t.stage}` : t.kind);
 export function tileOf(key: string | null): Tile | null {
   const [name, stage] = (key ?? "").split(".");
   const kind = TILE_KINDS.find((k) => k === name);
   return kind ? { kind, stage } : null;
 }
 
-/** Whether a tile counts the case; case_table shows exactly these cases while the tile is picked.
- * `stage` narrows a tile to cases in that stage; for `done`, to cases past it. */
-export function inTile(t: Tile, c: CaseRow, flow: Flow): boolean {
+/** Whether a tile (or a case_table tab) counts the case; case_table shows exactly these cases while
+ * the tile is picked. `stage` narrows a tile to cases in that stage; for `done`, to cases past it;
+ * for `closed`, to closed cases closed in it (the close's stage, or one the close cancelled while it
+ * ran), the plain Closed tab's cases narrowed to that stage. A stage `rejected` with
+ * `on_reject: end_stage` doesn't count: only that stage ended and the case goes on (issue 216). */
+export function inTile(t: Tile | Tab, c: CaseRow, flow: Flow): boolean {
   const at = (state: StageOut["state"]) => c.stages.some((s) => s.key === t.stage && s.state === state);
   switch (t.kind) {
+    case "closed":
+      return c.status === "closed" && (!t.stage || at("closed"));
     case "open_cases":
     case "in_stage":
       return t.stage ? at("open") : c.status === "open";
@@ -227,12 +251,15 @@ export function Failed({ message, onRetry }: { message: string; onRetry: () => v
   );
 }
 
+/** A block's loading state: skeleton lines where its content will be, announced once (S3-37). */
 export function Loading() {
   return (
-    <Group role="status" gap="xs">
-      <Loader size="xs" aria-hidden />
-      <Text size="sm">Loading…</Text>
-    </Group>
+    <Stack role="status" gap="xs">
+      <Skeleton height={14} width="40%" />
+      <Skeleton height={10} />
+      <Skeleton height={10} width="85%" />
+      <VisuallyHidden>Loading…</VisuallyHidden>
+    </Stack>
   );
 }
 

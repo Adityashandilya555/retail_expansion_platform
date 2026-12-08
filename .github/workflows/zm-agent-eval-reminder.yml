@@ -1,0 +1,63 @@
+# Z-Matrix agent eval reminder (fork-only, #48): free, no secrets. When a PR touches the agent or
+# what it reads (its tools, prompts and MCP surface, the workflow schema, the templates, the block
+# manifests, the draft store), this lists those files in a notice and the job summary, so a reviewer
+# can decide whether the change is worth a paid zm-agent-eval run (add the `agent-eval` label).
+# It never runs the eval and never fails.
+name: Z-Matrix agent eval reminder
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'platform/apps/api/src/zm_api/agent/**'
+      - 'platform/apps/api/src/zm_api/agent_eval.py'
+      - 'platform/apps/api/src/zm_api/mcp_endpoint.py'
+      - 'platform/apps/api/src/zm_api/drafts.py'
+      - 'platform/apps/api/tests/agent_eval/**'
+      - 'platform/packages/schema/src/zm_schema/**'
+      - 'platform/packages/templates/**'
+      - 'platform/packages/zm-blocks/**/manifest.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zm-agent-eval-reminder-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  remind:
+    name: Agent eval reminder (no spend)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: List the agent files this PR changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git diff --name-only "$BASE_SHA"...HEAD -- \
+            'platform/apps/api/src/zm_api/agent' \
+            'platform/apps/api/src/zm_api/agent_eval.py' \
+            'platform/apps/api/src/zm_api/mcp_endpoint.py' \
+            'platform/apps/api/src/zm_api/drafts.py' \
+            'platform/apps/api/tests/agent_eval' \
+            'platform/packages/schema/src/zm_schema' \
+            'platform/packages/templates' \
+            ':(glob)platform/packages/zm-blocks/**/manifest.json')
+          count=$(printf '%s\n' "$files" | grep -c . || true)
+          echo "::notice::This PR changes ${count} file(s) the agent depends on. If the change is significant, add the 'agent-eval' label to run the paid agent eval (capped at \$25)."
+          {
+            echo "### Agent eval: consider a run"
+            echo
+            echo "This PR changes ${count} file(s) the agent depends on. Nothing was run and nothing was spent."
+            echo "If the change is significant, add the \`agent-eval\` label to run the paid eval once (capped at \$25),"
+            echo "or use **Actions → Z-Matrix agent eval → Run workflow** on this branch."
+            echo
+            echo "| Changed file |"
+            echo "|---|"
+            printf '%s\n' "$files" | sed '/^$/d; s/.*/| `&` |/'
+          } >> "$GITHUB_STEP_SUMMARY"
