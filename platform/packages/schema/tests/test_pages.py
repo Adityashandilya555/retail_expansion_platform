@@ -104,6 +104,31 @@ def test_s3_36_case_table_tabs_validate_on_v2_and_name_stages_of_their_flow(
     assert errors(minimal, home) == []
 
 
+def test_s3_36_two_case_table_tabs_may_not_share_a_kind_and_stage(minimal: dict[str, Any]) -> None:
+    """S3-36: two tabs of one kind and stage are one `?tab=`: picking one would pick both."""
+    stage = minimal["flows"][0]["stages"][0]["key"]
+    tabs: list[dict[str, Any]] = [
+        {"kind": "open_cases", "label": "A"},
+        {"kind": "closed", "stage": stage},
+        {"kind": "open_cases", "label": "B"},
+        {"kind": "closed", "stage": stage, "label": "Again"},
+    ]
+    home = {
+        "key": "home",
+        "layout": "standard",
+        "regions": {"main": [{"block": "case_table", "props": {"tabs": tabs}}]},
+    }
+    on = "page 'home', region 'main': block 'case_table'"
+    assert errors(minimal, home) == [
+        f"apps.pages[0].regions.main[0].props.tabs[2]: {on}: tab 2 has the same kind 'open_cases'"
+        " as tab 0",
+        f"apps.pages[0].regions.main[0].props.tabs[3]: {on}: tab 3 has the same kind 'closed'"
+        f" and stage '{stage}' as tab 1",
+    ]
+    tabs[2:] = [{"kind": "open_cases", "stage": stage}]  # another stage is another tab
+    assert errors(minimal, home) == []
+
+
 def test_a_case_block_naming_no_flow_is_an_error_not_the_first_flow(
     minimal: dict[str, Any],
 ) -> None:

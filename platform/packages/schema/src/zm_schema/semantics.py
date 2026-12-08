@@ -235,6 +235,21 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
+def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
+    """(path under `props`, message) for each case_table tab (S3-36) with the same kind and stage
+    as an earlier one: both would be the same `?tab=`, so picking one would pick both."""
+    if block != "case_table":
+        return
+    seen: dict[tuple[str, str | None], int] = {}
+    for i, t in enumerate(props.get("tabs", [])):
+        twin = seen.setdefault((t.get("kind"), t.get("stage")), i)
+        if twin != i:
+            what = f"kind '{t.get('kind')}'" + (
+                f" and stage '{t['stage']}'" if t.get("stage") else ""
+            )
+            yield join("tabs", i), f"tab {i} has the same {what} as tab {twin}"
+
+
 def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
     """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
     out: dict[str, list[str]] = {}
@@ -1475,7 +1490,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if any(
                     Draft202012Validator(m["props"]).is_valid(ref.props) for m in versions.values()
                 ):
-                    for at, msg in _case_block_stages(ref.block, ref.props, flow_stages):
+                    for at, msg in [
+                        *_case_block_stages(ref.block, ref.props, flow_stages),
+                        *_case_table_twin_tabs(ref.block, ref.props),
+                    ]:
                         err(
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
