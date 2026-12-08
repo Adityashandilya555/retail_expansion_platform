@@ -1,0 +1,161 @@
+"""`app.wh_v2_stages` (S3-41, vault migration 0028) on the pilot vault (`-m integration`, the local
+stack): Operaton history written as the engine would, then one row per stage run. A stage moved
+back to once has two runs, parallel stages overlap, a skipped, a rejected and a sub-flow's stage,
+and a reopened case's runs across both its main instances."""
+
+import json
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from .test_publish import vault_sql
+
+pytestmark = pytest.mark.integration
+MAIN = "zm_pilot__site"
+SUB = "zm_pilot__sub__kyc"
+
+
+def utc(minutes_ago: float) -> datetime:
+    """Operaton's `timestamp`: UTC without a zone."""
+    return (datetime.now(UTC) - timedelta(minutes=minutes_ago)).replace(tzinfo=None)
+
+
+def sql(statement: str, *params: Any) -> list[tuple]:
+    return vault_sql("pilot", statement, *params)
+
+
+def activity(
+    root: str,
+    proc: str,
+    key: str,
+    act: str,
+    start: float,
+    end: float | None,
+    *,
+    kind: str = "callActivity",
+    state: int | None = None,
+    called: str | None = None,
+) -> str:
+    id_ = f"{proc}-{act}-{start}"
+    sql(
+        "insert into operaton.act_hi_actinst (id_, proc_def_key_, proc_def_id_,"
+        " root_proc_inst_id_, proc_inst_id_, execution_id_, act_id_, call_proc_inst_id_,"
+        " act_type_, start_time_, end_time_, act_inst_state_)"
+        " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        id_, key, f"{key}:1", root, proc, f"{proc}-x", act, called, kind, utc(start),
+        None if end is None else utc(end), state,
+    )  # fmt: skip
+    return id_
+
+
+@pytest.fixture(scope="module")
+def seeded() -> Iterator[dict[str, uuid.UUID]]:
+    run = uuid.uuid4().hex[:8]
+    [(release,)] = sql("select coalesce(max(version), 0) + 100 from app.releases")
+    sql(
+        "insert into app.releases (version, deployment_id, workflow, forms, ui, routing_vars,"
+        " process_keys, sha256) values (%s, %s, '{}', '{}', '{}', '{}', '{}', 'x')",
+        release, f"kpi-{run}",
+    )  # fmt: skip
+    a, b = uuid.uuid4(), uuid.uuid4()
+    pa, pb0, pb1 = f"kpi-{run}-a", f"kpi-{run}-b0", f"kpi-{run}-b1"
+    for case, pid in ((a, pa), (b, pb1)):
+        sql(
+            "insert into app.cases (id, flow_key, code, release_version, process_instance_id,"
+            " created_by) values (%s, 'site', %s, %s, %s, %s)",
+            case, f"KPI-{pid}", release, pid, uuid.uuid4(),
+        )  # fmt: skip
+    sql("insert into app.case_instances (case_id, instance_id) values (%s, %s)", b, pb0)
+
+    # case a: bd done; legal moved back to once (its first run cancelled by the move), then done;
+    # design and pe in parallel; finance skipped (run_if); nso rejected; the kyc sub-flow's use
+    # done and its id_check stage still running
+    activity(pa, pa, MAIN, "call_bd", 100, 90)
+    moved = activity(pa, pa, MAIN, "call_legal", 89, 85, state=2)
+    activity(pa, pa, MAIN, "call_legal", 84, 70, called=f"{pa}-legal")
+    # a decision block keyed `skip_check` inside Legal's own process: a gateway, not a stage
+    activity(pa, f"{pa}-legal", f"{MAIN}__legal", "skip_check", 80, 80, kind="exclusiveGateway")
+    activity(pa, pa, MAIN, "call_design", 69, 50)
+    activity(pa, pa, MAIN, "call_pe", 69, 60)
+    activity(pa, pa, MAIN, "skip_finance", 49, 49, kind="exclusiveGateway")
+    activity(pa, pa, MAIN, "call_nso", 48, 40, called=f"{pa}-nso")
+    sql(
+        "insert into operaton.act_hi_varinst (id_, proc_inst_id_, root_proc_inst_id_, name_,"
+        " var_type_, text_) values (%s, %s, %s, 'nso_result', 'string', 'rejected')",
+        f"{pa}-nso-r", f"{pa}-nso", pa,
+    )  # fmt: skip
+    activity(pa, pa, MAIN, "call_kyc_step", 39, 30, called=f"{pa}-kyc")
+    activity(pa, f"{pa}-kyc", SUB, "call_id_check", 38, None)
+    activity(pa, f"{pa}-kyc", SUB, "skip_aml", 37.5, 37.5, kind="exclusiveGateway")  # run_if
+    activity(pa, pa, MAIN, "some_task", 38, 37, kind="userTask")  # not a stage
+    sql(
+        "insert into app.case_repairs (case_id, action, stage, reason, by_user, by_kind,"
+        " cancelled) values (%s, 'move', 'legal', 'redo', %s, 'client', %s)",
+        a, uuid.uuid4(), json.dumps([{"activity_instance_id": moved, "stage": "legal"}]),
+    )  # fmt: skip
+    # case b: closed in bd on its first instance, reopened, bd running again
+    activity(pb0, pb0, MAIN, "call_bd", 20, 15, state=2)
+    activity(pb1, pb1, MAIN, "call_bd", 10, None)
+    yield {"a": a, "b": b}
+    roots = [pa, pb0, pb1]
+    sql("delete from operaton.act_hi_actinst where root_proc_inst_id_ = any(%s)", roots)
+    sql("delete from operaton.act_hi_varinst where root_proc_inst_id_ = any(%s)", roots)
+    sql("delete from app.cases where id = any(%s)", [a, b])
+    sql("delete from app.releases where version = %s", release)
+
+
+def rows(case: uuid.UUID, since: str = "-infinity") -> list[tuple]:
+    return sql(
+        "select stage, run, end_state, started_at, ended_at from app.wh_v2_stages(%s::timestamptz)"
+        " where case_id = %s order by started_at, stage",
+        since, case,
+    )  # fmt: skip
+
+
+def test_one_row_per_stage_run_with_how_it_ended(seeded: dict[str, uuid.UUID]) -> None:
+    found = [(s, n, e) for s, n, e, *_ in rows(seeded["a"])]
+    assert found == [
+        ("bd", 1, "completed"),
+        ("legal", 1, "moved"),
+        ("legal", 2, "completed"),
+        ("design", 1, "completed"),
+        ("pe", 1, "completed"),
+        ("finance", 1, "skipped"),
+        ("nso", 1, "rejected"),
+        ("kyc_step", 1, "completed"),
+        ("id_check", 1, None),
+        ("aml", 1, "skipped"),  # a sub-flow stage's skip; not Legal's block `skip_check`
+    ]
+
+
+def test_parallel_stages_overlap_and_a_skip_takes_no_time(seeded: dict[str, uuid.UUID]) -> None:
+    times = {(s, n): (start, end) for s, n, _, start, end in rows(seeded["a"])}
+    design, pe = times[("design", 1)], times[("pe", 1)]
+    # each stage starts in its own job (async stage starts, S3-57), so parallel stages start
+    # milliseconds apart: they overlap, and PE ends first
+    assert max(design[0], pe[0]) < min(design[1], pe[1]) and pe[1] < design[1]
+    skip = times[("finance", 1)]
+    assert skip[0] == skip[1]
+
+
+def test_a_reopened_cases_runs_span_its_instances(seeded: dict[str, uuid.UUID]) -> None:
+    assert [(s, n, e) for s, n, e, *_ in rows(seeded["b"])] == [
+        ("bd", 1, "closed"),
+        ("bd", 2, None),
+    ]
+
+
+def test_since_returns_only_rows_changed_after_it(seeded: dict[str, uuid.UUID]) -> None:
+    since = (datetime.now(UTC) - timedelta(minutes=12)).isoformat()
+    assert [(s, n) for s, n, *_ in rows(seeded["b"], since)] == [("bd", 2)]
+
+
+def test_only_zm_api_may_call_it() -> None:
+    [(api, anon)] = sql(
+        "select has_function_privilege('zm_api', 'app.wh_v2_stages(timestamptz)', 'execute'),"
+        " has_function_privilege('anon', 'app.wh_v2_stages(timestamptz)', 'execute')"
+    )
+    assert (api, anon) == (True, False)
