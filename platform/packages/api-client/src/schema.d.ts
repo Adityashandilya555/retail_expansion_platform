@@ -515,11 +515,17 @@ export interface paths {
         };
         /**
          * Get Kpis
-         * @description The active release's KPIs the user may see (each KPI's `visible_to`), those named in
-         *     `keys` only when given, over `range`: `12m` is this month and the 11 before, `8w` this week
-         *     and the 7 before. Counts and durations only, from the client's stage history; kept for 5
-         *     minutes per client, keys and range. Under a preview token (S2-08): the draft's KPIs over
-         *     made-up history.
+         * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
+         *     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
+         *     before, `8w` this week and the 7 before, months and weeks in `tz` (the client's,
+         *     Asia/Kolkata). Over whose cases (`scope`) is what the client's `kpi_scope` allows, 403
+         *     otherwise: `viewer` (the default), `mine` only, the cases the user's scope admits (S3-D4), as
+         *     their case list; `client`, every case only; `switchable`, any of `mine` (the default),
+         *     `department` (the cases that reached one of the user's departments) and `client`. A KPI's own
+         *     `scope` pins it. Counts and durations only, from the client's stage history, read at most
+         *     once per 5 minutes per client and cut to the user on every request: nothing of one user's is
+         *     kept. Under a preview token (S2-08): the draft's KPIs over made-up history, cut to the role
+         *     as its case list is.
          */
         get: operations["get_kpis_app_kpis_get"];
         put?: never;
@@ -1502,6 +1508,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/kpi-scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Kpi Scope
+         * @description Whose cases the client's KPIs count (S3-41), as the agent's `set_kpi_scope` sets it.
+         */
+        patch: operations["set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch"];
         trace?: never;
     };
     "/owner/clients/{client_id}/draft/theme": {
@@ -3120,11 +3146,20 @@ export interface components {
             /**
              * Period
              * Format: date
-             * @description The first day of the month, or the Monday of the week.
+             * @description The first day of the month, or the Monday of the week, in the request's `tz`.
              */
             period: string;
             /** Value */
             value: number;
+        };
+        /** KpiScopeIn */
+        KpiScopeIn: {
+            /**
+             * Kpi Scope
+             * @description Whose cases the client's KPIs count (S3-41): `viewer`, each person's own (their case
+             *     list's); `client`, every case; `switchable`, each person picks. Null: back to `viewer`.
+             */
+            kpi_scope: ("viewer" | "client" | "switchable") | null;
         };
         /** KpiStageValue */
         KpiStageValue: {
@@ -3140,20 +3175,46 @@ export interface components {
         };
         /** KpiValue */
         KpiValue: {
+            /**
+             * Departments
+             * @description `department` view: the names of the user's departments it is counted over.
+             * @default []
+             */
+            departments: string[];
             /** Key */
             key: string;
             /** Label */
             label: string;
             /**
              * Previous
-             * @description The same over the range just before (at its end for `open` and `overdue`); null unless
+             * @description The same over the period before, of the same length: the months (or weeks) before the
+             *     range, the last of them only as far as now is into the current one, so a partial month is
+             *     compared with the same part of a month (for `open` and `overdue`: at that point). Null unless
              *     the KPI compares (`compare: previous_period`).
              */
             previous: number | null;
             /**
+             * Scope
+             * @description Whose cases it is counted over: those the user may see (their case list's), those that
+             *     reached one of their departments (`departments`), or every case of the client. A tile wider
+             *     than `mine` says so ("All sites", "Legal sites").
+             * @default mine
+             * @enum {string}
+             */
+            scope: "mine" | "department" | "client";
+            /**
+             * Scopes
+             * @description The views the user may ask for (`?scope=`): the client's `kpi_scope` (`switchable`: all
+             *     three), or the KPI's own `scope` alone.
+             * @default [
+             *       "mine"
+             *     ]
+             */
+            scopes: ("mine" | "department" | "client")[];
+            /**
              * Series
              * @description One point per month or week of the range, oldest first, 0 where nothing happened; empty
-             *     unless the KPI has `per`.
+             *     unless the KPI has `per`. The last point is the current, partial, month or week.
              */
             series: components["schemas"]["KpiPoint"][];
             /**
@@ -5424,6 +5485,10 @@ export interface operations {
                 /** @description Comma-separated KPI keys; none: all. */
                 keys?: string | null;
                 range?: string;
+                /** @description IANA time zone of the months. */
+                tz?: string;
+                /** @description mine, department or client; none: the client's default. */
+                scope?: ("mine" | "department" | "client") | null;
             };
             header?: never;
             path?: never;
@@ -7116,6 +7181,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftDiff"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KpiScopeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

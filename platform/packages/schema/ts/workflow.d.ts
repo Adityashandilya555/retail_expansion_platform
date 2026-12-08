@@ -21,6 +21,11 @@ export interface WorkflowV1 {
   };
   apps?: Apps;
   kpis?: Kpi[];
+  /**
+   * Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
+   * `scope` wins.
+   */
+  kpi_scope?: ("viewer" | "client" | "switchable") | null;
   date_rules?: DateRule[];
 }
 export interface Org {
@@ -981,9 +986,14 @@ export interface Kpi {
    */
   stat?: "median" | "mean";
   /**
-   * Who gets the KPI, as a nav item's (S3-41); absent: everyone who sees the page.
+   * Who gets the KPI, as a nav item's (S3-41); absent: every user.
    */
   visible_to?: [string, ...string[]] | null;
+  /**
+   * Over whose cases, for this KPI only, whatever the person picks; absent: the document's
+   * `kpi_scope`.
+   */
+  scope?: ("viewer" | "client") | null;
 }
 /**
  * When a case's date field falls due, start a case of another flow (issue 246).

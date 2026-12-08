@@ -847,11 +847,13 @@ KPI = {
     "compare": None,
     "stat": "mean",
     "visible_to": ["management"],
+    "scope": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
     "update_kpi": sent("update_kpi", {**KPI, "stat": "median", "compare": "previous_period"}),
     "remove_kpi": sent("remove_kpi", {"key": "legal_days"}),
+    "set_kpi_scope": sent("set_kpi_scope", {"scope": "switchable"}),
 }
 # every key but `flow` is optional there (a key not given is unchanged): the argument checks below
 # drop and mistype each key, so its row is the bare call, which the other keys' rows extend
@@ -1691,6 +1693,7 @@ NEW_TOOLS = [
     "add_kpi",
     "update_kpi",
     "remove_kpi",
+    "set_kpi_scope",
 ]
 
 
@@ -2868,6 +2871,18 @@ def test_kpi_tools_add_update_and_remove(held: SimpleNamespace) -> None:
     assert call(held, "remove_kpi", ARGS["remove_kpi"])["summary"] == "Removed KPI: legal_days"
     assert kpi() is None
     assert call(held, "remove_kpi", ARGS["remove_kpi"])["ok"] is False  # gone
+
+
+def test_the_kpi_scope_is_the_clients_and_a_kpi_can_pin_its_own(held: SimpleNamespace) -> None:
+    """S3-41: viewer (absent), client or switchable for the client; viewer or client per KPI."""
+    assert "kpi_scope" not in held.doc
+    said = call(held, "set_kpi_scope", ARGS["set_kpi_scope"])
+    assert said["summary"] == "KPI scope: switchable" and held.doc["kpi_scope"] == "switchable"
+    call(held, "add_kpi", {**ARGS["add_kpi"], "scope": "client"})
+    assert next(k for k in held.doc["kpis"] if k["key"] == "legal_days")["scope"] == "client"
+    assert call(held, "set_kpi_scope", sent("set_kpi_scope", {"scope": "everyone"}))["ok"] is False
+    assert call(held, "set_kpi_scope", sent("set_kpi_scope", {"scope": None}))["ok"] is True
+    assert "kpi_scope" not in held.doc
 
 
 @pytest.mark.parametrize(

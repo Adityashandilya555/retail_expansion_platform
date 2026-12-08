@@ -1,6 +1,6 @@
 // Clients, their provisioning, look, publishing and client admin (#29, #34, #169). Provisioning
 // itself is the worker's (#24, #25): the API queues the steps, and the client page polls them every 5 s.
-import { Button, Code, Group, Modal, NativeSelect, Stack, Tabs, Text, TextInput, Title } from "@mantine/core";
+import { Button, Code, Group, Modal, NativeSelect, SegmentedControl, Stack, Tabs, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import {
@@ -31,6 +31,7 @@ type ClientOut = components["schemas"]["ClientOut"];
 type StepOut = components["schemas"]["StepOut"];
 type ReleaseOut = components["schemas"]["ReleaseOut"];
 type ThemeIn = components["schemas"]["ThemeIn"];
+type KpiScope = NonNullable<components["schemas"]["KpiScopeIn"]["kpi_scope"]>;
 type InviteOut = components["schemas"]["InviteOut"];
 
 export const CLIENT_STATUS: Record<ClientOut["status"], [StatusTone, string]> = {
@@ -270,6 +271,47 @@ function Look({ clientId }: { clientId: string }) {
   );
 }
 
+// --- whose cases the client's KPIs count (S3-41): its draft's `kpi_scope` --------------------------
+
+const KPI_SCOPES: { value: KpiScope; label: string }[] = [
+  { value: "viewer", label: "Each person's own" },
+  { value: "client", label: "Every case" },
+  { value: "switchable", label: "Switchable" },
+];
+
+function KpiScopes({ clientId }: { clientId: string }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { client_id: clientId } } };
+  const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)) });
+  const [saving, setSaving] = useState(false);
+  if (!draft.data) return null; // the Look panel above says when the draft didn't load
+  const value = ((draft.data.workflow as { kpi_scope?: KpiScope }).kpi_scope ?? "viewer") as KpiScope;
+
+  async function save(kpi_scope: KpiScope) {
+    setSaving(true);
+    try {
+      queries.setQueryData(["draft", clientId], await must(api.PATCH("/owner/clients/{client_id}/draft/kpi-scope", { ...path, body: { kpi_scope } })));
+    } catch (e) {
+      notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save the KPI scope.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Stack gap="sm">
+      <Title order={2} size="h3">
+        KPIs
+      </Title>
+      <Text size="sm">
+        Whose cases the figures count: each person's own (as their case list), every case, or switchable, where each person picks Mine,
+        Department or All. Saved to the draft; people see it after the next publish.
+      </Text>
+      <SegmentedControl aria-label="KPI scope" w="fit-content" disabled={saving} value={value} onChange={(v) => void save(v as KpiScope)} data={KPI_SCOPES} />
+    </Stack>
+  );
+}
+
 // --- the client admin (#169): invited here, with a one-time link to hand over -------------------
 
 const EMAIL = /^[^@\s]+@[^@\s]+$/; // the API's rule
@@ -470,6 +512,8 @@ export function ClientPage() {
             {c.status === "ready" && <EngineHistory clientName={c.name} reading={c.engine_history} />}
 
             {c.status === "ready" && <Look clientId={id} />}
+
+            {c.status === "ready" && <KpiScopes clientId={id} />}
 
             {c.status === "ready" && (
               <Stack gap="sm">

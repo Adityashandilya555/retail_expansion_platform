@@ -9,15 +9,26 @@ place that turns them into numbers, for the live release and for a preview's mad
 alike (`zm_api.preview.kpi_facts`).
 
 The range is the current month (or ISO week) and the ones before it: `12m` is this month and the
-11 before, up to now; the previous period is the same length just before. A series has a point
-per month or week of the range, oldest first; a period without data is 0.
+11 before, up to now. The previous period ends as far into its last month (or week) as now is
+into the current one, so a partial current month is compared with the same part of a month, not
+a whole one. Months and weeks are those of a time zone (the client's: Asia/Kolkata unless
+`GET /app/kpis?tz=` says otherwise): a launch at 02:00 IST on the 1st is that month's.
+A series has a point per month or week of the range, oldest first; a period without data is 0.
+
+Over whose cases is the client's choice (`kpi_scope`, a KPI's own `scope` winning): `viewer`
+(the default) counts the cases the person's scope admits (S3-D4, `zm_api.scope`), as their case
+list; `client` counts every case; `switchable` lets the person pick Mine, Department (the cases
+that reached their departments) or All (`View`). The facts are kept per client, unscoped, and cut
+to the person on every request (`answer`), so one person's figures are never kept, nor reach
+another.
 """
 
+import asyncio
 import time
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from statistics import mean, median
 from typing import Any, Literal
 
@@ -30,8 +41,8 @@ from zm_schema import audience
 Unit = Literal["count", "days"]
 DAY = 86_400.0
 CACHE_SECONDS = 300.0
-CACHE_MAX = 256
-"""Answers kept per API process: per client, release, keys and range, for CACHE_SECONDS."""
+CACHE_MAX = 64
+"""Clients whose facts are kept per API process, each for CACHE_SECONDS."""
 _ENDED = ("completed", "rejected")
 """A stage run that took its time to the end: what `stage_duration` measures."""
 
@@ -60,8 +71,16 @@ class CaseSpan:
 
 @dataclass(frozen=True)
 class Facts:
+    """Each case is named by its code, as the scope rules name it."""
+
     cases: Sequence[CaseSpan]
     runs: Sequence[Run]
+
+    def only(self, codes: Collection[str]) -> "Facts":
+        """The facts of these cases only: a restricted scope's."""
+        return Facts(
+            [c for c in self.cases if c.case in codes], [r for r in self.runs if r.case in codes]
+        )
 
 
 @dataclass(frozen=True)
@@ -88,6 +107,10 @@ class Value:
     previous: float | None
     series: list[Point] = field(default_factory=list)
     stages: list[StageValue] = field(default_factory=list)
+    scope: str = "mine"
+    """The view it is counted in (`View`)."""
+    scopes: tuple[str, ...] = ("mine",)
+    """The views the person may pick for it."""
 
 
 # --- periods -----------------------------------------------------------------------------------
@@ -114,26 +137,46 @@ def _step(d: date, per: Literal["m", "w"], n: int = 1) -> date:
     return _month(d, n) if per == "m" else d + timedelta(weeks=n)
 
 
-def _at(d: date) -> datetime:
-    return datetime(d.year, d.month, d.day, tzinfo=UTC)
+def _at(d: date, tz: tzinfo) -> datetime:
+    """Midnight starting `d` in `tz`."""
+    return datetime(d.year, d.month, d.day, tzinfo=tz)
 
 
-def window(now: datetime, n: int, unit: Literal["m", "w"]) -> tuple[datetime, datetime]:
-    """The start of the range (`n` months or weeks, the current one included) and of the one
-    before it."""
-    first = _step(_trunc(now.astimezone(UTC).date(), unit), unit, -(n - 1))
-    return _at(first), _at(_step(first, unit, -n))
+@dataclass(frozen=True)
+class Window:
+    start: datetime
+    """The range: from here to now."""
+    before: datetime
+    """The previous period: from here to `before_end`."""
+    before_end: datetime
+
+
+def window(now: datetime, n: int, unit: Literal["m", "w"], tz: tzinfo = UTC) -> Window:
+    """The range (`n` months or weeks in `tz`, the current one included, to `now`) and the
+    previous period: the `n` before it, ending as far into its last month or week as `now` is
+    into the current one."""
+    current = _trunc(now.astimezone(tz).date(), unit)
+    first = _step(current, unit, -(n - 1))
+    into = now - _at(current, tz)
+    start = _at(first, tz)
+    # a month as long as `into` ends at its own end (31 March against February: all of it)
+    last = _step(current, unit, -n)
+    return Window(
+        start,
+        _at(_step(first, unit, -n), tz),
+        min(_at(last, tz) + into, _at(_step(last, unit), tz)),
+    )
 
 
 def periods(
-    start: datetime, now: datetime, per: Literal["m", "w"]
+    start: datetime, now: datetime, per: Literal["m", "w"], tz: tzinfo = UTC
 ) -> list[tuple[date, datetime, datetime]]:
-    """(label, from, to) per month or week from `start` to `now`, each cut to the range."""
+    """(label, from, to) per month or week in `tz` from `start` to `now`, each cut to the range."""
     out = []
-    at = _trunc(start.date(), per)
-    while _at(at) < now:
+    at = _trunc(start.astimezone(tz).date(), per)
+    while _at(at, tz) < now:
         nxt = _step(at, per)
-        out.append((at, max(_at(at), start), min(_at(nxt), now)))
+        out.append((at, max(_at(at, tz), start), min(_at(nxt, tz), now)))
         at = nxt
     return out
 
@@ -184,9 +227,12 @@ def measure(
     hi: datetime,
     sla: Mapping[str, int],
     stage: str | None = None,
+    known: Collection[str] = (),
 ) -> float:
     """The KPI over [lo, hi): what happened in it (count, duration, stage_duration), or how
-    things stood at `hi` (open, overdue). `stage` narrows stage_duration to one stage."""
+    things stood at `hi` (open, overdue). `stage` narrows stage_duration to one stage; without
+    it, stage_duration counts the runs of `known` stages only (a sub-flow use's own run spans its
+    stages: it isn't one)."""
     kind = kpi["type"]
     if kind == "count":  # a count from before S3-41 may name only `from`
         to = kpi.get("to") or kpi.get("from")
@@ -209,7 +255,7 @@ def measure(
             if r.end_state in _ENDED
             and r.ended_at is not None
             and lo <= r.ended_at < hi
-            and stage in (None, r.stage)
+            and (r.stage == stage if stage is not None else r.stage in known)
         ]
         return _stat(spans, kpi.get("stat", "median"))
     running = {c.case for c in ix.cases if _open_at(c, hi)}
@@ -244,25 +290,31 @@ def compute(
     facts: Facts,
     now: datetime,
     range_: str = "12m",
+    tz: tzinfo = UTC,
 ) -> list[Value]:
-    """Each KPI over the range ending `now`, as `GET /app/kpis` answers it."""
+    """Each KPI over the range ending `now`, months and weeks in `tz`, as `GET /app/kpis`
+    answers it."""
     n, unit = parse_range(range_)
-    start, before = window(now, n, unit)
+    w = window(now, n, unit, tz)
+    start = w.start
     out = []
     for k in kpis:
         stages = stage_list(workflow, k.get("flow"))
+        known = {s["key"] for s in stages}
         sla = {s["key"]: s["sla_days"] for s in stages if s.get("sla_days")}
         ix = _Index.of(facts, k.get("flow"))
-        value = measure(k, ix, start, now, sla)
+        value = measure(k, ix, start, now, sla, known=known)
         previous = (
-            measure(k, ix, before, start, sla) if k.get("compare") == "previous_period" else None
+            measure(k, ix, w.before, w.before_end, sla, known=known)
+            if k.get("compare") == "previous_period"
+            else None
         )
         series = []
         if k.get("per"):
             per: Literal["m", "w"] = "m" if k["per"] == "month" else "w"
             series = [
-                Point(label, measure(k, ix, lo, hi, sla))
-                for label, lo, hi in periods(start, now, per)
+                Point(label, measure(k, ix, lo, hi, sla, known=known))
+                for label, lo, hi in periods(start, now, per, tz)
             ]
         by_stage = []
         if k["type"] == "stage_duration":
@@ -285,11 +337,73 @@ def compute(
     return out
 
 
+View = Literal["mine", "department", "client"]
+"""Whose cases a KPI is counted over (`GET /app/kpis?scope=`): those the person may see (their
+level's scope, as their case list), those that reached one of their departments (and their own),
+or every case of the client."""
+VIEWS: dict[str, tuple[View, ...]] = {
+    "viewer": ("mine",),
+    "client": ("client",),
+    "switchable": ("mine", "department", "client"),
+}
+"""The views a client's `kpi_scope` allows, its default first."""
+
+
+def views(workflow: Mapping[str, Any]) -> tuple[View, ...]:
+    """The views the client's `kpi_scope` allows (absent: `viewer`), its default first."""
+    return VIEWS.get(workflow.get("kpi_scope") or "viewer", VIEWS["viewer"])
+
+
+def choices(workflow: Mapping[str, Any], kpi: Mapping[str, Any]) -> tuple[View, ...]:
+    """The views of one KPI: its own `scope` pins it (`viewer`: mine), else the client's."""
+    pinned = kpi.get("scope")
+    if pinned is not None:
+        return ("client",) if pinned == "client" else ("mine",)
+    return views(workflow)
+
+
+def reached(workflow: Mapping[str, Any], facts: Facts, departments: Collection[str]) -> set[str]:
+    """Codes of the cases a stage of `departments` has started in (not skipped): a department's
+    cases, from the same facts as the figures."""
+    theirs = {s["key"] for s in stage_list(workflow, None) if s.get("department") in departments}
+    return {r.case for r in facts.runs if r.stage in theirs and r.end_state != "skipped"}
+
+
+def answer(
+    workflow: Mapping[str, Any],
+    kpis: Iterable[Mapping[str, Any]],
+    facts: Facts,
+    cuts: Mapping[View, Collection[str] | None],
+    asked: View,
+    now: datetime,
+    range_: str = "12m",
+    tz: tzinfo = UTC,
+) -> list[Value]:
+    """`compute` for one person: each KPI in the view `asked` (a pinned KPI in its own), over the
+    cases of that view's cut (`cuts`: the codes per view; None: every case). Nothing of it is
+    kept: one person's figures never reach another."""
+    cut: dict[View, Facts] = {}
+    out = []
+    for k in kpis:
+        mine = choices(workflow, k)
+        view = asked if asked in mine else mine[0]
+        codes = None if view == "client" else cuts[view]
+        if codes is None:
+            use = facts
+        else:
+            use = cut.get(view) or cut.setdefault(view, facts.only(codes))
+        [found] = compute(workflow, [k], use, now, range_, tz)
+        out.append(replace(found, scope=view, scopes=mine))
+    return out
+
+
 def visible(
     kpis: Iterable[Mapping[str, Any]], levels: Mapping[str, int], keys: Sequence[str] | None
 ) -> list[Mapping[str, Any]]:
     """The KPIs the user may see (their `visible_to`), those of `keys` only (in that order) when
-    given; a key the release hasn't, or the user may not see, is left out."""
+    given; a key the release hasn't, or the user may not see, is left out. A KPI without
+    `visible_to` goes to every user: which pages show it isn't checked (it says nothing a page
+    the user can't open would, over their own cases)."""
     shown = {k["key"]: k for k in kpis if audience.admits(k.get("visible_to"), levels)}
     if keys is None:
         return list(shown.values())
@@ -300,44 +414,51 @@ def visible(
 
 
 async def load_facts(conn: AsyncConnection) -> Facts:
-    """Every stage run and case of the client, from the versioned warehouse functions.
-    shortcut: all of them (`since` -infinity); a pilot's few hundred cases are a few thousand
-    rows, read at most once per CACHE_SECONDS per range and keys."""
+    """Every stage run and case of the client, by case code, from the versioned warehouse
+    functions. shortcut: all of them (`since` -infinity): a pilot's few hundred cases are a few
+    thousand rows, read once per client per CACHE_SECONDS (`facts`)."""
     runs = (
         await conn.execute(
             text(
-                "select case_id, flow_key, stage, started_at, ended_at, end_state"
-                " from app.wh_v2_stages('-infinity')"
+                "select c.code, s.flow_key, s.stage, s.started_at, s.ended_at, s.end_state"
+                " from app.wh_v2_stages('-infinity') s join app.cases c on c.id = s.case_id"
             )
         )
     ).all()
     spans = (
         await conn.execute(
             text(
-                "select v.case_id, v.flow_key, c.created_at, v.ended_at"
+                "select c.code, v.flow_key, c.created_at, v.ended_at"
                 " from app.wh_v1_cases('-infinity') v join app.cases c on c.id = v.case_id"
             )
         )
     ).all()
     return Facts(
-        cases=[CaseSpan(str(r[0]), r[1], r[2], r[3]) for r in spans],
-        runs=[Run(str(r[0]), r[1], r[2], r[3], r[4], r[5]) for r in runs],
+        cases=[CaseSpan(r[0], r[1], r[2], r[3]) for r in spans],
+        runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
     )
 
 
-_CACHE: OrderedDict[tuple[Any, ...], tuple[float, list[Value]]] = OrderedDict()
+_CACHE: OrderedDict[str, tuple[float, Facts]] = OrderedDict()
+_LOADING: dict[str, asyncio.Lock] = {}
 
 
-def cached(key: tuple[Any, ...]) -> list[Value] | None:
-    found = _CACHE.get(key)
-    if found is None or found[0] < time.monotonic():
-        _CACHE.pop(key, None)
-        return None
-    return found[1]
-
-
-def remember(key: tuple[Any, ...], values: list[Value]) -> None:
-    _CACHE[key] = (time.monotonic() + CACHE_SECONDS, values)
-    _CACHE.move_to_end(key)
-    while len(_CACHE) > CACHE_MAX:
-        _CACHE.popitem(last=False)
+async def facts(client: str, load: Callable[[], Awaitable[Facts]]) -> Facts:
+    """The client's facts, loaded by `load` at most once per CACHE_SECONDS: requests that miss
+    together wait for one load. Every user's answer is computed from them per request, cut to
+    their scope, so nothing user-specific is kept."""
+    found = _CACHE.get(client)
+    if found is not None and found[0] >= time.monotonic():
+        return found[1]
+    lock = _LOADING.setdefault(client, asyncio.Lock())
+    async with lock:
+        found = _CACHE.get(client)
+        if found is not None and found[0] >= time.monotonic():
+            return found[1]
+        loaded = await load()
+        _CACHE[client] = (time.monotonic() + CACHE_SECONDS, loaded)
+        _CACHE.move_to_end(client)
+        while len(_CACHE) > CACHE_MAX:
+            gone, _ = _CACHE.popitem(last=False)
+            _LOADING.pop(gone, None)
+        return loaded

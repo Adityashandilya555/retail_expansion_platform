@@ -1549,12 +1549,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 *(s.key for s in of_flow.stages),
             }
         )
-        # which milestones a type takes is checked by the agent's KPI tools, not here: releases
-        # published before S3-41 hold KPIs (a count with only `from`) the live gate must pass
+        # count and duration's milestones are checked by the agent's KPI tools, not here: releases
+        # published before S3-41 hold KPIs (a count with only `from`) the live gate must pass.
+        # The types S3-41 added take none, and no release before it has them.
         for name, value in (("from", k.from_), ("to", k.to)):
             if value is None:
                 continue
-            if value not in stage_keys_all:
+            if k.type not in ("count", "duration"):
+                err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
+            elif value not in stage_keys_all:
                 err(join(kp, name), f"unknown stage '{value}'")
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")

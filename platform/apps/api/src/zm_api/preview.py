@@ -325,10 +325,12 @@ def kpi_facts(release: ReleaseRow, now: datetime) -> kpis.Facts:
     """A made-up stage history for the draft's KPIs (S3-41), which `kpis.compute` reads as it
     reads a client's facts: per flow, HISTORY finished cases spread over the past year, each
     through every stage in turn, and the fixture cases (one open in each stage, the stages
-    before it done). Stage lengths vary from 2 to 8 days; the same draft and day give the same
-    numbers."""
+    before it done, under the fixtures' codes so a role's scope keeps those it sees: the
+    finished ones are nobody's). Stage lengths vary from 2 to 8 days; the same draft and day give
+    the same numbers."""
     cases_: list[kpis.CaseSpan] = []
     runs: list[kpis.Run] = []
+    seqs: Counter[str] = Counter()  # numbered as `_fixtures` numbers them
 
     def walk(case: str, flow: str, stages: list[dict[str, Any]], end: datetime, i: int) -> None:
         at = end
@@ -342,8 +344,10 @@ def kpi_facts(release: ReleaseRow, now: datetime) -> kpis.Facts:
         stages, key = flow["stages"], flow["key"]
         for i in range(HISTORY):
             walk(f"{key}:done:{i}", key, stages, now - timedelta(days=5 + 20 * i), i)
+        pattern = flow["case_code"]["pattern"]
         for k, stage in enumerate(stages):
-            case = f"{key}:open:{k}"
+            seqs[tasks.counter_key(pattern)] += 1
+            case = tasks.case_code(pattern, seqs[tasks.counter_key(pattern)])
             since = now - timedelta(days=1 + (3 + 4 * k) % 11)
             walk(case, key, stages[:k], since, k)
             runs.append(kpis.Run(case, key, stage["key"], since, None, None))
@@ -351,6 +355,11 @@ def kpi_facts(release: ReleaseRow, now: datetime) -> kpis.Facts:
             cases_ = [c for c in cases_ if c.case != case]
             cases_.append(kpis.CaseSpan(case, key, opened - timedelta(hours=1), None))
     return kpis.Facts(cases_, runs)
+
+
+def seen_codes(release: ReleaseRow, who: Preview) -> frozenset[str]:
+    """The fixture cases the role's scope admits, as its case list shows them."""
+    return frozenset(row.code for row, _, _ in _fixtures(release, who))
 
 
 # --- API: POST /owner/clients/{client_id}/preview-token ----------------------------------------

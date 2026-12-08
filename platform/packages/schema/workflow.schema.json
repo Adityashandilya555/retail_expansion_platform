@@ -1561,7 +1561,23 @@
             }
           ],
           "default": null,
-          "description": "Who gets the KPI, as a nav item's (S3-41); absent: everyone who sees the page."
+          "description": "Who gets the KPI, as a nav item's (S3-41); absent: every user."
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "viewer",
+                "client"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Over whose cases, for this KPI only, whatever the person picks; absent: the document's\n`kpi_scope`."
         }
       },
       "required": [
@@ -3054,6 +3070,23 @@
         "$ref": "#/$defs/Kpi"
       },
       "type": "array"
+    },
+    "kpi_scope": {
+      "anyOf": [
+        {
+          "enum": [
+            "viewer",
+            "client",
+            "switchable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own\n`scope` wins."
     },
     "date_rules": {
       "default": [],

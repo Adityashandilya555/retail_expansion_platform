@@ -2380,7 +2380,7 @@
                   {"kind": "kpi", "kpi": "sites_launched"},
                   {"kind": "kpi", "kpi": "loi_to_launch"},
                   {"kind": "kpi", "kpi": "open_sites"},
-                  {"kind": "kpi", "kpi": "overdue_sites"}
+                  {"kind": "awaiting_me"}
                 ]
               }
             }

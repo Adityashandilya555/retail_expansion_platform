@@ -246,7 +246,10 @@ class NewKpi(_Edit):
     stat: Literal["median", "mean"]
     """How durations are summed up; median unless the owner asks for the average."""
     visible_to: list[str] | None
-    """As a menu item's `visible_to`; null: everyone who sees the page."""
+    """As a menu item's `visible_to`; null: every user."""
+    scope: Literal["viewer", "client"] | None
+    """Pins whose cases it counts, whatever the client's `kpi_scope`: viewer, the cases the
+    person may see; client, every case (e.g. a management figure). Null: the client's setting."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -273,6 +276,12 @@ class KpiChanges(NewKpi):
 
 class KpiRef(_Edit):
     key: str
+
+
+class KpiScopeIn(_Edit):
+    scope: Literal["viewer", "client", "switchable"] | None
+    """viewer: each person's KPIs count the cases they may see; client: every case, for
+    everyone; switchable: each person picks Mine, Department or All. Null: back to viewer."""
 
 
 class FlowSchedule(_Edit):
@@ -1391,6 +1400,12 @@ def update_kpi(doc: Doc, a: KpiChanges) -> Patch:
     return [{"op": "replace", "path": _kpi(doc, a.key), "value": a.value()}]
 
 
+def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
+    if a.scope is None:
+        return [{"op": "remove", "path": "/kpi_scope"}] if "kpi_scope" in doc else []
+    return [{"op": "add", "path": "/kpi_scope", "value": a.scope}]
+
+
 def _kpi_tiles(doc: Doc, key: str) -> list[str]:
     """The pages whose kpi_strip shows the KPI."""
     return [
@@ -2466,6 +2481,7 @@ def overview(doc: Doc) -> Doc:
         ],
         "nav": doc.get("apps", {}).get("nav", []),
         "kpis": doc.get("kpis", []),
+        "kpi_scope": doc.get("kpi_scope", "viewer"),
         "departments": [
             {"key": d["key"], "name": d["name"], "levels": [lv["name"] for lv in d["levels"]]}
             for d in doc["org"]["departments"]
@@ -3076,6 +3092,15 @@ TOOLS: dict[str, Tool] = {
         KpiRef,
         edit=remove_kpi,
         summary=lambda a: f"Removed KPI: {a.key}",
+        strict=False,
+    ),
+    "set_kpi_scope": Tool(
+        "Set whose cases the client's KPIs count: viewer (the default: the cases each person may"
+        " see), client (every case, for everyone) or switchable (each person picks Mine,"
+        " Department or All on the tiles). A KPI's own `scope` pins it.",
+        KpiScopeIn,
+        edit=set_kpi_scope,
+        summary=lambda a: f"KPI scope: {a.scope or 'viewer'}",
         strict=False,
     ),
     "set_schedule": Tool(

@@ -75,7 +75,9 @@ def seeded() -> Iterator[dict[str, uuid.UUID]]:
     # done and its id_check stage still running
     activity(pa, pa, MAIN, "call_bd", 100, 90)
     moved = activity(pa, pa, MAIN, "call_legal", 89, 85, state=2)
-    activity(pa, pa, MAIN, "call_legal", 84, 70)
+    activity(pa, pa, MAIN, "call_legal", 84, 70, called=f"{pa}-legal")
+    # a decision block keyed `skip_check` inside Legal's own process: a gateway, not a stage
+    activity(pa, f"{pa}-legal", f"{MAIN}__legal", "skip_check", 80, 80, kind="exclusiveGateway")
     activity(pa, pa, MAIN, "call_design", 69, 50)
     activity(pa, pa, MAIN, "call_pe", 69, 60)
     activity(pa, pa, MAIN, "skip_finance", 49, 49, kind="exclusiveGateway")
@@ -87,6 +89,7 @@ def seeded() -> Iterator[dict[str, uuid.UUID]]:
     )  # fmt: skip
     activity(pa, pa, MAIN, "call_kyc_step", 39, 30, called=f"{pa}-kyc")
     activity(pa, f"{pa}-kyc", SUB, "call_id_check", 38, None)
+    activity(pa, f"{pa}-kyc", SUB, "skip_aml", 37.5, 37.5, kind="exclusiveGateway")  # run_if
     activity(pa, pa, MAIN, "some_task", 38, 37, kind="userTask")  # not a stage
     sql(
         "insert into app.case_repairs (case_id, action, stage, reason, by_user, by_kind,"
@@ -124,6 +127,7 @@ def test_one_row_per_stage_run_with_how_it_ended(seeded: dict[str, uuid.UUID]) -
         ("nso", 1, "rejected"),
         ("kyc_step", 1, "completed"),
         ("id_check", 1, None),
+        ("aml", 1, "skipped"),  # a sub-flow stage's skip; not Legal's block `skip_check`
     ]
 
 

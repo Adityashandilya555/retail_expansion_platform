@@ -624,6 +624,27 @@ function lookApi(start: object) {
   return { sent, calls };
 }
 
+test("the KPIs panel saves whose cases the client's KPIs count to the draft (S3-41)", async () => {
+  let workflow: object = { schema_version: 1, apps: { theme: "quartz" } };
+  const sent: unknown[] = [];
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: ready,
+    [`GET /owner/clients/${ID}/draft`]: () => json({ ...draft({}), workflow }),
+    [`PATCH /owner/clients/${ID}/draft/kpi-scope`]: async (r) => {
+      const body = (await r.json()) as { kpi_scope: string };
+      sent.push(body);
+      workflow = { ...workflow, ...body };
+      return json({ ...draft({}), workflow });
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const group = within(await screen.findByRole("radiogroup", { name: "KPI scope" }));
+  expect(group.getByRole("radio", { name: "Each person's own" })).toHaveProperty("checked", true); // absent: viewer
+  await userEvent.setup().click(group.getByText("Switchable"));
+  await waitFor(() => expect(group.getByRole("radio", { name: "Switchable" })).toHaveProperty("checked", true));
+  expect(sent).toEqual([{ kpi_scope: "switchable" }]);
+});
+
 /** Opens the client page on fake timers (a preset is saved once the picker settles). */
 async function openLook() {
   vi.useFakeTimers({ shouldAdvanceTime: true });

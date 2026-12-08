@@ -84,9 +84,22 @@ begin
       ) inst
       join operaton.act_hi_actinst a on a.root_proc_inst_id_ = inst.instance_id
       where (a.act_type_ = 'callActivity' and a.act_id_ like 'call\_%')
-         or (a.act_type_ = 'exclusiveGateway' and a.act_id_ like 'skip\_%')
+         or (
+           a.act_type_ = 'exclusiveGateway' and a.act_id_ like 'skip\_%'
+           -- in a main or sub-flow process, not in a stage's own process, where a decision or
+           -- parallel block keyed `skip_<x>` is a gateway too: a stage's process is the one its
+           -- `call_<stage>` called, keyed `<caller's key>__<stage>` (a sub-flow's isn't)
+           and not exists (
+             select 1 from operaton.act_hi_actinst u
+             where u.root_proc_inst_id_ = a.root_proc_inst_id_
+               and u.call_proc_inst_id_ = a.proc_inst_id_
+               and a.proc_def_key_ = u.proc_def_key_ || '__' || substr(u.act_id_, 6)
+           )
+         )
     ) r
   ) f
+  -- `since` filters the computed rows: it saves no work. Fine for KPIs (-infinity); push it into
+  -- the scan before the relay reads this incrementally
   where f.changed > since;
 end $$;
 

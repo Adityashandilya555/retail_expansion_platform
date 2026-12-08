@@ -741,3 +741,22 @@ def test_a_people_from_field_task_cannot_be_reassigned(minimal: dict[str, Any]) 
     assert [e.path for e in errors] == ["flows[0].stages[0].tasks[0].sla.escalate[0].action"]
     t["sla"]["escalate"][0]["action"] = "add"
     assert validate(minimal) == []
+
+
+def test_kpi_flow_stages_and_audience_are_checked(two_flows: dict[str, Any]) -> None:
+    """S3-41: a KPI's flow exists, its stages are that flow's, its audience is real, and the new
+    types (open, overdue, stage_duration) take no milestones."""
+    two_flows["kpis"] = [
+        {"key": "ok", "label": "OK", "type": "count", "to": "legal_dd", "flow": "site_launch"},
+        {"key": "f", "label": "F", "type": "open", "flow": "nope"},
+        {"key": "s", "label": "S", "type": "count", "to": "closure_review", "flow": "site_launch"},
+        {"key": "a", "label": "A", "type": "overdue", "visible_to": ["ghosts"]},
+        {"key": "m", "label": "M", "type": "stage_duration", "to": "legal_dd"},
+    ]
+    found = {e.path: e.message for e in validate(two_flows)}
+    assert found == {
+        "kpis[1].flow": "unknown flow 'nope'",
+        "kpis[2].to": "'closure_review' is not a stage of flow 'site_launch'",
+        "kpis[3].visible_to[0]": "unknown department 'ghosts'",
+        "kpis[4].to": "a stage_duration KPI takes no 'to'",
+    }

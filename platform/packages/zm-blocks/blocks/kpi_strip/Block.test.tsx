@@ -173,9 +173,10 @@ const KPI_TILES = [
   { kind: "kpi", kpi: "loi_to_launch", label: "LOI to launch" },
   { kind: "kpi", kpi: "stage_days" },
 ];
+const MINE = { scope: "mine", scopes: ["mine"], departments: [] };
 const kpiValues = [
-  { key: "sites_launched", label: "Sites launched", type: "count", unit: "count", value: 6, previous: 2, series: [], stages: [] },
-  { key: "loi_to_launch", label: "LOI to launch (days)", type: "duration", unit: "days", value: 55.5, previous: 60, series: [], stages: [] },
+  { key: "sites_launched", label: "Sites launched", type: "count", unit: "count", value: 6, previous: 2, series: [], stages: [], ...MINE },
+  { key: "loi_to_launch", label: "LOI to launch (days)", type: "duration", unit: "days", value: 55.5, previous: 60, series: [], stages: [], ...MINE },
 ];
 const kpiRoutes = { "GET /app/kpis": () => kpiValues };
 const card = (name: RegExp) => screen.getByText(name).closest("div") as HTMLElement;
@@ -192,6 +193,34 @@ test("kpi tiles show the API's numbers and their change, in one request, and no 
     "/app/kpis?keys=sites_launched%2Cloi_to_launch%2Cstage_days",
   ]);
   expect(screen.queryAllByRole("button")).toEqual([]); // a kpi tile filters nothing
+  // the user's own figures: no caption, and no choice unless the client's kpi_scope is switchable
+  expect(screen.queryByText(/sites$/)).toBeNull();
+  expect(screen.queryByRole("radiogroup")).toBeNull();
+});
+
+test("under a switchable kpi_scope, Mine / Department / All refetch, and wider views say whose cases", async () => {
+  const views = { mine: 2, department: 4, client: 6 } as const;
+  const calls = drawPage(stripOnly(KPI_TILES.slice(0, 2)), {
+    routes: {
+      "GET /app/kpis": (r: Request) => {
+        const scope = (new URL(r.url).searchParams.get("scope") ?? "mine") as keyof typeof views;
+        const shown = { scope, scopes: ["mine", "department", "client"], departments: scope === "department" ? ["Legal"] : [] };
+        return [{ ...kpiValues[0], ...shown, value: views[scope] }, { ...kpiValues[1], ...MINE }];
+      },
+    },
+  });
+  await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("2"));
+  expect(screen.queryByText("All sites")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByText("Department"));
+  await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("4"));
+  expect(screen.getByText("Legal sites")).toBeTruthy();
+  await user.click(screen.getByText("All"));
+  await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("6"));
+  expect(screen.getByText("All sites")).toBeTruthy();
+  expect(card(/^LOI to launch$/).textContent).not.toContain("sites"); // pinned to the user's own
+  expect(calls.map((c) => new URL(c.url).searchParams.get("scope"))).toEqual([null, "department", "client"]);
+  await expectNoAxeViolations();
 });
 
 test("kpi tiles beside count tiles: both load, and a failed KPI load says so with Retry", async () => {

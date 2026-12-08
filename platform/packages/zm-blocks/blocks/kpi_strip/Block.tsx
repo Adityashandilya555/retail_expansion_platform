@@ -1,4 +1,5 @@
-import { Paper, SimpleGrid, Text, UnstyledButton } from "@mantine/core";
+import { Group, Paper, SegmentedControl, SimpleGrid, Stack, Text, UnstyledButton } from "@mantine/core";
+import { useState } from "react";
 import { Num } from "@zm/ui";
 import { useSearchParams } from "react-router";
 import {
@@ -12,6 +13,7 @@ import {
   useKpis,
   type KpiTile,
   type KpiValue,
+  type KpiView,
   type Tile,
 } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
@@ -28,16 +30,30 @@ function change(k: KpiValue): string | null {
   return `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d)} vs the period before`;
 }
 
+/** Whose cases a figure wider than the user's own counts: "All sites", "Legal sites" (S3-41). */
+function over(kpi: KpiValue | undefined, cases: string): string | null {
+  if (kpi?.scope === "client") return `All ${cases}`;
+  if (kpi?.scope === "department") return `${kpi.departments.join(" & ")} ${cases}`;
+  return null;
+}
+
 /** A tile with one of the client's KPIs (S3-41), from `GET /app/kpis`: its number, its unit, and
- * its change against the period before when the KPI compares. It filters nothing. A KPI the user
- * may not see (its `visible_to`) shows no tile. */
-function KpiCard({ tile, kpi }: { tile: KpiTile; kpi: KpiValue | undefined }) {
+ * its change against the period before when the KPI compares; whose cases it counts when wider
+ * than the user's own. It filters nothing. A KPI the user may not see (its `visible_to`) shows no
+ * tile. */
+function KpiCard({ tile, kpi, cases }: { tile: KpiTile; kpi: KpiValue | undefined; cases: string }) {
   const delta = kpi && change(kpi);
+  const wide = over(kpi, cases);
   return (
     <Paper withBorder p="md">
       <Text span display="block" size="sm" c="dimmed">
         {tile.label ?? kpi?.label ?? tile.kpi}
       </Text>
+      {wide && (
+        <Text span display="block" size="xs" c="dimmed">
+          {wide}
+        </Text>
+      )}
       <Text span display="block" fz="h2" fw={650}>
         <Num value={kpi?.value} decimals={kpi?.unit === "days" ? 1 : 0} />
         {kpi?.unit === "days" && (
@@ -67,7 +83,8 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   // ponytail: counted in the browser from GET /app/cases, the request case_table makes anyway. It
   // sends the newest 500, so past that a tile shows "N+" (at least N); a `kpi` tile is exact
   const cases = useCases(flow?.key, undefined, counted);
-  const kpis = useKpis(keys);
+  const [view, setView] = useState<KpiView | undefined>(undefined);
+  const kpis = useKpis(keys, view);
   const [params, setParams] = useSearchParams();
   if (!flow) throw new Error("the release has no flow");
   if (cases.isError) return <Failed message="Couldn't load the counts." onRetry={() => void cases.refetch()} />;
@@ -91,10 +108,13 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   const byKey = new Map(kpis.data?.map((k) => [k.key, k]));
   // the API leaves out what the user may not see: those tiles go once it has answered
   const tiles = all.filter((t) => !isKpi(t) || !kpis.data || byKey.has(t.kpi));
-  return (
+  // the client's `kpi_scope` is `switchable`: the user picks whose cases the figures count
+  const switchable = kpis.data?.find((k) => k.scopes.length > 1);
+  const noun = `${flow.case_label.toLowerCase()}s`;
+  const grid = (
     <SimpleGrid cols={{ base: 2, sm: Math.max(tiles.length, 1) }}>
       {tiles.map((t, i) => {
-        if (isKpi(t)) return <KpiCard key={i} tile={t} kpi={byKey.get(t.kpi)} />;
+        if (isKpi(t)) return <KpiCard key={i} tile={t} kpi={byKey.get(t.kpi)} cases={noun} />;
         const key = tileKey(t);
         const on = key === picked;
         return (
@@ -126,5 +146,24 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
         );
       })}
     </SimpleGrid>
+  );
+  if (!switchable) return grid;
+  return (
+    <Stack gap="xs">
+      <Group justify="flex-end">
+        <SegmentedControl
+          size="xs"
+          aria-label="Whose figures"
+          value={view ?? switchable.scope}
+          onChange={(v) => setView(v as KpiView)}
+          data={[
+            { value: "mine", label: "Mine" },
+            { value: "department", label: "Department" },
+            { value: "client", label: "All" },
+          ]}
+        />
+      </Group>
+      {grid}
+    </Stack>
   );
 }

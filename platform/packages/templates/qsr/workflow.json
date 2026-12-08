@@ -129,7 +129,7 @@
           {"kind": "kpi", "kpi": "stores_ready"},
           {"kind": "kpi", "kpi": "hunt_to_capex"},
           {"kind": "kpi", "kpi": "open_stores"},
-          {"kind": "kpi", "kpi": "overdue_stores"}
+          {"kind": "awaiting_me"}
         ]}}],
         "main": [{"block": "task_inbox", "props": {"scope": "mine", "group_by": "case"}}]
       }},

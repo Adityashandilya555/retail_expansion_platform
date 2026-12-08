@@ -134,17 +134,23 @@ export type Tile = { kind: (typeof TILE_KINDS)[number]; stage?: string; label?: 
 export type KpiTile = { kind: "kpi"; kpi: string; label?: string };
 export type KpiValue = components["schemas"]["KpiValue"];
 
-/** `GET /app/kpis` for these keys (the user's visible ones of them), one request per strip. */
-export function useKpis(keys: readonly string[]) {
+/** Whose cases a KPI counts (S3-41): the user's own (their case list's), their departments', or all. */
+export type KpiView = KpiValue["scope"];
+
+/** `GET /app/kpis` for these keys (the user's visible ones of them), one request per strip; `view`
+ * when the user picked one (the client's `kpi_scope` is `switchable`), else the client's default. */
+export function useKpis(keys: readonly string[], view?: KpiView) {
   const api = useBlocksApi();
   return useQuery({
     enabled: keys.length > 0,
-    queryKey: ["app", "kpis", keys.join(",")],
+    queryKey: ["app", "kpis", keys.join(","), view ?? null],
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/kpis", { params: { query: { keys: keys.join(",") } } });
+      const query = { keys: keys.join(","), ...(view && { scope: view }) };
+      const { data, response } = await api.GET("/app/kpis", { params: { query } });
       if (!data) throw new Error(`GET /app/kpis answered ${response.status}`);
       return data;
     },
+    placeholderData: (previous) => previous, // the tiles keep their numbers while a new view loads
   });
 }
 

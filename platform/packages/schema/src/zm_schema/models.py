@@ -913,6 +913,15 @@ class Apps(_Model):
     pages: list[Page] = []
 
 
+KpiScope = Literal["viewer", "client"]
+"""Over whose cases a KPI is counted (S3-41): `viewer`, the cases the person may see (their
+level's scope, as their case list); `client`, every case of the client."""
+
+KpiScopeSetting = Literal["viewer", "client", "switchable"]
+"""The client's KPI scope (S3-41): `viewer` or `client` for everyone, or `switchable`: each
+person picks Mine (`viewer`), Department (the cases that reached their departments) or All."""
+
+
 class Kpi(_Model):
     """A number the client app shows (blueprint §12), computed in the client's database from
     stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
@@ -937,7 +946,10 @@ class Kpi(_Model):
     stat: Literal["median", "mean"] = "median"
     """How durations are summed up."""
     visible_to: Audience | None = Field(default=None, min_length=1)
-    """Who gets the KPI, as a nav item's (S3-41); absent: everyone who sees the page."""
+    """Who gets the KPI, as a nav item's (S3-41); absent: every user."""
+    scope: KpiScope | None = None
+    """Over whose cases, for this KPI only, whatever the person picks; absent: the document's
+    `kpi_scope`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -975,6 +987,9 @@ class WorkflowV1(_Model):
     forms: dict[str, Form] = {}
     apps: Apps = Apps()
     kpis: list[Kpi] = []
+    kpi_scope: KpiScopeSetting | None = None
+    """Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
+    `scope` wins."""
     date_rules: list[DateRule] = []
 
     @model_validator(mode="after")
