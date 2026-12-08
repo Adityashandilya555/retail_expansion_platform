@@ -25,6 +25,8 @@ export type FormSchema = {
   additionalProperties?: boolean;
   "x-zm-layout"?: FormSection[];
   "x-zm-show"?: string[];
+  /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
+  "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition }>;
   [keyword: string]: unknown;
 };
 
@@ -34,7 +36,7 @@ export type FieldError = { path: string; message: string };
 /** Shared with @zm/blocks (manifest props). `strictTypes` off: compiled `then` branches carry `minLength` without `type`. */
 export const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -44,7 +46,8 @@ function toFieldError(e: ErrorObject): FieldError | null {
   if (e.keyword === "required") return { path: `${e.instancePath}/${escape(p.missingProperty ?? "")}`, message: "Required" };
   if (e.keyword === "additionalProperties")
     return { path: `${e.instancePath}/${escape(p.additionalProperty ?? "")}`, message: "Not a field of this form" };
-  if (e.keyword === "minLength" && p.limit === 1) return { path: e.instancePath, message: "Required" };
+  if ((e.keyword === "minLength" || e.keyword === "minItems") && p.limit === 1) return { path: e.instancePath, message: "Required" };
+  if (e.keyword === "pattern" && e.instancePath.endsWith("/pin")) return { path: e.instancePath, message: "Enter a 6-digit PIN code" }; // an address's (S3-55)
   if (e.keyword === "format" && e.params.format === "date") return { path: e.instancePath, message: "Enter a valid date" };
   if (e.keyword === "enum") return { path: e.instancePath, message: "Choose one of the options" };
   return { path: e.instancePath, message: e.message ?? "Invalid" };
@@ -78,20 +81,23 @@ const cells = (s: FormSection) => s.rows.flat().map((c) => c.field);
 const empty = (v: unknown) =>
   v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
 
-/** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out. */
+/** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out; and
+ * the `info` fields it hides (S3-55), which hold no value: only the form's drawing reads those. */
 export function hiddenFields(schema: FormSchema, values: Values): Set<string> {
   const props = schema.properties;
+  const info = schema["x-zm-info"] ?? {};
   const types = typesOf(schema);
   let hidden = new Set<string>();
   for (let i = 0; i <= Object.keys(props).length; i++) {
     const seen = Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
     const now = new Set(Object.entries(props).flatMap(([k, p]) => ("x-zm-visible-if" in p && !holds(p["x-zm-visible-if"], seen, types) ? [k] : [])));
+    for (const [k, note] of Object.entries(info)) if (note.visible_if && !holds(note.visible_if, seen, types)) now.add(k);
     for (const section of schema["x-zm-layout"] ?? []) if (section.visible_if && !holds(section.visible_if, seen, types)) cells(section).forEach((f) => now.add(f));
     const same = now.size === hidden.size && [...now].every((k) => hidden.has(k));
     hidden = now;
     if (same) break;
   }
-  return new Set([...hidden].filter((k) => k in props));
+  return new Set([...hidden].filter((k) => k in props || k in info));
 }
 
 /** The fields a `required_if` (the field's, or its section's) makes required now. */
@@ -119,6 +125,12 @@ function bound(b: unknown, values: Values, today: Date): string | null {
   const months = today.getMonth() + n * (m[3] === "Y" ? 12 : 1);
   const last = new Date(today.getFullYear(), months + 1, 0).getDate(); // 31 Jan + 1 month: 28/29 Feb
   return iso(new Date(today.getFullYear(), months, Math.min(today.getDate(), last)));
+}
+
+/** The dates a date field's picker offers now (S3-55): its `min_date`/`max_date` over `values`; null for no bound. */
+export function dateBounds(field: FieldSchema, values: Values, today: Date = new Date()): { minDate: string | null; maxDate: string | null } {
+  const rule = (field["x-zm-validate"] ?? {}) as Checks;
+  return { minDate: rule.min_date === undefined ? null : bound(rule.min_date, values, today), maxDate: rule.max_date === undefined ? null : bound(rule.max_date, values, today) };
 }
 
 /** The whole value matches; a pattern this browser can't read passes here (the API checks it on submit). */
@@ -149,6 +161,13 @@ function check(rule: Checks, v: unknown, values: Values, today: Date): string | 
   return null;
 }
 
+/** A date range whose `to` is before its `from` (S3-55): JSON Schema can't compare the two. */
+function backwards(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const { from, to } = v as { from?: unknown; to?: unknown };
+  return typeof from === "string" && typeof to === "string" && !!from && !!to && to < from;
+}
+
 /** Field → the first form rule its value breaks: required_if, then its checks (`x-zm-validate`), then a list of files: each once, and its counts. */
 export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date): Record<string, string> {
   const needed = requiredNow(schema, values, hidden);
@@ -162,6 +181,7 @@ export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<strin
     }
     const problem = check((p["x-zm-validate"] ?? {}) as Checks, v, values, today);
     if (problem) out[k] = problem;
+    if (p["x-zm-type"] === "date_range" && backwards(v)) out[k] = "The end is before the start";
     const files = (p["x-zm-document"] ?? {}) as { min_files?: number; max_files?: number };
     const keys = Array.isArray(v) ? v.flatMap((f) => (f && typeof f === "object" ? [(f as { key?: unknown }).key] : [])) : [];
     // one upload twice must not make up a count

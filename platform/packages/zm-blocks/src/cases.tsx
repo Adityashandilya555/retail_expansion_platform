@@ -1,9 +1,10 @@
 // What the case blocks share (#92): one `GET /app/cases/{code}` per page (the code comes from the
 // route), its loading and error states, and how stages, statuses and values read; one
 // `GET /app/cases` per flow, and which cases a KPI tile counts (#94).
-import { Alert, Button, Group, Skeleton, Stack, Text, VisuallyHidden } from "@mantine/core";
+import { Alert, Badge, Button, Group, Skeleton, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
+import { typedText, type FieldSchema } from "@zm/forms";
 import { TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useParams } from "react-router";
@@ -65,17 +66,41 @@ export function display(value: unknown): string {
   return String(value);
 }
 
-type Options = { "x-zm-options"?: { id: string; label: string }[] };
+/** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else just
+ * its workflow `type` (a value from a release before the API sent properties). */
+const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null): FieldSchema | undefined =>
+  property ?? (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ?? (type ? { "x-zm-type": type } : undefined);
 
 /** A start field's value as people read it: a select's option label (the start form's
- * `x-zm-options`), not its id, and a multi-select's labels joined; anything else as `display`
- * draws it (design QA, S2-19). */
-export function startFieldText(flow: Flow | undefined, key: string, value: unknown): string {
-  const properties = (flow?.start_form?.schema as { properties?: Record<string, Options> } | undefined)?.properties;
-  const options = properties?.[key]?.["x-zm-options"];
+ * `x-zm-options`), not its id, and a multi-select's labels joined (design QA, S2-19); a percent,
+ * rating, date range and address by their type (S3-55, `typedText`); anything else as `display`
+ * draws it. `property` and `type`: see `propertyOf`. */
+export function startFieldText(flow: Flow | undefined, key: string, value: unknown, property?: FieldSchema | null, type?: string | null): string {
+  const field = propertyOf(flow, key, property, type);
+  const typed = typedText(field, value);
+  if (typed !== null) return typed;
+  const options = field?.["x-zm-options"];
   const label = (id: unknown) => (typeof id === "string" ? options?.find((o) => o.id === id)?.label : undefined);
   if (Array.isArray(value) && value.length > 0) return value.map((id) => label(id) ?? display(id)).join(", ");
   return label(value) ?? display(value);
+}
+
+/** A start field's value as `startFieldText` reads it, a multi-select's choices as chips (S3-55). */
+export function FieldValue({ flow, field, value, property, type }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null }) {
+  const schema = propertyOf(flow, field, property, type);
+  if (schema?.["x-zm-type"] === "multi_select" && Array.isArray(value) && value.length > 0) {
+    const label = (id: unknown) => schema["x-zm-options"]?.find((o) => o.id === id)?.label ?? String(id);
+    return (
+      <Group component="span" gap={4} wrap="wrap">
+        {value.map((id) => (
+          <Badge key={String(id)} variant="light" size="sm" tt="none">
+            {label(id)}
+          </Badge>
+        ))}
+      </Group>
+    );
+  }
+  return <>{startFieldText(flow, field, value, schema)}</>;
 }
 
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.

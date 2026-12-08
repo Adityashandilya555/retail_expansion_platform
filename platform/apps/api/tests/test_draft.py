@@ -5,7 +5,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, get_args
 
 import jsonpatch
 import jwt
@@ -20,6 +20,7 @@ from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
 from zm_schema import migrate
+from zm_schema.models import FieldType
 
 from .conftest import bearer, token
 from .test_auth import PILOT_DSN
@@ -139,6 +140,7 @@ CANT_FILL = (
 )
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_a_required_field_the_app_cant_fill_placed_on_a_form_is_422() -> None:
     with pytest.raises(UnprocessableContent) as e:
         drafts.patched(matrix_retail(), SHOP_ADDRESS)
@@ -146,7 +148,7 @@ def test_a_required_field_the_app_cant_fill_placed_on_a_form_is_422() -> None:
     assert [(x.path, x.message) for x in e.value.errors or []] == [CANT_FILL]
     add, place = SHOP_ADDRESS
     optional = {**add, "value": {**ADDRESS, "required": False}}
-    drafts.patched(matrix_retail(), [optional, place])  # it shows "Not available in the app yet"
+    drafts.patched(matrix_retail(), [optional, place])  # an optional one may be placed
     unplaced, _ = drafts.patched(matrix_retail(), [add])  # on no form: nobody is asked for it
     hidden = {"op": "add", "path": "/fields/shop_address/hidden", "value": True}
     drafts.patched(unplaced, [hidden, place])  # hidden: off every form
@@ -155,6 +157,7 @@ def test_a_required_field_the_app_cant_fill_placed_on_a_form_is_422() -> None:
         drafts.patched(unplaced, [retype, place])
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_a_released_field_is_only_told_to_become_optional() -> None:
     """Its type can't change any more (S2-25), so another type is no fix for it."""
     add, place = SHOP_ADDRESS
@@ -171,6 +174,7 @@ def test_a_released_field_is_only_told_to_become_optional() -> None:
     ]
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_only_forms_cases_reach_count_and_a_field_placed_twice_counts_once() -> None:
     add, place = SHOP_ADDRESS
     orphan = {"sections": [{"key": "x", "title": "X", "rows": [[{"field": "shop_address"}]]}]}
@@ -189,6 +193,18 @@ def test_a_draft_that_isnt_an_object_is_422() -> None:
         ("$", "a workflow document must be a JSON object")
     ]
     assert drafts.fill_errors([1]) == []
+
+
+@pytest.mark.parametrize("kind", ["multi_select", "date_range", "percent", "rating", "address"])
+def test_the_six_types_the_app_draws_now_can_be_required(kind: str) -> None:
+    """S3-55: @zm/forms draws every type, so a required one stops no case; `info` holds no value."""
+    field: dict[str, Any] = {"type": kind, "label": "New", "required": True}
+    if kind == "multi_select":
+        field["options"] = [{"id": "parking", "label": "Parking"}]
+    add, place = SHOP_ADDRESS
+    drafts.patched(matrix_retail(), [{**add, "value": field}, place])
+    assert drafts.V1_RENDERS == drafts.FILLABLE - {"info"}
+    assert drafts.FILLABLE == set(get_args(FieldType))
 
 
 def test_a_document_slot_can_be_required() -> None:
@@ -562,6 +578,7 @@ def test_the_theme_picker_works_on_a_draft_without_apps(pilot: Clients) -> None:
     assert response.json()["workflow"]["apps"] == {"theme": "warm"}
 
 
+@pytest.mark.usefixtures("address_unfillable")
 @pytest.mark.integration
 def test_a_field_the_app_cant_fill_written_outside_the_log_blocks_validate_and_publish(
     pilot: Clients,

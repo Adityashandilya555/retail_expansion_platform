@@ -17,7 +17,10 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   const user = userEvent.setup();
   await user.click(screen.getByRole("radio", { name: new RegExp(`^${preset.label}`) }));
   await user.click(screen.getByRole("button", { name: "Appearance" })); // one pick per render: jsdom has no layout
-  await user.click(await screen.findByRole("radio", { name: scheme }));
+  // `hidden: true`: under a parallel run jsdom can leave the dropdown in Mantine's enter transition
+  // (display: none) although it's open; what's checked here is the pick, not the animation (the
+  // real-browser design QA opens this menu in every preset and scheme)
+  await user.click(await screen.findByRole("radio", { name: scheme, hidden: true }));
   expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe(scheme.toLowerCase());
   const own = presetCssVariables(preset, preset.defaultAccent, "light");
   for (const name of ["--mantine-heading-font-weight", "--mantine-radius-default"]) expect(rootVar(name)).toBe(own[name]);
