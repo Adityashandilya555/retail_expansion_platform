@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
-import { PRESETS } from "@zm/ui";
+import { PRESET_DESCRIPTIONS } from "@zm/ui";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
@@ -622,7 +622,7 @@ test("the Look panel saves the preset and default accent to the draft; nothing i
   expect(preview("Quartz", "--mantine-primary-color-filled")).toContain("slate");
   expect(preview("Warm", "--mantine-primary-color-filled")).toContain("copper");
   // dimmed text is under AA (3.3:1 light, 4.0:1 dark): the panel's words use the body colour
-  for (const text of [/once you publish/, "Slate, the preset's default", ...Object.values(PRESETS).map((p) => p.description)]) {
+  for (const text of [/once you publish/, "Slate, the preset's default", ...Object.values(PRESET_DESCRIPTIONS)]) {
     expect(screen.getByText(text).getAttribute("style") ?? "").not.toContain("dimmed");
   }
 

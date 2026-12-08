@@ -2,6 +2,7 @@ import { Box, Group, Paper, Radio, SimpleGrid, Stack, Text } from "@mantine/core
 import { useEffect, type CSSProperties } from "react";
 import { loadDisplayFont } from "./fonts";
 import { Num } from "./Num";
+import { PRESET_DESCRIPTIONS } from "./presetCopy";
 import { PRESETS, presetCssVariables, type Accent, type Preset } from "./theme";
 
 const ROWS = [
@@ -116,7 +117,7 @@ export function PresetPicker({
               <Radio.Indicator />
               <Stack gap={2}>
                 <Text fw={600}>{preset.label}</Text>
-                <Text size="sm">{preset.description}</Text>
+                <Text size="sm">{PRESET_DESCRIPTIONS[preset.key]}</Text>
               </Stack>
             </Group>
             <Preview preset={preset} accent={accent ?? preset.defaultAccent} />

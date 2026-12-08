@@ -2,6 +2,7 @@ import { DEFAULT_THEME, mergeMantineTheme } from "@mantine/core";
 import { describe, expect, test, vi } from "vitest";
 import { displayFontStack } from "./fonts";
 import focusCss from "./focus.css?raw";
+import { PRESET_DESCRIPTIONS } from "./presetCopy";
 import {
   ACCENTS,
   CATALOGUE_NEUTRALS,
@@ -138,8 +139,9 @@ const CATALOGUE: [string, Accent, string, string, string, string][] = [
 ];
 
 describe("the palette catalogue", () => {
-  test("every look is registered, in the catalogue's order", () => {
+  test("every look is registered, in the catalogue's order, with a line for the look picker", () => {
     expect(Object.keys(PRESETS)).toEqual(CATALOGUE.map(([key]) => key));
+    expect(Object.keys(PRESET_DESCRIPTIONS)).toEqual(Object.keys(PRESETS));
   });
 
   test.each(CATALOGUE)("%s: %s accent, %s scheme, %s titles, %s surface, %s background", (key, accent, scheme, font, surface, background) => {

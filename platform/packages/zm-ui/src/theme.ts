@@ -181,7 +181,6 @@ export type PresetOverrides = {
 export type Preset = {
   key: string;
   label: string;
-  description: string;
   defaultAccent: Accent;
   overrides: PresetOverrides;
 };
@@ -214,14 +213,12 @@ export const PRESETS: Record<string, Preset> = {
   quartz: {
     key: "quartz",
     label: "Quartz",
-    description: "Cool slate neutrals and 10 px corners: the Z-Matrix default.",
     defaultAccent: "slate",
     overrides: {},
   },
   warm: {
     key: "warm",
     label: "Warm",
-    description: "Stone neutrals, a copper accent and softer 14 px corners.",
     defaultAccent: "copper",
     overrides: {
       // Mantine's gray and dark ramps re-hued to stone (OKLCH hue 70°, chroma ≤ 0.014) at the same
@@ -235,7 +232,6 @@ export const PRESETS: Record<string, Preset> = {
   espresso: {
     key: "espresso",
     label: "Espresso",
-    description: "Dark roast neutrals, a caramel accent, Fraunces titles over a fine grid: for cafés and QSR.",
     defaultAccent: "caramel",
     overrides: {
       // dark: page #16110E, panel #211A16, border #3A2E27; light: its warm paper twin
@@ -252,7 +248,6 @@ export const PRESETS: Record<string, Preset> = {
   linen: {
     key: "linen",
     label: "Linen",
-    description: "Warm paper, a terracotta accent and Fraunces titles on a grain: Espresso's light twin, for lifestyle retail.",
     defaultAccent: "terracotta",
     overrides: {
       // light: page #FAF6F0, panel white, border #E8DFD3; dark: Espresso's roast
@@ -269,7 +264,6 @@ export const PRESETS: Record<string, Preset> = {
   midnight: {
     key: "midnight",
     label: "Midnight",
-    description: "Deep navy, a teal accent and Space Grotesk titles on glass panels over a soft glow: for logistics and tech.",
     defaultAccent: "teal",
     overrides: {
       // dark: page #0B1220, panel #121B2F, border #22304A; light: page #F4F7FB, border #DCE4EE
@@ -287,7 +281,6 @@ export const PRESETS: Record<string, Preset> = {
   forest: {
     key: "forest",
     label: "Forest",
-    description: "Deep green neutrals, a brass accent and Playfair Display titles on a grain: for hospitality and premium brands.",
     defaultAccent: "brass",
     overrides: {
       // dark: page #0F1A14, panel #17251D, border #2A3D31; light: its pale green twin
@@ -304,7 +297,6 @@ export const PRESETS: Record<string, Preset> = {
   saffron: {
     key: "saffron",
     label: "Saffron",
-    description: "Cream neutrals, a saffron accent and Figtree titles over a dot pattern: for Indian retail, QSR and festive brands.",
     defaultAccent: "saffron",
     overrides: {
       // light: page #FFFBF2, panel white, border #F0E4CC; dark: a warm roast in the same hue
@@ -321,7 +313,6 @@ export const PRESETS: Record<string, Preset> = {
   graphite: {
     key: "graphite",
     label: "Graphite",
-    description: "Crisp zinc neutrals, an electric blue accent, Inter titles and compact spacing: for corporate and finance.",
     defaultAccent: "electric",
     overrides: {
       // light: page #F4F4F5, panel white, border #E4E4E7; dark: page #18181B, panel #27272A, border #3F3F46
@@ -337,7 +328,6 @@ export const PRESETS: Record<string, Preset> = {
   sage: {
     key: "sage",
     label: "Sage",
-    description: "Soft green-grey neutrals, a green accent and Manrope titles on a grain: for healthcare and wellness.",
     defaultAccent: "green",
     overrides: {
       // light: page #F5F8F5, panel white, border #DCE5DC; dark: a green-grey night
@@ -353,7 +343,6 @@ export const PRESETS: Record<string, Preset> = {
   plum_noir: {
     key: "plum_noir",
     label: "Plum noir",
-    description: "Near-black plum, an orchid accent and DM Serif Display titles on glass over a glow: for fashion and beauty.",
     defaultAccent: "orchid",
     overrides: {
       // dark: page #151018, panel #1F1724, border #35283D; light: its pale plum twin
@@ -371,7 +360,6 @@ export const PRESETS: Record<string, Preset> = {
   harbor: {
     key: "harbor",
     label: "Harbor",
-    description: "Cool harbour greys, an ocean blue accent and layered panels: for real estate and logistics.",
     defaultAccent: "ocean",
     overrides: {
       // light: page #F4F7FB, panel white, border #DCE4EE; dark: a blue-grey night
@@ -387,7 +375,6 @@ export const PRESETS: Record<string, Preset> = {
   rose: {
     key: "rose",
     label: "Rosé",
-    description: "Blush neutrals, a rose accent and Instrument Serif titles with round 16 px corners: for beauty and lifestyle.",
     defaultAccent: "pink",
     overrides: {
       // light: page #FFF6F7, panel white, border #F1DDE2; dark: a rosewood night
@@ -433,18 +420,15 @@ export function presetMotion(preset: Preset): MotionLevel {
 /** One modular scale (ratio 1.2) for text and headings, the same in every preset: Utopia's fluid
  * type calculation from 16 px at a 360 px viewport to 17 px at 1280 px, both at ratio 1.2. Steps
  * −2 to 4: xs, sm, md (body), lg, xl; h6 −1 up to h1 4. */
-const STEP = {
-  "-2": "clamp(0.6944rem, 0.6775rem + 0.0755vw, 0.7378rem)",
-  "-1": "clamp(0.8333rem, 0.813rem + 0.0906vw, 0.8854rem)",
-  "0": "clamp(1rem, 0.9755rem + 0.1087vw, 1.0625rem)",
-  "1": "clamp(1.2rem, 1.1707rem + 0.1304vw, 1.275rem)",
-  "2": "clamp(1.44rem, 1.4048rem + 0.1565vw, 1.53rem)",
-  "3": "clamp(1.728rem, 1.6857rem + 0.1878vw, 1.836rem)",
-  "4": "clamp(2.0736rem, 2.0229rem + 0.2254vw, 2.2032rem)",
-} as const;
+const fluid = (step: number) => {
+  const [min, max] = [16 * 1.2 ** step, 17 * 1.2 ** step]; // px at 360 px and 1280 px viewports
+  const slope = (max - min) / 920;
+  const rem = (px: number) => +(px / 16).toFixed(4);
+  return `clamp(${rem(min)}rem, ${rem(min - slope * 360)}rem + ${+(slope * 100).toFixed(4)}vw, ${rem(max)}rem)`;
+};
 export const TYPE_SCALE = {
-  fontSizes: { xs: STEP["-2"], sm: STEP["-1"], md: STEP["0"], lg: STEP["1"], xl: STEP["2"] },
-  headings: { h1: STEP["4"], h2: STEP["3"], h3: STEP["2"], h4: STEP["1"], h5: STEP["0"], h6: STEP["-1"] },
+  fontSizes: { xs: fluid(-2), sm: fluid(-1), md: fluid(0), lg: fluid(1), xl: fluid(2) },
+  headings: { h1: fluid(4), h2: fluid(3), h3: fluid(2), h4: fluid(1), h5: fluid(0), h6: fluid(-1) },
 } as const;
 
 /** `compact` density: Mantine's spacing scale tightened (comfortable is Mantine's own), and table rows. */
