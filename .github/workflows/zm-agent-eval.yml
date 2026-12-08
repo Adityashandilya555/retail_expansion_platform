@@ -5,27 +5,24 @@
 # fails twice in a row (a regression), naming the case. Every run calls the Anthropic API
 # (ANTHROPIC_API_KEY, a repo Actions secret): until it is set, the job skips with a notice.
 # PRs from forks get no secrets, so they skip too. No uv cache, since the job holds a secret.
-# A run costs money, so a PR runs it only with the `agent-eval` label (added, or pushed to while
-# it has it); pushes to main and manual runs always do. `--max-cost` caps a run's spend (USD) and
-# `--deadline-min` stops it before the job's timeout: cases left either way are reported not run.
+# A run costs money, so it only starts when a person chooses to: adding the `agent-eval` label to a
+# PR (one run, when the label is added; remove and re-add it to run again) or "Run workflow"
+# (workflow_dispatch, any branch, with its own cost cap). Pushes and merges never start it;
+# zm-agent-eval-reminder.yml flags, for free, PRs that touch the agent or what it depends on.
+# `--max-cost` caps a run's spend (USD, default 25) and `--deadline-min` stops it before the job's
+# timeout: cases left either way are reported not run.
 name: Z-Matrix agent eval
 
 on:
+  # only the label being added: later pushes to the PR don't run it again
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
-    paths:
-      - 'platform/apps/api/src/zm_api/agent/**'
-      - 'platform/apps/api/src/zm_api/agent_eval.py'
-      - 'platform/apps/api/tests/agent_eval/**'
-      - '.github/workflows/zm-agent-eval.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'platform/apps/api/src/zm_api/agent/**'
-      - 'platform/apps/api/src/zm_api/agent_eval.py'
-      - 'platform/apps/api/tests/agent_eval/**'
-      - '.github/workflows/zm-agent-eval.yml'
+    types: [labeled]
   workflow_dispatch:
+    inputs:
+      max_cost:
+        description: "Stop starting cases once the run has spent this much (USD)"
+        required: false
+        default: "25"
 
 permissions:
   contents: read
@@ -37,7 +34,7 @@ concurrency:
 jobs:
   eval:
     name: Agent eval (dock loop, pilot-local)
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'agent-eval')
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'agent-eval'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -107,12 +104,14 @@ jobs:
         working-directory: platform
         env:
           EVAL_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        # after .env, whose ANTHROPIC_API_KEY is empty
+          MAX_COST: ${{ inputs.max_cost || '25' }}
+        # after .env, whose ANTHROPIC_API_KEY is empty; the cap comes in through env, never inline
         run: |
+          case "$MAX_COST" in ''|*[!0-9.]*) echo "::error::max_cost must be a number of USD"; exit 1;; esac
           set -a; . ./.env; set +a
           export ANTHROPIC_API_KEY="$EVAL_ANTHROPIC_API_KEY"
           uv run --no-sync zm-agent-eval --driver dock --client pilot-local \
-            --max-cost 25 --deadline-min 95
+            --max-cost "$MAX_COST" --deadline-min 95
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.configured.outputs.ok == 'true'
         with:

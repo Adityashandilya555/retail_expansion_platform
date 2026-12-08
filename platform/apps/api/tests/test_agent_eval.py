@@ -417,22 +417,46 @@ def test_an_unknown_model_is_priced_at_the_highest_known_prices_and_says_so(
     assert ev.dock_cost_note("claude-opus-5-5") == ev.DOCK_COST
 
 
-def test_the_workflow_runs_on_the_eval_itself_only_when_labelled_and_capped() -> None:
+def _workflow(name: str) -> dict[Any, Any]:
     import yaml
 
-    flow = yaml.safe_load(
-        (Path(__file__).parents[4] / ".github" / "workflows" / "zm-agent-eval.yml").read_text()
-    )
+    path = Path(__file__).parents[4] / ".github" / "workflows" / name
+    return yaml.safe_load(path.read_text())
+
+
+def test_a_paid_run_starts_only_from_the_label_or_the_button() -> None:
+    flow = _workflow("zm-agent-eval.yml")
     on = flow[True]  # YAML 1.1 reads the key `on` as true
-    for trigger in ("pull_request", "push"):
-        assert "platform/apps/api/src/zm_api/agent_eval.py" in on[trigger]["paths"]
-        assert "platform/apps/api/tests/agent_eval/**" in on[trigger]["paths"]
-    assert "labeled" in on["pull_request"]["types"] and on["push"]["branches"] == ["main"]
+    assert set(on) == {"pull_request", "workflow_dispatch"}  # never on push: merges don't spend
+    assert on["pull_request"]["types"] == ["labeled"]  # once, when the label is added
+    assert on["workflow_dispatch"]["inputs"]["max_cost"]["default"] == "25"
     job = flow["jobs"]["eval"]
-    assert "'agent-eval'" in job["if"] and "github.event_name != 'pull_request'" in job["if"]
-    command = next(s for s in job["steps"] if s.get("name") == "zm-agent-eval")["run"]
-    assert "--max-cost 25" in command and "--deadline-min 95" in command
+    assert job["if"] == (
+        "github.event_name == 'workflow_dispatch' || github.event.label.name == 'agent-eval'"
+    )
+    step = next(s for s in job["steps"] if s.get("name") == "zm-agent-eval")
+    assert step["env"]["MAX_COST"] == "${{ inputs.max_cost || '25' }}"
+    assert '--max-cost "$MAX_COST"' in step["run"] and "--deadline-min 95" in step["run"]
+    assert "${{" not in step["run"]  # inputs reach the shell through env only
     assert "ok=false" in job["steps"][0]["run"]  # still skips without the secret
+
+
+def test_the_reminder_is_free_and_watches_what_the_agent_depends_on() -> None:
+    text = (
+        Path(__file__).parents[4] / ".github" / "workflows" / "zm-agent-eval-reminder.yml"
+    ).read_text()
+    assert "secrets." not in text.replace("no secrets.", "")  # no `${{ secrets.* }}` at all
+    flow = _workflow("zm-agent-eval-reminder.yml")
+    assert flow["permissions"] == {"contents": "read"}
+    paths = flow[True]["pull_request"]["paths"]
+    for p in (
+        "platform/apps/api/src/zm_api/agent/**",
+        "platform/apps/api/src/zm_api/agent_eval.py",
+        "platform/apps/api/tests/agent_eval/**",
+        "platform/packages/schema/src/zm_schema/**",
+        "platform/packages/templates/**",
+    ):
+        assert p in paths
 
 
 def test_the_run_needs_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
