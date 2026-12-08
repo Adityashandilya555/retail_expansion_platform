@@ -990,6 +990,7 @@ export interface Apps {
   accent?: string | null;
   nav?: NavItem[];
   pages?: Page[];
+  brand?: Brand;
 }
 export interface NavItem {
   page: string;
@@ -1022,6 +1023,97 @@ export interface BlockRef {
   props?: {
     [k: string]: unknown;
   };
+}
+/**
+ * The client's logo, square mark and photos (S3-39), each a key in its bucket.
+ */
+export interface Brand {
+  /**
+   * Absent: the generated mark (the client's initials on a pattern seeded by its slug).
+   */
+  logo?: string | null;
+  /**
+   * The square mark for the collapsed sidebar and the favicon; absent: the generated one.
+   */
+  mark?: string | null;
+  /**
+   * @maxItems 12
+   */
+  images?:
+    | []
+    | [BrandImage]
+    | [BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage
+      ]
+    | [
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage
+      ]
+    | [
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage
+      ];
+  /**
+   * Which of the generated mark's patterns the owner kept.
+   */
+  filler_seed?: number;
+}
+export interface BrandImage {
+  /**
+   * What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.
+   */
+  key: string;
+  /**
+   * Required: what a screen reader says for the image.
+   */
+  alt: string;
+  /**
+   * Absent: the centre.
+   */
+  focal?: Focal | null;
+}
+/**
+ * The point a crop keeps in view, as fractions of the width and height from the top left.
+ */
+export interface Focal {
+  x: number;
+  y: number;
 }
 /**
  * A number the client app shows (blueprint §12), computed in the client's database from

@@ -963,12 +963,49 @@ class Page(_Model):
     regions: dict[str, list[BlockRef]] = {}
 
 
+AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
+"""A brand asset's name in the client's bucket, under `brand/` (S3-39): never a URL."""
+ImageKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+
+BRAND_IMAGES = 12
+FILLER_SEEDS = 6
+
+
+class Focal(_Model):
+    """The point a crop keeps in view, as fractions of the width and height from the top left."""
+
+    x: Annotated[float, Field(ge=0, le=1)]
+    y: Annotated[float, Field(ge=0, le=1)]
+
+
+class BrandImage(_Model):
+    key: ImageKey
+    """What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`."""
+    alt: Text
+    """Required: what a screen reader says for the image."""
+    focal: Focal | None = None
+    """Absent: the centre."""
+
+
+class Brand(_Model):
+    """The client's logo, square mark and photos (S3-39), each a key in its bucket."""
+
+    logo: AssetKey | None = None
+    """Absent: the generated mark (the client's initials on a pattern seeded by its slug)."""
+    mark: AssetKey | None = None
+    """The square mark for the collapsed sidebar and the favicon; absent: the generated one."""
+    images: list[BrandImage] = Field(default=[], max_length=BRAND_IMAGES)
+    filler_seed: Annotated[int, Field(ge=0, lt=FILLER_SEEDS)] = 0
+    """Which of the generated mark's patterns the owner kept."""
+
+
 class Apps(_Model):
     theme: Annotated[str, StringConstraints(min_length=1)] = "quartz"
     """Theme preset key (D19)."""
     accent: str | None = None
     nav: list[NavItem] = []
     pages: list[Page] = []
+    brand: Brand = Brand()
 
 
 KpiScope = Literal["viewer", "client"]

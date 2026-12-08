@@ -1069,6 +1069,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/brand/{slug}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Brand Asset
+         * @description A brand asset behind a link `/auth/workspace` or `/app/ui` signed; 403 once it expired.
+         */
+        get: operations["brand_asset_brand__slug___name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -1486,6 +1506,72 @@ export interface paths {
          */
         get: operations["get_draft_owner_clients__client_id__draft_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Brand
+         * @description The draft's brand, with links to every asset (the Brand panel's previews).
+         */
+        get: operations["get_brand_owner_clients__client_id__draft_brand_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Brand
+         * @description Remove the logo or mark, keep a generated mark's pattern, or edit the photos.
+         */
+        patch: operations["set_brand_owner_clients__client_id__draft_brand_patch"];
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Image
+         * @description Add a photo (JPEG, PNG or WebP, at most 4 MB), stored as WebP 1600 and 800 px wide.
+         *     `alt`, what a screen reader says for it, is required. At most 12 photos.
+         */
+        post: operations["upload_image_owner_clients__client_id__draft_brand_images_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload Logo
+         * @description Upload the logo, or the square mark (the collapsed sidebar and the favicon): an SVG
+         *     without scripts or outside references, or a PNG; at most 512 KB. Saved to the draft.
+         */
+        put: operations["upload_logo_owner_clients__client_id__draft_brand__slot__put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2066,6 +2152,66 @@ export interface components {
             props: {
                 [key: string]: unknown;
             };
+        };
+        /** BrandImage */
+        BrandImage: {
+            /**
+             * Alt
+             * @description Required: what a screen reader says for the image.
+             */
+            alt: string;
+            /** @description Absent: the centre. */
+            focal?: components["schemas"]["Focal"] | null;
+            /**
+             * Key
+             * @description What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.
+             */
+            key: string;
+        };
+        /** BrandImageOut */
+        BrandImageOut: {
+            /** Alt */
+            alt: string;
+            focal: components["schemas"]["Focal"] | null;
+            /** Key */
+            key: string;
+            /** Url */
+            url: string;
+            /** Url Small */
+            url_small: string;
+        };
+        /**
+         * BrandIn
+         * @description Only what is sent changes. A logo or mark is only removed here; a new one is
+         *     uploaded. `images` replaces the list: reorder, remove, or change alt text and focal
+         *     points; every key must be one already uploaded.
+         */
+        BrandIn: {
+            /** Filler Seed */
+            filler_seed?: number | null;
+            /** Images */
+            images?: components["schemas"]["BrandImage"][] | null;
+            /**
+             * Remove
+             * @default []
+             */
+            remove: ("logo" | "mark")[];
+        };
+        /**
+         * BrandOut
+         * @description The brand as the browser draws it; every link is a path on this API, signed for a while.
+         */
+        BrandOut: {
+            /** Filler Seed */
+            filler_seed: number;
+            /** Images */
+            images: components["schemas"]["BrandImageOut"][];
+            /** Logo Url */
+            logo_url: string | null;
+            /** Mark Url */
+            mark_url: string | null;
+            /** Seed */
+            seed: string;
         };
         /** CancelOut */
         CancelOut: {
@@ -3117,6 +3263,16 @@ export interface components {
             count: number;
             /** Flow */
             flow: string;
+        };
+        /**
+         * Focal
+         * @description The point a crop keeps in view, as fractions of the width and height from the top left.
+         */
+        Focal: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
         };
         /** FollowUpIn */
         FollowUpIn: {
@@ -4462,6 +4618,7 @@ export interface components {
         UiClient: {
             /** Accent */
             accent: string | null;
+            brand?: components["schemas"]["BrandOut"] | null;
             /** Name */
             name: string;
             /** Theme */
@@ -4675,6 +4832,7 @@ export interface components {
         WorkspaceOut: {
             /** Accent */
             accent: string | null;
+            brand: components["schemas"]["BrandOut"];
             /** Client Name */
             client_name: string;
             /** Theme */
@@ -6525,6 +6683,43 @@ export interface operations {
             };
         };
     };
+    brand_asset_brand__slug___name__get: {
+        parameters: {
+            query: {
+                exp: number;
+                sig: string;
+            };
+            header?: never;
+            path: {
+                slug: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "image/svg+xml": unknown;
+                    "image/webp": unknown;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     healthz_healthz_get: {
         parameters: {
             query?: never;
@@ -7259,6 +7454,148 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_brand_owner_clients__client_id__draft_brand_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_brand_owner_clients__client_id__draft_brand_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrandIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_image_owner_clients__client_id__draft_brand_images_post: {
+        parameters: {
+            query: {
+                alt: string;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+                "image/png": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_logo_owner_clients__client_id__draft_brand__slot__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slot: "logo" | "mark";
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/png": string;
+                "image/svg+xml": string;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

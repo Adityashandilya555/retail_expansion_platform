@@ -519,7 +519,7 @@ routes = owner_router()
 DRAFT = "/clients/{client_id}/draft"
 
 
-async def _draft_out(ctx: ClientContext) -> DraftOut:
+async def draft_out(ctx: ClientContext) -> DraftOut:
     async with ctx.db.connect() as conn:
         result = await conn.execute(
             text(
@@ -536,7 +536,7 @@ async def _draft_out(ctx: ClientContext) -> DraftOut:
 @routes.get(DRAFT)
 async def get_draft(ctx: OwnedClient) -> DraftOut:
     """The client's draft `workflow.json`."""
-    return await _draft_out(ctx)
+    return await draft_out(ctx)
 
 
 async def changes(conn: AsyncConnection, limit: int) -> list[ChangeOut]:
@@ -561,7 +561,7 @@ async def undo_change(ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
     """Undo the newest change not yet undone; 409 when there is none or it can't be undone (the
     draft was written outside the log since, or a published field would be deleted or retyped)."""
     await undo(ctx, owner.owner_id)
-    return await _draft_out(ctx)
+    return await draft_out(ctx)
 
 
 @routes.get(DRAFT + "/diff")
@@ -588,7 +588,7 @@ async def set_theme(body: ThemeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOu
         patch = jsonpatch.make_patch(before, after).patch
         change = {"author_owner_id": owner.owner_id, "tool": "set_theme", "patch": patch}
         await _change(conn, before, {**change, "summary": summary})
-    return await _draft_out(ctx)
+    return await draft_out(ctx)
 
 
 @routes.patch(DRAFT + "/kpi-scope")
@@ -604,4 +604,4 @@ async def set_kpi_scope(body: KpiScopeIn, ctx: OwnedClient, owner: OwnerCtx) -> 
         await _change(
             conn, before, {**change, "summary": f"KPI scope: {body.kpi_scope or 'viewer'}"}
         )
-    return await _draft_out(ctx)
+    return await draft_out(ctx)

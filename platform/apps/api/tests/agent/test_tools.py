@@ -831,6 +831,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ({"standard": ["main", "aside"]}, ["mine", "team"]),
     ),
     (
+        "list_brand_assets",  # S3-39: what a block's `image` can name; nothing uploaded yet
+        {},
+        lambda r: r["data"],
+        {"logo": False, "mark": False, "images": []},
+    ),
+    (
         "list_layouts",
         {},
         lambda r: {la["name"]: [g["key"] for g in la["regions"]] for la in r["data"]},
@@ -2396,6 +2402,15 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
     ops[17] = {"tool": "add_field", "args": {**ADD_FIELD, "key": "site_name"}}  # taken
     said = refused(held, "apply_batch", {"label": "x", "ops": ops})
     assert said.startswith("op 17 (add_field)")
+
+
+def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:
+    held.doc["apps"]["brand"] = {
+        "logo": "logo-0a1b2c3d4e5f.svg",
+        "images": [{"key": "store", "alt": "The store", "focal": {"x": 0.5, "y": 0.2}}],
+    }
+    found = call(held, "list_brand_assets", {})["data"]
+    assert found == {"logo": True, "mark": False, "images": [{"key": "store", "alt": "The store"}]}
 
 
 def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:

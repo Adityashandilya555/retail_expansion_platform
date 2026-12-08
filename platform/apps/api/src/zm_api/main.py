@@ -7,6 +7,7 @@ from starlette.routing import Route
 
 from zm_api import (
     auth,
+    brand,
     cases_routes,
     change_requests,
     clients,
@@ -58,6 +59,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         auth.owner_routes,
         clients.routes,
         drafts.routes,
+        brand.routes,
+        brand.public,
         publish.routes,
         decisions.routes,
         migration.routes,

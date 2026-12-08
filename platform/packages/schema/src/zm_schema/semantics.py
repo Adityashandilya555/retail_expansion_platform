@@ -246,6 +246,14 @@ def _kpi_tiles(block: str, props: dict[str, Any], kpis: set[str]) -> Iterator[tu
             yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
 
 
+def _brand_image(props: dict[str, Any], images: set[str]) -> Iterator[tuple[str, str]]:
+    """A block's `image` names one of the brand's images (S3-39): the shell draws the look's
+    pattern for one that is missing, so a removed image is caught here, not on the page."""
+    key = props.get("image")
+    if isinstance(key, str) and key not in images:
+        yield "image", f"no brand image '{key}'"
+
+
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each case_table tab (S3-36) with the same kind and stage
     as an earlier one: both would be the same `?tab=`, so picking one would pick both."""
@@ -1466,6 +1474,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         err("apps.theme", f"unknown theme preset '{doc.apps.theme}'")
     if doc.apps.accent is not None and doc.apps.accent not in ui["accents"]:
         err("apps.accent", f"unknown accent '{doc.apps.accent}'")
+    image_keys: set[str] = set()
+    for ii, image in enumerate(doc.apps.brand.images):
+        if image.key in image_keys:
+            err(join("apps.brand.images", ii, "key"), f"duplicate brand image key '{image.key}'")
+        image_keys.add(image.key)
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
     page_keys: set[str] = set()
@@ -1530,7 +1543,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
                         )
-                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}):
+                    for at, msg in [
+                        *_kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}),
+                        *_brand_image(ref.props, image_keys),
+                    ]:
                         err(
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",

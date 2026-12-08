@@ -392,7 +392,10 @@ def test_the_preview_ui_equals_the_live_ui_once_the_draft_is_published(
         published_at=datetime(2026, 11, 14, tzinfo=UTC),
         active=True,
     )
-    assert ui.visible_ui("Pilot-Local", live, {"legal": 1}).model_dump(mode="json") == shown
+    assert (
+        ui.visible_ui("Pilot-Local", live, {"legal": 1}, slug="pilot-local").model_dump(mode="json")
+        == shown
+    )
 
 
 def test_a_bd_l1_preview_opens_the_start_form_and_starting_is_read_only(

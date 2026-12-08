@@ -323,6 +323,15 @@
             "$ref": "#/$defs/Page"
           },
           "type": "array"
+        },
+        "brand": {
+          "$ref": "#/$defs/Brand",
+          "default": {
+            "logo": null,
+            "mark": null,
+            "images": [],
+            "filler_seed": 0
+          }
         }
       },
       "title": "Apps",
@@ -416,6 +425,89 @@
         "steps"
       ],
       "title": "Branch",
+      "type": "object"
+    },
+    "Brand": {
+      "additionalProperties": false,
+      "description": "The client's logo, square mark and photos (S3-39), each a key in its bucket.",
+      "properties": {
+        "logo": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the generated mark (the client's initials on a pattern seeded by its slug)."
+        },
+        "mark": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The square mark for the collapsed sidebar and the favicon; absent: the generated one."
+        },
+        "images": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BrandImage"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "filler_seed": {
+          "default": 0,
+          "description": "Which of the generated mark's patterns the owner kept.",
+          "exclusiveMaximum": 6,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "title": "Brand",
+      "type": "object"
+    },
+    "BrandImage": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "alt": {
+          "description": "Required: what a screen reader says for the image.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "focal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Focal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the centre."
+        }
+      },
+      "required": [
+        "key",
+        "alt"
+      ],
+      "title": "BrandImage",
       "type": "object"
     },
     "Breach": {
@@ -1429,6 +1521,28 @@
         }
       },
       "title": "FlowControls",
+      "type": "object"
+    },
+    "Focal": {
+      "additionalProperties": false,
+      "description": "The point a crop keeps in view, as fractions of the width and height from the top left.",
+      "properties": {
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Focal",
       "type": "object"
     },
     "ForEach": {
@@ -3246,7 +3360,13 @@
         "theme": "quartz",
         "accent": null,
         "nav": [],
-        "pages": []
+        "pages": [],
+        "brand": {
+          "filler_seed": 0,
+          "images": [],
+          "logo": null,
+          "mark": null
+        }
       }
     },
     "kpis": {
