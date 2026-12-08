@@ -78,6 +78,10 @@ A step that opens a case of another flow (a site case starting a vendor case) is
 
 To react when a value changes mid-stage (the budget goes above ₹50 L, so the CFO must approve now) use a watch rule: `add_watch` on a stage with `add_step` opens that step at once, beside the stage's own, and the stage waits for it; on the flow (stage null) it can only `notify`. Its rule reads fields only; it fires once per case unless `repeat` (one field only). `validate_draft` warns when no stage fills a field it reads. `update_watch`, `remove_watch` change or drop one.
 
+Several people deciding one step ("2 of 3 directors", "all department heads") is a chain step's `mode` in `set_approval_chain`: `all` with `of`, or `at_least` with `k` of `of`, each a different person of that level. Work done once per item of a list ("review each selected store", "a quote from each vendor") is `add_for_each` over a multi_select, checklist or line_items field filled before it: its new tasks run for every item at once, each showing its item.
+
+Who may withdraw a running case (every open task goes; optionally with a required reason) or put it on hold and resume it is `set_flow_controls`; null for either means nobody. A step that waits is `add_wait` with `until` (a date field filled before it: the stage goes on on that date) or `after` (an ISO duration from reaching it, e.g. P7D), never both. An empty date doesn't wait; a date is midnight UTC. A hold pauses tasks and timers but not SLA clocks: an SLA due during the hold fires on resume.
+
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. `check_publish` then asks the process
 engine itself (on a sandbox, nothing reaches the client); `simulate_case` walks a made-up case

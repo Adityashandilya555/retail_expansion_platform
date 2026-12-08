@@ -247,3 +247,42 @@ def test_a_watch_steps_relative_approver_is_set_at_start_but_not_sure() -> None:
     wf = doc(data).model_dump(mode="json", by_alias=True)
     assert relative_ups(wf, wf["flows"][0]) == [1]
     assert relative_ups(wf, wf["flows"][0], sure=True) == []
+
+
+def test_a_watch_beside_a_for_each_and_a_wait_compiles_each_in_its_own_scope() -> None:
+    """Issues 249, 218 and 220 together: one sub-process mechanism serves the for-each's
+    embedded sub-process and the watch's event subprocess; each is drawn collapsed on a plane
+    of its own, and a wait step sits in the stage's own flow."""
+    data = watched()
+    data["fields"]["stores"] = {
+        "type": "multi_select",
+        "label": "Stores",
+        "options": [{"id": "s1", "label": "Store 1"}],
+    }
+    data["forms"]["start"]["sections"][0]["rows"].append([{"field": "stores"}])
+    bd = data["flows"][0]["stages"][0]
+    revise = bd["tasks"].pop()
+    bd["tasks"] += [
+        {"id": "pause", "name": "Pause", "wait": {"after": "P1D"}},
+        {"key": "each", "for_each": "stores", "steps": [revise]},
+    ]
+    assert errors(data) == []
+    xml = compile(doc(data), "t").bpmn[BD].decode()
+    each = re.search(r'<bpmn:subProcess id="each".*?</bpmn:subProcess>', xml, re.S)
+    watch = re.search(r'<bpmn:subProcess id="watch__bud_high".*?</bpmn:subProcess>', xml, re.S)
+    assert each is not None and watch is not None
+    assert '<bpmn:userTask id="bd_revise"' in each[0] and "cfo_ok" not in each[0]
+    assert '<bpmn:userTask id="cfo_ok"' in watch[0] and "bd_revise" not in watch[0]
+    assert 'sourceRef="bd_task" targetRef="pause"' in xml
+    assert 'sourceRef="pause" targetRef="each"' in xml
+    for plane in ("each", "watch__bud_high"):
+        assert f'id="plane_{plane}" bpmnElement="{plane}"' in xml
+        assert f'bpmnElement="{plane}" isExpanded="false"' in xml
+
+
+def test_a_wait_steps_id_may_not_use_the_watch_prefix() -> None:
+    data = watched()
+    data["flows"][0]["stages"][0]["tasks"].append(
+        {"id": "watch__x", "name": "Pause", "wait": {"after": "P1D"}}
+    )
+    assert any("'watch__' is reserved for watch rules" in e for e in errors(data))

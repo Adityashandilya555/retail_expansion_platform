@@ -1,7 +1,17 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { PRESETS, displayFontStack } from "@zm/ui";
 import { expect, test } from "vitest";
 import DevLayouts from "./DevLayouts";
+
+// S3-38: every look draws the layouts, with its display font on the headings and its canvas behind the page
+test.each(Object.values(PRESETS))("/dev/layouts draws the Sites page in $key", async (preset) => {
+  render(<DevLayouts look={{ theme: preset.key }} />);
+  await within(await screen.findByRole("table", { name: "Sites" })).findByText("Indiranagar");
+  expect(document.querySelector("main.zm-canvas")).not.toBeNull();
+  const styles = [...document.querySelectorAll("style")].map((s) => s.textContent).join("");
+  expect(styles).toContain(`--mantine-font-family-headings: ${displayFontStack(preset.overrides.displayFont)}`);
+}, 20_000);
 
 test("/dev/layouts draws each layout with each block it takes, from fixtures", async () => {
   render(<DevLayouts />);

@@ -462,3 +462,32 @@ def test_a_stage_stuck_before_it_started_is_moved_by_its_transition_instance() -
         {"type": "startBeforeActivity", "activityId": "call_design"},
         {"type": "cancel", "transitionInstanceId": "tr-1"},
     ]
+
+
+def test_a_reopen_seeds_a_for_each_count_from_the_case_only_where_it_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 218: a for-each over a field filled before the close runs its items again, not
+    none (a null count runs zero); an instance that kept its count keeps it."""
+
+    async def counts(conn: Any, ids: list[Any], workflow: Any) -> dict[Any, dict[str, int]]:
+        assert ids == [CASE.id] and workflow == DOC
+        return {CASE.id: {"stores_count": 3}}
+
+    monkeypatch.setattr(tasks, "case_counts", counts)
+    engine = Engine()
+    engine.restarted = True  # pi-2 runs
+    run(repair._seed(ctx(engine), CASE, "pi-2"))
+    [(_, pid, seeded)] = [c for c in engine.calls if c[0] == "vars"]
+    assert pid == "pi-2" and seeded["stores_count"] == 3
+    assert seeded["lic_fssai"] is None and "bd_review_draft_outcome" not in seeded
+
+    async def kept(pid: str) -> set[str]:
+        return {"stores_count"}
+
+    engine = Engine()
+    engine.restarted = True
+    engine.variable_names = kept  # type: ignore[method-assign]
+    run(repair._seed(ctx(engine), CASE, "pi-2"))
+    [(_, _, again)] = [c for c in engine.calls if c[0] == "vars"]
+    assert "stores_count" not in again

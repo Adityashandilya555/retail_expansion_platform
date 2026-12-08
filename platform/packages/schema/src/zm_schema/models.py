@@ -181,6 +181,34 @@ PolicyPerformer = Annotated[
 """Who a flow policy names: a department level (with `or_above`) or a role's holders."""
 
 
+ControlPerformer = Annotated[
+    Annotated[LevelPerformer, Tag("LevelPerformer")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")],
+    Discriminator(_performer_tag),
+]
+"""Who a case control names (issue 220): a department level (that level or above), a role's
+holders, or whoever started the case."""
+
+
+class WithdrawControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+    reason_required: bool = False
+
+
+class HoldControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+
+
+class FlowControls(_Model):
+    """What may be done to a running case besides its steps (issue 220); unset: nothing."""
+
+    withdraw: WithdrawControl | None = None
+    """Ends the case as `withdrawn`: every open task goes."""
+    hold: HoldControl | None = None
+    """Pauses the case (its tasks can't be done and its timers wait) until resumed."""
+
+
 class ReassignPolicy(_Model):
     by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
     reason_required: bool = True
@@ -497,6 +525,14 @@ class ApprovalStep(_Model):
     approver: Approver
     when: Condition | None = None
     """The step runs only when this holds (#217); null: always."""
+    mode: Literal["one", "all", "at_least"] = "one"
+    """Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+    group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+    is a different person; a reject or a send-back by any one of them ends the step."""
+    of: Annotated[int, Field(ge=2, le=20)] | None = None
+    """`all` and `at_least`: how many people decide."""
+    k: Annotated[int, Field(ge=1, le=20)] | None = None
+    """`at_least`: how many approvals are enough, at most `of`."""
 
 
 class RejectTo(_Model):
@@ -586,6 +622,27 @@ class StartCase(_Model):
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
 
 
+class WaitFor(_SlaModel):
+    until: str | None = None
+    """A `date` field filled before the step: the stage goes on on that date."""
+    after: Duration | None = None
+    """How long the stage waits, from when it reaches the step."""
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "WaitFor":
+        if (self.until is None) == (self.after is None):
+            raise ValueError("a wait needs exactly one of `until` and `after`")
+        return self
+
+
+class WaitStep(_Model):
+    """A step with no performer: the stage waits until a date, or for a while (issue 220)."""
+
+    id: Id
+    name: Text
+    wait: WaitFor
+
+
 class StartCaseStep(_Model):
     """A step with no performer: the worker opens a case of another flow (#223)."""
 
@@ -594,12 +651,27 @@ class StartCaseStep(_Model):
     start_case: StartCase
 
 
+class ForEachBlock(_Model):
+    """The steps once per item of a list, every item at once (issue 218); the stage goes on once
+    each item's steps are done. Its steps can't jump out of the block."""
+
+    key: Id
+    for_each: str
+    """A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+    field filled before the block."""
+    steps: list["StageItem"] = Field(min_length=1)
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
         if "lanes" in v:
             return "Parallel"
         if "branches" in v:
             return "Decision"
+        if "for_each" in v:
+            return "ForEachBlock"
+        if "wait" in v:
+            return "WaitStep"
         return "StartCaseStep" if "start_case" in v else "Task"
     return type(v).__name__
 
@@ -608,10 +680,12 @@ StageItem = Annotated[
     Annotated[Task, Tag("Task")]
     | Annotated[Parallel, Tag("Parallel")]
     | Annotated[Decision, Tag("Decision")]
-    | Annotated[StartCaseStep, Tag("StartCaseStep")],
+    | Annotated[StartCaseStep, Tag("StartCaseStep")]
+    | Annotated[ForEachBlock, Tag("ForEachBlock")]
+    | Annotated[WaitStep, Tag("WaitStep")],
     Discriminator(_stage_item_tag),
 ]
-for _m in (Parallel, Branch, Decision):
+for _m in (Parallel, Branch, Decision, ForEachBlock):
     _m.model_rebuild()
 
 
@@ -805,6 +879,8 @@ class Flow(_Model):
     """Cases of this flow start by themselves, every period (issue 246)."""
     statuses: list[StatusDef] = []
     """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    controls: FlowControls | None = None
+    """Withdraw and hold a running case (issue 220). Unset: neither."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);

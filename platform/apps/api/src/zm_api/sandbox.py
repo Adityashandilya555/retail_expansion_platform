@@ -277,7 +277,10 @@ class _Case:
             sent[f"{key}_outcome"] = outcome
         names = self.release.routing_vars.get(key, [])
         engine_values = tasks.routing_values(
-            [*names, f"{key}_outcome"], sent, encode=tasks.encodes_lists(self.workflow)
+            [*names, f"{key}_outcome"],
+            sent,
+            encode=tasks.encodes_lists(self.workflow),
+            counts=tasks.count_names(self.workflow),
         )
         self.done.append(await self.traced(task, outcome))
         await self.engine.complete(task["id"], engine_values)
@@ -320,6 +323,7 @@ async def simulate(
                 release.routing_vars.get(start_key, []),
                 script.start,
                 encode=tasks.encodes_lists(workflow),
+                counts=tasks.count_names(workflow),
             ),
             "initiator": INITIATOR,
             "initiator_groups": tasks.initiator_groups(groups),
@@ -525,6 +529,18 @@ def _items(
             out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "for_each" in item:  # issue 218: every item at once, then wait for all
+            key = item["for_each"]
+            label = (fields.get(key) or {}).get("label") or key
+            out.append(f"{pad}- For each item of {label}, at once, then wait for all:")
+            out += _items(item["steps"], fields, names, pad + "  ", steps, version)
+        elif "wait" in item:  # issue 220: a timer
+            w = item["wait"]
+            if "until" in w:
+                when = f"until {(fields.get(w['until']) or {}).get('label') or w['until']}"
+            else:
+                when = f"for {w['after']}"
+            out.append(f"{pad}- {item['name']}: waits {when}")
         elif "start_case" in item:  # #223: no performer, the worker opens the case
             sc = item["start_case"]
             wait = ", and waits until it ends" if sc.get("wait") else ""
@@ -559,6 +575,15 @@ def _task(
         approvers = []
         for link in approval["chain"]:
             words = _approver(link, fields, names)
+            mode = link.get("mode", "one")
+            # issue 218; a draft isn't checked here, so a count may be missing
+            of, k = link.get("of", "?"), link.get("k", "?")
+            if mode == "all":
+                words += f" (all {of} of them, each a different person)"
+            elif mode == "at_least":
+                words += f" ({k} of {of}, each a different person)"
+            if mode in ("all", "at_least") and (of == "?" or (mode == "at_least" and k == "?")):
+                words += " (its count is missing)"
             if link.get("when"):
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
@@ -585,6 +610,12 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     steps = {t["id"]: t["name"] for st in stages for t in steps_in(stage_steps(st))}
     starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
+    for kind, verb in (("withdraw", "withdrawn"), ("hold", "put on hold and resumed")):
+        control = (flow.get("controls") or {}).get(kind)
+        if control:  # issue 220
+            who = ", ".join(_who(p, fields, names) for p in control["who"])
+            why = " with a reason" if control.get("reason_required") else ""
+            lines.append(f"A case may be {verb} by {who}{why}.")
     for st in stages:
         after = st.get("after") or []
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"

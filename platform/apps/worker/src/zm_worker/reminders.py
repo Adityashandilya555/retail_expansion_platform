@@ -140,7 +140,8 @@ async def send(
         return {} if version is None else wins_of[version]
 
     # every task with a due still ahead: which windows apply depends on its release
-    found = await ctx.operaton.all_tasks({"dueAfter": _operaton_time(now)})
+    # not a held case's (issue 220): its tasks are suspended and can't be submitted
+    found = await ctx.operaton.all_tasks({"dueAfter": _operaton_time(now), "active": "true"})
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
     for task in found:

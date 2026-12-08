@@ -222,23 +222,30 @@ def _watch(flow: Mapping[str, Any], workflow: Mapping[str, Any], key: str) -> di
 
 
 async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
-    """The main process's `completed_end` event finished; a main instance deleted from outside."""
+    """The main process's `completed_end` event finished; its withdraw event's end (issue 220);
+    a main instance deleted from outside."""
     since = await _since(ctx, "case_completed", now)
     done = await ctx.operaton.history_activities_after(
         finished_after=since, activity_type="noneEndEvent", activity_id="completed_end"
     )
-    gone = await ctx.operaton.history_ended_externally_after(
-        await _since(ctx, "case_withdrawn", now)
+    withdrawn_since = await _since(ctx, "case_withdrawn", now)
+    gone = await ctx.operaton.history_ended_externally_after(withdrawn_since)
+    pulled = await ctx.operaton.history_activities_after(
+        finished_after=withdrawn_since, activity_type="noneEndEvent", activity_id="withdraw_end"
     )
-    cases = await _cases(ctx, {a["rootProcessInstanceId"] for a in done} | {i["id"] for i in gone})
+    cases = await _cases(
+        ctx,
+        {a["rootProcessInstanceId"] for a in [*done, *pulled]} | {i["id"] for i in gone},
+    )
     async with ctx.db.begin() as conn:
         for kind, rows, root, end in (
             ("case_completed", done, "rootProcessInstanceId", "endTime"),
             ("case_withdrawn", gone, "id", "endTime"),
+            ("case_withdrawn", pulled, "rootProcessInstanceId", "endTime"),
         ):
             for row in rows:
                 case = cases.get(row[root])
-                if case is None or (kind == "case_withdrawn" and row["id"] != row[root]):
+                if case is None or (root == "id" and row["id"] != row[root]):
                     continue
                 if await notifications.emit(
                     conn,

@@ -1,6 +1,7 @@
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "./focus.css";
+import "./looks.css";
 import "./motion.css";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/plus-jakarta-sans";
@@ -8,8 +9,9 @@ import "@fontsource-variable/jetbrains-mono";
 import { MantineProvider, localStorageColorSchemeManager, type MantineColorScheme } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { loadDisplayFont } from "./fonts";
 import { MotionProvider } from "./motion";
-import { type Accent, type MotionLevel, type Preset, DEFAULT_MOTION, createZmTheme, isAccent, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
+import { type Accent, type MotionLevel, type Preset, createZmTheme, isAccent, presetMotion, presetScheme, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
 /** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key + default accent. */
 export type ZmClientLook = { theme?: string | null; accent?: string | null };
@@ -30,6 +32,14 @@ export function appearanceScope(userId?: string | null): string {
 export function accentStorageKey(userId?: string | null): string {
   return `zm:accent:${appearanceScope(userId)}`;
 }
+
+/** The client look's default scheme (`light`, `dark` or `auto`), kept for the inline script in the
+ * client app's index.html: until the person picks a scheme, the next load starts in the look's.
+ * One key per origin, not per client, on purpose: the script runs before the workspace is known,
+ * and it is only a first-paint hint. If two workspaces share a browser, the next load can start in
+ * the last-seen look's scheme for one frame; ZmProvider then applies this client's look and
+ * overwrites the key. A person's own pick (`zm:color-scheme:*`) always wins over it (S3-38). */
+export const DEFAULT_SCHEME_KEY = "zm:default-scheme";
 
 /** Also built by the inline script in each app's index.html. */
 export function schemeStorageKey(userId?: string | null): string {
@@ -55,6 +65,22 @@ function storedAccent(userId?: string | null): string | null {
   }
 }
 
+function hasStoredScheme(userId?: string | null): boolean {
+  try {
+    return localStorage.getItem(schemeStorageKey(userId)) != null;
+  } catch {
+    return false;
+  }
+}
+
+function rememberDefaultScheme(scheme: string): void {
+  try {
+    localStorage.setItem(DEFAULT_SCHEME_KEY, scheme);
+  } catch {
+    // Blocked storage: the next load starts from the system scheme until the look arrives.
+  }
+}
+
 function rememberUser(userId?: string | null): void {
   try {
     if (userId) localStorage.setItem(APPEARANCE_USER_KEY, appearanceScope(userId));
@@ -70,7 +96,7 @@ export function ZmProvider({
   forceColorScheme,
   env,
   onAppearanceChange,
-  motion = DEFAULT_MOTION,
+  motion: motionOverride,
   children,
 }: {
   client?: ZmClientLook;
@@ -80,7 +106,7 @@ export function ZmProvider({
   onAppearanceChange?: (change: AppearanceChange) => void;
   /** For previews and tests; users pick the scheme in the appearance menu. */
   forceColorScheme?: "light" | "dark";
-  /** How much the app moves (S3-37): `subtle` until the preset carries it (S3-38). */
+  /** How much the app moves (S3-37). Omit to use the look's own level (S3-38); set it for previews. */
   motion?: MotionLevel;
   env?: "default" | "test";
   children: ReactNode;
@@ -95,7 +121,20 @@ export function ZmProvider({
   );
 
   useEffect(() => rememberUser(userId), [userId]);
+  // only the look's own display font reaches the browser (S3-38)
+  useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);
+  const defaultScheme = presetScheme(preset);
+  // Mantine reads the default scheme only when it mounts, so a look that arrives (or changes) with
+  // another default needs a remount to start in it. Only while the person hasn't picked a scheme:
+  // their pick wins anyway, and a remount would lose unsaved input (a ui refetch on window focus).
+  // Kept in state so a pick made later never changes the key by itself.
+  const [keyedScheme, setKeyedScheme] = useState(defaultScheme);
+  if (keyedScheme !== defaultScheme && !hasStoredScheme(userId)) setKeyedScheme(defaultScheme);
+  useEffect(() => {
+    if (client?.theme) rememberDefaultScheme(defaultScheme);
+  }, [client?.theme, defaultScheme]);
   const accent = resolveAccent({ user: userAccent, client: client?.accent, preset });
+  const motion = motionOverride ?? presetMotion(preset);
 
   useEffect(() => {
     for (const id of [userAccent, client?.accent]) {
@@ -123,11 +162,11 @@ export function ZmProvider({
 
   return (
     <MantineProvider
-      key={appearanceScope(userId)}
+      key={`${appearanceScope(userId)}:${keyedScheme}`}
       theme={theme}
       cssVariablesResolver={zmCssVariablesResolver}
       colorSchemeManager={colorSchemeManager}
-      defaultColorScheme="auto"
+      defaultColorScheme={defaultScheme}
       forceColorScheme={forceColorScheme}
       env={env}
     >

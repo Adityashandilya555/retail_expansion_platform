@@ -402,3 +402,27 @@ def test_a_copied_watch_gets_the_prefix_and_brings_whom_it_notifies(held: Simple
         }
     )
     assert needs.fields == ["bud_civil"] and needs.levels == [("legal", 2)]
+
+
+def test_a_for_each_brings_its_list_field_and_follows_its_rename() -> None:
+    """Issue 218: the block's field is needed, and renamed with it on a collision."""
+    task = {"id": "a", "performer": {"initiator": True}}
+    each = {
+        "key": "e",
+        "for_each": "stores",
+        "steps": [{"id": "b", "performer": {"initiator": True}}],
+    }
+    src = {
+        "org": {"departments": [{"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}]},
+        "flows": [{"key": "f", "stages": [{"key": "s", "department": "d", "tasks": [task, each]}]}],
+        "fields": {"stores": {"type": "multi_select", "options": [{"id": "x", "label": "X"}]}},
+        "forms": {},
+    }
+    doc = copy.deepcopy(src)
+    doc["fields"]["stores"] = {"type": "text"}  # another field of the same key
+    doc["flows"][0]["stages"] = []
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    into = SimpleNamespace(flow="f", after=[])
+    out = fragments.plan(doc, src, pick, into, "p")
+    assert out.remaps["stores"] == "p_stores"
+    assert out.patch[-1]["value"]["tasks"][1]["for_each"] == "p_stores"

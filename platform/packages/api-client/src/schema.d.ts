@@ -373,6 +373,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Hold
+         * @description Put the case on hold: its tasks can't be submitted and its timers wait until it resumes.
+         *     403 unless the flow's `controls.hold` admits the user, 409 when it is on hold or ended.
+         */
+        post: operations["post_hold_app_cases__code__hold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/repair": {
         parameters: {
             query?: never;
@@ -411,6 +432,48 @@ export interface paths {
         get: operations["preview_repair_app_cases__code__repair_preview_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Resume
+         * @description Go on with a held case. 403 as hold, 409 when it isn't on hold.
+         */
+        post: operations["post_resume_app_cases__code__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Withdraw
+         * @description End the case as withdrawn (issue 220): every open task goes. 403 unless the flow's
+         *     `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
+         *     already ended.
+         */
+        post: operations["post_withdraw_app_cases__code__withdraw_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2059,12 +2122,25 @@ export interface components {
              */
             can_correct: boolean;
             /**
+             * Can Hold
+             * @description The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`
+             *     and `/resume`.
+             * @default false
+             */
+            can_hold: boolean;
+            /**
              * Can Repair
              * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
              *     /app/cases/{code}/repair`.
              * @default false
              */
             can_repair: boolean;
+            /**
+             * Can Withdraw
+             * @description The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220).
+             * @default false
+             */
+            can_withdraw: boolean;
             /** Code */
             code: string;
             /**
@@ -2100,6 +2176,12 @@ export interface components {
             linked: components["schemas"]["LinkedCase"][];
             /** My Tasks */
             my_tasks: number;
+            /**
+             * On Hold
+             * @description The case is on hold (issue 220): its tasks can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -2131,7 +2213,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed";
+            status: "open" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2146,6 +2228,11 @@ export interface components {
              * @description The case's first text start field (e.g. the site's name), else its code.
              */
             title: string;
+            /**
+             * Withdraw Reason Required
+             * @default false
+             */
+            withdraw_reason_required: boolean;
         };
         /** CaseIn */
         CaseIn: {
@@ -2207,6 +2294,12 @@ export interface components {
             flow: string;
             /** My Tasks */
             my_tasks: number;
+            /**
+             * On Hold
+             * @description The case is on hold (issue 220): its tasks can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -2220,7 +2313,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed";
+            status: "open" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2534,6 +2627,16 @@ export interface components {
             /** Task Id */
             task_id: string | null;
         };
+        /** ControlOut */
+        ControlOut: {
+            /** Code */
+            code: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "withdrawn" | "on_hold" | "open";
+        };
         /** ConversationIn */
         ConversationIn: {
             /**
@@ -2816,7 +2919,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -3068,6 +3171,11 @@ export interface components {
             rows?: number | null;
             /** Rows 30D */
             rows_30d?: number | null;
+        };
+        /** HoldIn */
+        HoldIn: {
+            /** Reason */
+            reason?: string | null;
         };
         /** ImpactOut */
         ImpactOut: {
@@ -3476,6 +3584,11 @@ export interface components {
             can_reassign: boolean;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /** Stage */
@@ -4215,6 +4328,11 @@ export interface components {
             form_key: string | null;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /**
@@ -4269,6 +4387,11 @@ export interface components {
             form_key: string | null;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /**
@@ -4552,6 +4675,11 @@ export interface components {
             draft: string | null;
             /** Live */
             live: string | null;
+        };
+        /** WithdrawIn */
+        WithdrawIn: {
+            /** Reason */
+            reason?: string | null;
         };
         /** WorkspaceIn */
         WorkspaceIn: {
@@ -4899,7 +5027,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "completed" | "closed") | null;
+                status?: ("open" | "completed" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;
@@ -5278,6 +5406,41 @@ export interface operations {
             };
         };
     };
+    post_hold_app_cases__code__hold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_repair_app_cases__code__repair_post: {
         parameters: {
             query?: never;
@@ -5335,6 +5498,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_resume_app_cases__code__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_withdraw_app_cases__code__withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

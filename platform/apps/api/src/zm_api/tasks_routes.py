@@ -55,6 +55,8 @@ class TaskItem(_Model):
     """Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent."""
     follow_up: datetime | None = None
     """Until when the holder put it aside; null: no follow-up."""
+    item: str | None = None
+    """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
 
 
 class FormOut(_Model):
@@ -239,7 +241,10 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is None
         else tasks.hidden_fields(view.release.workflow, view.me.levels)
     )
-    fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in hidden]
+    # issue 218: inside a for-each the case's latest value of a field the block fills may be
+    # another item's; a release compiled before the compiler left those off still lists them
+    unsure = hidden | tasks.each_filled(view.release.workflow, view.form_key)
+    fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in unsure]
     defs = view.release.workflow.get("fields", {})
     show = (
         made_up
@@ -265,8 +270,11 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
     if step is not None:
-        decided = [] if made_up is not None else await tasks.decisions(ctx, view.case.id)
         wf = view.release.workflow
+        # issue 218: inside a for-each the chain has one step, this open one, and the decisions
+        # of the same id are other items'
+        each = tasks.for_each_field(wf, view.form_key) is not None
+        decided = [] if made_up is not None or each else await tasks.decisions(ctx, view.case.id)
         approval = ApprovalOut(
             chain=[
                 ApprovalLinkOut(**link.__dict__)
