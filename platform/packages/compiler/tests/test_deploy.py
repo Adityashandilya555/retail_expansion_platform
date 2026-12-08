@@ -866,9 +866,8 @@ def test_a_wait_until_a_date_opens_the_next_task_only_then(rest, deploy) -> None
 
 def test_a_wait_on_an_empty_date_does_not_wait(rest, deploy) -> None:
     """Issue 220 review: a date left empty compiles to `PT0S`, so the task before the wait
-    completes (a null `timeDate` would fail it) and the timer is due at once."""
-    from datetime import UTC, datetime, timedelta
-
+    completes (a null `timeDate` would fail it) and the wait passes at once: the stage goes on to
+    the next wait (`cool_off`, two days)."""
     from .test_case_controls import controlled
 
     release = compile(doc(controlled()), f"t{uuid.uuid4().hex[:6]}")
@@ -877,16 +876,20 @@ def test_a_wait_on_an_empty_date_does_not_wait(rest, deploy) -> None:
     complete(rest, business_key, "bd_task")
     key = f"{release.process_keys['store_launch']}__legal"
 
-    def jobs() -> list[dict[str, Any]]:
+    def timers() -> list[str]:
         legal = rest.get(
             "/process-instance", params={"businessKey": business_key, "processDefinitionKey": key}
         ).json()
-        query = {"processInstanceId": legal[0]["id"], "timers": "true"} if legal else None
-        return rest.get("/job", params=query).json() if query else []
+        if not legal:
+            return []
+        query = {"processInstanceId": legal[0]["id"], "timers": "true"}
+        return [
+            a
+            for a in ("wait_start", "cool_off")
+            for _ in rest.get("/job", params={**query, "activityId": a}).json()
+        ]
 
-    (job,) = eventually(jobs, lambda found: len(found) == 1)
-    due = datetime.strptime(job["dueDate"], "%Y-%m-%dT%H:%M:%S.%f%z")
-    assert due <= datetime.now(UTC) + timedelta(minutes=1)
+    assert eventually(timers, lambda found: found == ["cool_off"]) == ["cool_off"]
 
 
 def test_a_held_case_refuses_a_complete_and_resume_restores_it(rest, deploy) -> None:

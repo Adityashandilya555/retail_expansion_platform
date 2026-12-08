@@ -395,7 +395,8 @@ async def _move_waits(
                     await ctx.operaton.recalculate_due(job["id"])
     except ApiError:
         # shortcut: logged, not retried; correct the date again to move the timer
-        _log.exception("correction: couldn't move the wait on %s for %s", name, code)
+        # no request values in the log line (log injection): the trace names the job
+        _log.exception("correction: couldn't move a wait's timer")
 
 
 def parse_value(raw: str) -> Any:
