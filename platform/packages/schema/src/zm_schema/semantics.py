@@ -209,8 +209,31 @@ def watch_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
 
 
 def watch_node(key: str) -> str:
-    """The BPMN id of a watch's event subprocess (issue 249); its start and end add a suffix."""
+    """The BPMN id of a watch's event subprocess (issue 249)."""
     return f"{WATCH_PREFIX}{key}"
+
+
+WATCH_SEP = "-"
+"""Between a watch's key and the suffix of its start and end ids: a key can't hold it (`Id`), so
+watch `a` never makes the id of watch `a_start` (a BPMN id may hold it: an NCName)."""
+
+
+def watch_start(key: str) -> str:
+    """The BPMN id of a watch's conditional start event (issue 249)."""
+    return f"{watch_node(key)}{WATCH_SEP}start"
+
+
+def watch_end(key: str) -> str:
+    """The BPMN id of a watch's end event (issue 249)."""
+    return f"{watch_node(key)}{WATCH_SEP}end"
+
+
+def watch_of_start(activity_id: str) -> str | None:
+    """The watch key of a start event's id (`watch_start`), or None for another node."""
+    key = activity_id.removeprefix(WATCH_PREFIX)
+    if key == activity_id or not key.endswith(f"{WATCH_SEP}start"):
+        return None
+    return key.removesuffix(f"{WATCH_SEP}start")
 
 
 def watch_flag(key: str) -> str:

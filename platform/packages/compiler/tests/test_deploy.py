@@ -909,7 +909,7 @@ def test_a_flow_watch_fires_once_across_stages_running_at_once(rest, deploy) -> 
             len(
                 rest.get(
                     "/history/activity-instance",
-                    params={"processInstanceId": i["id"], "activityId": "watch__big_start"},
+                    params={"processInstanceId": i["id"], "activityId": "watch__big-start"},
                 ).json()
             )
             for i in instances

@@ -58,16 +58,46 @@ _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\b[a-z][a-z0-9_]*\b""")
 
 
 def _idents(rule: Any) -> list[str]:
-    """The identifiers of a rule, never those inside a string literal."""
+    """The identifiers of a JUEL rule, never those inside a string literal."""
     if not isinstance(rule, str):
         return []
     return [m for m in _TOKEN.findall(rule) if IDENT.fullmatch(m)]
 
 
+def _rule_fields(rule: Any) -> list[str]:
+    """The fields a rule reads: the identifiers of a JUEL one (a formula, a v1 rule), or of a
+    typed `Condition` its `{field}` leaves, a `{field}` value and a `legacy` rule's, nested in
+    all/any/not."""
+    if isinstance(rule, str):
+        return _idents(rule)
+    if not isinstance(rule, dict):
+        return []
+    out = [rule["field"]] if isinstance(rule.get("field"), str) else []
+    for c in [*(rule.get("all") or []), *(rule.get("any") or []), rule.get("not")]:
+        out += _rule_fields(c)
+    if isinstance(rule.get("value"), dict):
+        out += _rule_fields(rule["value"])
+    return out + _idents(rule.get("legacy"))
+
+
 def _sub(rule: Any, fields: dict[str, str]) -> Any:
-    if not isinstance(rule, str) or not fields:
+    """`rule` with the fields of `fields` renamed, wherever `_rule_fields` finds them."""
+    if not fields:
         return rule
-    return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
+    if isinstance(rule, str):
+        return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
+    if not isinstance(rule, dict):
+        return rule
+    out = dict(rule)
+    if isinstance(out.get("field"), str):
+        out["field"] = fields.get(out["field"], out["field"])
+    for key in ("all", "any"):
+        if isinstance(out.get(key), list):
+            out[key] = [_sub(c, fields) for c in out[key]]
+    for key, kind in (("not", dict), ("value", dict), ("legacy", str)):
+        if isinstance(out.get(key), kind):
+            out[key] = _sub(out[key], fields)
+    return out
 
 
 def _performers(value: Any) -> list[Doc]:
@@ -117,10 +147,14 @@ class _Needs:
             self.department(str(a).split(":")[0])
 
     def rule(self, rule: Any) -> None:
-        for name in _idents(rule):
+        for name in _rule_fields(rule):
             self.field(name)
-        if isinstance(rule, dict):
-            self.level(rule.get("initiator_at_least", {}))
+        stack = [rule]
+        while stack:  # an `initiator_at_least` level, nested in all/any/not too
+            c = stack.pop()
+            if isinstance(c, dict):
+                self.level(c.get("initiator_at_least") or {})
+                stack += [*(c.get("all") or []), *(c.get("any") or []), c.get("not")]
 
     def form(self, key: Any) -> None:
         form = self.src.get("forms", {}).get(key)
@@ -157,12 +191,7 @@ class _Needs:
 
     def watch(self, w: Doc) -> None:
         """A watch's rule and whom it notifies (issue 249); its step is one of `_tasks`."""
-        stack = [w.get("when")]
-        while stack:  # a typed rule: fields only (`check_watch`), nested in all/any/not
-            c = stack.pop()
-            if isinstance(c, dict):
-                self.field(c.get("field"))
-                stack += [*c.get("all", []), *c.get("any", []), c.get("not"), c.get("value")]
+        self.rule(w.get("when"))
         for n in (w.get("then") or {}).get("notify") or []:
             if isinstance(n.get("to"), dict):
                 self.performer(n["to"])
@@ -202,7 +231,7 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
 
 
 def _rename_watch(w: Doc, m: _Maps) -> None:
-    """Its key, the fields its rule reads, a notice's `from_field` (its step is a task)."""
+    """Its key, the fields its typed rule reads, a notice's `from_field` (its step is a task)."""
     w["key"] = m.watches.get(w["key"], w["key"])
     w["when"] = _sub(w["when"], m.fields)
     for n in (w.get("then") or {}).get("notify") or []:

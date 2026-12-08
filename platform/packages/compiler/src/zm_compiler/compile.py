@@ -48,8 +48,10 @@ from zm_schema.semantics import (
     stage_fills,
     stage_items,
     stage_tasks,
+    watch_end,
     watch_flag,
     watch_node,
+    watch_start,
     watched_fields,
 )
 
@@ -488,14 +490,14 @@ class _Compiler:
         )
         p.scope = sid
         start = p.node(
-            f"{sid}_start",
+            watch_start(w.key),
             "start",
             "Value changed",
             condition=f"${{{cond}}}",
             # the engine takes one name: a rule over several fields runs on every write
             variable=read[0] if len(read) == 1 else None,
         )
-        end = p.node(f"{sid}_end", "end", "Done")
+        end = p.node(watch_end(w.key), "end", "Done")
         step = w.then.add_step
         if step is None:  # notify: the worker reads the start event from history
             p.flow(start, end)

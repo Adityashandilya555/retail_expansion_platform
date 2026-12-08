@@ -37,8 +37,8 @@ def test_a_stage_watch_is_a_non_interrupting_conditional_event_subprocess() -> N
     ) in body
     # the step, inside it, between its start and end
     assert '<bpmn:userTask id="cfo_ok" name="CFO approval"' in body
-    assert 'sourceRef="watch__bud_high_start" targetRef="cfo_ok"' in body
-    assert 'sourceRef="cfo_ok" targetRef="watch__bud_high_end"' in body
+    assert 'sourceRef="watch__bud_high-start" targetRef="cfo_ok"' in body
+    assert 'sourceRef="cfo_ok" targetRef="watch__bud_high-end"' in body
     # the stage's own flow doesn't touch it
     assert 'sourceRef="bd_revise" targetRef="done"' in xml
     # the field reaches the engine from both forms, and the step has a form of its own
@@ -65,7 +65,7 @@ def test_a_flow_watch_notifies_from_the_stages_that_fill_its_field() -> None:
     ]
     r = compile(doc(data), "t")
     bd = r.bpmn[BD].decode()
-    assert 'sourceRef="watch__bud_note_start" targetRef="watch__bud_note_end"' in bd
+    assert 'sourceRef="watch__bud_note-start" targetRef="watch__bud_note-end"' in bd
     assert b"watch__" not in r.bpmn[LEGAL]  # Legal fills no budget
 
 
@@ -202,6 +202,34 @@ def test_watch_node_ids_are_reserved() -> None:
     data = watched()
     data["flows"][0]["stages"][0]["tasks"][1]["id"] = "watch__bud_high"
     assert any("'watch__' is reserved for watch rules" in e for e in errors(data))
+
+
+@pytest.mark.parametrize("other", ["bud_high_start", "bud_high_end"])
+@pytest.mark.parametrize("on_flow", [False, True])
+def test_watch_keys_that_extend_another_compile(other: str, on_flow: bool) -> None:
+    """Review of issue 249: watch `bud_high` and watch `bud_high_start` (or `_end`), both on the
+    stage or one on the flow compiled into it, made the same BPMN id; a key can't hold the
+    separator of the start and end ids, so they never do."""
+    data = watched()
+    extra = {"key": other, "when": {"field": "bud_total", "op": "gt", "value": 1}, "then": NOTIFY}
+    if on_flow:
+        data["flows"][0]["watch"] = [extra]
+    else:
+        data["flows"][0]["stages"][0]["watch"].append(extra)
+    assert errors(data) == []
+    xml = compile(doc(data), "t").bpmn[BD].decode()
+    for key in ("bud_high", other):
+        assert f'<bpmn:subProcess id="watch__{key}"' in xml
+        assert f'<bpmn:startEvent id="watch__{key}-start"' in xml
+        assert f'<bpmn:endEvent id="watch__{key}-end"' in xml
+
+
+def test_watch_of_start_reads_the_key_back() -> None:
+    from zm_schema.semantics import watch_of_start, watch_start
+
+    assert watch_of_start(watch_start("bud_high_start")) == "bud_high_start"
+    assert watch_of_start("watch__bud_high") is None
+    assert watch_of_start("bd_task-start") is None
 
 
 def test_repeat_refuses_a_step_that_fills_what_it_watches() -> None:

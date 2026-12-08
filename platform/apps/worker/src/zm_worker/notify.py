@@ -38,7 +38,7 @@ from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
-from zm_schema.semantics import watch_node
+from zm_schema.semantics import watch_of_start
 from zm_worker import invites, reminders
 
 log = logging.getLogger("zm_worker.notify")
@@ -55,7 +55,6 @@ SOURCES = (
     "watch_fired",
 )
 BATCH = 500
-WATCH_PREFIX = watch_node("")
 WATCH_START = "conditionalStartEvent"
 """The history activity type of a watch's start event (Operaton's `ActivityTypes`)."""
 
@@ -197,14 +196,13 @@ async def _watches(ctx: ClientContext, now: datetime, out: Counter[str]) -> None
     found = await ctx.operaton.history_activities_after(
         started_after=await _since(ctx, "watch_fired", now), activity_type=WATCH_START
     )
-    found = [a for a in found if a["activityId"].startswith(WATCH_PREFIX)]
-    cases = await _cases(ctx, {a["rootProcessInstanceId"] for a in found})
+    keyed = [(a, k) for a in found if (k := watch_of_start(a["activityId"])) is not None]
+    cases = await _cases(ctx, {a["rootProcessInstanceId"] for a, _ in keyed})
     async with ctx.db.begin() as conn:
-        for a in found:
+        for a, key in keyed:
             case = cases.get(a["rootProcessInstanceId"])
             if case is None:
                 continue
-            key = a["activityId"].removeprefix(WATCH_PREFIX).removesuffix("_start")
             if await notifications.emit(
                 conn,
                 "watch_fired",

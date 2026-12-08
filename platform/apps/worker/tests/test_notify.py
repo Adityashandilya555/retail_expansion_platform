@@ -451,7 +451,7 @@ def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     engine.started = [
         {
             "id": "w1",
-            "activityId": "watch__big_start",
+            "activityId": "watch__big-start",
             "rootProcessInstanceId": "p1",
             "startTime": start,
         },
