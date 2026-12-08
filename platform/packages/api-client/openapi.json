@@ -1233,6 +1233,16 @@
             "title": "Created At",
             "type": "string"
           },
+          "engine_history": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EngineHistory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -2162,6 +2172,109 @@
         "title": "DraftOut",
         "type": "object"
       },
+      "EngineHistory": {
+        "description": "The newest engine history reading (S3-60, `zm-worker history-size`): sizes and counts.",
+        "properties": {
+          "database_bytes": {
+            "title": "Database Bytes",
+            "type": "integer"
+          },
+          "disk_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Bytes"
+          },
+          "disk_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Share"
+          },
+          "disk_used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Used Bytes"
+          },
+          "disk_warning": {
+            "title": "Disk Warning",
+            "type": "boolean"
+          },
+          "growth_bytes_30d": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Growth Bytes 30D"
+          },
+          "history_bytes": {
+            "title": "History Bytes",
+            "type": "integer"
+          },
+          "largest": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryTableSize"
+            },
+            "title": "Largest",
+            "type": "array"
+          },
+          "measured_at": {
+            "format": "date-time",
+            "title": "Measured At",
+            "type": "string"
+          },
+          "operaton_bytes": {
+            "title": "Operaton Bytes",
+            "type": "integer"
+          },
+          "rows_30d": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows 30D"
+          }
+        },
+        "required": [
+          "measured_at",
+          "operaton_bytes",
+          "history_bytes",
+          "database_bytes",
+          "growth_bytes_30d",
+          "rows_30d",
+          "disk_bytes",
+          "disk_used_bytes",
+          "disk_share",
+          "disk_warning",
+          "largest"
+        ],
+        "title": "EngineHistory",
+        "type": "object"
+      },
       "EngineMessage": {
         "description": "One reason the process engine refused a release's BPMN: owner console only.",
         "properties": {
@@ -2955,6 +3068,46 @@
           "assignee_name"
         ],
         "title": "HeldOut",
+        "type": "object"
+      },
+      "HistoryTableSize": {
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
+          },
+          "rows_30d": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows 30D"
+          }
+        },
+        "required": [
+          "name",
+          "bytes"
+        ],
+        "title": "HistoryTableSize",
         "type": "object"
       },
       "ImpactOut": {

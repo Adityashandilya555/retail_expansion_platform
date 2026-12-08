@@ -118,7 +118,7 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
                 {label(t)}
               </Text>
               <Text span display="block" fz="h2" fw={650}>
-                <Num value={scoped?.filter((c) => inTile(t, c, flow)).length} />
+                <Num value={scoped?.filter((c) => inTile(t, c, flow)).length} animate />
                 {cases.data?.truncated && "+"}
               </Text>
             </Paper>

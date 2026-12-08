@@ -5,7 +5,7 @@
 // each preset and scheme land in test-results/design for the sign-off (platform/docs/design-qa.md).
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { audit, blocking, describe, undecided } from "../axe";
+import { audit, blocking, describe, settle, undecided } from "../axe";
 
 // the shell's presets and accents, as packages/zm-blocks/catalogue.json lists them from theme.ts
 // (its catalogue test fails while it's stale): a new one is checked without touching this file
@@ -63,13 +63,6 @@ async function show(page: Page, view: View, preset: string, scheme: "light" | "d
     expect(primary, `the page is drawn in ${accent}`).toBe(own);
   }
   await settle(page);
-}
-
-/** Mantine's transitions (tabs, accordion, notifications) and the fonts settle before anything is measured. */
-async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState("networkidle");
-  await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(300);
 }
 
 /** Each tab of the page, opened in turn (just the page when it has none): `check` runs on each. */
@@ -147,3 +140,38 @@ for (const view of VIEWS) {
     });
   }
 }
+
+// Motion (S3-37), in a real browser: jsdom runs no CSS.
+const [uiView, standardView] = VIEWS as [View, View];
+
+test("layout-standard: blocks rise in, in page order, each --zm-stagger after the one before", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/dev/layouts");
+  await standardView.drawn(page);
+  const delays = await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>(".zm-enter")].map((el) => getComputedStyle(el).animationDelay),
+  );
+  expect(delays.slice(0, 3)).toEqual(["0s", "0.04s", "0.08s"]);
+});
+
+// motion.css shortens transitions to 0.01ms, not 0, so transitionend still fires (Mantine's Collapse waits on it)
+test("prefers-reduced-motion: nothing animates and no transition lasts longer than 0.01 ms", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const view of [uiView, standardView]) {
+    await page.goto(view.path);
+    await view.drawn(page);
+    const moving = await page.evaluate(() => {
+      // in whole microseconds: "1e-05s" (0.01 ms) is 10, without float noise
+      const longest = (list: string) => Math.max(...list.split(",").map((s) => Math.round((Number.parseFloat(s) || 0) * 1e6)));
+      const running = document
+        .getAnimations()
+        .filter((a) => a.playState === "running")
+        .map((a) => (a instanceof CSSAnimation ? a.animationName : a.constructor.name));
+      const slow = [...document.querySelectorAll<HTMLElement>("body *")]
+        .filter((el) => longest(getComputedStyle(el).transitionDuration) > 10)
+        .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 80));
+      return { running, slow };
+    });
+    expect(moving, view.path).toEqual({ running: [], slow: [] });
+  }
+});

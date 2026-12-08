@@ -10,7 +10,7 @@ ZM_BLOCKS = catalogue.CATALOGUE_FILE.parent
 
 
 def manifests(kind: str) -> set[tuple[str, int]]:
-    found = (json.loads(p.read_text()) for p in ZM_BLOCKS.glob(f"{kind}/*/manifest.json"))
+    found = (json.loads(p.read_text()) for p in ZM_BLOCKS.glob(f"{kind}/*/manifest*.json"))
     return {(m["name"], m["version"]) for m in found}
 
 

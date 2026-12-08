@@ -126,6 +126,7 @@ def test_run_starts_the_threads_and_joins_them_when_stopped(monkeypatch) -> None
     monkeypatch.setattr(worker_main, "start_provisioner", lambda s, i: Thread("provisioner"))
     monkeypatch.setattr(worker_main, "start_relay", lambda s: None)
     monkeypatch.setattr(worker_main, "start_external", lambda s: Thread("external"))
+    monkeypatch.setattr(worker_main, "start_history", lambda s: Thread("history"))
     monkeypatch.setattr(worker_main, "tick", stop.set)
     run(stop, interval=0)
-    assert joined == ["provisioner", "external"]  # a thread never started is skipped
+    assert joined == ["provisioner", "external", "history"]  # a thread never started is skipped

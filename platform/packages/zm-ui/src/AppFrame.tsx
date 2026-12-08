@@ -3,6 +3,7 @@ import { useLocalStorage } from "@mantine/hooks";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { useViewTransition } from "./motion";
 
 export type NavItem = { key: string; label: string; icon?: LucideIcon; badge?: number };
 
@@ -36,6 +37,7 @@ export function AppFrame({
     defaultValue: window.matchMedia("(max-width: 48em)").matches,
     getInitialValueInEffect: false,
   });
+  const transition = useViewTransition();
 
   return (
     // ponytail: breakpoint 0 keeps the rail on phones too; add an overlay drawer if 72 px proves too wide at 375 px.
@@ -91,7 +93,8 @@ export function AppFrame({
             item={item}
             active={item.key === activeKey}
             collapsed={collapsed}
-            onClick={() => onNavigate?.(item.key)}
+            // the old page cross-fades into the new one (S3-37)
+            onClick={() => transition(() => onNavigate?.(item.key))}
           />
         ))}
       </AppShell.Navbar>

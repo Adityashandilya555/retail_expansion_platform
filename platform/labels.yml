@@ -7,6 +7,7 @@
 - {name: "area:frontend", color: "0E8A16", description: "Z-Matrix shell, tokens, ui, forms"}
 - {name: "area:agent", color: "8A3FFC", description: "Admin configurator agent"}
 - {name: "area:qa", color: "2F7A4A", description: "Tests, isolation suite, e2e, evals"}
+- {name: "agent-eval", color: "8A3FFC", description: "Run the paid agent eval (zm-agent-eval) on this PR"}
 - {name: "area:design", color: "D4C5F9", description: "Design QA against Z-Matrix kit"}
 - {name: "type:feature", color: "A2EEEF", description: "New capability"}
 - {name: "type:chore", color: "EDEDED", description: "Setup, config, refactor"}
