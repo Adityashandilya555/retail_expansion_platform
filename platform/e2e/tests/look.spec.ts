@@ -3,7 +3,7 @@
 // owner console with a client's agent dock, and the draft's preview the dock opens. A serious or critical axe finding fails;
 // each page's screenshot lands in test-results for the sign-off (platform/docs/design-qa.md).
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { audit, blocking, describe, undecided } from "../axe";
+import { audit, blocking, describe, settle, undecided } from "../axe";
 import { client, openTask, owner, People, startCase } from "./support";
 
 const SCHEMES = ["light", "dark"] as const;
@@ -15,9 +15,7 @@ let code = "";
  * must be in `scheme`: a preference the user saved would otherwise win over the emulated one. */
 async function check(page: Page, info: TestInfo, name: string, scheme: (typeof SCHEMES)[number]): Promise<string[]> {
   await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
-  await page.waitForLoadState("networkidle");
-  await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(300); // Mantine's transitions settle
+  await settle(page);
   await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
   const findings = await audit(page);
   const minor = describe(findings.violations.filter((f) => !blocking(f)));

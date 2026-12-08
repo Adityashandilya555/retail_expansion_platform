@@ -149,7 +149,9 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export default function DevUi() {
+/** `env="test"`: Mantine's test mode (no transitions, no portals) for jsdom, where a menu's enter
+ * transition can still be running when a test looks for its items. */
+export default function DevUi({ env }: { env?: "test" } = {}) {
   // `?preset=warm` opens on another preset (the design QA suite, #59, walks them all)
   const [preset, setPreset] = useState(() => new URLSearchParams(window.location.search).get("preset") ?? "quartz");
   // `?accent=teal`: the client's default accent (a user's own pick in the appearance menu still wins)
@@ -160,7 +162,7 @@ export default function DevUi() {
   const [replay, setReplay] = useState(0);
   const onSubmit = async (values: Record<string, unknown>) => setSubmitted(JSON.stringify(values));
   return (
-    <ZmProvider client={{ theme: preset, accent }}>
+    <ZmProvider client={{ theme: preset, accent }} env={env}>
       <AppFrame clientName="Matrix Retail (preview)" nav={nav} activeKey="sites" user={{ name: "Priya Rao", email: "priya@example.com" }}>
         <PageHeader
           title="/dev/ui"

@@ -13,14 +13,11 @@ const rootVar = (name: string) =>
 const matrix = Object.values(PRESETS).flatMap((preset) => ["Light", "Dark"].map((scheme) => ({ preset, scheme })));
 
 test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)", async ({ preset, scheme }) => {
-  render(<DevUi />);
+  render(<DevUi env="test" />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("radio", { name: new RegExp(`^${preset.label}`) }));
   await user.click(screen.getByRole("button", { name: "Appearance" })); // one pick per render: jsdom has no layout
-  // `hidden: true`: under a parallel run jsdom can leave the dropdown in Mantine's enter transition
-  // (display: none) although it's open; what's checked here is the pick, not the animation (the
-  // real-browser design QA opens this menu in every preset and scheme)
-  await user.click(await screen.findByRole("radio", { name: scheme, hidden: true }));
+  await user.click(await screen.findByRole("radio", { name: scheme }));
   expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe(scheme.toLowerCase());
   const own = presetCssVariables(preset, preset.defaultAccent, "light");
   for (const name of ["--mantine-heading-font-weight", "--mantine-radius-default"]) expect(rootVar(name)).toBe(own[name]);
@@ -50,7 +47,7 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
 }, 20_000); // the whole preview page draws: slower than one component under a full parallel run
 
 test("/dev/ui's Motion section plays every pattern at the level picked (S3-37)", async () => {
-  render(<DevUi />);
+  render(<DevUi env="test" />);
   const user = userEvent.setup();
   const scope = () => document.querySelector("[data-zm-motion]") as HTMLElement;
   expect(scope().getAttribute("data-zm-motion")).toBe("subtle");
