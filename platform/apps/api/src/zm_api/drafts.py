@@ -45,8 +45,8 @@ from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
 from zm_schema.errors import join
-from zm_schema.models import Decision, FieldType, Parallel, RuleStep
-from zm_schema.semantics import Place, stage_items, stage_tasks
+from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
+from zm_schema.semantics import Place, stage_items, stage_tasks, watch_warnings
 from zm_schema.versioning import upgrade
 
 Patch = list[dict[str, Any]]
@@ -273,10 +273,15 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             }
             stages[where]["blocks"] = {
                 b.key: b.model_dump(
-                    exclude={"lanes": True, "otherwise": True, "branches": {"__all__": {"steps"}}}
+                    exclude={
+                        "lanes": True,
+                        "otherwise": True,
+                        "branches": {"__all__": {"steps"}},
+                        "steps": True,
+                    }
                 )
                 for b, _, _ in stage_items(stage.tasks, "", Place(()))
-                if isinstance(b, Parallel | Decision)
+                if isinstance(b, Parallel | Decision | ForEachBlock)
             }
             for t, _, _ in placed:
                 tasks[t.id] = {**t.model_dump(), "stage": where}
@@ -480,6 +485,18 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
     if isinstance(doc, dict):
         found += versioning.pending(published, doc, decided)
     return _errors(found)
+
+
+async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
+    """Advice Publish doesn't refuse (issue 249: a watch no stage can set off); none for a
+    draft that isn't valid."""
+    async with ctx.db.connect() as conn:
+        doc = await _draft(conn)
+    try:
+        wf = WorkflowV1.model_validate(upgrade(doc))
+    except (SchemaVersionError, ValueError):
+        return []
+    return _errors(watch_warnings(wf))
 
 
 async def diff_vs_live(ctx: ClientContext) -> DraftDiff:

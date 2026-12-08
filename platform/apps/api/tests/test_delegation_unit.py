@@ -804,3 +804,20 @@ def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.M
         run(tasks.check(ctx, shown, ASHA, {"nope": 1}, None, None, None))
     assert tasks._person_uuid("not-an-id") is None and tasks._person_uuid(None) is None
     assert tasks._person_uuid(str(ASHA)) == ASHA
+
+
+def test_a_held_case_refuses_a_submit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 220: a suspended task (its case on hold) is 409 before any write."""
+
+    async def no_prior(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "_submission", no_prior)
+    held = view()
+    held.task["suspended"] = True
+    opens(monkeypatch, held)
+    ctx: Any = SimpleNamespace(db=Db(), operaton=SimpleNamespace())
+    with pytest.raises(Conflict, match="on hold") as refused:
+        run(tasks.submit(ctx, ASHA, "t1", {}, idempotency_key="k"))
+    assert refused.value.status == 409
+    assert ctx.db.log == []

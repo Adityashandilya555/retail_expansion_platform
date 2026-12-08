@@ -155,6 +155,11 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "Stage Finance (BD), after kyc, only if stage kyc was completed (else skipped):" in text
     approval["on_reject"] = {"to": "k"}
     assert "; a reject sends it back to Check" in sandbox.explain(wf, "f")  # named
+    # issue 218: an N-of-M step; a stored draft may lack its count (no KeyError)
+    approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3, "k": 2}]
+    assert "BD L1 (2 of 3, each a different person)" in sandbox.explain(wf, "f")
+    approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3}]
+    assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
 
 
 class FakeEngine:
@@ -564,3 +569,86 @@ def test_evaluating_a_rule_table_deploys_finds_its_decision_and_reads_the_row() 
         "category": {"value": "it", "type": "String"},
         "amount": {"value": 1_200_000, "type": "Long"},
     }
+
+
+def test_explain_reads_watch_rules() -> None:
+    """Issue 249: a stage's watch under its steps, a flow's at the end."""
+    who = {"department": "bd", "level": 1}
+    big = {"field": "bud", "op": "gt", "value": 5000000}
+    flow = {
+        "key": "f",
+        "name": "Sites",
+        "start": {"performers": [who]},
+        "stages": [
+            {
+                "key": "pe",
+                "name": "PE",
+                "department": "bd",
+                "tasks": [{"id": "b", "name": "Budget", "performer": who}],
+                "watch": [
+                    {
+                        "key": "big",
+                        "when": big,
+                        "then": {"add_step": {"id": "cfo", "name": "CFO", "performer": who}},
+                    }
+                ],
+            }
+        ],
+        "watch": [
+            {
+                "key": "tell",
+                "when": big,
+                "repeat": True,
+                "then": {"notify": [{"to": "initiator", "channel": "email"}]},
+            }
+        ],
+    }
+    wf = {
+        "flows": [flow],
+        "org": {"departments": [{"key": "bd", "name": "BD"}]},
+        "fields": {"bud": {"label": "Budget total"}},
+    }
+    lines = sandbox.explain(wf, "f").splitlines()
+    assert lines[-3:] == [
+        "  - Watch big: the first time Budget total is more than 5000000 mid-stage, opens at once:",
+        "    - CFO: BD L1",
+        "- Watch tell: each time Budget total is more than 5000000 mid-stage, notifies the "
+        "initiator",
+    ]
+
+
+def test_explain_reads_waits_and_case_controls() -> None:
+    """Issue 220: a wait until a date field (by its label) or for a duration, and who may
+    withdraw (with a reason) or hold the case."""
+    who = {"department": "bd", "level": 1}
+    flow = {
+        "key": "f",
+        "name": "Vendors",
+        "start": {"performers": [who]},
+        "controls": {
+            "withdraw": {"who": [{"initiator": True}], "reason_required": True},
+            "hold": {"who": [who]},
+        },
+        "stages": [
+            {
+                "key": "kyc",
+                "name": "KYC",
+                "department": "bd",
+                "tasks": [
+                    {"id": "w1", "name": "Contract starts", "wait": {"until": "start_on"}},
+                    {"id": "w2", "name": "Cooling off", "wait": {"after": "P2D"}},
+                    {"id": "k", "name": "Check", "performer": who},
+                ],
+            }
+        ],
+    }
+    wf = {
+        "flows": [flow],
+        "fields": {"start_on": {"type": "date", "label": "Start date"}},
+        "org": {"departments": [{"key": "bd", "name": "BD"}]},
+    }
+    text = sandbox.explain(wf, "f")
+    assert "- Contract starts: waits until Start date" in text
+    assert "- Cooling off: waits for P2D" in text
+    assert "A case may be withdrawn by " in text and " with a reason." in text
+    assert "A case may be put on hold and resumed by BD L1." in text

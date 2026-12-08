@@ -109,7 +109,8 @@ class Engine:
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         self.queries.append(query)
-        return self.tasks
+        # as Operaton's `active=true`: no suspended task (a held case's, issue 220)
+        return [t for t in self.tasks if not (query.get("active") and t.get("suspended"))]
 
     async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
         return [{"groupId": "bd__L1", "type": "candidate"}]
@@ -191,6 +192,11 @@ def test_a_due_soon_task_is_reminded_once_across_two_passes() -> None:
     # outside the 4 h window, or already due: nothing
     assert run(Db(), [task(due=due_in(hours=5))])[0] == Counter()
     assert run(Db(), [task(due=due_in(hours=-1))])[0] == Counter()
+
+
+def test_a_held_cases_task_is_not_reminded() -> None:
+    held = [{**task(due=due_in(hours=3)), "suspended": True}]
+    assert run(Db(), held) == (Counter(), [])
 
 
 def test_a_failed_send_is_retried_next_pass() -> None:

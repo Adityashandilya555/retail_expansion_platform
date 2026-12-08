@@ -87,6 +87,17 @@ class OperatonError(ApiError):
         self.upstream_message: str | None = None
         """What the engine said (`message`), set where the answer was read; for callers that show
         it to a person (a refused repair, #243)."""
+        self.upstream_code: int | None = None
+        """The engine's error `code`, set with the message: a RestException's is its cause's
+        (rest/exception/ExceptionHandlerHelper.java:58-72 at v2.2.2)."""
+
+    @property
+    def locked(self) -> bool:
+        """Lost an optimistic lock: another transaction changed the same rows. Task complete
+        rethrows it as a RestException (sub/task/impl/TaskResourceImpl.java:130-132 at v2.2.2),
+        so the type alone misses it; the code survives (OPTIMISTIC_LOCKING is 1,
+        impl/errorcode/BuiltinExceptionCode.java:36 at v2.2.2)."""
+        return self.upstream_type == "OptimisticLockingException" or self.upstream_code == 1
 
 
 def variables(values: Mapping[str, Any]) -> dict[str, Json]:
@@ -165,6 +176,8 @@ class OperatonClient:
                     op, status, kind, details if isinstance(details, dict) else None
                 )
                 refused.upstream_message = message or None
+                code = upstream.get("code")
+                refused.upstream_code = code if isinstance(code, int) else None
                 raise refused
             if not response.content:
                 return None
@@ -233,6 +246,14 @@ class OperatonClient:
         """`POST /job/{id}/execute`: runs it now, due or not (a timer, an async continuation)."""
         await self._call("execute_job", "POST", f"job/{_id(job_id)}/execute")
 
+    async def recalculate_due(self, job_id: str) -> None:
+        """`POST /job/{id}/duedate/recalculate`: a timer's due date from its expression again, as
+        of now (`creationDateBased=false`): after the variable it reads changed."""
+        params = {"creationDateBased": "false"}
+        await self._call(
+            "recalculate_due", "POST", f"job/{_id(job_id)}/duedate/recalculate", params=params
+        )
+
     async def process_definition(self, key: str) -> Json:
         """The latest version of a process definition."""
         return await self._call("process_definition", "GET", f"process-definition/key/{_id(key)}")
@@ -287,6 +308,12 @@ class OperatonClient:
             return []
         return await self.find_instances({"processInstanceIds": ids})
 
+    async def suspend(self, instance_id: str, suspended: bool) -> None:
+        """`PUT /process-instance/{id}/suspended`: suspend (or activate) one instance. A suspended
+        instance's tasks can't be completed and its jobs, timers included, don't run (issue 220)."""
+        path = f"process-instance/{_id(instance_id)}/suspended"
+        await self._call("suspend", "PUT", path, json={"suspended": suspended})
+
     async def count_instances(self, key: str) -> int:
         """Running instances of every version of process `key` (`GET /process-instance/count`,
         ProcessInstanceRestService.java:84-87 at v2.1.5)."""
@@ -309,7 +336,7 @@ class OperatonClient:
                 return
             except OperatonError as e:
                 # a stage start runs as a job (#261): the job executor may hold the instance's row
-                if e.upstream_type != "OptimisticLockingException" or attempt == 4:
+                if not e.locked or attempt == 4:
                     raise
                 await asyncio.sleep(0.2 * (attempt + 1))
 
@@ -431,6 +458,24 @@ class OperatonClient:
         """`POST /task/{id}/resolve` (#232): the delegate is done and the task goes back to its
         owner. Sends no variables: only routing variables reach Operaton (D5)."""
         await self._call("resolve", "POST", f"task/{_id(task_id)}/resolve", json={"variables": {}})
+
+    async def task_variable(self, task_id: str, name: str) -> Any:
+        """`GET /task/{id}/variables/{name}`: the value as the task sees it (its execution's
+        scopes included, e.g. a for-each instance's `loopCounter`, issue 218); None if unset."""
+        try:
+            found = await self._call(
+                "task_variable", "GET", f"task/{_id(task_id)}/variables/{_id(name)}"
+            )
+        except NotFound:
+            return None
+        return found.get("value") if isinstance(found, dict) else None
+
+    async def set_task_local(self, task_id: str, values: Mapping[str, Any]) -> None:
+        """`POST /task/{id}/localVariables`: variables kept on the task itself, in history after
+        it completes (issue 218: an N-of-M decision's audit, which process variables would
+        overwrite)."""
+        body = {"modifications": variables(values)}
+        await self._call("set_task_local", "POST", f"task/{_id(task_id)}/localVariables", json=body)
 
     async def complete(self, task_id: str, values: Mapping[str, Any]) -> None:
         body = {"variables": variables(values)}

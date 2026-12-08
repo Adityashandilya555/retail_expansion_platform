@@ -213,6 +213,7 @@ def assess(
     has: set[str] | None = None,
     runs: str = f"{MAIN}:1",
     old_doc: dict[str, Any] | None = None,
+    counts: dict[str, int] | None = None,
 ) -> migration.Running:
     """MX-1 assessed for a move from v1, its main instance p1 running definition `runs`."""
 
@@ -228,6 +229,7 @@ def assess(
             {"id": "p1", "definitionId": runs},
             has or set(),
             asyncio.Semaphore(2),
+            counts,
         )
 
     return asyncio.run(run())
@@ -512,3 +514,14 @@ def test_the_default_row_note_looks_in_the_stage_instances_too(
     found = assess(RuleOperaton(held_by), new=release(2, doc))
     note = "No step looked up Rent approver for it: approvals it picks go to bd__L2"
     assert any(n.startswith(note) for n in found.notes) is noted
+
+
+def test_a_new_for_each_gets_its_count_on_the_move_and_says_so() -> None:
+    """Issue 218: only a form filling the field sends `<field>_count`; a case past that form
+    gets it from its value on the move, or the block would run no item."""
+    doc = live(matrix_retail())
+    stage = next(st for st in doc["flows"][0]["stages"] if "tasks" in st)
+    stage["tasks"] = [{"key": "each", "for_each": "site_name", "steps": stage["tasks"][:1]}]
+    found = assess(FakeOperaton(), new=release(2, doc), counts={"site_name_count": 3})
+    assert found.counts == {"site_name_count": 3}
+    assert any("once per item" in n and "3 now" in n for n in found.notes), found.notes

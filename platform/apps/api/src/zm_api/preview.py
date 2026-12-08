@@ -37,7 +37,7 @@ from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_compiler.forms import percent_checks
 from zm_schema import group_id
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import stage_steps, tasks_in
 
 # --- the draft as a release ------------------------------------------------------------------
 
@@ -175,7 +175,7 @@ def _sees(
 
 
 def _stage_tasks(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
-    return list(tasks_in(stage["tasks"]))
+    return list(tasks_in(stage_steps(stage)))
 
 
 def _fixtures(

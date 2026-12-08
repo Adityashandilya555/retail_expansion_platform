@@ -12,6 +12,8 @@ const BREACHES = { approve: "Auto-approved", reject: "Auto-rejected", send_back:
 
 const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at" } as const;
 
+const CONTROLS = { withdrawn: "Withdrawn", held: "Put on hold", resumed: "Resumed" } as const;
+
 /** "Changes" (S3-53): who changed which field and at which step, without values. */
 function Changes({ code }: { code: string }) {
   const found = useFieldHistory(code, undefined);
@@ -57,6 +59,8 @@ export function CaseActivity({ ui, page }: BlockProps) {
       const what = e.task_name ?? e.task;
       return e.outcome && e.outcome !== "close_case" ? `${BREACHES[e.outcome]} after SLA: ${what}` : `Closed after SLA: ${what}`;
     }
+    // issue 220: withdraw, hold and resume, with the reason when one was given
+    if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;
   };
   const [view, setView] = useState<"All" | "Changes">("All");

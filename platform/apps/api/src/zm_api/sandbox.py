@@ -29,7 +29,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import Release
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import steps_in, tasks_in
+from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 
 _log = logging.getLogger(__name__)
@@ -215,7 +215,7 @@ def _first_outcome(workflow: Mapping[str, Any], task_def_key: str) -> str | None
         return "approve"
     for flow in tasks.flat_flows(workflow):
         for st in flow["stages"]:
-            for t in tasks_in(st["tasks"]):
+            for t in tasks_in(stage_steps(st)):
                 if t["id"] == task_def_key:
                     outcomes = t.get("outcomes") or []
                     return outcomes[0]["id"] if outcomes else None
@@ -278,7 +278,10 @@ class _Case:
             sent[f"{key}_outcome"] = outcome
         names = self.release.routing_vars.get(key, [])
         engine_values = tasks.routing_values(
-            [*names, f"{key}_outcome"], sent, encode=tasks.encodes_lists(self.workflow)
+            [*names, f"{key}_outcome"],
+            sent,
+            encode=tasks.encodes_lists(self.workflow),
+            counts=tasks.count_names(self.workflow),
         )
         self.done.append(await self.traced(task, outcome))
         await self.engine.complete(task["id"], engine_values)
@@ -321,6 +324,7 @@ async def simulate(
                 release.routing_vars.get(start_key, []),
                 script.start,
                 encode=tasks.encodes_lists(workflow),
+                counts=tasks.count_names(workflow),
             ),
             "initiator": INITIATOR,
             "initiator_groups": tasks.initiator_groups(groups),
@@ -560,6 +564,18 @@ def _items(
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
         elif "rule" in item:  # issue 228: the engine looks the case up in a rule table
             out.append(f"{pad}- {item['name']}: looks the case up in rule table {item['rule']}")
+        elif "for_each" in item:  # issue 218: every item at once, then wait for all
+            key = item["for_each"]
+            label = (fields.get(key) or {}).get("label") or key
+            out.append(f"{pad}- For each item of {label}, at once, then wait for all:")
+            out += _items(item["steps"], fields, names, pad + "  ", steps, version)
+        elif "wait" in item:  # issue 220: a timer
+            w = item["wait"]
+            if "until" in w:
+                when = f"until {(fields.get(w['until']) or {}).get('label') or w['until']}"
+            else:
+                when = f"for {w['after']}"
+            out.append(f"{pad}- {item['name']}: waits {when}")
         elif "start_case" in item:  # #223: no performer, the worker opens the case
             sc = item["start_case"]
             wait = ", and waits until it ends" if sc.get("wait") else ""
@@ -594,6 +610,15 @@ def _task(
         approvers = []
         for link in approval["chain"]:
             words = _approver(link, fields, names)
+            mode = link.get("mode", "one")
+            # issue 218; a draft isn't checked here, so a count may be missing
+            of, k = link.get("of", "?"), link.get("k", "?")
+            if mode == "all":
+                words += f" (all {of} of them, each a different person)"
+            elif mode == "at_least":
+                words += f" ({k} of {of}, each a different person)"
+            if mode in ("all", "at_least") and (of == "?" or (mode == "at_least" and k == "?")):
+                words += " (its count is missing)"
             if link.get("when"):
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
@@ -617,9 +642,15 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
     version = workflow.get("schema_version") or policy.ALLOW_SELF_FROM
     stages = flat_stages(workflow, flow)
-    steps = {t["id"]: t["name"] for st in stages for t in steps_in(st["tasks"])}
+    steps = {t["id"]: t["name"] for st in stages for t in steps_in(stage_steps(st))}
     starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
+    for kind, verb in (("withdraw", "withdrawn"), ("hold", "put on hold and resumed")):
+        control = (flow.get("controls") or {}).get(kind)
+        if control:  # issue 220
+            who = ", ".join(_who(p, fields, names) for p in control["who"])
+            why = " with a reason" if control.get("reason_required") else ""
+            lines.append(f"A case may be {verb} by {who}{why}.")
     for st in stages:
         after = st.get("after") or []
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
@@ -630,4 +661,32 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
         lines.append(head + ":")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
+        for w in st.get("watch") or []:
+            lines += _watch(w, fields, names, "  ", steps, version)
+    for w in flow.get("watch") or []:
+        lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _watch(
+    w: Json,
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    pad: str,
+    steps: Mapping[str, str],
+    version: int,
+) -> list[str]:
+    """A watch rule (issue 249) in words: when it fires, and what it does."""
+    how = "each time" if w.get("repeat") else "the first time"
+    head = f"{pad}- Watch {w['key']}: {how} {rule_words(w['when'], fields, names)} mid-stage"
+    then = w["then"]
+    if then.get("add_step"):  # `add_step: null` is none
+        return [
+            f"{head}, opens at once:",
+            *_task(then["add_step"], fields, names, pad + "  ", steps, version),
+        ]
+    who = [
+        "the initiator" if n["to"] == "initiator" else _who(n["to"], fields, names)
+        for n in then.get("notify") or []
+    ]
+    return [f"{head}, notifies {', '.join(who)}"]

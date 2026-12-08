@@ -182,6 +182,34 @@ PolicyPerformer = Annotated[
 """Who a flow policy names: a department level (with `or_above`) or a role's holders."""
 
 
+ControlPerformer = Annotated[
+    Annotated[LevelPerformer, Tag("LevelPerformer")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")],
+    Discriminator(_performer_tag),
+]
+"""Who a case control names (issue 220): a department level (that level or above), a role's
+holders, or whoever started the case."""
+
+
+class WithdrawControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+    reason_required: bool = False
+
+
+class HoldControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+
+
+class FlowControls(_Model):
+    """What may be done to a running case besides its steps (issue 220); unset: nothing."""
+
+    withdraw: WithdrawControl | None = None
+    """Ends the case as `withdrawn`: every open task goes."""
+    hold: HoldControl | None = None
+    """Pauses the case (its tasks can't be done and its timers wait) until resumed."""
+
+
 class ReassignPolicy(_Model):
     by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
     reason_required: bool = True
@@ -522,6 +550,14 @@ class ApprovalStep(_Model):
     approver: Approver
     when: Condition | None = None
     """The step runs only when this holds (#217); null: always."""
+    mode: Literal["one", "all", "at_least"] = "one"
+    """Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+    group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+    is a different person; a reject or a send-back by any one of them ends the step."""
+    of: Annotated[int, Field(ge=2, le=20)] | None = None
+    """`all` and `at_least`: how many people decide."""
+    k: Annotated[int, Field(ge=1, le=20)] | None = None
+    """`at_least`: how many approvals are enough, at most `of`."""
 
 
 class RejectTo(_Model):
@@ -611,6 +647,27 @@ class StartCase(_Model):
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
 
 
+class WaitFor(_SlaModel):
+    until: str | None = None
+    """A `date` field filled before the step: the stage goes on on that date."""
+    after: Duration | None = None
+    """How long the stage waits, from when it reaches the step."""
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "WaitFor":
+        if (self.until is None) == (self.after is None):
+            raise ValueError("a wait needs exactly one of `until` and `after`")
+        return self
+
+
+class WaitStep(_Model):
+    """A step with no performer: the stage waits until a date, or for a while (issue 220)."""
+
+    id: Id
+    name: Text
+    wait: WaitFor
+
+
 class StartCaseStep(_Model):
     """A step with no performer: the worker opens a case of another flow (#223)."""
 
@@ -673,12 +730,27 @@ class RuleStep(_Model):
     """The key of a `rules` table."""
 
 
+class ForEachBlock(_Model):
+    """The steps once per item of a list, every item at once (issue 218); the stage goes on once
+    each item's steps are done. Its steps can't jump out of the block."""
+
+    key: Id
+    for_each: str
+    """A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+    field filled before the block."""
+    steps: list["StageItem"] = Field(min_length=1)
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
         if "lanes" in v:
             return "Parallel"
         if "branches" in v:
             return "Decision"
+        if "for_each" in v:
+            return "ForEachBlock"
+        if "wait" in v:
+            return "WaitStep"
         if "rule" in v:
             return "RuleStep"
         return "StartCaseStep" if "start_case" in v else "Task"
@@ -690,11 +762,83 @@ StageItem = Annotated[
     | Annotated[Parallel, Tag("Parallel")]
     | Annotated[Decision, Tag("Decision")]
     | Annotated[StartCaseStep, Tag("StartCaseStep")]
+    | Annotated[ForEachBlock, Tag("ForEachBlock")]
+    | Annotated[WaitStep, Tag("WaitStep")]
     | Annotated[RuleStep, Tag("RuleStep")],
     Discriminator(_stage_item_tag),
 ]
-for _m in (Parallel, Branch, Decision):
+for _m in (Parallel, Branch, Decision, ForEachBlock):
     _m.model_rebuild()
+
+
+def _recipient_tag(v: Any) -> str | None:
+    if v in ("performer", "initiator"):
+        return v
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "role" in keys:
+        return "RolePerformer"
+    if "from_field" in keys:
+        return "FieldPerformer"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+Recipient = Annotated[
+    Annotated[Literal["performer"], Tag("performer")]
+    | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    Discriminator(
+        _recipient_tag,
+        custom_error_type="recipient",
+        custom_error_message=(
+            'notify "performer", "initiator", {department, level}, {role: <key>} '
+            "or {from_field: <user field>}"
+        ),
+    ),
+]
+
+
+class WatchNotice(_Model):
+    to: Recipient
+    channel: Literal["email", "in_app"]
+
+
+class WatchThen(_Model):
+    """What a watch does when its rule starts to hold: exactly one of these."""
+
+    add_step: Task | None = None
+    """A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+    watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
+    notify: list[WatchNotice] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one(self) -> "WatchThen":
+        if (self.add_step is None) == (self.notify is None):
+            raise ValueError("a watch does exactly one thing: add_step or notify")
+        return self
+
+
+class Watch(_Model):
+    """React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage
+    runs, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's
+    process (a flow's watch: of each stage whose forms fill a field it reads)."""
+
+    key: Id
+    when: Condition
+    """Fields only: no outcome, stage or initiator rule."""
+    then: WatchThen
+    repeat: bool = False
+    """Fire each time a write leaves the rule holding, not once per case; needs a `when` that
+    reads one field."""
 
 
 class StageStatuses(_Model):
@@ -717,6 +861,8 @@ class Stage(_Model):
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
     successors go on. Null: always."""
     sets_status: StageStatuses | None = None
+    watch: list[Watch] = []
+    """Watch rules while this stage runs (issue 249)."""
 
 
 class Subflow(_Model):
@@ -789,42 +935,6 @@ NotifyOn = str
 `case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
 
 
-def _recipient_tag(v: Any) -> str | None:
-    if v in ("performer", "initiator"):
-        return v
-    keys = (
-        set(v)
-        if isinstance(v, dict)
-        else set(type(v).model_fields)
-        if isinstance(v, BaseModel)
-        else set()
-    )
-    if "role" in keys:
-        return "RolePerformer"
-    if "from_field" in keys:
-        return "FieldPerformer"
-    if "department" in keys:
-        return "DeptLevel"
-    return None
-
-
-Recipient = Annotated[
-    Annotated[Literal["performer"], Tag("performer")]
-    | Annotated[Literal["initiator"], Tag("initiator")]
-    | Annotated[DeptLevel, Tag("DeptLevel")]
-    | Annotated[RolePerformer, Tag("RolePerformer")]
-    | Annotated[FieldPerformer, Tag("FieldPerformer")],
-    Discriminator(
-        _recipient_tag,
-        custom_error_type="recipient",
-        custom_error_message=(
-            'notify "performer", "initiator", {department, level}, {role: <key>} '
-            "or {from_field: <user field>}"
-        ),
-    ),
-]
-
-
 class NotifyRule(_Model):
     on: NotifyOn
     to: Recipient
@@ -851,10 +961,15 @@ class Flow(_Model):
     """Cases of this flow start by themselves, every period (issue 246)."""
     statuses: list[StatusDef] = []
     """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    controls: FlowControls | None = None
+    """Withdraw and hold a running case (issue 220). Unset: neither."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);
     `[]`: nobody."""
+    watch: list[Watch] = []
+    """Watch rules over the whole flow (issue 249): each runs in the stages that can change a
+    field it reads. Notify only: a step needs a stage's watch."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

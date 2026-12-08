@@ -35,9 +35,10 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
   - every form submission stores the release/version it was made on.
 - Field types come from the fixed catalogue in blueprint §09; clients choose among them, never invent one.
 
-## UI: one look on Mantine, a preset per client, colours per user (D19, ADR-001)
+## UI: one look on Mantine, a preset per client, colours per user (D19, ADR-001; D19a)
 - **One uniform UI** for every client, built on **Mantine 9** (`@zm/ui`): the same components, layouts and forms everywhere.
-- **Per client:** one of our pre-built **theme presets** (palette, neutrals, radius; e.g. `quartz`, `warm`) plus a **default accent**, chosen by us in the owner console. Presets never change components or layouts.
+- **Per client:** one of our pre-built **theme presets** plus a **default accent**, chosen by us in the owner console. Since D19a (2026-12-08, `docs/decisions/D19a-looks-v2.md`) a preset is a **complete look**: it may set the palette (neutrals, page canvas, default accent), a display font, the surface of panels (`flat`, `layered`, `glass`), the page background (`plain`, `grid`, `dots`, `grain`, `glow`), the default scheme, density and motion level. Presets never change components or layouts.
+- **The look catalogue** (S3-38): `quartz` (the default), `warm`, `espresso`, `linen`, `midnight`, `forest`, `saffron`, `graphite`, `sage`, `plum_noir`, `harbor`, `rose`; each one's intent, palette, do and don't in `packages/zm-ui/presets/<key>/DESIGN.md`. Every look is AA in light and dark (`theme.test.ts`); only its own display font loads; ₹ always draws from the look's fonts or Inter. Clients don't make their own palettes.
 - **Per user:** only colours, i.e. light/dark/auto and an accent from a curated set (like dark mode), kept per user.
 - **The case (site) is the central object** of the client app: My work grouped by site, a Sites list, and a Site page with a stage tracker, its tasks and approvals inline, and its history.
 - **Layouts** are two fixed screen types with named regions: `standard` and `case`. Login, people admin and the owner console are fixed routes.
@@ -55,5 +56,5 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
 | Business admin configures with the agent (S2-06/S2-07) | **We** configure with the agent in the owner console |
 | Client admin owns flow, people, KPIs | Client admin owns **people** and **change requests** only |
 | Agent places blocks + sets accent | Agent places blocks; look = client theme preset + default accent on fixed layouts, colours per user |
-| Theme packs per client (this file, 2026-10-09) | Mantine presets + per-user colours; site-centric client app (D19, ADR-001, 2026-10-15) |
+| Theme packs per client (this file, 2026-10-09) | Mantine presets + per-user colours; site-centric client app (D19, ADR-001, 2026-10-15); a preset is a complete look from a fixed catalogue (D19a, 2026-12-08) |
 | — | New: change-request queue with human review; field/document-type versioning rules; per-client account counts in owner console; client landing with workspace code |

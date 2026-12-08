@@ -96,8 +96,8 @@ def child_result(state: str | None, status: str | None) -> str | None:
     it runs (or ended in no way the case's own end events record)."""
     if state == "ACTIVE" or state is None:
         return None
-    if status == "completed":
-        return "completed"
+    if status in ("completed", "withdrawn"):  # withdrawn: its withdraw event (issue 220)
+        return status
     if status is not None and status.startswith("closed:"):
         return "rejected"
     return "withdrawn" if state == "EXTERNALLY_TERMINATED" else None

@@ -1,7 +1,8 @@
 // #20 and #34 acceptance: every extra renders in light and dark for every preset, with the client's
 // accent. Contrast is checked numerically in theme.test.ts for every preset × accent × scheme (jsdom
 // can't compute it); an accent changes only Mantine's CSS variables, which axe can't see here, so
-// axe runs once per preset × scheme. This checks that each extra renders with the preset, accent and
+// axe runs once per preset × scheme. The preset picker draws every look itself (two mini pages each),
+// so it renders once per scheme, not once per preset. This checks that each extra renders with the preset, accent and
 // scheme applied, keeps its text, and passes axe.
 import { screen, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
@@ -37,7 +38,6 @@ function Extras() {
       <StageTracker stages={sampleStages} compact label="Compact stages" />
       <DataTable caption="Sites" columns={sampleColumns} rows={sampleSites} rowKey={(s) => s.code} onRowClick={() => {}} />
       <Num value={4250000} currency />
-      <PresetPicker label="Theme preset" value="warm" onChange={() => {}} />
       <AccentSwatches value="teal" onChange={() => {}} />
     </AppFrame>
   );
@@ -58,9 +58,16 @@ describe.each(Object.keys(PRESETS))("%s", (preset) => {
     const table = screen.getByRole("table", { name: "Sites" });
     expect(within(table).getByText("Koramangala 5th Block")).toBeDefined();
     expect(screen.getAllByText("₹42,50,000").length).toBe(2); // the Num sample and the table row
-    const presets = within(screen.getByRole("radiogroup", { name: "Theme preset" }));
-    expect(presets.getAllByRole("radio").map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
     expect(screen.getByRole("button", { name: "Accent: Teal" }).getAttribute("aria-pressed")).toBe("true");
     await expectNoAxeViolations();
   });
 });
+
+test.each(["light", "dark"] as const)("the preset picker draws every look in %s and passes axe", async (scheme) => {
+  renderWithZm(<PresetPicker label="Theme preset" value="warm" onChange={() => {}} />, { scheme, client: { theme: "quartz", accent: "plum" } });
+  // each look's preview draws one amount in light and one in dark
+  expect(screen.getAllByText("₹42,50,000").length).toBe(2 * Object.keys(PRESETS).length);
+  const presets = within(screen.getByRole("radiogroup", { name: "Theme preset" }));
+  expect(presets.getAllByRole("radio").map((r) => r.getAttribute("aria-checked"))).toEqual(Object.keys(PRESETS).map((k) => String(k === "warm")));
+  await expectNoAxeViolations();
+}, 20_000); // twelve looks, two mini pages each

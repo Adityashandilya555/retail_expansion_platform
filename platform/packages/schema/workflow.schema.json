@@ -294,6 +294,44 @@
           ],
           "default": null,
           "description": "The step runs only when this holds (#217); null: always."
+        },
+        "mode": {
+          "default": "one",
+          "description": "Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the\ngroup each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each\nis a different person; a reject or a send-back by any one of them ends the step.",
+          "enum": [
+            "one",
+            "all",
+            "at_least"
+          ],
+          "type": "string"
+        },
+        "of": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`all` and `at_least`: how many people decide."
+        },
+        "k": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`at_least`: how many approvals are enough, at most `of`."
         }
       },
       "required": [
@@ -415,6 +453,12 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               },
               {
                 "$ref": "#/$defs/RuleStep"
@@ -582,6 +626,12 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               },
               {
                 "$ref": "#/$defs/RuleStep"
@@ -1381,6 +1431,18 @@
           },
           "type": "array"
         },
+        "controls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowControls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Withdraw and hold a running case (issue 220). Unset: neither."
+        },
         "notify": {
           "anyOf": [
             {
@@ -1395,6 +1457,14 @@
           ],
           "default": null,
           "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app);\n`[]`: nobody."
+        },
+        "watch": {
+          "default": [],
+          "description": "Watch rules over the whole flow (issue 249): each runs in the stages that can change a\nfield it reads. Notify only: a step needs a stage's watch.",
+          "items": {
+            "$ref": "#/$defs/Watch"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1406,6 +1476,38 @@
         "stages"
       ],
       "title": "Flow",
+      "type": "object"
+    },
+    "FlowControls": {
+      "additionalProperties": false,
+      "description": "What may be done to a running case besides its steps (issue 220); unset: nothing.",
+      "properties": {
+        "withdraw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WithdrawControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ends the case as `withdrawn`: every open task goes."
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pauses the case (its tasks can't be done and its timers wait) until resumed."
+        }
+      },
+      "title": "FlowControls",
       "type": "object"
     },
     "ForEach": {
@@ -1432,6 +1534,56 @@
       "title": "ForEach",
       "type": "object"
     },
+    "ForEachBlock": {
+      "additionalProperties": false,
+      "description": "The steps once per item of a list, every item at once (issue 218); the stage goes on once\neach item's steps are done. Its steps can't jump out of the block.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "for_each": {
+          "description": "A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)\nfield filled before the block.",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Parallel"
+              },
+              {
+                "$ref": "#/$defs/Decision"
+              },
+              {
+                "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "for_each",
+        "steps"
+      ],
+      "title": "ForEachBlock",
+      "type": "object"
+    },
     "Form": {
       "additionalProperties": false,
       "properties": {
@@ -1447,6 +1599,33 @@
         "sections"
       ],
       "title": "Form",
+      "type": "object"
+    },
+    "HoldControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "HoldControl",
       "type": "object"
     },
     "InitiatorAtLeastRule": {
@@ -2029,6 +2208,12 @@
                 },
                 {
                   "$ref": "#/$defs/StartCaseStep"
+                },
+                {
+                  "$ref": "#/$defs/ForEachBlock"
+                },
+                {
+                  "$ref": "#/$defs/WaitStep"
                 },
                 {
                   "$ref": "#/$defs/RuleStep"
@@ -2876,6 +3061,12 @@
                 "$ref": "#/$defs/StartCaseStep"
               },
               {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
+              },
+              {
                 "$ref": "#/$defs/RuleStep"
               }
             ]
@@ -2949,6 +3140,14 @@
             }
           ],
           "default": null
+        },
+        "watch": {
+          "default": [],
+          "description": "Watch rules while this stage runs (issue 249).",
+          "items": {
+            "$ref": "#/$defs/Watch"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -3353,6 +3552,228 @@
         "performer"
       ],
       "title": "Task",
+      "type": "object"
+    },
+    "WaitFor": {
+      "additionalProperties": false,
+      "properties": {
+        "until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A `date` field filled before the step: the stage goes on on that date."
+        },
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long the stage waits, from when it reaches the step."
+        }
+      },
+      "title": "WaitFor",
+      "type": "object"
+    },
+    "WaitStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the stage waits until a date, or for a while (issue 220).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "wait": {
+          "$ref": "#/$defs/WaitFor"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "wait"
+      ],
+      "title": "WaitStep",
+      "type": "object"
+    },
+    "Watch": {
+      "additionalProperties": false,
+      "description": "React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage\nruns, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's\nprocess (a flow's watch: of each stage whose forms fill a field it reads).",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "when": {
+          "description": "Fields only: no outcome, stage or initiator rule.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        },
+        "then": {
+          "$ref": "#/$defs/WatchThen"
+        },
+        "repeat": {
+          "default": false,
+          "description": "Fire each time a write leaves the rule holding, not once per case; needs a `when` that\nreads one field.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "when",
+        "then"
+      ],
+      "title": "Watch",
+      "type": "object"
+    },
+    "WatchNotice": {
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "oneOf": [
+            {
+              "const": "performer",
+              "type": "string"
+            },
+            {
+              "const": "initiator",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
+            },
+            {
+              "$ref": "#/$defs/FieldPerformer"
+            }
+          ]
+        },
+        "channel": {
+          "enum": [
+            "email",
+            "in_app"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "channel"
+      ],
+      "title": "WatchNotice",
+      "type": "object"
+    },
+    "WatchThen": {
+      "additionalProperties": false,
+      "description": "What a watch does when its rule starts to hold: exactly one of these.",
+      "properties": {
+        "add_step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Task"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A step that opens at once beside the stage's own (its stage waits for it too). A stage's\nwatch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."
+        },
+        "notify": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/WatchNotice"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "WatchThen",
+      "type": "object"
+    },
+    "WithdrawControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "reason_required": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "WithdrawControl",
       "type": "object"
     }
   },

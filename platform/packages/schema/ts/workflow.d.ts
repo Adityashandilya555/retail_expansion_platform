@@ -111,11 +111,20 @@ export interface Flow {
    */
   statuses?: StatusDef[];
   /**
+   * Withdraw and hold a running case (issue 220). Unset: neither.
+   */
+  controls?: FlowControls | null;
+  /**
    * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
    * app, approved and rejected to the initiator by email, escalated to its targets in the app);
    * `[]`: nobody.
    */
   notify?: NotifyRule[] | null;
+  /**
+   * Watch rules over the whole flow (issue 249): each runs in the stages that can change a
+   * field it reads. Notify only: a step needs a stage's watch.
+   */
+  watch?: Watch[];
 }
 export interface CaseCode {
   /**
@@ -177,8 +186,8 @@ export interface Stage {
    * @minItems 1
    */
   tasks: [
-    Task | Parallel | Decision | StartCaseStep | RuleStep,
-    ...(Task | Parallel | Decision | StartCaseStep | RuleStep)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
   ];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
@@ -203,6 +212,10 @@ export interface Stage {
       )
     | null;
   sets_status?: StageStatuses | null;
+  /**
+   * Watch rules while this stage runs (issue 249).
+   */
+  watch?: Watch[];
 }
 export interface Task {
   id: string;
@@ -312,6 +325,20 @@ export interface ApprovalStep {
         | LegacyRule
       )
     | null;
+  /**
+   * Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+   * group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+   * is a different person; a reject or a send-back by any one of them ends the step.
+   */
+  mode?: "one" | "all" | "at_least";
+  /**
+   * `all` and `at_least`: how many people decide.
+   */
+  of?: number | null;
+  /**
+   * `at_least`: how many approvals are enough, at most `of`.
+   */
+  k?: number | null;
 }
 export interface DeptLevel {
   department: string;
@@ -599,16 +626,16 @@ export interface Parallel {
    */
   lanes: [
     [
-      Task | Parallel | Decision | StartCaseStep | RuleStep,
-      ...(Task | Parallel | Decision | StartCaseStep | RuleStep)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
     ],
     [
-      Task | Parallel | Decision | StartCaseStep | RuleStep,
-      ...(Task | Parallel | Decision | StartCaseStep | RuleStep)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
     ],
     ...[
-      Task | Parallel | Decision | StartCaseStep | RuleStep,
-      ...(Task | Parallel | Decision | StartCaseStep | RuleStep)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
     ][]
   ];
 }
@@ -625,7 +652,7 @@ export interface Decision {
    * @minItems 1
    */
   branches: [Branch, ...Branch[]];
-  otherwise?: (Task | Parallel | Decision | StartCaseStep | RuleStep)[];
+  otherwise?: (Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[];
 }
 export interface Branch {
   label: string;
@@ -644,8 +671,8 @@ export interface Branch {
    * @minItems 1
    */
   steps: [
-    Task | Parallel | Decision | StartCaseStep | RuleStep,
-    ...(Task | Parallel | Decision | StartCaseStep | RuleStep)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
   ];
 }
 /**
@@ -673,6 +700,43 @@ export interface StartCase {
   wait?: boolean;
 }
 /**
+ * The steps once per item of a list, every item at once (issue 218); the stage goes on once
+ * each item's steps are done. Its steps can't jump out of the block.
+ */
+export interface ForEachBlock {
+  key: string;
+  /**
+   * A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+   * field filled before the block.
+   */
+  for_each: string;
+  /**
+   * @minItems 1
+   */
+  steps: [
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
+  ];
+}
+/**
+ * A step with no performer: the stage waits until a date, or for a while (issue 220).
+ */
+export interface WaitStep {
+  id: string;
+  name: string;
+  wait: WaitFor;
+}
+export interface WaitFor {
+  /**
+   * A `date` field filled before the step: the stage goes on on that date.
+   */
+  until?: string | null;
+  /**
+   * How long the stage waits, from when it reaches the step.
+   */
+  after?: string | null;
+}
+/**
  * A step with no performer: the engine looks the case up in a rule table (#228).
  */
 export interface RuleStep {
@@ -689,6 +753,49 @@ export interface RuleStep {
 export interface StageStatuses {
   start?: string | null;
   end?: string | null;
+}
+/**
+ * React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage
+ * runs, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's
+ * process (a flow's watch: of each stage whose forms fill a field it reads).
+ */
+export interface Watch {
+  key: string;
+  /**
+   * Fields only: no outcome, stage or initiator rule.
+   */
+  when:
+    | FieldCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | RuleOutputRule
+    | LegacyRule;
+  then: WatchThen;
+  /**
+   * Fire each time a write leaves the rule holding, not once per case; needs a `when` that
+   * reads one field.
+   */
+  repeat?: boolean;
+}
+/**
+ * What a watch does when its rule starts to hold: exactly one of these.
+ */
+export interface WatchThen {
+  /**
+   * A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+   * watch only; its outcomes and routes stay within it (no `to` a task, no `@end`).
+   */
+  add_step?: Task | null;
+  notify?: [WatchNotice, ...WatchNotice[]] | null;
+}
+export interface WatchNotice {
+  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  channel: "email" | "in_app";
 }
 export interface SubflowUse {
   /**
@@ -745,6 +852,38 @@ export interface StatusDef {
    * What the case header and the case table show.
    */
   label: string;
+}
+/**
+ * What may be done to a running case besides its steps (issue 220); unset: nothing.
+ */
+export interface FlowControls {
+  /**
+   * Ends the case as `withdrawn`: every open task goes.
+   */
+  withdraw?: WithdrawControl | null;
+  /**
+   * Pauses the case (its tasks can't be done and its timers wait) until resumed.
+   */
+  hold?: HoldControl | null;
+}
+export interface WithdrawControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
+  reason_required?: boolean;
+}
+export interface HoldControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
 }
 export interface NotifyRule {
   on: string;

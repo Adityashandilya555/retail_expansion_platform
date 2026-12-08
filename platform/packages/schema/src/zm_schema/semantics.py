@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula
 from zm_schema import rules as rule_tables
+from zm_schema.blocks import FOR_EACH_TYPES, count_var
 from zm_schema.conditions import (
     LIST,
     MAX_DEPTH,
@@ -34,6 +35,7 @@ from zm_schema.models import (
     AllOf,
     AnyOf,
     Approval,
+    ApprovalStep,
     Condition,
     Decision,
     DeptLevel,
@@ -44,6 +46,7 @@ from zm_schema.models import (
     FieldRef,
     FieldValidate,
     Flow,
+    ForEachBlock,
     InitiatorAtLeastRule,
     InitiatorInRule,
     InitiatorPerformer,
@@ -68,6 +71,8 @@ from zm_schema.models import (
     Subflow,
     SubflowUse,
     Task,
+    WaitStep,
+    Watch,
     WorkflowV1,
 )
 from zm_schema.subflows import flat_stage_models
@@ -116,14 +121,16 @@ class Place:
 
 RESERVED_BLOCK_KEYS = {"start", "done"}
 RESERVED_KEY_ENDS = ("_gw", "_skip", "_wait")
-RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b")
+WATCH_PREFIX = "watch__"
+"""The start of a watch's BPMN node ids (issue 249), reserved in step ids and block keys."""
+RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b", "__fe_", WATCH_PREFIX)
 
 
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
-    step's wait (`<step>_wait`, #223), and the `__appr_`, `__split`, `__join`, `__lane` and `__b`
-    ids of approvals and blocks."""
+    step's wait (`<step>_wait`, #223), the `__appr_`, `__split`, `__join`, `__lane`, `__b` and
+    `__fe_` ids of approvals and blocks, and a watch's `watch__<key>` (issue 249)."""
     return (
         key in RESERVED_BLOCK_KEYS
         or key.endswith(RESERVED_KEY_ENDS)
@@ -151,6 +158,9 @@ def stage_items(
             for steps, sp in [*seqs, (item.otherwise, join(ip, "otherwise"))]:
                 lane = len(place.seqs) if item.mode == "all" else place.lane
                 yield from stage_items(steps, sp, Place((*place.seqs, sp), lane))
+        elif isinstance(item, ForEachBlock):  # issue 218: its items run at once, as lanes
+            sp = join(ip, "steps")
+            yield from stage_items(item.steps, sp, Place((*place.seqs, sp), len(place.seqs)))
 
 
 PERIOD = re.compile(r"^(-?)P([0-9]{1,4})([YMWD])$")
@@ -191,11 +201,55 @@ def duration_seconds(s: str) -> int:
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
-    """(task, path, place) for every task of a stage, in order, those in blocks included."""
+    """(task, path, place) for every task of a stage, in order, those in blocks included, then
+    the steps its watches add (issue 249)."""
     root = join(base, "tasks")
     for item, path, place in stage_items(stage.tasks, root, Place((root,))):
         if isinstance(item, Task):
             yield item, path, place
+    yield from watch_steps(stage, base)
+
+
+def watch_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
+    """The steps a stage's watches add (issue 249), each in a sequence of its own: a jump to or
+    from one would cross its event subprocess."""
+    for wi, w in enumerate(stage.watch):
+        if w.then.add_step is not None:
+            path = join(base, "watch", wi, "then.add_step")
+            yield w.then.add_step, path, Place((path,))
+
+
+def watch_node(key: str) -> str:
+    """The BPMN id of a watch's event subprocess (issue 249)."""
+    return f"{WATCH_PREFIX}{key}"
+
+
+WATCH_SEP = "-"
+"""Between a watch's key and the suffix of its start and end ids: a key can't hold it (`Id`), so
+watch `a` never makes the id of watch `a_start` (a BPMN id may hold it: an NCName)."""
+
+
+def watch_start(key: str) -> str:
+    """The BPMN id of a watch's conditional start event (issue 249)."""
+    return f"{watch_node(key)}{WATCH_SEP}start"
+
+
+def watch_end(key: str) -> str:
+    """The BPMN id of a watch's end event (issue 249)."""
+    return f"{watch_node(key)}{WATCH_SEP}end"
+
+
+def watch_of_start(activity_id: str) -> str | None:
+    """The watch key of a start event's id (`watch_start`), or None for another node."""
+    key = activity_id.removeprefix(WATCH_PREFIX)
+    if key == activity_id or not key.endswith(f"{WATCH_SEP}start"):
+        return None
+    return key.removesuffix(f"{WATCH_SEP}start")
+
+
+def watch_flag(key: str) -> str:
+    """The variable a once-per-case watch sets when it fires (issue 249)."""
+    return f"zm_watch_{key}_fired"
 
 
 def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
@@ -391,6 +445,67 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 msg = f"'{a.rule}' picks an approver: give it a default row, every cell 'any'"
                 err(join(path, "rule"), msg)
 
+    def check_mode(step: ApprovalStep, path: str) -> None:
+        """Issue 218: `of` and `k` fit the step's mode, and several people can be asked."""
+        if step.mode == "one":
+            for name in ("of", "k"):
+                if getattr(step, name) is not None:
+                    err(join(path, name), f"'{name}' is only for mode all or at_least")
+            return
+        if step.of is None:
+            err(join(path, "of"), f"mode {step.mode} needs 'of': how many people decide")
+        if step.mode == "all" and step.k is not None:
+            err(join(path, "k"), "mode all takes no 'k': each of 'of' people must approve")
+        if step.mode == "at_least":
+            if step.k is None:
+                err(join(path, "k"), "mode at_least needs 'k': how many approvals are enough")
+            elif step.of is not None and step.k > step.of:
+                err(join(path, "k"), f"k ({step.k}) is more than of ({step.of})")
+        if isinstance(step.approver, FieldApprover):
+            err(join(path, "mode"), "a field names one person: only mode one fits it")
+
+    def check_for_each(b: ForEachBlock, path: str, before: set[str]) -> None:
+        """Issue 218: a list field filled before the block; inside, nothing the engine would share
+        between the items at once (a case opened, an N-of-M count, a chain's rounds, the case's
+        approved status) or that ends the stage."""
+        at = join(path, "for_each")
+        f = doc.fields.get(b.for_each)
+        if f is None or f.type not in FOR_EACH_TYPES:
+            err(at, f"'{b.for_each}' is not a multi_select, checklist or line_items field")
+        elif b.for_each not in before:
+            err(at, f"field '{b.for_each}' is not filled by an earlier step")
+        if count_var(b.for_each) in doc.fields:
+            err(at, f"'{count_var(b.for_each)}' is a field: the block counts its items under it")
+        for inner, ip, _ in stage_items(b.steps, join(path, "steps"), Place(())):
+            if isinstance(inner, ForEachBlock):
+                err(ip, "a for-each can't hold another for-each")
+            elif isinstance(inner, StartCaseStep):
+                err(ip, "a step inside a for-each can't open a case")
+            elif isinstance(inner, Task) and inner.approval is not None:
+                if inner.approval.on_reject == "end_stage":
+                    err(
+                        join(ip, "approval.on_reject"),
+                        "inside a for-each a reject can't end the stage: close the case, or send "
+                        "it back to a step of the block",
+                    )
+                if len(inner.approval.chain) > 1:  # rounds are per task id, not per item
+                    err(
+                        join(ip, "approval.chain"),
+                        "inside a for-each an approval has one step: chain the steps after it",
+                    )
+                if inner.approval.sets_status and inner.approval.sets_status.approved:
+                    err(
+                        join(ip, "approval.sets_status.approved"),
+                        "one item's approval doesn't approve the case: set the status after the "
+                        "block",
+                    )
+                for ci, step in enumerate(inner.approval.chain):
+                    if step.mode != "one":
+                        err(
+                            join(ip, "approval.chain", ci, "mode"),
+                            "inside a for-each an approval step has one approver",
+                        )
+
     def check_audience(visible_to: list[str] | None, path: str) -> None:
         """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
         for vi, v in enumerate(visible_to or []):
@@ -558,6 +673,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
 
+    def check_wait_until(key: str, path: str, before: set[str]) -> None:
+        """A wait's date (issue 220): the timer reads it when the stage reaches the wait."""
+        f = doc.fields.get(key)
+        if f is None or f.type != "date":
+            err(path, f"'{key}' is not a date field")
+        elif rules and key in unreadable:
+            err(path, f"'{key}' {UNREADABLE_WHY}: rename the field to wait on it")
+        elif rules and key not in before:
+            err(path, f"'{key}' is not filled before this wait: collect it in an earlier step")
+
     def check_sla(
         sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
     ) -> None:
@@ -634,6 +759,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     # what a field so named would read instead of its value: EL words, the engine's own objects,
     # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
     unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
+    # issue 218: the fields filled inside the for-each being walked. Every item writes them to
+    # the one case at once, so nothing inside may read them back (rules, show, assignees, SLAs)
+    each_filled: set[str] = set()
+    EACH_WHY = "is filled inside the for-each, and every item overwrites it"
     unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
     unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
     all_stage_keys = {s.key for s in units_stages}
@@ -767,6 +896,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")
         if rules and c.field not in before:
             err(join(path, "field"), f"'{c.field}' is filled after this point")
+        for key, read in (("field", c.field), ("value.field", getattr(c.value, "field", None))):
+            if rules and read in each_filled:
+                err(join(path, key), f"'{read}' {EACH_WHY}: a rule inside it can't read it")
 
     # ── form rules (#221): a field's or a section's visible_if and required_if read only the
     # fields of each form that places it (the form shows and hides them as it is filled), and a
@@ -844,6 +976,43 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         "escalated",
     }
 
+    def check_recipient(to: object, path: str) -> None:
+        if isinstance(to, DeptLevel):
+            check_dept_level(to, path)
+        elif isinstance(to, RolePerformer):
+            if to.role not in role_keys:
+                err(path, f"role '{to.role}' is not in org.roles")
+        elif isinstance(to, FieldPerformer):
+            f = doc.fields.get(to.from_field)
+            if f is None or f.type != "user":
+                err(join(path, "from_field"), f"'{to.from_field}' is not a user field")
+
+    watch_keys: dict[str, str] = {}
+
+    def check_watch(w: Watch, path: str) -> set[str]:
+        """Issue 249: a key unique in the document (its flag is a case variable); a rule over
+        fields only, any of them (it fires when one is written, whenever that is); `repeat` over
+        one field (a rule over several runs on every write, its own steps' too); recipients that
+        exist. Returns the fields it reads."""
+        if w.key in watch_keys:
+            err(join(path, "key"), f"watch key '{w.key}' already used at {watch_keys[w.key]}")
+        watch_keys.setdefault(w.key, join(path, "key"))
+        for ni, n in enumerate(w.then.notify or []):
+            at = join(path, "then.notify", ni, "to")
+            if n.to == "performer":
+                err(
+                    at, "a watch has no performer: notify the initiator, a level, a role or a field"
+                )
+            check_recipient(n.to, at)
+        if any(not isinstance(x, FieldCondition) for x in leaves(w.when)):
+            err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
+            return set()
+        check_rule(w.when, join(path, "when"), set(doc.fields), set())
+        read = watched_fields(w)
+        if w.repeat and len(read) != 1:
+            err(join(path, "repeat"), "repeat needs a rule that reads one field")
+        return read
+
     def check_statuses_and_notify(flow: Flow, fp: str) -> set[str]:
         """#231: unique status keys; every notify rule names a real event and recipient."""
         keys: set[str] = set()
@@ -860,15 +1029,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             elif rule.on not in NOTIFY_ON:
                 err(join(rp, "on"), f"unknown event '{rule.on}'")
             to = rule.to
-            if isinstance(to, DeptLevel):
-                check_dept_level(to, join(rp, "to"))
-            elif isinstance(to, RolePerformer):
-                if to.role not in role_keys:
-                    err(join(rp, "to"), f"role '{to.role}' is not in org.roles")
-            elif isinstance(to, FieldPerformer):
-                f = doc.fields.get(to.from_field)
-                if f is None or f.type != "user":
-                    err(join(rp, "to", "from_field"), f"'{to.from_field}' is not a user field")
+            check_recipient(to, join(rp, "to"))
             if rule.on == "due_soon" and to == "performer" and rule.channel == "email":
                 err(rp, "Reminders already email the performer")
         return keys
@@ -948,6 +1109,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
+            for kind, control in (
+                ("withdraw", flow.controls.withdraw if flow.controls else None),
+                ("hold", flow.controls.hold if flow.controls else None),
+            ):
+                for wi, perf in enumerate(control.who if control else []):
+                    check_performer(perf, join(fp, "controls", kind, "who", wi))
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:
@@ -1037,7 +1204,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     tasks_by_stage.setdefault(stage.key, set()).add(f"rule:{item.rule}")
                     if item.rule not in doc.rules:
                         err(join(ip, "rule"), f"unknown rule table '{item.rule}'")
-                if isinstance(item, Task | StartCaseStep | RuleStep):
+                if isinstance(item, WaitStep):  # issue 220: its id names its timer event
+                    check_text(item.name, join(ip, "name"))
+                    starts.add(item.id)
+                if isinstance(item, Task | StartCaseStep | RuleStep | WaitStep):
+                    if WATCH_PREFIX in item.id:  # a watch's node ids are `watch__<key>…`
+                        err(join(ip, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1045,12 +1217,19 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         )
                     else:
                         task_seen[item.id] = join(ip, "id")
+            for t, tp, _ in watch_steps(stage, sp):
+                if WATCH_PREFIX in t.id:
+                    err(join(tp, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
+                if t.id in task_seen:
+                    err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
+                else:
+                    task_seen[t.id] = join(tp, "id")
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id: place for t, _, place in tasks}
             step_ids = set(in_stage) | starts
             block_keys: dict[str, str] = {}
             for item, ip, _ in stage_items(stage.tasks, join(sp, "tasks"), Place(())):
-                if isinstance(item, Parallel | Decision):
+                if isinstance(item, Parallel | Decision | ForEachBlock):
                     # a block's key names its gateways in the stage's process, beside the tasks
                     if item.key in block_keys or item.key in step_ids:
                         err(join(ip, "key"), f"'{item.key}' is already a step or block here")
@@ -1074,8 +1253,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_status(getattr(t.approval.sets_status, name), status_keys, at)
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
-                filled_by_stage.setdefault(stage.key, set()).update(filled)
-                tasks_by_stage.setdefault(stage.key, set()).add(t.id)
+                if not tp.endswith("then.add_step"):  # a watch's step may never run (issue 249)
+                    filled_by_stage.setdefault(stage.key, set()).update(filled)
+                    tasks_by_stage.setdefault(stage.key, set()).add(t.id)
 
                 # an id is the outcome's XOR condition: a repeat could never be taken
                 outcome_ids: set[str] = set()
@@ -1121,12 +1301,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                                 join(tp, "approval.reject_reasons", ri, "id"),
                                 f"duplicate reason id '{r.id}'",
                             )
+                if tp.endswith("then.add_step"):
+                    if any(to == "@end" for to, _ in targets) or on_reject == "end_stage":
+                        err(tp, "A watch's step can't end the stage: it runs beside it")
                 for to, path in targets:
                     if to == "@end" and "outcomes" in path and place.lane > 0:
                         err(
                             path,
-                            "A step inside parallel lanes can't end the stage: its other lanes "
-                            "would wait forever",
+                            "A step inside parallel lanes or a for-each can't end the stage: "
+                            "its other lanes or items would wait forever",
                         )
                     if to is None or (to in TERMINALS and "outcomes" in path):
                         continue
@@ -1140,6 +1323,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     for ci, step in enumerate(t.approval.chain):
                         at = join(tp, "approval.chain", ci, "approver")
                         check_approver(step.approver, at, flow)
+                        check_mode(step, join(tp, "approval.chain", ci))
 
         # stage order: no cycles
         graph = {s.key: set(s.after) & set(keys) for s in flow.stages if isinstance(s, Stage)}
@@ -1178,6 +1362,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     err(join(tp, "show", shi), f"unknown field '{key}'")
                 elif key not in before:
                     err(join(tp, "show", shi), f"field '{key}' is not filled by an earlier step")
+                elif key in each_filled:
+                    err(join(tp, "show", shi), f"'{key}' {EACH_WHY}: show it after the block")
+            assignees = [(join(tp, "performer"), t.performer)] + [
+                (join(tp, "approval.chain", ci, "approver"), step.approver)
+                for ci, step in enumerate(t.approval.chain if t.approval else [])
+            ]
+            for at, who in assignees:
+                for attr in ("from_field", "people_from_field"):
+                    read = getattr(who, attr, None)
+                    if rules and read in each_filled:
+                        err(join(at, attr), f"'{read}' {EACH_WHY}: it can't assign a step")
+            due = getattr(t.sla.due if t.sla else None, "field", None)
+            if rules and due in each_filled:
+                err(join(tp, "sla.due.field"), f"'{due}' {EACH_WHY}: it can't set a due date")
             mine = form_fields.get(t.form, set()) if t.form else set()
             if t.sla is not None:
                 check_sla(t.sla, join(tp, "sla"), t, None, before)
@@ -1243,6 +1441,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     # mode all: a branch may not run, so only what all of them did is sure
                     before = set.intersection(*(f for f, _ in ends))
                     decided = set.intersection(*(d for _, d in ends))
+                elif isinstance(item, ForEachBlock):  # none of it is sure to run: no items
+                    check_for_each(item, ip, before)
+                    each_filled.update(
+                        f
+                        for t, _, _ in stage_items(item.steps, ip, Place(()))
+                        if isinstance(t, Task) and t.form
+                        for f in form_fields.get(t.form, set())
+                    )
+                    walk(item.steps, join(ip, "steps"), before, decided)
+                    each_filled.clear()  # a for-each holds no for-each
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
@@ -1253,6 +1461,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             msg = f"input '{key}' of '{item.rule}' is filled after this step"
                             err(join(ip, "rule"), msg)
                     decided.add(f"rule:{item.rule}")
+                elif isinstance(item, WaitStep) and item.wait.until is not None:
+                    check_wait_until(item.wait.until, join(ip, "wait.until"), before)
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
@@ -1269,6 +1479,24 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
                 check_rule(stage.run_if, join(sp, "run_if"), before, decided, runs_after)
             walk(stage.tasks, join(sp, "tasks"), before, decided)
+            for wi, w in enumerate(stage.watch):
+                wp = join(sp, "watch", wi)
+                read = check_watch(w, wp)
+                step = w.then.add_step
+                if step is not None:  # opens mid-stage, once what it reads is written
+                    check_task(step, join(wp, "then.add_step"), before | read, decided)
+                    # a write of the same value fires a repeat again: its own submit would
+                    if w.repeat and read & form_fields.get(step.form or "", set()):
+                        msg = "its own step fills a field it reads: each submit would reopen it"
+                        err(join(wp, "repeat"), msg)
+        for wi, w in enumerate(flow.watch if isinstance(flow, Flow) else []):
+            wp = join(fp, "watch", wi)
+            check_watch(w, wp)
+            if w.then.add_step is not None:
+                err(
+                    join(wp, "then.add_step"),
+                    "a flow's watch only notifies: add a step from a stage's watch",
+                )
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
@@ -1646,3 +1874,48 @@ def _no_wider(placed: Section, there: Section) -> bool:
     or both hide the same way."""
     shown = _restriction(there)
     return shown == (None, None) or _restriction(placed) == shown
+
+
+def watched_fields(w: Watch) -> set[str]:
+    """The fields a watch's rule reads (issue 249)."""
+    out: set[str] = set()
+    for x in leaves(w.when):
+        if isinstance(x, FieldCondition):
+            out.add(x.field)
+            if isinstance(x.value, FieldRef):
+                out.add(x.value.field)
+    return out
+
+
+def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
+    """The fields the forms of a stage's steps hold (a watch's step's too)."""
+    out: set[str] = set()
+    for t, _, _ in stage_tasks(stage, ""):
+        form = doc.forms.get(t.form) if t.form else None
+        for section in form.sections if form else []:
+            out |= {c.field for row in section.rows for c in row}
+    return out
+
+
+def watch_warnings(doc: WorkflowV1) -> list[Error]:
+    """Watches that can't see a field they read change (issue 249); advice, not an error. A
+    flow's watch runs in the flow's own stages that fill a field it reads: on none, it never
+    fires. A stage's watch sees only its own stage's writes (and a correction): a field only
+    other stages fill, it sees only as the stage starts."""
+    out: list[Error] = []
+    units: list[tuple[str, Flow | Subflow]] = [
+        (join("flows", fi), f) for fi, f in enumerate(doc.flows)
+    ] + [(join("subflows", k), sub) for k, sub in doc.subflows.items()]
+    for fp, unit in units:
+        own = [st for st in unit.stages if isinstance(st, Stage)]
+        filled = set().union(*(stage_fills(doc, st) for st in own))
+        for wi, w in enumerate(unit.watch if isinstance(unit, Flow) else []):
+            for key in sorted(watched_fields(w) - filled):
+                msg = f"no stage of this flow fills '{key}': this watch never sees it change"
+                out.append(Error(join(fp, "watch", wi, "when"), msg))
+        for si, st in enumerate(unit.stages):
+            for wi, w in enumerate(st.watch if isinstance(st, Stage) else []):
+                for key in sorted(watched_fields(w) - stage_fills(doc, st)):
+                    msg = f"this stage doesn't fill '{key}': the watch sees it only as it starts"
+                    out.append(Error(join(fp, "stages", si, "watch", wi, "when"), msg))
+    return out
