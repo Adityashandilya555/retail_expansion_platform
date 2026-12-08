@@ -32,7 +32,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import text
 
-from zm_api import approvals, notifications, tasks
+from zm_api import approvals, notifications, sandbox, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
@@ -404,6 +404,18 @@ def _name(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
     return ""
 
 
+def _watch_words(
+    workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[str, Any]
+) -> str:
+    """What a fired watch saw, in words (issue 249): its rule, not its key."""
+    key = (event["payload"] or {}).get("watch", "")
+    flow = tasks._flow(workflow, case["flow_key"]) or {}
+    when = _watch(flow, workflow, key).get("when") if flow else None
+    if when is None:
+        return "a watched value changed"
+    return sandbox.rule_words(when, workflow.get("fields", {}))
+
+
 def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[str, Any]) -> str:
     code, kind, name = case["code"], event["kind"], _name(workflow, case, event)
     if kind.startswith("status_changed:"):
@@ -423,7 +435,7 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         "follow_up_due": f"Back on your list: {name} ({code})",
-        "watch_fired": f"{code}: a watched value changed ({(event['payload'] or {}).get('watch')})",
+        "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
     }.get(kind, f"{code}: {kind}")
 
 

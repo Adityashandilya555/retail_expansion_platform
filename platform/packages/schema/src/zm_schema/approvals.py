@@ -7,7 +7,7 @@ is the approver itself, `{department, level}`. Each step is the user task
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
-from zm_schema.blocks import is_block, sequences
+from zm_schema.blocks import is_block, sequences, watch_steps
 from zm_schema.subflows import flat_stages
 
 ALLOW_SELF_FROM = 3
@@ -92,7 +92,8 @@ def relative_ups(
     inside a decision block's branch (#215), which may not run."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
-        found = list(_tasks_maybe(stage.get("tasks")))
+        # a watch's step (issue 249) runs only if its rule ever holds: maybe
+        found = [*_tasks_maybe(stage.get("tasks")), *((t, True) for t in watch_steps(stage))]
         where = {t["id"]: i for i, (t, _) in enumerate(found) if "id" in t}
         jumps = any(
             t.get("route")

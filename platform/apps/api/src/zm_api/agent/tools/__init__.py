@@ -42,7 +42,7 @@ from zm_api.errors import (
 from zm_compiler import process_key
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.errors import loc_to_path
 from zm_schema.models import Condition, FieldType, Id, NotifyRule, StatusDef
 
@@ -1026,7 +1026,7 @@ def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
                 continue
             yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"])
             for wi, w in enumerate(stage.get("watch", [])):  # the step a watch adds (issue 249)
-                if "add_step" in w["then"]:
+                if (w.get("then") or {}).get("add_step"):  # `add_step: null` is none
                     yield f"{base}/stages/{si}/watch/{wi}/then/add_step", w["then"]["add_step"]
 
 
@@ -2001,7 +2001,7 @@ def explain_stage(doc: Doc, a: StageChanges) -> str:
         return ""
     others = [
         f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
-        for t in tasks_in(stage["tasks"])
+        for t in tasks_in(stage_steps(stage))
         if t["performer"].get("department", a.department) != a.department
     ]
     if not others:
@@ -2016,7 +2016,7 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
     blockers = [
         f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
     ]
-    mine = list(tasks_in(stage["tasks"]))
+    mine = list(tasks_in(stage_steps(stage)))
     here = {t["id"] for t in mine}
     held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
     held -= _form_fields(doc, flow["start"]["form"])

@@ -12,7 +12,7 @@ from zm_api.agent import fragments
 from zm_compiler import compile as compile_release
 from zm_schema import migrate
 
-from .test_tools import FakeSources, call, held, qsr, stage  # noqa: F401
+from .test_tools import WATCH, FakeSources, call, held, qsr, stage  # noqa: F401
 
 Doc = dict[str, Any]
 
@@ -304,3 +304,31 @@ def test_a_reused_department_missing_a_needed_level_is_refused(held: SimpleNames
     )
     assert result["ok"] is False
     assert result["summary"] == "Department legal here has no level 2; add it first"
+
+
+def test_a_copied_watch_gets_the_prefix_and_brings_whom_it_notifies(held: SimpleNamespace) -> None:  # noqa: F811
+    """Issue 249: watch keys are unique in the document, so a copy's are renamed with its step;
+    the roles, levels and fields a watch reads or notifies come with it."""
+    stage(held.doc, "pe_budget")["watch"] = [copy.deepcopy(WATCH)]
+    done = call(
+        held,
+        "import_fragment",
+        args(
+            {"draft": True},
+            {"stage": {"flow": "store_launch", "key": "pe_budget"}},
+            {"flow": "store_launch", "after": []},
+            "b",
+        ),
+    )
+    assert done["ok"], done
+    copied = held.doc["flows"][0]["stages"][-1]["watch"][0]
+    assert (copied["key"], copied["then"]["add_step"]["id"]) == ("b_civil_high", "b_cfo_ok")
+    needs = fragments._Needs(held.doc)
+    needs.watch(
+        {
+            "key": "k",
+            "when": {"all": [{"field": "bud_civil", "op": "gt", "value": 1}]},
+            "then": {"notify": [{"to": {"department": "legal", "level": 2}, "channel": "email"}]},
+        }
+    )
+    assert needs.fields == ["bud_civil"] and needs.levels == [("legal", 2)]

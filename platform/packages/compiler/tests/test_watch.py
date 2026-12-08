@@ -7,12 +7,14 @@ import pytest
 
 from zm_compiler import compile
 from zm_schema import validate
+from zm_schema.approvals import relative_ups
 from zm_schema.semantics import watch_warnings
 
 from .conftest import TWO_STAGE, doc, watched
 
 BD = "zm_t__store_launch__bd.bpmn"
 INITIATOR = {"initiator": True}
+NOTIFY = {"notify": [{"to": "initiator", "channel": "in_app"}]}
 LEGAL = "zm_t__store_launch__legal.bpmn"
 
 
@@ -23,13 +25,15 @@ def test_a_stage_watch_is_a_non_interrupting_conditional_event_subprocess() -> N
     assert sub is not None
     body = sub[0]
     assert 'triggeredByEvent="true"' in body
-    assert "setVariable('zm_watch_bud_high_fired', 'true')" in body  # the flag, first
+    # the flag, first, on the case's main instance (a stage's own reaches it only at its end)
+    case = "execution.getRootProcessInstanceId(), 'zm_watch_bud_high_fired'"
+    assert f"getRuntimeService().setVariable({case}, 'true')" in body
     assert 'isInterrupting="false"' in body
     assert 'operaton:variableName="bud_total"' in body
     assert 'operaton:variableEvents="create, update"' in body
     assert (
         "${((bud_total != null &amp;&amp; bud_total &gt; 5000000)) &amp;&amp; "
-        "execution.getVariable('zm_watch_bud_high_fired') != 'true'}"
+        f"execution.getProcessEngineServices().getRuntimeService().getVariable({case}) != 'true'}}"
     ) in body
     # the step, inside it, between its start and end
     assert '<bpmn:userTask id="cfo_ok" name="CFO approval"' in body
@@ -158,10 +162,60 @@ def test_a_flow_watch_can_not_add_a_step_and_keys_are_unique() -> None:
     assert any("watch key 'bud_high' already used" in e for e in found)
 
 
-def test_a_watch_on_a_field_no_stage_fills_warns() -> None:
+def test_warnings_say_what_a_watch_can_not_see() -> None:
+    """A stage's watch sees only its own stage's writes; a flow's watch runs only in its own
+    stages that fill a field it reads."""
     data = watched(when={"field": "site_name", "op": "is_set"})
     assert errors(data) == []  # only the start form fills it: valid, but it warns
     (w,) = watch_warnings(doc(data))
     assert w.path == "flows[0].stages[0].watch[0].when"
-    assert "no stage fills 'site_name'" in w.message
+    assert w.message == "this stage doesn't fill 'site_name': the watch sees it only as it starts"
     assert watch_warnings(doc(watched())) == []
+    # Legal's watch on the budget BD fills: Legal never sees BD's writes
+    data = watched()
+    data["flows"][0]["stages"][1]["watch"] = data["flows"][0]["stages"][0].pop("watch")
+    data["flows"][0]["stages"][1]["watch"][0]["then"]["add_step"]["id"] = "cfo_ok"
+    assert [w.path for w in watch_warnings(doc(data))] == ["flows[0].stages[1].watch[0].when"]
+    # a flow's watch on a field only the start form fills is compiled into no stage
+    data = watched()
+    del data["flows"][0]["stages"][0]["watch"]
+    data["flows"][0]["watch"] = [
+        {"key": "s", "when": {"field": "site_name", "op": "is_set"}, "then": NOTIFY}
+    ]
+    (w,) = watch_warnings(doc(data))
+    assert w.message == "no stage of this flow fills 'site_name': this watch never sees it change"
+
+
+def test_a_watch_step_counts_as_maybe_for_later_stages() -> None:
+    """Its form fills nothing a later stage may rely on: it runs only if the rule ever holds."""
+    data = watched()
+    data["fields"]["cfo_note"] = {"type": "text", "label": "Note"}
+    data["forms"]["cfo"] = {
+        "sections": [{"key": "c", "title": "C", "rows": [[{"field": "cfo_note"}]]}]
+    }
+    data["flows"][0]["stages"][0]["watch"][0]["then"]["add_step"]["form"] = "cfo"
+    data["flows"][0]["stages"][1]["tasks"][0]["show"] = ["cfo_note"]
+    assert any("'cfo_note' is not filled by an earlier step" in e for e in errors(data))
+
+
+def test_watch_node_ids_are_reserved() -> None:
+    data = watched()
+    data["flows"][0]["stages"][0]["tasks"][1]["id"] = "watch__bud_high"
+    assert any("'watch__' is reserved for watch rules" in e for e in errors(data))
+
+
+def test_repeat_refuses_a_step_that_fills_what_it_watches() -> None:
+    data = watched(repeat=True)
+    data["flows"][0]["stages"][0]["watch"][0]["then"]["add_step"]["form"] = "budget"
+    assert any("its own step fills a field it reads" in e for e in errors(data))
+
+
+def test_a_watch_steps_relative_approver_is_set_at_start_but_not_sure() -> None:
+    """Its `initiator_up_<n>` is set when the case starts; it may never run, so a case is not
+    refused for having nobody that far up."""
+    data = watched()
+    step = data["flows"][0]["stages"][0]["watch"][0]["then"]["add_step"]
+    step["approval"] = {"chain": [{"approver": {"relative": "initiator", "up": 1}}]}
+    wf = doc(data).model_dump(mode="json", by_alias=True)
+    assert relative_ups(wf, wf["flows"][0]) == [1]
+    assert relative_ups(wf, wf["flows"][0], sure=True) == []

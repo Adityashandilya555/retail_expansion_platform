@@ -45,6 +45,7 @@ class _Maps:
     subflows: dict[str, str]
     stages: dict[str, str]
     tasks: dict[str, str]
+    watches: dict[str, str]
 
 
 def _tasks(stage: Doc) -> list[Doc]:
@@ -151,6 +152,20 @@ class _Needs:
         for b in blocks_in(stage["tasks"]):  # a decision's branch rules (#215)
             for br in b.get("branches", []):
                 self.rule(br.get("when"))
+        for w in stage.get("watch", []):
+            self.watch(w)
+
+    def watch(self, w: Doc) -> None:
+        """A watch's rule and whom it notifies (issue 249); its step is one of `_tasks`."""
+        stack = [w.get("when")]
+        while stack:  # a typed rule: fields only (`check_watch`), nested in all/any/not
+            c = stack.pop()
+            if isinstance(c, dict):
+                self.field(c.get("field"))
+                stack += [*c.get("all", []), *c.get("any", []), c.get("not"), c.get("value")]
+        for n in (w.get("then") or {}).get("notify") or []:
+            if isinstance(n.get("to"), dict):
+                self.performer(n["to"])
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -158,6 +173,8 @@ class _Needs:
         by = (flow.get("reassign") or {}).get("by")
         for p in _performers(by):
             self.performer(p)
+        for w in flow.get("watch", []):
+            self.watch(w)
 
     def close_fields(self) -> None:
         """Fields a copied field reads (`seed_from`, a computed `formula`)."""
@@ -179,7 +196,27 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
         out["after"] = [m.stages.get(k, k) for k in out.get("after", [])]
     for t in _tasks(out) if "tasks" in out else []:
         _rename_task(t, m)
+    for w in out.get("watch", []):
+        _rename_watch(w, m)
     return out
+
+
+def _rename_watch(w: Doc, m: _Maps) -> None:
+    """Its key, the fields its rule reads, a notice's `from_field` (its step is a task)."""
+    w["key"] = m.watches.get(w["key"], w["key"])
+    w["when"] = _sub(w["when"], m.fields)
+    for n in (w.get("then") or {}).get("notify") or []:
+        _rename_performer(n.get("to"), m)
+
+
+def _watch_keys(doc: Doc) -> set[str]:
+    """Every watch key of a draft: they are unique in the whole document."""
+    units = [*doc["flows"], *(doc.get("subflows") or {}).values()]
+    return {
+        w["key"]
+        for u in units
+        for w in [*u.get("watch", []), *(w for s in u["stages"] for w in s.get("watch", []))]
+    }
 
 
 def _rename_task(t: Doc, m: _Maps) -> None:
@@ -375,7 +412,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     collided: list[str] = []
     have_fields, have_forms = doc.get("fields", {}), doc.get("forms", {})
     have_subs = doc.get("subflows") or {}
-    maps = _Maps({}, {}, {}, {}, {})
+    maps = _Maps({}, {}, {}, {}, {}, {})
 
     def taken(kind: dict[str, str], old: str) -> None:
         collided.append(old)
@@ -404,6 +441,11 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         for t in _tasks(s) if "tasks" in s else []:
             if t["id"] in task_ids:
                 taken(maps.tasks, t["id"])
+    watch_keys = _watch_keys(doc)
+    picked = flow.get("watch", []) if pick.flow is not None else []
+    for w in [*picked, *(w for s in fresh for w in s.get("watch", []))]:
+        if w["key"] in watch_keys:
+            taken(maps.watches, w["key"])
     if collided and not prefix:
         raise Conflict(f"These ids exist already: {', '.join(collided)}. Pass a prefix")
     # a generated name must be free too: an `add` would replace what is there
@@ -413,6 +455,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         (maps.subflows, have_subs),
         (maps.stages, stage_keys),
         (maps.tasks, task_ids),
+        (maps.watches, watch_keys),
     )
     clash = [new for kind, have in existing for new in kind.values() if new in have]
     if clash:
@@ -466,6 +509,8 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         new_flow["key"] = into.flow
         new_flow["start"] = _rename_start(start, maps)  # type: ignore[arg-type]
         new_flow["stages"] = new_entries
+        for w in new_flow.get("watch", []):
+            _rename_watch(w, maps)
         patch.append({"op": "add", "path": "/flows/-", "value": new_flow})
     else:
         for e in new_entries:
@@ -481,7 +526,14 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         + [f"role {r['key']}" for r in new_roles]
         + [f"subflow {k}" for k in subflows]
     )
-    remaps = {**maps.fields, **maps.forms, **maps.subflows, **maps.stages, **maps.tasks}
+    remaps = {
+        **maps.fields,
+        **maps.forms,
+        **maps.subflows,
+        **maps.stages,
+        **maps.tasks,
+        **maps.watches,
+    }
     return Imported(patch, added, {k: v for k, v in remaps.items() if k != v}, dropped)
 
 

@@ -58,11 +58,13 @@ def blocks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
                 yield from blocks_in(seq)
 
 
+def watch_steps(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The steps a stage's watches add (issue 249); a null `add_step` is none."""
+    then = [w.get("then") for w in _list(stage.get("watch")) if isinstance(w, dict)]
+    return [s for t in then if isinstance(t, dict) and isinstance(s := t.get("add_step"), dict)]
+
+
 def stage_steps(stage: Mapping[str, Any]) -> list[Any]:
     """A stage's items, then the steps its watches add (issue 249): what `tasks_in` and
     `steps_in` take to find every step of the stage."""
-    then = [w.get("then") for w in _list(stage.get("watch")) if isinstance(w, dict)]
-    return [
-        *_list(stage.get("tasks")),
-        *(t["add_step"] for t in then if isinstance(t, dict) and "add_step" in t),
-    ]
+    return [*_list(stage.get("tasks")), *watch_steps(stage)]

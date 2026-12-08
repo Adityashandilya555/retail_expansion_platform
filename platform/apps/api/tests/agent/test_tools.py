@@ -3288,5 +3288,30 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     result = call(held, "validate_draft", {})
     assert result["ok"], result
     [warning] = result["warnings"]
-    assert "no stage fills 'city'" in warning["message"]
+    assert "doesn't fill 'city'" in warning["message"]
     assert warning["path"].endswith("watch[0].when")
+
+
+def test_remove_stage_takes_its_own_watch_step_along(held: SimpleNamespace) -> None:
+    """Issue 249: a stage's watch step is one of its tasks, not one elsewhere."""
+    _watching(held.doc)
+    stage(held.doc, "pe_budget")["watch"][0]["then"]["add_step"]["show"] = ["bud_civil"]
+    result = call(
+        held, "remove_stage", sent("remove_stage", {"flow": "store_launch", "stage": "pe_budget"})
+    )
+    assert "cfo_ok" not in result["summary"], result
+
+
+def test_a_null_add_step_is_no_step(held: SimpleNamespace) -> None:
+    """A notify watch stored with `add_step: null` crashes neither the tools nor explain."""
+    stage(held.doc, "pe_budget")["watch"] = [
+        {
+            "key": "k",
+            "when": CIVIL_HIGH,
+            "then": {"add_step": None, "notify": [{"to": "initiator", "channel": "email"}]},
+        }
+    ]
+    assert "cfo_ok" not in [t["id"] for _, t in tools._tasks(held.doc)]
+    from zm_api import sandbox
+
+    assert "notifies the initiator" in sandbox.explain(held.doc, "store_launch")

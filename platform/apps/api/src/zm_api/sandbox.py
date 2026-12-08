@@ -614,13 +614,13 @@ def _watch(
     how = "each time" if w.get("repeat") else "the first time"
     head = f"{pad}- Watch {w['key']}: {how} {rule_words(w['when'], fields, names)} mid-stage"
     then = w["then"]
-    if "add_step" in then:
+    if then.get("add_step"):  # `add_step: null` is none
         return [
             f"{head}, opens at once:",
             *_task(then["add_step"], fields, names, pad + "  ", steps, version),
         ]
     who = [
         "the initiator" if n["to"] == "initiator" else _who(n["to"], fields, names)
-        for n in then["notify"]
+        for n in then.get("notify") or []
     ]
     return [f"{head}, notifies {', '.join(who)}"]

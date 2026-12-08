@@ -113,14 +113,16 @@ class Place:
 
 RESERVED_BLOCK_KEYS = {"start", "done"}
 RESERVED_KEY_ENDS = ("_gw", "_skip", "_wait")
-RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b")
+WATCH_PREFIX = "watch__"
+"""The start of a watch's BPMN node ids (issue 249), reserved in step ids and block keys."""
+RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b", WATCH_PREFIX)
 
 
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
-    step's wait (`<step>_wait`, #223), and the `__appr_`, `__split`, `__join`, `__lane` and `__b`
-    ids of approvals and blocks."""
+    step's wait (`<step>_wait`, #223), the `__appr_`, `__split`, `__join`, `__lane` and `__b`
+    ids of approvals and blocks, and a watch's `watch__<key>` (issue 249)."""
     return (
         key in RESERVED_BLOCK_KEYS
         or key.endswith(RESERVED_KEY_ENDS)
@@ -208,7 +210,7 @@ def watch_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
 
 def watch_node(key: str) -> str:
     """The BPMN id of a watch's event subprocess (issue 249); its start and end add a suffix."""
-    return f"watch__{key}"
+    return f"{WATCH_PREFIX}{key}"
 
 
 def watch_flag(key: str) -> str:
@@ -1024,6 +1026,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             f"'{item.id}' is a stage key too: both would set {item.id}_result",
                         )
                 if isinstance(item, Task | StartCaseStep):
+                    if WATCH_PREFIX in item.id:  # a watch's node ids are `watch__<key>…`
+                        err(join(ip, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1032,6 +1036,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     else:
                         task_seen[item.id] = join(ip, "id")
             for t, tp, _ in watch_steps(stage, sp):
+                if WATCH_PREFIX in t.id:
+                    err(join(tp, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
                 if t.id in task_seen:
                     err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
                 else:
@@ -1065,8 +1071,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_status(getattr(t.approval.sets_status, name), status_keys, at)
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
-                filled_by_stage.setdefault(stage.key, set()).update(filled)
-                tasks_by_stage.setdefault(stage.key, set()).add(t.id)
+                if not tp.endswith("then.add_step"):  # a watch's step may never run (issue 249)
+                    filled_by_stage.setdefault(stage.key, set()).update(filled)
+                    tasks_by_stage.setdefault(stage.key, set()).add(t.id)
 
                 # an id is the outcome's XOR condition: a repeat could never be taken
                 outcome_ids: set[str] = set()
@@ -1254,8 +1261,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             for wi, w in enumerate(stage.watch):
                 wp = join(sp, "watch", wi)
                 read = check_watch(w, wp)
-                if w.then.add_step is not None:  # opens mid-stage, once what it reads is written
-                    check_task(w.then.add_step, join(wp, "then.add_step"), before | read, decided)
+                step = w.then.add_step
+                if step is not None:  # opens mid-stage, once what it reads is written
+                    check_task(step, join(wp, "then.add_step"), before | read, decided)
+                    # a write of the same value fires a repeat again: its own submit would
+                    if w.repeat and read & form_fields.get(step.form or "", set()):
+                        msg = "its own step fills a field it reads: each submit would reopen it"
+                        err(join(wp, "repeat"), msg)
         for wi, w in enumerate(flow.watch if isinstance(flow, Flow) else []):
             wp = join(fp, "watch", wi)
             check_watch(w, wp)
@@ -1639,23 +1651,24 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
 
 
 def watch_warnings(doc: WorkflowV1) -> list[Error]:
-    """A watch reading a field no stage of its flow (or sub-flow) fills: only a correction can
-    change it there, so the watch may never fire (issue 249). Advice, not an error."""
+    """Watches that can't see a field they read change (issue 249); advice, not an error. A
+    flow's watch runs in the flow's own stages that fill a field it reads: on none, it never
+    fires. A stage's watch sees only its own stage's writes (and a correction): a field only
+    other stages fill, it sees only as the stage starts."""
     out: list[Error] = []
-    units: list[tuple[str, Flow | Any, list[Stage]]] = [
-        (join("flows", fi), f, flat_stage_models(doc, f)) for fi, f in enumerate(doc.flows)
-    ] + [(join("subflows", k), sub, list(sub.stages)) for k, sub in doc.subflows.items()]
-    for fp, unit, stages in units:
-        filled = set().union(*(stage_fills(doc, st) for st in stages))
-        found = [(join(fp, "watch", i), w) for i, w in enumerate(getattr(unit, "watch", []))]
-        found += [
-            (join(fp, "stages", si, "watch", wi), w)
-            for si, st in enumerate(unit.stages)
-            if isinstance(st, Stage)
-            for wi, w in enumerate(st.watch)
-        ]
-        for path, w in found:
+    units: list[tuple[str, Flow | Subflow]] = [
+        (join("flows", fi), f) for fi, f in enumerate(doc.flows)
+    ] + [(join("subflows", k), sub) for k, sub in doc.subflows.items()]
+    for fp, unit in units:
+        own = [st for st in unit.stages if isinstance(st, Stage)]
+        filled = set().union(*(stage_fills(doc, st) for st in own))
+        for wi, w in enumerate(unit.watch if isinstance(unit, Flow) else []):
             for key in sorted(watched_fields(w) - filled):
-                msg = f"no stage fills '{key}': only a correction changes it; it may never fire"
-                out.append(Error(join(path, "when"), msg))
+                msg = f"no stage of this flow fills '{key}': this watch never sees it change"
+                out.append(Error(join(fp, "watch", wi, "when"), msg))
+        for si, st in enumerate(unit.stages):
+            for wi, w in enumerate(st.watch if isinstance(st, Stage) else []):
+                for key in sorted(watched_fields(w) - stage_fills(doc, st)):
+                    msg = f"this stage doesn't fill '{key}': the watch sees it only as it starts"
+                    out.append(Error(join(fp, "stages", si, "watch", wi, "when"), msg))
     return out

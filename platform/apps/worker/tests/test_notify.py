@@ -460,4 +460,4 @@ def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
     assert db.kinds() == ["watch_fired"] and db.events[0]["payload"] == {"watch": "big"}
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
-    assert "a watched value changed (big)" in db.notifications[0]["title"]
+    assert db.notifications[0]["title"] == "T-001: Budget is more than 5"

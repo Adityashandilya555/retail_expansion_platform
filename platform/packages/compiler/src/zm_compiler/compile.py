@@ -77,6 +77,8 @@ APPROVAL_OUTCOMES = {
 
 
 START_CASE_TOPIC = "zm-start-case"
+ROOT = "execution.getProcessEngineServices().getRuntimeService()"
+"""Reads and sets a variable of the case's main instance from a stage's (issue 249)."""
 
 
 def child_done_message(step_id: str) -> str:
@@ -466,17 +468,23 @@ class _Compiler:
     def watch(self, p: Proc, w: Watch, rule_fields: list[str], skips: set[str]) -> None:
         """A non-interrupting conditional event subprocess (issue 249): it starts when a write of
         a field it reads leaves `when` holding (or `when` holds as the stage starts). Once per
-        case unless `repeat`: it sets its flag first, and the rule reads the flag."""
+        case unless `repeat`: it sets its flag first, and the rule reads the flag. The flag is
+        the case's main instance's: a stage's own would reach the main one only when the stage
+        ends, so a flow's watch in two stages at once would fire in each."""
         sid, flag = watch_node(w.key), watch_flag(w.key)
         cond = self.cond(w.when)
+        on_case = f"{ROOT}.getVariable(execution.getRootProcessInstanceId(), '{flag}')"
         if not w.repeat:
-            cond = f"({cond}) && execution.getVariable('{flag}') != 'true'"
+            cond = f"({cond}) && {on_case} != 'true'"
+        set_flag = (
+            f"${{{ROOT}.setVariable(execution.getRootProcessInstanceId(), '{flag}', 'true')}}"
+        )
         read = fields_read(w.when)
         p.node(
             sid,
             "watch",
             f"Watch {w.key}",
-            listeners=[] if w.repeat else [("start", set_var(flag, "true"))],
+            listeners=[] if w.repeat else [("start", set_flag)],
         )
         p.scope = sid
         start = p.node(
