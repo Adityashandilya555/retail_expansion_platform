@@ -11,7 +11,9 @@ const rootVar = (name: string) =>
     .join("")
     .match(new RegExp(`${name}: ([^;]+);`))?.[1];
 
-const matrix = Object.values(PRESETS).flatMap((preset) => ["Light", "Dark"].map((scheme) => ({ preset, scheme })));
+// every preset once, alternating schemes: both schemes are covered without drawing the whole page
+// 2 × 12 times (the preset's variables checked here don't depend on the scheme)
+const matrix = Object.values(PRESETS).map((preset, i) => ({ preset, scheme: i % 2 ? "Dark" : "Light" }));
 
 test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)", async ({ preset, scheme }) => {
   render(<DevUi env="test" />);

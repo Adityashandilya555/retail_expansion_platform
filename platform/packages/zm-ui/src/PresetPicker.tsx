@@ -1,5 +1,5 @@
 import { Box, Group, Paper, Radio, SimpleGrid, Stack, Text } from "@mantine/core";
-import { useEffect, type CSSProperties } from "react";
+import { memo, useEffect, type CSSProperties } from "react";
 import { loadDisplayFont } from "./fonts";
 import { Num } from "./Num";
 import { PRESET_DESCRIPTIONS } from "./presetCopy";
@@ -84,8 +84,9 @@ function MiniPage({ preset, accent, scheme }: { preset: Preset; accent: Accent; 
   );
 }
 
-/** A look in light and dark side by side. Loads the look's display font (the owner console shows every look). */
-function Preview({ preset, accent }: { preset: Preset; accent: Accent }) {
+/** A look in light and dark side by side. Loads the look's display font (the owner console shows every look).
+ * Memoised: a pick re-renders the picker, but only an accent change redraws the 24 mini pages. */
+const Preview = memo(function Preview({ preset, accent }: { preset: Preset; accent: Accent }) {
   useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);
   return (
     <SimpleGrid cols={2} spacing="xs" mt="sm" aria-hidden>
@@ -93,7 +94,7 @@ function Preview({ preset, accent }: { preset: Preset; accent: Accent }) {
       <MiniPage preset={preset} accent={accent} scheme="dark" />
     </SimpleGrid>
   );
-}
+});
 
 /** One card per preset, each a live preview in `accent` (or the preset's own default): the owner
  * console's preset picker and /dev/ui's switcher. */

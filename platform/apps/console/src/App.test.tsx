@@ -632,6 +632,8 @@ async function openLook() {
   return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 }
 const settle = () => act(() => vi.advanceTimersByTimeAsync(1000));
+/** The Look panel draws every look live (two mini pages each): slower than 5 s under a full parallel run. */
+const LOOK_TIMEOUT = 20_000;
 
 test("the Look panel saves the preset and default accent to the draft; nothing is live until publish", async () => {
   const { sent, calls } = lookApi({ theme: "quartz" });
@@ -662,7 +664,7 @@ test("the Look panel saves the preset and default accent to the draft; nothing i
 
   expect(sent).toEqual([{ theme: "warm" }, { accent: "plum" }, { accent: null }]);
   expect(calls).not.toContain(`POST /owner/clients/${ID}/publish`);
-});
+}, LOOK_TIMEOUT);
 
 test("a new preset drops an accent that was only the old preset's default, and keeps a picked one", async () => {
   const { sent } = lookApi({ theme: "quartz", accent: "slate" }); // as the matrix-retail template seeds it
@@ -679,7 +681,7 @@ test("a new preset drops an accent that was only the old preset's default, and k
   await waitFor(() => expect(checkedPreset()).toEqual(["Quartz"]));
   expect(pressedAccent()).toEqual(["Accent: Plum"]);
   expect(sent.at(-1)).toEqual({ theme: "quartz" });
-});
+}, LOOK_TIMEOUT);
 
 test("picking Quartz while Warm is still being saved ends on Quartz", async () => {
   let release = () => {};
@@ -705,7 +707,7 @@ test("picking Quartz while Warm is still being saved ends on Quartz", async () =
   release();
   await waitFor(() => expect(sent).toEqual([{ theme: "warm" }, { theme: "quartz" }]));
   await waitFor(() => expect(checkedPreset()).toEqual(["Quartz"]));
-});
+}, LOOK_TIMEOUT);
 
 test("arrow keys through the preset cards save once, where they stop", async () => {
   const { sent } = lookApi({ theme: "quartz" });
@@ -720,7 +722,7 @@ test("arrow keys through the preset cards save once, where they stop", async () 
   await settle();
   expect(checkedPreset()).toEqual(["Warm"]);
   expect(sent).toHaveLength(1); // nothing new to save
-});
+}, LOOK_TIMEOUT);
 
 test("a look the API refuses stays unsaved and says why", async () => {
   const refused = { type: "about:blank", title: "x", status: 422, detail: "The change would make the draft invalid", request_id: "r", errors: [] };
@@ -730,7 +732,7 @@ test("a look the API refuses stays unsaved and says why", async () => {
   await settle();
   expect(await screen.findByText("The change would make the draft invalid")).toBeDefined();
   expect(checkedPreset()).toEqual(["Quartz"]);
-});
+}, LOOK_TIMEOUT);
 
 // --- the client admin's invite (#169) ---------------------------------------------------------
 

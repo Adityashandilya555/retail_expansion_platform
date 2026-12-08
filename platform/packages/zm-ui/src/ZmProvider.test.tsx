@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { useMotionLevel } from "./motion";
 import { expectNoAxeViolations } from "./test";
 import { APPEARANCE_USER_KEY, DEFAULT_SCHEME_KEY, ZmProvider, useAppearance, type ZmClientLook } from "./ZmProvider";
 
@@ -206,4 +207,28 @@ test("signing out clears the pointer the pre-paint script reads", () => {
   localStorage.setItem(APPEARANCE_USER_KEY, "user-a");
   renderApp();
   expect(localStorage.getItem(APPEARANCE_USER_KEY)).toBeNull();
+});
+
+test("a look's motion level applies, and an explicit level overrides it (S3-37, S3-38)", () => {
+  function Level() {
+    return <output data-testid="motion">{useMotionLevel()}</output>;
+  }
+  const { rerender } = render(
+    <ZmProvider env="test" client={{ theme: "midnight" }}>
+      <Level />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("motion").textContent).toBe("expressive");
+  rerender(
+    <ZmProvider env="test" client={{ theme: "quartz" }}>
+      <Level />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("motion").textContent).toBe("subtle");
+  rerender(
+    <ZmProvider env="test" client={{ theme: "midnight" }} motion="none">
+      <Level />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("motion").textContent).toBe("none");
 });
