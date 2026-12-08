@@ -1,6 +1,7 @@
 // The motion system (S3-37): tokens from theme.ts, the level, reduced motion, Num's count-up,
 // page cross-fades, skeletons and new-row flashes. jsdom draws no CSS, so motion.css is read as text.
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { startTransition, useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AppFrame } from "./AppFrame";
@@ -116,6 +117,13 @@ describe("motion.css", () => {
     expect(reduced).toContain("::view-transition");
   });
 
+  test("reduced motion shortens every transition to 0.01ms, not 0, so transitionend still fires", () => {
+    // Mantine's Collapse (Accordion, nested NavLink) clears the height it opened to only on
+    // transitionend; a 0 s transition never starts, so the panel would stay clipped at that height
+    expect(reduced).toMatch(/\*,\s*::before,\s*::after\s*\{\s*transition-duration: 0\.01ms !important;/);
+    expect(reduced).not.toMatch(/transition-duration: 0m?s/);
+  });
+
   test("keyframes move only transform and opacity", () => {
     const frames = [...motionCss.matchAll(/@keyframes [\w-]+ \{([\s\S]*?)\n\}/g)].map((m) => m[1] ?? "");
     expect(frames.length).toBeGreaterThan(2);
@@ -226,6 +234,57 @@ describe("page cross-fade", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  /** Like the browser: snapshots the old page, runs the update, and snapshots the new page when the
+   * update's promise settles. Returns what each snapshot showed. */
+  function snapshottingViewTransitions(read: () => string) {
+    const shots: { old: string; new?: string }[] = [];
+    const start = vi.fn((update: () => unknown) => {
+      const shot: { old: string; new?: string } = { old: read() };
+      shots.push(shot);
+      // the browser runs the update a frame later, outside the click (and outside React's act())
+      const updateCallbackDone = new Promise((resolve) => setTimeout(resolve, 0))
+        .then(() => update())
+        .then(() => {
+          shot.new = read();
+        });
+      return { ready: updateCallbackDone, finished: updateCallbackDone, updateCallbackDone };
+    });
+    Object.defineProperty(document, "startViewTransition", { configurable: true, value: start });
+    return { shots, start };
+  }
+
+  // react-router 8 renders every navigation in React.startTransition (unless useTransitions={false}),
+  // which flushSync doesn't flush: the "new" snapshot must still show the new page
+  function Pages() {
+    const [page, setPage] = useState("A");
+    const goTo = (next: string) => startTransition(() => setPage(next));
+    return (
+      <main>
+        <Go onGo={() => goTo("A")} />
+        <h1>{page} page</h1>
+        {page === "A" && <PageA goTo={goTo} />}
+      </main>
+    );
+  }
+  function PageA({ goTo }: { goTo: (page: string) => void }) {
+    const transition = useViewTransition();
+    return <button onClick={() => transition(() => goTo("B"))}>Open B</button>;
+  }
+
+  test("the new snapshot shows the new page, even when the navigation renders in a transition", async () => {
+    const { shots } = snapshottingViewTransitions(() => screen.getByRole("heading").textContent ?? "");
+    const user = userEvent.setup();
+    renderWithZm(<Pages />);
+    // PageA, which started the transition, unmounts with the old page
+    await user.click(screen.getByRole("button", { name: "Open B" }));
+    await waitFor(() => expect(shots[0]?.new).toBeDefined());
+    expect(shots[0]).toEqual({ old: "A page", new: "B page" });
+    // Go, outside the pages, stays mounted across the change back
+    await user.click(screen.getByRole("button", { name: "Go" }));
+    await waitFor(() => expect(shots[1]?.new).toBeDefined());
+    expect(shots[1]).toEqual({ old: "B page", new: "A page" });
+  });
+
   test("AppFrame's nav links and DataTable's row clicks cross-fade", async () => {
     const start = stubViewTransitions();
     const onNavigate = vi.fn();
@@ -266,5 +325,19 @@ describe("DataTable", () => {
     expect(flashing()).toEqual(["MX-0002"]);
     rerender(table([{ code: "MX-0002" }]));
     expect(flashing()).toEqual([]);
+  });
+
+  test("rows a search or filter hid and then shows again don't flash; only keys never shown do", () => {
+    const all = [{ code: "MX-0001" }, { code: "MX-0002" }, { code: "MX-0003" }];
+    const { rerender } = renderWithZm(table(all));
+    // narrow (a case_table search), then clear it
+    rerender(table([{ code: "MX-0002" }]));
+    expect(flashing()).toEqual([]);
+    rerender(table(all));
+    expect(flashing()).toEqual([]);
+    // a refetch through the narrowed view still flashes what it brought
+    rerender(table([{ code: "MX-0001" }]));
+    rerender(table([...all, { code: "MX-0004" }]));
+    expect(flashing()).toEqual(["MX-0004"]);
   });
 });
