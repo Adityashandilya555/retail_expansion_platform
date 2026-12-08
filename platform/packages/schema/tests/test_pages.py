@@ -75,6 +75,43 @@ def test_kpi_tiles_and_case_table_stages_are_stages_of_their_flow(minimal: dict[
     assert errors(minimal, home) == []
 
 
+def test_s3_40_presentation_blocks_name_stages_and_kpis_of_the_document(
+    minimal: dict[str, Any],
+) -> None:
+    """welcome_hero's tiles and trend_chart's measure name a stage of their flow and a KPI."""
+    stages = [s["key"] for s in minimal["flows"][0]["stages"]]
+    tiles = [{"kind": "in_stage", "stage": "nowhere"}, {"kind": "kpi", "kpi": "nope"}]
+    home = {
+        "key": "home",
+        "layout": "standard",
+        "regions": {
+            "hero": [{"block": "welcome_hero", "props": {"tiles": tiles, "summary": "tasks"}}],
+            "main": [
+                {"block": "trend_chart", "props": {"measure": {"stage_done": "gone"}}},
+                {"block": "trend_chart", "props": {"measure": {"kpi": "nope"}}},
+                {"block": "case_table", "props": {"view": "cards", "subtitle_fields": ["x"]}},
+            ],
+        },
+    }
+    flow = minimal["flows"][0]["key"]
+    hero = "page 'home', region 'hero': block 'welcome_hero'"
+    main = "page 'home', region 'main': block 'trend_chart'"
+    assert errors(minimal, home) == [
+        f"apps.pages[0].regions.hero[0].props.tiles[0].stage: {hero}:"
+        f" 'nowhere' is not a stage of flow '{flow}'",
+        f"apps.pages[0].regions.hero[0].props.tiles[1].kpi: {hero}: 'nope' is not a KPI",
+        f"apps.pages[0].regions.main[0].props.measure.stage_done: {main}:"
+        f" 'gone' is not a stage of flow '{flow}'",
+        f"apps.pages[0].regions.main[1].props.measure.kpi: {main}: 'nope' is not a KPI",
+    ]
+    home["regions"]["hero"][0]["props"]["tiles"] = [{"kind": "in_stage", "stage": stages[0]}]
+    home["regions"]["main"] = [
+        {"block": "trend_chart", "props": {"measure": {"stage_done": stages[-1]}}},
+        {"block": "trend_chart", "props": {"measure": {"started": True}, "ranges": [3, 12]}},
+    ]
+    assert errors(minimal, home) == []
+
+
 def test_s3_36_case_table_tabs_validate_on_v2_and_name_stages_of_their_flow(
     minimal: dict[str, Any],
 ) -> None:

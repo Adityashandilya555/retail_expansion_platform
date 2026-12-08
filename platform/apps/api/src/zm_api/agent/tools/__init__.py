@@ -2072,7 +2072,9 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     ]
     stage = JsonPointer(at).resolve(doc)
     cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
-    patch += [{"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage]
+    patch += [
+        {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
+    ]
     return patch
 
 
