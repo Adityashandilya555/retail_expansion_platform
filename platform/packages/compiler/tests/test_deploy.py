@@ -847,7 +847,7 @@ def test_a_wait_until_a_date_opens_the_next_task_only_then(rest, deploy) -> None
         (job,) = eventually(timer_jobs, lambda jobs: len(jobs) == 1)
         assert rest.get("/task", params={"processInstanceBusinessKey": business_key}).json() == []
         if kind == "until":
-            assert job["duedate"].startswith(tomorrow)
+            assert job["dueDate"].startswith(tomorrow)
         done = rest.post(f"/job/{job['id']}/execute")
         assert done.status_code == 204, done.text
     open_now = eventually(
