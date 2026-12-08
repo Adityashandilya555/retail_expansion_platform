@@ -11,9 +11,9 @@ decision-makers: Adi (repo owner)
 # D19a: a theme preset is a complete look
 
 > Amends D19 / ADR-001. Proposed in S3-38 and **accepted by Adi on 2026-12-08** as written below.
-> This copy lives in the repo next to the product spec. The decisions vault (`vault/20-Decisions/`
-> in the Retailexpansion workspace) is outside this repo: file it there too, with the vault's next ADR
-> number, as the record of D19a.
+> This copy lives in the repo next to the product spec. It is filed in the decisions vault
+> (`vault/20-Decisions/` in the Retailexpansion workspace, outside this repo) as **ADR-003**,
+> accepted 2026-12-08.
 
 ## Context and problem statement
 
