@@ -159,12 +159,15 @@
     transition: none !important;
   }
 
-  /* Mantine's own transitions (inputs, nav links, switches) too; a loading spinner keeps turning,
-     since it shows something is happening (WCAG 2.3.3 counts that motion as essential). */
-  *:not(.mantine-Loader-root, .mantine-Loader-root *),
+  /* Mantine's own transitions (inputs, nav links, switches) too. 0.01ms, not 0: a transition of 0
+     never starts, so transitionend never fires, and Mantine's Collapse (Accordion, nested NavLink)
+     only clears the fixed height it opens to on that event: the panel would stay clipped. A loading
+     spinner keeps turning (it's an animation, not a transition, and nothing here stops it): it shows
+     something is happening, and WCAG 2.3.3 counts that motion as essential. */
+  *,
   ::before,
   ::after {
-    transition-duration: 0ms !important;
+    transition-duration: 0.01ms !important;
     transition-delay: 0ms !important;
   }
 
