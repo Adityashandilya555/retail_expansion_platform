@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { Num, formatNum } from "./Num";
 import { PageHeader } from "./PageHeader";
-import { StageTracker, type Stage } from "./StageTracker";
+import { StageStrip, StageTracker, type Stage } from "./StageTracker";
 import { StatusPill } from "./StatusPill";
 import { expectNoAxeViolations, renderWithZm } from "./test";
 
@@ -68,6 +68,31 @@ test("Num and formatNum: mono figures, Indian grouping, rupees, empty values", (
   expect(el.getAttribute("data-num")).toBe("");
 });
 
+test("S3-40: compact figures for cards (lakh and crore), with the full value in the title", () => {
+  expect(formatNum(12345678, { currency: true, compact: true })).toBe("₹1.2Cr");
+  expect(formatNum(1250000, { currency: true, compact: true })).toBe("₹12.5L");
+  expect(formatNum(30, { compact: true })).toBe("30");
+  renderWithZm(<Num value={12345678} currency compact />);
+  const el = screen.getByText("₹1.2Cr");
+  expect(el.closest("[data-num]")?.getAttribute("title")).toBe("₹1,23,45,678");
+});
+
+test("S3-40: StageStrip shows each stage's short name and icon, its state in text too (colour never alone)", () => {
+  const strip: Stage[] = [
+    { key: "loi", label: "Letter of intent", short: "LOI", icon: "file-signature", state: "done" },
+    { key: "legal", label: "Legal", icon: "scale", state: "open" },
+    { key: "design", label: "Design", icon: "not-an-icon", state: "queued" },
+  ];
+  renderWithZm(<StageStrip stages={strip} label="Stages of MX-0001" />);
+  const items = within(screen.getByRole("list", { name: "Stages of MX-0001" })).getAllByRole("listitem");
+  expect(items.map((li) => li.textContent)).toEqual(["LOI: done", "Legal: open", "Design: queued"]);
+  expect(items[1]?.getAttribute("aria-current")).toBe("step");
+  // a known icon draws its own glyph; an unknown one the generic one
+  expect(items[0]?.querySelector("svg")?.getAttribute("class")).toContain("lucide-file-signature");
+  expect(items[2]?.querySelector("svg")?.getAttribute("class")).toContain("lucide-circle");
+  expect(items[0]?.getAttribute("title")).toBe("Letter of intent: done");
+});
+
 test.each(["light", "dark"] as const)("PageHeader, StatusPill, StageTracker and Num pass axe in %s", async (scheme) => {
   renderWithZm(
     <>
@@ -76,6 +101,8 @@ test.each(["light", "dark"] as const)("PageHeader, StatusPill, StageTracker and 
       <StageTracker stages={stages} />
       <StageTracker stages={stages} compact label="Compact stages" />
       <Num value={42} />
+      <Num value={12345678} currency compact />
+      <StageStrip stages={stages} label="Strip" />
     </>,
     { scheme },
   );

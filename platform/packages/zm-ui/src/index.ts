@@ -13,7 +13,8 @@ export { PageHeader } from "./PageHeader";
 export { PresetPicker } from "./PresetPicker";
 export { PRESET_DESCRIPTIONS } from "./presetCopy";
 export { RepairDialog, type RepairPreview } from "./RepairDialog";
-export { StageTracker, type Stage, type StageState } from "./StageTracker";
+export { StageStrip, StageTracker, type Stage, type StageState } from "./StageTracker";
+export { STAGE_ICONS, stageIcon } from "./stageIcons";
 export { StatusPill, type StatusTone } from "./StatusPill";
 export {
   ACCENTS,
