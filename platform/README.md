@@ -75,7 +75,7 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
   - The access token (JWT, `JWT_ACCESS_TTL_MIN`) lives in memory only.
   - The refresh token is an httpOnly, Secure, `SameSite=Strict` cookie on `/auth` (or `/owner/auth`), `JWT_REFRESH_TTL_DAYS`. Each `POST …/refresh` rotates it; presenting a spent one again revokes the whole session. `POST …/logout` revokes it.
   - Every failed sign-in gets the same 401. A valid token on the other surface (owner on `/app`, client user on `/owner`) gets 403.
-- **Same site required.** Browsers only send a `SameSite=Strict` cookie when the app and the API are on the same site. Locally, `localhost:5173` and `localhost:8000` are. Deployed, `*.vercel.app` and Railway's generated domain are not. Either give both a domain under one site (e.g. `app.example.com` + `api.example.com`), or rewrite `/api/*` on Vercel to the Railway API and set `VITE_API_BASE_URL=/api`.
+- **Same site required.** Browsers only send a `SameSite=Strict` cookie when the app and the API are on the same site. Locally, `localhost:5173` and `localhost:8000` are. Deployed, `*.vercel.app` and Railway's generated domain are not. So production uses subdomains of one site (#182): `platform.retailexpansion.in` and `console.retailexpansion.in` on Vercel, `api.retailexpansion.in` on Railway (URLs and variables: `docs/ENVIRONMENTS.md`). The other way, rewriting `/api/*` on Vercel to the Railway API with `VITE_API_BASE_URL=/api`, isn't used.
 - **People:**
   ```bash
   uv run zm-api owners create --email you@example.com --name "You"   # asks for the password; deployed: `railway run`
