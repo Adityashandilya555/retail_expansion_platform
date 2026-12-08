@@ -1,5 +1,8 @@
 // @zm/forms (S1-15, #28): renders compiled forms (#19) on Mantine and validates them with Ajv 2020.
-export { ZmForm, type People, type Person, type ZmFormProps } from "./ZmForm";
+export { ZmForm } from "./LazyZmForm";
+export type { People, Person, ZmFormProps } from "./ZmForm";
 export { ajv, formErrors, type FieldError, type FieldSchema, type FormSchema } from "./validate";
 export { FileApiError, put as putFile, type FileApi } from "./FileSlot";
 export { ApprovalBar, type ApprovalBarProps, type ApprovalChoices } from "./ApprovalBar";
+export { addressText, composeAddress, dateText, percentText, rangeLength, rangeText, ratingText, typedText, type Address } from "./format";
+export { Guidance } from "./Guidance";

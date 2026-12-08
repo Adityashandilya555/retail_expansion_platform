@@ -1,0 +1,246 @@
+{
+  "schema_version": 4,
+  "org": {
+    "departments": [
+      {
+        "key": "bd",
+        "name": "BD",
+        "levels": [
+          {
+            "n": 1,
+            "name": "Exec"
+          },
+          {
+            "n": 2,
+            "name": "Sup"
+          }
+        ]
+      },
+      {
+        "key": "legal",
+        "name": "Legal",
+        "levels": [
+          {
+            "n": 1,
+            "name": "Exec"
+          },
+          {
+            "n": 2,
+            "name": "Sup"
+          }
+        ]
+      }
+    ]
+  },
+  "flows": [
+    {
+      "key": "store_launch",
+      "name": "Store launch",
+      "case_label": "Site",
+      "case_code": {
+        "pattern": "T-{seq:3}"
+      },
+      "start": {
+        "performers": [
+          {
+            "department": "bd",
+            "level": 1,
+            "or_above": true
+          }
+        ],
+        "form": "start"
+      },
+      "stages": [
+        {
+          "key": "bd",
+          "name": "BD",
+          "department": "bd",
+          "tasks": [
+            {
+              "id": "bd_task",
+              "name": "BD task",
+              "performer": {
+                "initiator": true
+              }
+            }
+          ]
+        },
+        {
+          "key": "legal",
+          "name": "Legal",
+          "department": "legal",
+          "after": [
+            "bd"
+          ],
+          "tasks": [
+            {
+              "id": "legal_review",
+              "name": "Legal review",
+              "performer": {
+                "department": "legal",
+                "level": 1,
+                "or_above": true
+              },
+              "outcomes": [
+                {
+                  "id": "approve",
+                  "label": "Approve"
+                },
+                {
+                  "id": "reject",
+                  "label": "Reject",
+                  "to": "@close",
+                  "comment_required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "site_name": {
+      "type": "text",
+      "label": "Site name",
+      "required": true,
+      "help": "As on the **lease**."
+    },
+    "facilities": {
+      "type": "multi_select",
+      "label": "Facilities",
+      "required": true,
+      "options": [
+        {
+          "id": "parking",
+          "label": "Parking"
+        },
+        {
+          "id": "loading_bay",
+          "label": "Loading bay"
+        },
+        {
+          "id": "signage",
+          "label": "Signage"
+        }
+      ]
+    },
+    "lease_lock_in": {
+      "type": "date_range",
+      "label": "Lease lock-in"
+    },
+    "rent_escalation": {
+      "type": "percent",
+      "label": "Rent escalation"
+    },
+    "fit_out_share": {
+      "type": "percent",
+      "label": "Fit-out share",
+      "validate": {
+        "min": 10,
+        "max": 50
+      }
+    },
+    "footfall": {
+      "type": "rating",
+      "label": "Footfall potential"
+    },
+    "site_address": {
+      "type": "address",
+      "label": "Site address"
+    },
+    "noc_note": {
+      "type": "info",
+      "label": "Landlord's NOC",
+      "help": "Attach the landlord's NOC **on letterhead**.\n\n- Signed\n- Dated"
+    },
+    "escalation_note": {
+      "type": "info",
+      "label": "High escalation",
+      "help": "Above 10 % needs the CFO's sign-off.",
+      "visible_if": {
+        "field": "rent_escalation",
+        "op": "gt",
+        "value": 10
+      }
+    },
+    "landlord_note": {
+      "type": "info",
+      "label": "Landlord meeting",
+      "help": "Meet the landlord before the LOI."
+    }
+  },
+  "forms": {
+    "start": {
+      "sections": [
+        {
+          "key": "site",
+          "title": "Site",
+          "rows": [
+            [
+              {
+                "field": "site_name"
+              }
+            ],
+            [
+              {
+                "field": "facilities"
+              }
+            ],
+            [
+              {
+                "field": "lease_lock_in"
+              }
+            ],
+            [
+              {
+                "field": "rent_escalation"
+              }
+            ],
+            [
+              {
+                "field": "fit_out_share"
+              }
+            ],
+            [
+              {
+                "field": "footfall"
+              }
+            ],
+            [
+              {
+                "field": "site_address"
+              }
+            ],
+            [
+              {
+                "field": "noc_note"
+              }
+            ],
+            [
+              {
+                "field": "escalation_note"
+              }
+            ]
+          ]
+        },
+        {
+          "key": "landlord",
+          "title": "Landlord",
+          "visible_if": {
+            "field": "footfall",
+            "op": "gte",
+            "value": 4
+          },
+          "rows": [
+            [
+              {
+                "field": "landlord_note"
+              }
+            ]
+          ]
+        }
+      ]
+    }
+  }
+}

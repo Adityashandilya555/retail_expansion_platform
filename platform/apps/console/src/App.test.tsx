@@ -574,6 +574,29 @@ test("if the draft can't be checked, the dialog says so and leaves Publish to th
   expect(within(dialog).getByRole("button", { name: "Publish" })).toHaveProperty("disabled", false);
 });
 
+// --- engine history size (S3-60) --------------------------------------------------------------
+
+test("a ready client's page shows its engine history and warns at 70% of its disk", async () => {
+  const GB = 1024 ** 3;
+  const engine_history = {
+    measured_at: AT,
+    operaton_bytes: 1.3 * GB,
+    history_bytes: 1.2 * GB,
+    database_bytes: 6 * GB,
+    growth_bytes_30d: 80 * 1024 ** 2,
+    rows_30d: 4200,
+    disk_bytes: 8 * GB,
+    disk_used_bytes: 6 * GB,
+    disk_share: 0.75,
+    disk_warning: true,
+    largest: [],
+  };
+  signedInApi({ [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), engine_history })) });
+  renderAt(`/clients/${ID}`);
+  expect(await screen.findByText("Engine history: 1.2 GB, +80 MB/month")).toBeDefined();
+  expect(screen.getByText("Matrix Retail is at 75% of its disk")).toBeDefined();
+});
+
 // --- the client's look (#34) ------------------------------------------------------------------
 
 const ready = () => json(detail({ status: "ready", steps: steps(allDone) }));

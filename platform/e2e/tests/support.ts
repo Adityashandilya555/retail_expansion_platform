@@ -99,10 +99,41 @@ export class People {
   }
 }
 
-/** Fills each field by its label, whatever input draws it. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Picks `iso` (YYYY-MM-DD) in a date picker (S3-55): opens it, goes up to the decade, then down by year, month, day.
+ * Clicks inside the picker are dispatched: a popover near the bottom of the page may reposition as its level changes,
+ * which Playwright's stability wait reads as never settling. */
+async function pickDate(input: Locator, iso: string): Promise<void> {
+  const [year = 0, month = 1, day = 1] = iso.split("-").map(Number);
+  const page = input.page();
+  await input.click();
+  // a popover from sm up, a modal at phone width
+  const picker = page.locator("[data-dates-dropdown], .mantine-Modal-content").last();
+  const press = async (name: string | RegExp) => {
+    const button = picker.getByRole("button", { name, exact: true }).first();
+    await button.waitFor();
+    await button.dispatchEvent("click");
+  };
+  await press("Pick a month"); // month → year
+  await press("Pick a year"); // year → decade
+  await picker.getByRole("button", { name: /^\d{4}$/ }).first().waitFor();
+  for (let i = 0; i < 20 && (await picker.getByRole("button", { name: String(year), exact: true }).count()) === 0; i++) {
+    const first = Number(await picker.getByRole("button", { name: /^\d{4}$/ }).first().textContent());
+    await press(year < first ? "Previous decade" : "Next decade");
+  }
+  await press(String(year));
+  await press(MONTHS[month - 1] ?? "");
+  await press(`${day} ${new Date(year, month - 1, 1).toLocaleString("en-GB", { month: "long" })} ${year}`);
+  await picker.waitFor({ state: "hidden" });
+}
+
+/** Fills each field by its label, whatever input draws it; a date as YYYY-MM-DD. */
 export async function fill(scope: Locator, answers: Answers): Promise<void> {
   for (const [label, answer] of Object.entries(answers)) {
     const group = scope.getByRole("radiogroup", { name: label, exact: true });
+    // the form loads the first time a page shows one (S3-55): wait for the field before asking what draws it
+    await group.or(scope.getByLabel(labelled(label))).first().waitFor();
     if ((await group.count()) > 0) {
       await group.getByRole("radio", { name: answer, exact: true }).check();
       continue;
@@ -112,6 +143,8 @@ export async function fill(scope: Locator, answers: Answers): Promise<void> {
       await input.click();
       // a person picker's option reads "<name> <email>"
       await scope.page().getByRole("option", { name: new RegExp(`^${escape(answer)}(\\s|$)`) }).click();
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(answer) && (await input.evaluate((e) => e.tagName)) === "BUTTON") {
+      await pickDate(input, answer);
     } else {
       await input.fill(answer);
     }

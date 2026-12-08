@@ -32,6 +32,13 @@ test("the exported Ajv knows the x-zm vocabulary and checks formats", () => {
   expect(ajv.validate(date, "2026-02-30")).toBe(false);
 });
 
+test("a required address's empty text is Required (S3-55), as the API says", () => {
+  const where = { type: "object", "x-zm-type": "address", required: ["text"], properties: { text: { type: "string", minLength: 1 } } };
+  const schema: FormSchema = { type: "object", properties: { where }, required: ["where"] };
+  expect(formErrors(schema, { where: { text: "" } })).toEqual([{ path: "/where/text", message: "Required" }]);
+  expect(formErrors(schema, { where: { text: "12 SV Road" } })).toEqual([]);
+});
+
 test("pointers escape ~ and /", () => {
   const schema: FormSchema = { type: "object", properties: {}, additionalProperties: false };
   expect(formErrors(schema, { "a/b~c": 1 }).map((e) => e.path)).toEqual(["/a~1b~0c"]);

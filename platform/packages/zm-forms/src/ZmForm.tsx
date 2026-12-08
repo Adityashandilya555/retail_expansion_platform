@@ -1,11 +1,20 @@
-import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
+import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Skeleton, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
+import { addressText, rangeText, type Address } from "./format";
+import { Guidance } from "./Guidance";
+// date, date range (@mantine/dates), address and rating load with the first form that places one (S3-55): the client
+// app's initial JS stays within its budget (apps/web check-build)
+const more = () => import("./MoreFieldTypes");
+const DateField = lazy(() => more().then((m) => ({ default: m.DateField })));
+const DateRangeField = lazy(() => more().then((m) => ({ default: m.DateRangeField })));
+const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })));
+const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
-import { formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
+import { dateBounds, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
 
@@ -54,9 +63,9 @@ function display(v: unknown): string {
   if (typeof v !== "object") return String(v);
   const o = v as Record<string, unknown>;
   if (typeof o.name === "string") return o.name;
-  if (typeof o.text === "string") return o.text;
+  if (typeof o.text === "string") return addressText(o as Address);
   if (typeof o.label === "string") return `${o.label}: ${display(o.amount)}`;
-  if (typeof o.from === "string" && typeof o.to === "string") return `${o.from} – ${o.to}`;
+  if (typeof o.from === "string" && typeof o.to === "string") return rangeText(o);
   const answers = Object.values(o);
   if (answers.length > 0 && answers.every((a) => a === "yes" || a === "no" || a === "na")) {
     // a checklist: how many items got each answer
@@ -75,7 +84,8 @@ function stored(v: unknown): string {
 /** Read-only, not disabled: a failed submit can focus it, so its error is announced. */
 const fixed = { readOnly: true, variant: "filled" } as const;
 
-/** A type the app can't draw yet: a read-only input showing any stored value, so a required one still shows its asterisk and its error. */
+/** A type this version of the app doesn't know (every workflow.json type is drawn since S3-55): a read-only input
+ * showing any stored value, so a required one still shows its asterisk and its error. */
 function Unsupported({ name, type, ...input }: TextInputProps & { name: string; type: string }) {
   useEffect(() => {
     if (import.meta.env.DEV) console.warn(`@zm/forms: ${name} is a ${type} field, unsupported in v1`);
@@ -205,33 +215,81 @@ function FileList({ name, label, rule, value, onChange, error, required, readOnl
   );
 }
 
+/** The types whose input announces its help as its description (aria-describedby); the others draw it under the field. */
+const DESCRIBED = new Set(["text", "date", "date_range", "rating", "address", "textarea", "number", "currency", "percent", "select", "multi_select", "yes_no"]);
+
 function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
+  // help under a Mantine input is its description, so it is announced with it (aria-describedby); the form draws it
+  // under the input for the other types (S3-55)
+  const help = typeof field.description === "string" && field.description ? field.description : null;
+  const description = help ? <Guidance text={help} /> : undefined;
+  const described = description
+    ? { description, descriptionProps: { component: "div" }, inputWrapperOrder: ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[] }
+    : {};
   const text = typeof value === "string" ? value : "";
   switch (type) {
     case "text":
-      return <TextInput {...common} value={text} onChange={onChange} />;
+      return <TextInput {...common} {...described} value={text} onChange={onChange} />;
     case "date":
-      return <TextInput {...common} type="date" value={text} onChange={onChange} />;
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <DateField {...common} description={description} {...dateBounds(field, form.getValues())} value={value} onChange={onChange} />
+        </Suspense>
+      );
     case "textarea":
-      return <Textarea {...common} autosize minRows={3} value={text} onChange={onChange} />;
+      return <Textarea {...common} {...described} autosize minRows={3} value={text} onChange={onChange} />;
     case "number":
     case "currency":
+    case "percent":
+      // a percent is stored as the number shown: 12.5 means 12.5 % (S3-55)
       return (
         <NumberInput
           {...common}
+          {...described}
           value={typeof value === "number" || typeof value === "string" ? value : ""}
           onChange={onChange}
           {...(type === "currency" && { prefix: "₹ ", thousandSeparator: ",", thousandsGroupStyle: "lakh" as const })}
+          {...(type === "percent" && { suffix: " %" })}
         />
       );
     case "select":
-      return <Select {...common} clearable data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))} value={text || null} onChange={onChange} />;
+      return <Select {...common} {...described} clearable data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))} value={text || null} onChange={onChange} />;
+    case "multi_select":
+      return (
+        <MultiSelect
+          {...common}
+          {...described}
+          searchable
+          clearable={!readOnly}
+          data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))}
+          value={Array.isArray(value) ? value.map(String) : []}
+          onChange={onChange}
+        />
+      );
+    case "date_range":
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <DateRangeField {...common} description={description} value={value} onChange={onChange} />
+        </Suspense>
+      );
+    case "rating":
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <RatingField {...common} description={description} value={value} onChange={onChange} />
+        </Suspense>
+      );
+    case "address":
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <AddressField {...common} description={description} field={field} value={value} onChange={onChange} />
+        </Suspense>
+      );
     case "yes_no":
       return (
-        <Radio.Group {...common} value={value === true ? "yes" : value === false ? "no" : null} onChange={(v) => onChange(v === "yes")}>
+        <Radio.Group {...common} {...described} value={value === true ? "yes" : value === false ? "no" : null} onChange={(v) => onChange(v === "yes")}>
           <Group mt={4}>
             <Radio value="yes" label="Yes" />
             <Radio value="no" label="No" />
@@ -320,6 +378,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const laidOut = new Set(layout.flatMap((s) => s.rows.flat().map((c) => c.field)));
   const rendered = new Set([...laidOut, ...(commentKey ? [commentKey] : [])]);
   const show = schema["x-zm-show"] ?? [];
+  const info = schema["x-zm-info"] ?? {};
   // computed fields over the form as it stands, after those they read (S2-12). Only the fields this user's form has:
   // one reading a computed field hidden from them shows blank here, while the API stores its value (nothing hidden shows)
   const derived = withComputed(props, form.getValues());
@@ -339,7 +398,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     setFormLevel(other);
     const first = [...(root.current?.querySelectorAll<HTMLElement>("[data-zm-field]") ?? [])].find((el) => (el.dataset.zmField ?? "") in byField);
     // a document slot that can't upload (unavailable, read-only) has no button: its group takes focus (S3-11)
-    (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
+    (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-dates-input], [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
   }
 
   async function submit(outcome?: string, reason?: string) {
@@ -414,9 +473,26 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                 <Grid key={i}>
                   {row.map((cell) => {
                     const field = props[cell.field]; // absent when the field is hidden
+                    const note = info[cell.field]; // an `info` field: guidance, no value (S3-55)
+                    if (!field && note)
+                      return hidden.has(cell.field) ? null : (
+                        <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }}>
+                          <Paper withBorder p="sm" role="note" aria-label={note.title}>
+                            <Text size="sm" fw={600}>
+                              {note.title}
+                            </Text>
+                            {note.description && <Guidance text={note.description} size="sm" dimmed={false} />}
+                          </Paper>
+                        </Grid.Col>
+                      );
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
                         <Field name={cell.field} field={field} form={form} required={required.has(cell.field) || needed.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
+                        {typeof field.description === "string" && field.description && !DESCRIBED.has(field["x-zm-type"] ?? "text") && (
+                          <Box mt={4}>
+                            <Guidance text={field.description} />
+                          </Box>
+                        )}
                       </Grid.Col>
                     ) : null;
                   })}

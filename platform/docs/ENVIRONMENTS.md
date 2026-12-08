@@ -9,9 +9,9 @@ Both environments run the same images and configuration, with different data and
 | | Local | Test | Production |
 |---|---|---|---|
 | Branch | your working tree | `main` | `release` |
-| API | http://localhost:8000 | TBD: `npx @railway/cli domain --service api` in Railway `test` | the production `api` domain (#13) |
-| Client app (`zm-web`) | http://localhost:5173 | `https://zm-web-git-main-<scope>.vercel.app` (Vercel Preview of `main`) | the `zm-web` production domain (#14) |
-| Owner console (`zm-console`) | http://localhost:5174 | `https://zm-console-git-main-<scope>.vercel.app` | the `zm-console` production domain (#14) |
+| API | http://localhost:8000 | TBD: `https://test-api.retailexpansion.in` (#61) | `https://api.retailexpansion.in` (Railway `api`, #182) |
+| Client app (`zm-web`) | http://localhost:5173 | `https://zm-web-git-main-<scope>.vercel.app` (Vercel Preview of `main`); `https://test-platform.retailexpansion.in` with #61 | `https://platform.retailexpansion.in` (#182) |
+| Owner console (`zm-console`) | http://localhost:5174 | `https://zm-console-git-main-<scope>.vercel.app`; `https://test-console.retailexpansion.in` with #61 | `https://console.retailexpansion.in` (#182) |
 | Supabase control plane | `pg-platform` (compose) | `zm-platform-test` | `zm-platform` (#10) |
 | Client vaults | Supabase CLI (`pilot-local`), `pg-iso` (`qsr-local`) | `zm-test-<slug>` (`SUPABASE_PROJECT_PREFIX=zm-test-`) | `zm-<slug>` (`SUPABASE_PROJECT_PREFIX=zm-`) |
 | Railway environment | — (docker compose) | `test` in project `zm-platform` | `production` in project `zm-platform` |
@@ -19,6 +19,10 @@ Both environments run the same images and configuration, with different data and
 | `ENVIRONMENT` (Railway; Sentry's environment, #60) | `local` | `test` | `production` |
 
 Replace each TBD with the real URL when it is created (checklist steps 4.4 and 6). URLs are not secrets; tokens and passwords never go here.
+
+Production runs on subdomains of `retailexpansion.in` (#182), so the client app, the console and the API are one site and the `SameSite=Strict` refresh cookie is sent. `www.retailexpansion.in` is a separate Vercel project and is not touched. DNS: CNAMEs to Vercel (`platform.`, `console.`) and Railway (`api.`); TLS comes from Vercel and Railway. The variables that name these URLs:
+- Vercel (`zm-web`, `zm-console`): `VITE_API_BASE_URL=https://api.retailexpansion.in`, `VITE_WEB_URL=https://platform.retailexpansion.in`.
+- Railway `api`: `CORS_ALLOWED_ORIGINS=https://platform.retailexpansion.in,https://console.retailexpansion.in`, `CLIENT_APP_BASE_URL=https://platform.retailexpansion.in` (invite links, reminder emails), `CONSOLE_BASE_URL=https://console.retailexpansion.in` (`/mcp`'s `preview_link`).
 
 ## Rules
 - **Nothing is shared between test and production:** not `JWT_SECRET`, not `SECRETS_ENCRYPTION_KEY`, and not a Supabase project. A token from one is refused by the other (401). A sealed secret from one can't be opened by the other.

@@ -121,7 +121,7 @@ test("a tile and the table's stage chips replace each other in the URL", async (
   const user = userEvent.setup();
   await user.click(tile(/^In Legal/));
   expect(location()).toBe("/app/legal?kpi=in_stage.legal");
-  await user.click(screen.getByRole("checkbox", { name: "BD qualification" }));
+  await user.click(screen.getByRole("checkbox", { name: "BD qualification (1)" })); // the Active tab's count (S3-36)
   expect(location()).toBe("/app/legal?stage=bd_qualification");
   expect(tile(/^In Legal/).getAttribute("aria-pressed")).toBe("false");
   expect(codes()).toEqual(["MX-0002"]);

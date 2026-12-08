@@ -9,6 +9,34 @@ from zm_schema.models import FieldDef, Form, Outcome, WorkflowV1
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _DATE = {"type": "string", "format": "date"}
+PIN = "^[1-9][0-9]{5}$"
+"""An Indian PIN code: six digits, the first not 0 (S3-55)."""
+STATES = [
+    *("Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh", "Goa", "Gujarat"),
+    *("Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka", "Kerala", "Madhya Pradesh"),
+    *("Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Punjab"),
+    *("Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh"),
+    *("Uttarakhand", "West Bengal"),
+    # the union territories
+    *("Andaman and Nicobar Islands", "Chandigarh"),
+    *("Dadra and Nagar Haveli and Daman and Diu", "Delhi", "Jammu and Kashmir", "Ladakh"),
+    *("Lakshadweep", "Puducherry"),
+]
+"""India's 28 states and 8 union territories, an address's `state` (S3-55)."""
+PERCENT = {"min": 0, "max": 100}
+"""A percent's bounds when its `validate` sets none (S3-55)."""
+
+
+def percent_checks(checks: dict[str, Any] | None) -> dict[str, Any]:
+    """A percent's checks with the 0-100 default for each bound `validate` leaves unset, when the
+    bound it sets allows it: `{min: 150}` stays as it is, `{max: -5}` gets no `min: 0`, and
+    `{min: -10}` (a rent cut) gets `max: 100` (S3-55)."""
+    out = dict(checks or {})
+    if "min" not in out and out.get("max", PERCENT["min"]) >= PERCENT["min"]:
+        out["min"] = PERCENT["min"]
+    if "max" not in out and out.get("min", PERCENT["max"]) <= PERCENT["max"]:
+        out["max"] = PERCENT["max"]
+    return out
 
 
 def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
@@ -41,19 +69,30 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         s = {"type": "string", "enum": opts}
     elif t == "multi_select":
         s = {"type": "array", "items": {"enum": opts}, "uniqueItems": True}
+        if f.required:  # a choice, not just the field present (S3-55)
+            s["minItems"] = 1
     elif t == "yes_no":
         s = {"type": "boolean"}
     elif t == "address":
+        # the composed one-line `text` stays required; the parts are optional, so a value stored
+        # before them (`{text, lat, lng}`) stays valid (S2-25, S3-55)
         s = {
             "type": "object",
             "properties": {
                 "text": {"type": "string"},
                 "lat": {"type": "number"},
                 "lng": {"type": "number"},
+                "line1": {"type": "string"},
+                "line2": {"type": "string"},
+                "city": {"type": "string"},
+                "state": {"type": "string", "enum": STATES},
+                "pin": {"type": "string", "pattern": PIN},
             },
             "required": ["text"],
             "additionalProperties": False,
         }
+        if f.required:  # a required address says something, not just `{text: ""}` (S3-55)
+            s["properties"]["text"]["minLength"] = 1
     elif t == "checklist":
         s = {
             "type": "object",
@@ -92,6 +131,8 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
     else:  # computed
         s = {"type": "number", "readOnly": True}
     s["title"] = f.label
+    if f.help:
+        s["description"] = f.help
     s["x-zm-type"] = t
     # #53: how a line_items list starts, and a computed field's formula (the API computes it)
     if f.template_rows:
@@ -103,8 +144,12 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
     if f.options:
         s["x-zm-options"] = [o.model_dump(mode="json") for o in f.options]
     # #221: checked by @zm/forms and the API (zm_schema.forms.rule_errors), not by the schema
+    checks = f.validate_.model_dump(mode="json", exclude_none=True) if f.validate_ else None
+    if t == "percent":
+        checks = percent_checks(checks)
+    if checks:
+        s["x-zm-validate"] = checks
     for name, rule in (
-        ("validate", f.validate_),
         ("visible-if", f.visible_if),
         ("required-if", f.required_if),
         ("pick-from", f.pick_from),
@@ -136,6 +181,7 @@ def build_form(
 ) -> FormSpec:
     props: dict[str, Any] = {}
     required: list[str] = []
+    info: dict[str, Any] = {}  # S3-55: guidance the form shows, with no value
     if form is not None:
         for section in form.sections:
             for row in section.rows:
@@ -145,6 +191,13 @@ def build_form(
                         continue
                     s = field_schema(cell.field, f)
                     if s is None:
+                        info[cell.field] = {"title": f.label} | (
+                            {"description": f.help} if f.help else {}
+                        )
+                        if f.visible_if is not None:  # shown only when it holds, as a field
+                            info[cell.field]["visible_if"] = f.visible_if.model_dump(
+                                mode="json", by_alias=True, exclude_none=True
+                            )
                         continue
                     props[cell.field] = s
                     if f.required and f.type != "computed":
@@ -177,4 +230,6 @@ def build_form(
     schema["x-zm-layout"] = layout
     if show:
         schema["x-zm-show"] = list(show)
+    if info:
+        schema["x-zm-info"] = info
     return FormSpec(schema=schema, layout=layout)

@@ -841,6 +841,11 @@ export interface FieldDef {
    * user: several people (a list of user ids), for a `people_from_field` performer (#250).
    */
   multiple?: boolean;
+  /**
+   * Guidance shown under the field's input; an `info` field's body (S3-55). Light formatting:
+   * paragraphs (a blank line), `**bold**`, `[links](https://...)` and `- ` bullets.
+   */
+  help?: string | null;
 }
 export interface DocumentRule {
   /**

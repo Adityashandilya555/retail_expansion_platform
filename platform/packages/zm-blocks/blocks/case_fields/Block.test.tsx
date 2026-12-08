@@ -59,6 +59,37 @@ test("a case without start values says so", async () => {
   expect(await screen.findByText("No details yet")).toBeDefined();
 });
 
+// S3-55: each of the new types reads as people say it, by its `property` (or its `type` alone)
+test("a multi-select as chips, a range with its length, a percent, a rating, an address with its PIN", async () => {
+  const facilities = { type: "array", "x-zm-type": "multi_select", "x-zm-options": [{ id: "parking", label: "Parking" }, { id: "signage", label: "Signage" }] };
+  const typed = () =>
+    sampleCase({
+      sections: [
+        {
+          key: "site",
+          title: "Site",
+          fields: [
+            { key: "facilities", label: "Facilities", type: "multi_select", value: ["parking", "signage"], since: null, property: facilities },
+            { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-04-01", to: "2030-03-31" }, since: null },
+            { key: "escalation", label: "Rent escalation", type: "percent", value: 5, since: null },
+            { key: "footfall", label: "Footfall potential", type: "rating", value: 4, since: null },
+            { key: "addr", label: "Site address", type: "address", value: { text: "12 SV Road, Mumbai, Maharashtra 400058", pin: "400058" }, since: null },
+            { key: "old_addr", label: "Old address", type: "address", value: { text: "12th Main, Indiranagar" }, since: null },
+          ],
+        },
+      ],
+    });
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": typed } });
+  await screen.findByText("Facilities");
+  const chips = screen.getByText("Parking").parentElement?.parentElement as HTMLElement;
+  expect(within(chips).getAllByText(/^(Parking|Signage)$/).map((c) => c.textContent)).toEqual(["Parking", "Signage"]);
+  expect(value("Lease lock-in")).toBe("1 Apr 2027 – 31 Mar 2030 (3 yrs)");
+  expect(value("Rent escalation")).toBe("5 %");
+  expect(value("Footfall potential")).toBe("★ 4/5");
+  expect(value("Site address")).toBe("12 SV Road, Mumbai, Maharashtra 400058");
+  expect(value("Old address")).toBe("12th Main, Indiranagar"); // stored as {text} before S3-55: still shows
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": withDocuments }, scheme });
   await screen.findByText("Signed LOI");
@@ -78,6 +109,18 @@ test("S3-53: the history icon opens the field's timeline, old → new", async ()
   expect(found[0]?.textContent).toContain("Pune → Bengaluru");
   expect(found[0]?.textContent).toContain("Supervisor · Supervisor verdict");
   expect(found[1]?.textContent).toContain("— → Pune");
+});
+
+test("S3-55: a step-form date range's history reads by its type, not as JSON", async () => {
+  const lockIn = { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null };
+  const history = {
+    entries: [{ field: "lock_in", label: "Lease lock-in", at: "2026-10-21T09:00:00Z", old: { from: "2027-04-01", to: "2030-03-31" }, new: lockIn.value, by: "u-1", by_name: "Asha", step: "legal_lease", step_name: "Lease", source: "submission" }],
+  };
+  const routes = { "GET /app/cases/MX-0001": () => sampleCase({ sections: [{ key: "lease", title: "Lease", fields: [lockIn] }] }), "GET /app/cases/MX-0001/history": () => history };
+  drawPage(overview(), { path: PATH, routes });
+  await userEvent.click(await screen.findByRole("button", { name: "History of Lease lock-in" }));
+  const found = within(await screen.findByRole("list", { name: "Lease lock-in history" })).getAllByRole("listitem");
+  expect(found[0]?.textContent).toContain("1 Apr 2027 – 31 Mar 2030 (3 yrs) → 1 May 2027 – 30 Apr 2030 (3 yrs)");
 });
 
 test("S3-53: the drawer says loading, then that nothing changed, or offers a retry", async () => {
@@ -121,7 +164,7 @@ test("S3-61: Correct value needs a reason and shows the routing warning", async 
   await user.click(await screen.findByRole("button", { name: "Options for City" }));
   await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
   const dialog = await screen.findByRole("dialog", { name: "Correct value: City" });
-  const city = within(dialog).getByRole("textbox", { name: /City/ });
+  const city = await within(dialog).findByRole("textbox", { name: /City/ }); // the form loads when first shown
   await user.clear(city);
   await user.type(city, "Pune");
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
