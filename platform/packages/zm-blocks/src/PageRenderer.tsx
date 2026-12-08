@@ -1,6 +1,6 @@
 import { Alert, Code, Text } from "@mantine/core";
 import { ajv } from "@zm/forms";
-import { Component, useEffect, type ReactNode } from "react";
+import { Component, useEffect, type CSSProperties, type ReactNode } from "react";
 import { blocks, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
 
 type Region = LayoutManifest["regions"][number];
@@ -76,14 +76,19 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
   }, [layout, page.key, page.layout]);
   if (!layout) return <Placeholder name={page.key} problem={`unknown layout "${page.layout}"`} />;
 
+  // the block's place in the page (regions in layout order): blocks fade and rise in, each
+  // --zm-stagger after the one before (motion.css, S3-37)
+  let order = 0;
   const regions = Object.fromEntries(
     layout.manifest.regions.flatMap((region) => {
       const refs = page.regions[region.key] ?? [];
       if (refs.length === 0) return [];
       const slots = refs.map((at, i) => (
-        <Boundary key={`${i}:${at.block}`} name={at.block}>
-          <Slot at={at} region={region} index={i} page={page} ui={ui} registry={registry} />
-        </Boundary>
+        <div key={`${i}:${at.block}`} className="zm-enter" style={{ "--i": order++ } as CSSProperties}>
+          <Boundary name={at.block}>
+            <Slot at={at} region={region} index={i} page={page} ui={ui} registry={registry} />
+          </Boundary>
+        </div>
       ));
       return [[region.key, slots]];
     }),
