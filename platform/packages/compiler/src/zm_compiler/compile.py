@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
+from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
@@ -33,12 +34,15 @@ from zm_schema.models import (
     RejectTo,
     RelativeApprover,
     RolePerformer,
+    RuleApprover,
+    RuleStep,
     Sla,
     Stage,
     StartCaseStep,
     SubflowUse,
     Task,
 )
+from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     FIELD_KEY,
     GROUP_ID,
@@ -152,6 +156,9 @@ class _Compiler:
             for item, _, _ in stage_items(stage.tasks, "", Place(())):
                 if isinstance(item, StartCaseStep):  # the worker reads the map's values
                     for name in item.start_case.map.values():
+                        add(name)
+                if isinstance(item, RuleStep):  # #228: the decision reads its inputs
+                    for name in self.wf.rules[item.rule].inputs:
                         add(name)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
@@ -444,18 +451,18 @@ class _Compiler:
         return p
 
     @staticmethod
-    def entry(item: Task | Parallel | Decision | StartCaseStep) -> str:
+    def entry(item: Task | Parallel | Decision | StartCaseStep | RuleStep) -> str:
         """Where the flow enters a step or block (#215)."""
         if isinstance(item, Parallel | Decision):
             return item.key
-        if isinstance(item, StartCaseStep):
+        if isinstance(item, StartCaseStep | RuleStep):
             return item.id
         return f"{item.id}_skip" if item.skip_if is not None else item.id
 
     def seq(
         self,
         p: Proc,
-        items: Sequence[Task | Parallel | Decision | StartCaseStep],
+        items: Sequence[Task | Parallel | Decision | StartCaseStep | RuleStep],
         nxt: str,
         rule_fields: list[str],
         skips: set[str],
@@ -470,6 +477,8 @@ class _Compiler:
                 self.decision(p, item, after, rule_fields, skips)
             elif isinstance(item, StartCaseStep):
                 self.start_case(p, item, after)
+            elif isinstance(item, RuleStep):
+                self.rule_step(p, item, after)
             else:
                 self.task(p, item, after, rule_fields, skips)
         return self.entry(items[0]) if items else nxt
@@ -543,6 +552,16 @@ class _Compiler:
         p.node(f"{sid}_wait", "message", step.name, message=child_done_message(sid))
         p.flow(sid, f"{sid}_wait")
         p.flow(f"{sid}_wait", nxt)
+
+    def rule_step(self, p: Proc, step: RuleStep, nxt: str) -> None:
+        """A business rule task (#228): the release's decision for the table, each output into
+        `<rule>__<output>` for routing and approvers."""
+        table = self.wf.rules[step.rule]
+        outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
+        p.node(
+            step.id, "rule", step.name, decision=decision_key(self.slug, step.rule), outputs=outputs
+        )
+        p.flow(step.id, nxt)
 
     def task(
         self,
@@ -671,6 +690,9 @@ class _Compiler:
             label = self.wf.fields[a.from_field].label
             who = a.from_field if any(e in label for e in ("${", "#{")) else label
             return f"{t.name}: approval by {who}", {"assignee": f"${{{a.from_field}}}"}
+        if isinstance(a, RuleApprover):  # #228: the group the table gave, set by its rule step
+            name = self.wf.rules[a.rule].name
+            return f"{t.name}: approval by {name}", {"groups": f"${{{rule_var(a.rule, a.output)}}}"}
         assert isinstance(a, DeptLevel)
         dept = next(d for d in self.wf.org.departments if d.key == a.department)
         return (
@@ -866,6 +888,10 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         for stage in sub.stages:
             proc = c.stage(sub_key, stage)
             add(proc)
+    types = dict(wf.fields)
+    for key, table in wf.rules.items():  # #228: one decision each, in the same deployment
+        name = decision_key(client_slug, key)
+        bpmn[f"{name}.dmn"] = dmn(name, table, types)
     groups = [
         Group(group_id(d.key, lv.n), f"{d.name} L{lv.n} · {lv.name}")
         for d in wf.org.departments

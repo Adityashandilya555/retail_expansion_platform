@@ -30,6 +30,7 @@ from zm_compiler import Release
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import steps_in, tasks_in
+from zm_schema.conditions import engine_value
 
 _log = logging.getLogger(__name__)
 SOURCE = "zm-sandbox"
@@ -406,6 +407,28 @@ async def _path(engine: OperatonClient, key: str) -> list[str]:
     return [a.get("activityName") or a["activityId"] for a in acts]
 
 
+# --- rule tables (issue 228) ---------------------------------------------------------------------
+
+
+async def test_rule(
+    engine: OperatonClient, slug: str, release: Release, rule: str, values: Mapping[str, Any]
+) -> Json:
+    """Rule table `rule` of `release`, deployed to the sandbox and evaluated over REST on
+    `values` (its inputs by field key, as forms hold them): `{row, outputs}`, `row` counting from 1
+    and null when no row matched (`outputs` is then empty)."""
+    from zm_compiler.dmn import ROW, decision_key  # only this call needs the compiler's names
+
+    plain = {k: engine_value(v) for k, v in values.items()}
+    async with deployed(engine, slug, release) as deployment:
+        found = await engine.evaluate_decision(
+            await engine.decision_id(deployment["id"], decision_key(slug, rule)), plain
+        )
+    if not found:
+        return {"row": None, "outputs": {}}
+    outputs = {k: v.get("value") for k, v in found[0].items()}
+    return {"row": outputs.pop(ROW, None), "outputs": outputs}
+
+
 # --- explain -------------------------------------------------------------------------------------
 
 _OPS = {
@@ -462,6 +485,8 @@ def rule_words(
         return f"the initiator is at least {dept} L{at['level']}"
     if "initiator_in" in rule:
         return f"the initiator is in {rule['initiator_in']}"
+    if "rule" in rule:  # issue 228: an output of a rule table
+        return f"rule table {rule['rule']} gave {rule['output']} {rule['is']}"
     if "legacy" in rule:
         return f"`{rule['legacy']}`"
     op = rule.get("op", "")
@@ -494,6 +519,8 @@ def _approver(link: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping
     a = policy.approver(link)
     if "relative" in a:
         return f"{a['up']} level{'s' if a['up'] > 1 else ''} above the initiator"
+    if "rule" in a:
+        return f"the {a['output']} rule table {a['rule']} gives"
     return _who(a, fields, names)
 
 
@@ -525,6 +552,8 @@ def _items(
             out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "rule" in item:  # issue 228: the engine looks the case up in a rule table
+            out.append(f"{pad}- {item['name']}: looks the case up in rule table {item['rule']}")
         elif "start_case" in item:  # #223: no performer, the worker opens the case
             sc = item["start_case"]
             wait = ", and waits until it ends" if sc.get("wait") else ""

@@ -574,6 +574,24 @@ class OperatonClient:
             "history_variables", "POST", "history/variable-instance", params=params, json=body
         )
 
+    async def decision_id(self, deployment_id: str, key: str) -> str:
+        """The id of the decision `key` in one deployment (`GET /decision-definition`):
+        decisions of other deployments may share its key."""
+        params = {"deploymentId": deployment_id, "key": key}
+        found = await self._call(
+            "decision_definitions", "GET", "decision-definition", params=params
+        )
+        if not found:
+            raise NotFound(f"No decision {key} in the deployment")
+        return str(found[0]["id"])
+
+    async def evaluate_decision(self, decision_id: str, values: Mapping[str, Any]) -> list[Json]:
+        """`POST /decision-definition/{id}/evaluate`: one entry per matched rule, each output's
+        `{value, type}` by name."""
+        path = f"decision-definition/{_id(decision_id)}/evaluate"
+        body = {"variables": variables(values)}
+        return await self._call("evaluate_decision", "POST", path, json=body)
+
     async def history_instances(self, business_key: str) -> list[Json]:
         """`GET /history/process-instance` of one business key: a case's main process and every
         stage it ran, ended ones too."""

@@ -53,6 +53,7 @@ class Proc:
         "boundary": (36, 36),
         "external": (110, 80),
         "message": (36, 36),
+        "rule": (110, 80),
     }
 
     def __init__(
@@ -173,6 +174,18 @@ class Proc:
                 f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
                 "</bpmn:timerEventDefinition></operaton:taskListener>"
             )
+        if n.get("outputs"):  # a rule step (#228): the decision's outputs as plain variables
+            inner += (
+                "<operaton:inputOutput>"
+                + "".join(
+                    f'<operaton:outputParameter name="{var}">'
+                    f"${{decisionResult.isEmpty() ? null : "
+                    f"decisionResult.getSingleResult().getEntry('{out}')}}"
+                    "</operaton:outputParameter>"
+                    for var, out in n["outputs"]
+                )
+                + "</operaton:inputOutput>"
+            )
         if n.get("async_before"):
             cycle = "operaton:failedJobRetryTimeCycle"
             inner += f"<{cycle}>{RETRY_CYCLE}</{cycle}>"
@@ -231,6 +244,12 @@ class Proc:
             return (
                 f'<bpmn:serviceTask id="{id_}"{name} operaton:type="external" '
                 f'operaton:topic="{n["topic"]}">{ext}</bpmn:serviceTask>'
+            )
+        if k == "rule":  # #228: no resultVariable, the engine can't store its Map (D5)
+            return (
+                f'<bpmn:businessRuleTask id="{id_}"{name} operaton:decisionRef="{n["decision"]}" '
+                'operaton:decisionRefBinding="deployment" '
+                f'operaton:mapDecisionResult="singleResult">{ext}</bpmn:businessRuleTask>'
             )
         if k == "message":
             ref = f"Msg_{n['message'].removeprefix(MESSAGE_PREFIX)}"

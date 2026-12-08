@@ -31,6 +31,9 @@
                 "$ref": "#/$defs/StageRule"
               },
               {
+                "$ref": "#/$defs/RuleOutputRule"
+              },
+              {
                 "$ref": "#/$defs/LegacyRule"
               }
             ]
@@ -74,6 +77,9 @@
               },
               {
                 "$ref": "#/$defs/StageRule"
+              },
+              {
+                "$ref": "#/$defs/RuleOutputRule"
               },
               {
                 "$ref": "#/$defs/LegacyRule"
@@ -240,6 +246,9 @@
             },
             {
               "$ref": "#/$defs/FieldApprover"
+            },
+            {
+              "$ref": "#/$defs/RuleApprover"
             }
           ]
         },
@@ -270,6 +279,9 @@
                 },
                 {
                   "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -382,6 +394,9 @@
               "$ref": "#/$defs/StageRule"
             },
             {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -400,6 +415,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
               }
             ]
           },
@@ -564,6 +582,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
               }
             ]
           },
@@ -1006,6 +1027,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -1044,6 +1068,9 @@
                 },
                 {
                   "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -1627,6 +1654,9 @@
               "$ref": "#/$defs/StageRule"
             },
             {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -1898,6 +1928,9 @@
                 },
                 {
                   "$ref": "#/$defs/StartCaseStep"
+                },
+                {
+                  "$ref": "#/$defs/RuleStep"
                 }
               ]
             },
@@ -1980,6 +2013,9 @@
             },
             {
               "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
             },
             {
               "$ref": "#/$defs/LegacyRule"
@@ -2161,6 +2197,9 @@
               "$ref": "#/$defs/StageRule"
             },
             {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -2180,6 +2219,279 @@
         "label"
       ],
       "title": "Route",
+      "type": "object"
+    },
+    "RuleApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "description": "A `rules` table whose `rule` step runs before the approval (#228).",
+          "type": "string"
+        },
+        "output": {
+          "description": "Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "output"
+      ],
+      "title": "RuleApprover",
+      "type": "object"
+    },
+    "RuleCell": {
+      "additionalProperties": false,
+      "description": "A test of one input: a #214 op (which ones suit which field type:\n`zm_schema.rules.CELL_OPS`) or `any`; never free FEEL.",
+      "properties": {
+        "op": {
+          "default": "any",
+          "enum": [
+            "any",
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "not_in",
+            "is_true",
+            "is_false"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a condition's: absent for `any` and the `is_*` ops."
+        }
+      },
+      "title": "RuleCell",
+      "type": "object"
+    },
+    "RuleOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "type": {
+          "description": "`group`: an Operaton candidate group (`<dept>__L<n>` or `role__<key>`), for an approver.",
+          "enum": [
+            "text",
+            "number",
+            "yes_no",
+            "select",
+            "group"
+          ],
+          "type": "string"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Option"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "select: the values a row may give."
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "RuleOutput",
+      "type": "object"
+    },
+    "RuleOutputRule": {
+      "additionalProperties": false,
+      "description": "An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.",
+      "properties": {
+        "rule": {
+          "description": "The key of a `rules` table; a `rule` step for it runs before this point.",
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "is": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "rule",
+        "output",
+        "is"
+      ],
+      "title": "RuleOutputRule",
+      "type": "object"
+    },
+    "RuleRow": {
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "description": "One cell per input, in the table's input order.",
+          "items": {
+            "$ref": "#/$defs/RuleCell"
+          },
+          "type": "array"
+        },
+        "then": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "description": "Every output's value.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ],
+      "title": "RuleRow",
+      "type": "object"
+    },
+    "RuleStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the engine looks the case up in a rule table (#228).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rule": {
+          "description": "The key of a `rules` table.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rule"
+      ],
+      "title": "RuleStep",
+      "type": "object"
+    },
+    "RuleTable": {
+      "additionalProperties": false,
+      "description": "A decision table (#228): compiled to DMN and deployed with the release; a `rule` step\nlooks a case up in it and sets `<key>__<output>` for each output.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Field keys, filled before every `rule` step of the table.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/RuleOutput"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "hit": {
+          "default": "first",
+          "description": "`first`: the first row that matches wins. `unique`: rows may not overlap.",
+          "enum": [
+            "first",
+            "unique"
+          ],
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/RuleRow"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "inputs",
+        "outputs",
+        "rows"
+      ],
+      "title": "RuleTable",
       "type": "object"
     },
     "Schedule": {
@@ -2308,6 +2620,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -2346,6 +2661,9 @@
                 },
                 {
                   "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -2455,6 +2773,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
               }
             ]
           },
@@ -2501,6 +2822,9 @@
                 },
                 {
                   "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -2850,6 +3174,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -2990,6 +3317,16 @@
         "$ref": "#/$defs/DateRule"
       },
       "type": "array"
+    },
+    "rules": {
+      "default": {},
+      "description": "Rule tables (#228): matrices such as region \u00d7 category \u00d7 amount \u2192 approver level.",
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/RuleTable"
+        }
+      },
+      "type": "object"
     }
   },
   "required": [

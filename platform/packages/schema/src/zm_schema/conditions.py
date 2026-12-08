@@ -32,6 +32,7 @@ from zm_schema.models import (
     LegacyRule,
     NotOf,
     OutcomeRule,
+    RuleOutputRule,
     StageRule,
 )
 
@@ -126,7 +127,8 @@ def evaluate(
     levels: Mapping[str, Iterable[int]] | None = None,
 ) -> bool:
     """Whether `cond` holds for a case's `values` (form values by field key, or as the engine
-    holds them, plus `initiator_groups`, `<task>_outcome` and `<stage>_result`). `types`: each
+    holds them, plus `initiator_groups`, `<task>_outcome`, `<stage>_result` and a rule table's
+    `<rule>__<output>`). `types`: each
     field's type; `levels`: each department's level numbers, for the initiator checks. A `legacy`
     rule can't be evaluated here: it raises ValueError."""
     if isinstance(cond, AllOf):
@@ -147,6 +149,8 @@ def evaluate(
         return cond.outcome.is_ in (values.get(f"{task}_outcome"), values.get(f"{task}_result"))
     if isinstance(cond, StageRule):
         return values.get(f"{cond.stage}_result") == cond.is_
+    if isinstance(cond, RuleOutputRule):  # the variable a `rule` step sets (#228, rules.var)
+        return values.get(f"{cond.rule}__{cond.output}") == cond.is_
     if isinstance(cond, LegacyRule):
         raise ValueError("a legacy rule runs only in the engine: rewrite it as a condition")
     assert isinstance(cond, FieldCondition)

@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -275,6 +276,17 @@ class StageRule(_Model):
     is_: StageResult = Field(alias="is")
 
 
+class RuleOutputRule(_Model):
+    """An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    rule: str
+    """The key of a `rules` table; a `rule` step for it runs before this point."""
+    output: str
+    is_: StrictBool | Number | StrictStr = Field(alias="is")
+
+
 class LegacyRule(_Model):
     legacy: Annotated[str, StringConstraints(min_length=1)]
     """A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
@@ -289,6 +301,7 @@ _CONDITION_TAGS = {
     "initiator_in": "InitiatorInRule",
     "outcome": "OutcomeRule",
     "stage": "StageRule",
+    "rule": "RuleOutputRule",
     "legacy": "LegacyRule",
     "field": "FieldCondition",
 }
@@ -311,14 +324,15 @@ Condition = Annotated[
     | Annotated[InitiatorInRule, Tag("InitiatorInRule")]
     | Annotated[OutcomeRule, Tag("OutcomeRule")]
     | Annotated[StageRule, Tag("StageRule")]
+    | Annotated[RuleOutputRule, Tag("RuleOutputRule")]
     | Annotated[LegacyRule, Tag("LegacyRule")],
     Discriminator(
         _condition_tag,
         custom_error_type="condition",
         custom_error_message=(
             "a rule is {field, op, value?}, {all: [...]}, {any: [...]}, {not: ...}, "
-            "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}} or "
-            "{stage, is}"
+            "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}}, "
+            "{stage, is} or {rule, output, is}"
         ),
     ),
 ]
@@ -461,6 +475,13 @@ class FieldApprover(_Model):
     """A `user`-type field filled by the approved task or earlier."""
 
 
+class RuleApprover(_Model):
+    rule: str
+    """A `rules` table whose `rule` step runs before the approval (#228)."""
+    output: str
+    """Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to."""
+
+
 def _approver_tag(v: Any) -> str | None:
     keys = (
         set(v)
@@ -473,6 +494,8 @@ def _approver_tag(v: Any) -> str | None:
         return "RelativeApprover"
     if "from_field" in keys:
         return "FieldApprover"
+    if "rule" in keys:
+        return "RuleApprover"
     if "department" in keys:
         return "DeptLevel"
     return None
@@ -481,12 +504,14 @@ def _approver_tag(v: Any) -> str | None:
 Approver = Annotated[
     Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RelativeApprover, Tag("RelativeApprover")]
-    | Annotated[FieldApprover, Tag("FieldApprover")],
+    | Annotated[FieldApprover, Tag("FieldApprover")]
+    | Annotated[RuleApprover, Tag("RuleApprover")],
     Discriminator(
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
-            "approver must be {department, level}, {relative: initiator, up} or {from_field}"
+            "approver must be {department, level}, {relative: initiator, up}, {from_field} or "
+            "{rule, output}"
         ),
     ),
 ]
@@ -593,12 +618,68 @@ class StartCaseStep(_Model):
     start_case: StartCase
 
 
+# ── rule tables (#228) ──────────────────────────────────────────────────────
+
+RuleCellOp = Literal[
+    "any", "eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "not_in", "is_true", "is_false"
+]
+RuleValue = StrictBool | Number | StrictStr
+
+
+class RuleCell(_Model):
+    """A test of one input: a #214 op (which ones suit which field type:
+    `zm_schema.rules.CELL_OPS`) or `any`; never free FEEL."""
+
+    op: RuleCellOp = "any"
+    value: Number | StrictStr | list[Number] | list[StrictStr] | None = None
+    """As a condition's: absent for `any` and the `is_*` ops."""
+
+
+class RuleOutput(_Model):
+    key: Id
+    type: Literal["text", "number", "yes_no", "select", "group"]
+    """`group`: an Operaton candidate group (`<dept>__L<n>` or `role__<key>`), for an approver."""
+    options: list[Option] | None = None
+    """select: the values a row may give."""
+
+
+class RuleRow(_Model):
+    when: list[RuleCell]
+    """One cell per input, in the table's input order."""
+    then: dict[str, RuleValue]
+    """Every output's value."""
+
+
+class RuleTable(_Model):
+    """A decision table (#228): compiled to DMN and deployed with the release; a `rule` step
+    looks a case up in it and sets `<key>__<output>` for each output."""
+
+    name: Text
+    inputs: list[str] = Field(min_length=1)
+    """Field keys, filled before every `rule` step of the table."""
+    outputs: list[RuleOutput] = Field(min_length=1)
+    hit: Literal["first", "unique"] = "first"
+    """`first`: the first row that matches wins. `unique`: rows may not overlap."""
+    rows: list[RuleRow] = Field(min_length=1)
+
+
+class RuleStep(_Model):
+    """A step with no performer: the engine looks the case up in a rule table (#228)."""
+
+    id: Id
+    name: Text
+    rule: str
+    """The key of a `rules` table."""
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
         if "lanes" in v:
             return "Parallel"
         if "branches" in v:
             return "Decision"
+        if "rule" in v:
+            return "RuleStep"
         return "StartCaseStep" if "start_case" in v else "Task"
     return type(v).__name__
 
@@ -607,7 +688,8 @@ StageItem = Annotated[
     Annotated[Task, Tag("Task")]
     | Annotated[Parallel, Tag("Parallel")]
     | Annotated[Decision, Tag("Decision")]
-    | Annotated[StartCaseStep, Tag("StartCaseStep")],
+    | Annotated[StartCaseStep, Tag("StartCaseStep")]
+    | Annotated[RuleStep, Tag("RuleStep")],
     Discriminator(_stage_item_tag),
 ]
 for _m in (Parallel, Branch, Decision):
@@ -958,6 +1040,8 @@ class WorkflowV1(_Model):
     apps: Apps = Apps()
     kpis: list[Kpi] = []
     date_rules: list[DateRule] = []
+    rules: dict[Id, RuleTable] = {}
+    """Rule tables (#228): matrices such as region × category × amount → approver level."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

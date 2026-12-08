@@ -19,7 +19,7 @@ from typing import Any, get_args
 import jsonpatch
 import pytest
 
-from zm_api import decisions, drafts, releases
+from zm_api import decisions, drafts, releases, sandbox
 from zm_api.agent import tools
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
@@ -168,6 +168,19 @@ PREP: dict[str, Callable[[Doc], None]] = {
     ),
 }
 
+# issue 228: a rule table on a Matrix Retail field, a kiosk going to management L1. No number
+# cell: a fraction is a valid number, so a malformed call could still pass
+RENT_TABLE: Doc = {
+    "name": "Rent approver",
+    "inputs": ["store_model"],
+    "outputs": [{"key": "level", "type": "group"}],
+    "hit": "first",
+    "rows": [
+        {"when": [{"op": "eq", "value": "kiosk"}], "then": {"level": "management__L1"}},
+        {"when": [{"op": "any"}], "then": {"level": "bd__L2"}},
+    ],
+}
+
 # (tool, arguments as Claude sends them, where to look in the draft after it, what is there)
 EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (
@@ -181,6 +194,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"key": "cfo", "name": "CFO", "department": "bd"},
         lambda d: d["org"]["roles"],
         [{"key": "cfo", "name": "CFO", "department": "bd"}],
+    ),
+    (
+        "set_rule_table",
+        {"key": "rent_matrix", "table": RENT_TABLE},
+        lambda d: d["rules"],
+        {"rent_matrix": RENT_TABLE},
     ),
     (
         "update_department",
@@ -778,6 +797,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ),
         True,
     ),
+    (  # no table in the template: refused before the sandbox is asked
+        "test_rule_table",
+        {"key": "rent_matrix", "values": {}},
+        lambda r: (r["ok"], r["summary"]),
+        (False, "No rule table 'rent_matrix' in the draft"),
+    ),
     (
         "explain_flow",
         {"flow": "store_launch"},
@@ -1002,8 +1027,8 @@ def malformed(rng: random.Random, args: Doc) -> Doc:
         objects = [args, *(c[k] for c, k in inside if isinstance(c[k], dict))]
         target, fault = rng.choice(objects), rng.choice(["drop", "add", "swap"])
         props = any(
-            target is c[k] for c, k in inside if k in ("props", "sla")
-        )  # free-form, all optional
+            target is c[k] for c, k in inside if k in ("props", "sla", "table")
+        )  # free-form, all optional (a rule table's `hit` too: the draft's validation checks it)
         if fault == "drop" and not props and (own := [k for k in target if not k.startswith("zz")]):
             del target[rng.choice(own)]  # never an added one: that would undo a fault
         elif fault == "swap" and inside:
@@ -3188,3 +3213,83 @@ def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNames
     result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
     assert result["ok"], result
     assert held.doc["apps"]["accent"] == "slate"
+
+
+# --- issue 228: rule tables -----------------------------------------------------------------------
+
+
+def test_a_rule_table_is_set_used_and_only_removed_once_unused(held: SimpleNamespace) -> None:
+    assert call(
+        held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": RENT_TABLE})
+    )["ok"]
+    step = {"id": "pick_rent_approver", "name": "Pick the rent approver", "rule": "rent"}
+    at = {"flow": "store_launch", "stage": "bd_loi", "before": None}
+    assert call(held, "add_step", sent("add_step", {**at, "step": step}))["ok"]
+    summary = refused(held, "set_rule_table", {"key": "rent", "table": None})
+    assert summary == "Rule table 'rent' is used at: /flows/0/stages/1/tasks/2"
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "pick_rent_approver"}))["ok"]
+    result = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": None}))
+    assert result["ok"] and "rules" not in held.doc  # none left: no `rules` key at all
+
+
+def test_a_rule_table_the_draft_refuses_changes_nothing(held: SimpleNamespace) -> None:
+    bad = {**RENT_TABLE, "inputs": ["nope"]}
+    summary = refused(held, "set_rule_table", {"key": "rent", "table": bad})
+    assert summary
+
+
+def test_a_shadowed_row_is_said_in_the_summary(held: SimpleNamespace) -> None:
+    rows = [RENT_TABLE["rows"][1], RENT_TABLE["rows"][0]]  # the catch-all first
+    args = sent("set_rule_table", {"key": "rent", "table": {**RENT_TABLE, "rows": rows}})
+    result = call(held, "set_rule_table", args)
+    assert result["ok"]
+    assert "row 2 is never reached: row 1 matches every case it does" in result["summary"]
+
+
+def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The draft's compiled release is deployed, its decision found by deployment and key, and
+    evaluated with the values as engine variables; the row comes from the `zm_row` output."""
+    seen: dict[str, Any] = {}
+
+    class Engine:
+        async def deployments_before(self, *_: Any) -> list[Doc]:
+            return []
+
+        async def deploy(self, name: str, files: dict[str, bytes], **_: Any) -> Doc:
+            seen["files"] = sorted(n for n in files if n.endswith(".dmn"))
+            return {"id": "dep-1"}
+
+        async def decision_id(self, deployment: str, key: str) -> str:
+            seen["decision"] = (deployment, key)
+            return "dec-1"
+
+        async def evaluate_decision(self, decision: str, values: Doc) -> list[Doc]:
+            seen["values"] = values
+            return [
+                {
+                    "level": {"value": "management__L1", "type": "String"},
+                    "zm_row": {"value": 1, "type": "Integer"},
+                }
+            ]
+
+        async def delete_deployment(self, deployment: str) -> None:
+            seen["deleted"] = deployment
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: Engine())
+    held.doc["rules"] = {"rent": RENT_TABLE}
+    values = {"store_model": "kiosk"}
+    result = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert result["ok"], result
+    assert result["summary"] == "Row 1 matched in rule table 'rent'"
+    assert result["data"] == {"row": 1, "outputs": {"level": "management__L1"}}
+    assert seen == {
+        "files": ["zm_held__rule__rent.dmn"],
+        "decision": ("dep-1", "zm_held__rule__rent"),
+        "values": values,
+        "deleted": "dep-1",
+    }

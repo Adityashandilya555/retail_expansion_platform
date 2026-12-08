@@ -42,9 +42,10 @@ from zm_api.errors import (
 from zm_compiler import process_key
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
+from zm_schema import rules as rule_tables
 from zm_schema.blocks import tasks_in
 from zm_schema.errors import loc_to_path
-from zm_schema.models import Condition, FieldType, Id, NotifyRule, StatusDef
+from zm_schema.models import Condition, FieldDef, FieldType, Id, NotifyRule, RuleTable, StatusDef
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -229,6 +230,25 @@ class FlowSchedule(_Edit):
     """`{"every": "P1M", "starts": "2026-01-01" (optional), "for_each": {"flow": <flow>,
     "status": "completed"|"open"|"any"} (optional), "copy_fields": [<field>, ...] (optional)}`;
     null removes the schedule."""
+
+
+class RuleTableIn(_Edit):
+    key: str
+    """The table's key (a letter, then letters, digits or _), as rule steps, conditions and
+    approvers name it."""
+    table: dict[str, Any] | None
+    """{name, inputs: [field key…], outputs: [{key, type, options}], hit, rows: [{when, then}]}.
+    `type`: text, number, yes_no, select (with options) or group (a candidate group such as
+    `finance__L3`, for an approver). `hit`: `first` (the first matching row wins) or `unique`
+    (rows may not overlap). `when`: one cell per input, `{op: "any"}` or a condition op with its
+    value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
+    `is_true`, `is_false`); `then`: every output's value. null removes the table."""
+
+
+class RuleTableTry(_Args):
+    key: str
+    values: dict[str, Any]
+    """The table's inputs by field key, as a form fills them."""
 
 
 class LevelIn(_Args):
@@ -964,38 +984,40 @@ def _stage_keys(doc: Doc, flow: Doc) -> set[str]:
     return {s["key"] for s in flat_stages(doc, flow)} | {e["key"] for e in flow["stages"]}
 
 
-def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
-    """(pointer, task) for every task of every flow, and of every sub-flow."""
+def _tasks(doc: Doc, *, steps: bool = False) -> Iterator[tuple[str, Doc]]:
+    """(pointer, task) for every task of every flow, and of every sub-flow; `steps`: start-case
+    and rule steps too."""
     holders = [(_ptr("subflows", k), sub) for k, sub in doc.get("subflows", {}).items()]
     holders += [(_ptr("flows", fi), flow) for fi, flow in enumerate(doc["flows"])]
     for base, holder in holders:
         for si, stage in enumerate(holder["stages"]):
             if "use" in stage:  # a use holds the sub-flow's tasks, listed once under it
                 continue
-            yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"])
+            yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"], steps)
 
 
-def _seq_tasks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
+def _seq_tasks(at: str, items: list[Doc], steps: bool = False) -> Iterator[tuple[str, Doc]]:
     """(pointer, task) for every task of a sequence, those in its blocks included (#215)."""
     for i, item in enumerate(items):
         here = f"{at}/{i}"
         if "lanes" in item:
             for li, lane in enumerate(item["lanes"]):
-                yield from _seq_tasks(f"{here}/lanes/{li}", lane)
+                yield from _seq_tasks(f"{here}/lanes/{li}", lane, steps)
         elif "branches" in item:
             for bi, branch in enumerate(item["branches"]):
-                yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"])
-            yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []))
-        elif "start_case" in item:  # a step has no performer or form (#223)
-            continue
+                yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"], steps)
+            yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []), steps)
+        elif "start_case" in item or "rule" in item:  # a step: no performer or form (#223, #228)
+            if steps:
+                yield here, item
         elif "parallel" in item:  # a draft from before #215
             yield from ((f"{here}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
         else:
             yield here, item
 
 
-def _task(doc: Doc, task_id: str) -> tuple[str, Doc]:
-    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == task_id), None)
+def _task(doc: Doc, task_id: str, *, steps: bool = False) -> tuple[str, Doc]:
+    found = next(((at, t) for at, t in _tasks(doc, steps=steps) if t["id"] == task_id), None)
     if found is None:
         raise NotFound(f"No task '{task_id}'")
     return found
@@ -1099,9 +1121,9 @@ def _splice(at: str, items: list[Doc]) -> Patch:
 
 
 def _take(doc: Doc, task_id: str) -> Patch:
-    """Takes a task out of its stage. A lane it leaves empty goes; a block left with one lane
-    becomes that lane's steps (#215)."""
-    path, _ = _task(doc, task_id)
+    """Takes a task (or a start-case or rule step) out of its stage. A lane it leaves empty goes;
+    a block left with one lane becomes that lane's steps (#215)."""
+    path, _ = _task(doc, task_id, steps=True)
     group, _, j = path.rpartition("/parallel/")
     if group:  # a draft from before #215
         siblings = JsonPointer(group).resolve(doc)["parallel"]
@@ -1318,6 +1340,33 @@ def update_date_rule(doc: Doc, a: DateRuleChanges) -> Patch:
 
 def remove_date_rule(doc: Doc, a: DateRuleRef) -> Patch:
     return [{"op": "remove", "path": _date_rule(doc, a.key)}]
+
+
+def set_rule_table(doc: Doc, a: RuleTableIn) -> Patch:
+    held = doc.get("rules", {})
+    if a.table is not None:
+        if not held:
+            return [{"op": "add", "path": "/rules", "value": {a.key: a.table}}]
+        return [{"op": "add", "path": _ptr("rules", a.key), "value": a.table}]
+    if a.key not in held:
+        raise NotFound(f"No rule table '{a.key}'")
+    if found := rule_tables.uses(doc, a.key):
+        raise Conflict(f"Rule table '{a.key}' is used at: {', '.join(found)}")
+    if len(held) == 1:  # no `rules` left: the draft compiles as one that never had any
+        return [{"op": "remove", "path": "/rules"}]
+    return [{"op": "remove", "path": _ptr("rules", a.key)}]
+
+
+def explain_rule_table(doc: Doc, a: RuleTableIn) -> str:
+    """Rows a `first` table never reaches: a warning, not an error (issue 228)."""
+    try:
+        table = RuleTable.model_validate(a.table)
+        fields = {k: FieldDef.model_validate(f) for k, f in doc.get("fields", {}).items()}
+    except (ValidationError, TypeError):
+        return ""  # the draft's validation says what is wrong
+    return "; ".join(
+        p.message for p in rule_tables.table_problems(table, fields, set()) if p.warning
+    )
 
 
 def set_schedule(doc: Doc, a: FlowSchedule) -> Patch:
@@ -2738,6 +2787,21 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
     return _ok(f"A case of '{a.flow}' walked on the sandbox", trace.model_dump())
 
 
+async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
+    if a.key not in (await _draft(ctx))[0].get("rules", {}):
+        raise NotFound(f"No rule table '{a.key}' in the draft")
+    _, release = await _compiled(ctx)
+    engine = sandbox.client()
+    if engine is None:
+        return {"ok": False, "summary": NO_SANDBOX}
+    try:
+        found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
+    finally:
+        await engine.aclose()
+    said = f"Row {found['row']} matched" if found["row"] else "No row matched"
+    return _ok(f"{said} in rule table '{a.key}'", found)
+
+
 async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
     doc = (await _draft(ctx))[0]
     try:
@@ -2960,6 +3024,21 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Removed date rule: {a.key}",
         strict=False,
     ),
+    "set_rule_table": Tool(
+        "Set or remove (table null) a rule table: a matrix such as region × category × amount →"
+        " approver level, that would otherwise take many branches. A rule step"
+        " ({id, name, rule: <key>}, add_step) looks a case up in it; then a condition"
+        " {rule, output, is} reads an output, and an approval step can go to"
+        " {rule, output} (a group output). Its inputs must be filled before the rule step. Removing"
+        " a table a step, condition or approver uses is refused.",
+        RuleTableIn,
+        edit=set_rule_table,
+        summary=lambda a: (
+            f"Set rule table: {a.key}" if a.table is not None else f"Removed rule table: {a.key}"
+        ),
+        explain=explain_rule_table,
+        strict=False,  # the table is free-form; the draft's validation checks it
+    ),
     "set_schedule": Tool(
         "Make a flow start a case by itself every period (a recurring case), or with `for_each`"
         " one per case of another flow (e.g. a quarterly audit of each completed store); null"
@@ -3115,7 +3194,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"
-        " (`start_case`: flow, map, wait). With wait the stage waits until that case ends.",
+        " (`start_case`: flow, map, wait), or one that looks the case up in a rule table"
+        " ({id, name, rule: <key>}, set_rule_table). With wait the stage waits until that case"
+        " ends.",
         StepIn,
         edit=add_step,
         summary=lambda a: f"Added step: {a.step.get('name', a.step.get('id', ''))}",
@@ -3204,7 +3285,7 @@ TOOLS: dict[str, Tool] = {
         strict=False,  # `into` (#215) is past the strict tools' cap on nullable parameters
     ),
     "remove_task": Tool(
-        "Remove a task from its stage.",
+        "Remove a task, or a start-case or rule step, from its stage.",
         TaskToRemove,
         edit=remove_task,
         summary=lambda a: f"Removed task: {a.task_id}",
@@ -3485,6 +3566,14 @@ TOOLS: dict[str, Tool] = {
         CaseScript,
         read=simulate_case,
         strict=False,  # the form values are free-form
+    ),
+    "test_rule_table": Tool(
+        "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
+        " you give (its inputs by field key) and answers the row that matched (from 1, null for"
+        " none) and its outputs. Nothing reaches the client's own engine.",
+        RuleTableTry,
+        read=test_rule_table,
+        strict=False,  # the values are free-form
     ),
     "explain_flow": Tool(
         "The flow in plain words: who starts it, each stage and what it waits for, each step and"

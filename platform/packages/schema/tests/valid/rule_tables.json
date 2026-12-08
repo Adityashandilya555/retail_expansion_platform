@@ -1,0 +1,99 @@
+{
+  "schema_version": 4,
+  "org": {
+    "departments": [
+      {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "Executive"}]},
+      {
+        "key": "finance",
+        "name": "Finance",
+        "levels": [{"n": 1, "name": "Analyst"}, {"n": 2, "name": "Manager"}, {"n": 3, "name": "Head"}]
+      },
+      {"key": "management", "name": "Management", "levels": [{"n": 1, "name": "GM"}, {"n": 2, "name": "CEO"}]}
+    ]
+  },
+  "flows": [
+    {
+      "key": "capex",
+      "name": "Capex request",
+      "case_label": "Request",
+      "case_code": {"pattern": "CX-{seq:4}"},
+      "start": {"performers": [{"department": "bd", "level": 1}], "form": "request"},
+      "stages": [
+        {
+          "key": "approval",
+          "name": "Approval",
+          "department": "finance",
+          "tasks": [
+            {"id": "pick_approver", "name": "Pick the approver", "rule": "approver_matrix"},
+            {
+              "id": "confirm",
+              "name": "Confirm the request",
+              "performer": {"initiator": true},
+              "approval": {
+                "chain": [{"approver": {"rule": "approver_matrix", "output": "level"}}],
+                "allow_self": false
+              }
+            },
+            {
+              "key": "big_ticket",
+              "name": "Big ticket?",
+              "branches": [
+                {
+                  "label": "Board pack",
+                  "when": {"rule": "approver_matrix", "output": "level", "is": "management__L2"},
+                  "steps": [
+                    {
+                      "id": "board_pack",
+                      "name": "Prepare the board pack",
+                      "performer": {"department": "management", "level": 1}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "region": {
+      "type": "select",
+      "label": "Region",
+      "options": [{"id": "north", "label": "North"}, {"id": "south", "label": "South"}]
+    },
+    "category": {
+      "type": "select",
+      "label": "Category",
+      "options": [{"id": "it", "label": "IT"}, {"id": "retail", "label": "Retail"}]
+    },
+    "amount": {"type": "currency", "label": "Amount (INR)"}
+  },
+  "forms": {
+    "request": {
+      "sections": [
+        {
+          "key": "request",
+          "title": "Request",
+          "rows": [[{"field": "region", "span": 4}, {"field": "category", "span": 4}, {"field": "amount", "span": 4}]]
+        }
+      ]
+    }
+  },
+  "rules": {
+    "approver_matrix": {
+      "name": "Capex approver matrix",
+      "inputs": ["region", "category", "amount"],
+      "outputs": [{"key": "level", "type": "group"}],
+      "hit": "first",
+      "rows": [
+        {
+          "when": [{"op": "eq", "value": "north"}, {"op": "eq", "value": "it"}, {"op": "gt", "value": 1000000}],
+          "then": {"level": "finance__L3"}
+        },
+        {"when": [{"op": "any"}, {"op": "any"}, {"op": "gt", "value": 5000000}], "then": {"level": "management__L2"}},
+        {"when": [{"op": "any"}, {"op": "any"}, {"op": "any"}], "then": {"level": "finance__L2"}}
+      ]
+    }
+  }
+}

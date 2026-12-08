@@ -124,6 +124,8 @@ def approver_name(
     if "relative" in a:
         up = int(a["up"])
         return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"
+    if "rule" in a:  # issue 228: the group a rule table gave
+        return f"Chosen by rule table {a['rule']}"
     return fields.get(a["from_field"], a["from_field"])
 
 

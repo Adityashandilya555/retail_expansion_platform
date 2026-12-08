@@ -14,6 +14,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula
+from zm_schema import rules as rule_tables
 from zm_schema.conditions import (
     LIST,
     MAX_DEPTH,
@@ -56,6 +57,9 @@ from zm_schema.models import (
     RejectTo,
     RelativeApprover,
     RolePerformer,
+    RuleApprover,
+    RuleOutputRule,
+    RuleStep,
     Section,
     Sla,
     Stage,
@@ -345,6 +349,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "from_field"), msg)
         elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
             check_relative(a, path, unit)
+        elif isinstance(a, RuleApprover):
+            table = doc.rules.get(a.rule)
+            out = next((o for o in table.outputs if o.key == a.output), None) if table else None
+            if table is None:
+                err(join(path, "rule"), f"unknown rule table '{a.rule}'")
+            elif out is None or out.type != "group":
+                err(join(path, "output"), f"'{a.output}' is not a group output of '{a.rule}'")
 
     def check_audience(visible_to: list[str] | None, path: str) -> None:
         """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
@@ -593,6 +604,37 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
     all_stage_keys = {s.key for s in units_stages}
     unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
+    unreadable |= {rule_tables.var(k, o.key) for k, tb in doc.rules.items() for o in tb.outputs}
+
+    # ── rule tables (#228) ──
+    org_groups = {group_id(d, n) for d, ns in levels.items() for n in ns}
+    org_groups |= {role_group(k) for k in role_keys}
+    for rk, table in doc.rules.items():
+        rp = join("rules", rk)
+        check_text(table.name, join(rp, "name"))
+        for problem in rule_tables.table_problems(table, doc.fields, org_groups):
+            if not problem.warning:
+                err(join(rp, problem.path), problem.message)
+        for ii, key in enumerate(table.inputs):
+            if rules and key in unreadable:
+                err(join(rp, "inputs", ii), f"'{key}' {UNREADABLE_WHY}: rename the field")
+        for oi, o in enumerate(table.outputs):
+            if (name := rule_tables.var(rk, o.key)) in doc.fields:
+                err(join(rp, "outputs", oi, "key"), f"'{name}' is a field key too: rename one")
+
+    def check_rule_output(c: RuleOutputRule, path: str, decided: set[str]) -> None:
+        table = doc.rules.get(c.rule)
+        out = next((o for o in table.outputs if o.key == c.output), None) if table else None
+        if table is None:
+            err(join(path, "rule"), f"unknown rule table '{c.rule}'")
+        elif out is None:
+            err(join(path, "output"), f"'{c.output}' is not an output of rule table '{c.rule}'")
+        elif bad := rule_tables.output_problem(
+            out.type, [x.id for x in out.options or []], org_groups, c.is_
+        ):
+            err(join(path, "is"), bad)
+        elif rules and f"rule:{c.rule}" not in decided:
+            err(join(path, "rule"), f"no step looks up rule table '{c.rule}' before this point")
 
     def check_rule(
         cond: Condition,
@@ -644,6 +686,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "outcome.task"), f"task '{task}' is not decided before this point")
             elif outcome not in outcomes_of[task]:
                 err(join(path, "outcome.is"), f"'{outcome}' is not an outcome of task '{task}'")
+        elif isinstance(c, RuleOutputRule):
+            check_rule_output(c, path, decided)
         elif isinstance(c, LegacyRule):
             if rules:
                 err(path, "a schema v1 rule the migration couldn't type: rewrite it as a condition")
@@ -953,7 +997,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(ip, "id"),
                             f"'{item.id}' is a stage key too: both would set {item.id}_result",
                         )
-                if isinstance(item, Task | StartCaseStep):
+                if isinstance(item, RuleStep):
+                    check_text(item.name, join(ip, "name"))
+                    starts.add(item.id)
+                    tasks_by_stage.setdefault(stage.key, set()).add(f"rule:{item.rule}")
+                    if item.rule not in doc.rules:
+                        err(join(ip, "rule"), f"unknown rule table '{item.rule}'")
+                if isinstance(item, Task | StartCaseStep | RuleStep):
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1109,6 +1159,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if step.when is not None:
                     check_rule(step.when, join(at, "when"), before | mine, decided | {t.id})
                 a = step.approver
+                if rules and isinstance(a, RuleApprover) and f"rule:{a.rule}" not in decided:
+                    err(
+                        join(at, "approver.rule"),
+                        f"no step looks up rule table '{a.rule}' before this approval",
+                    )
                 if (
                     rules
                     and isinstance(a, FieldApprover)
@@ -1157,6 +1212,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
+                elif isinstance(item, RuleStep):
+                    table = doc.rules.get(item.rule)
+                    for key in table.inputs if table and rules else []:
+                        if key in doc.fields and key not in before:
+                            msg = f"input '{key}' of '{item.rule}' is filled after this step"
+                            err(join(ip, "rule"), msg)
+                    decided.add(f"rule:{item.rule}")
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)

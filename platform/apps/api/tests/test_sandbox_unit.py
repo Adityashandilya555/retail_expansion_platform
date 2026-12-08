@@ -2,8 +2,10 @@
 refusal comes back as the engine's messages, and a flow reads in plain words."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,6 +20,8 @@ from zm_schema import migrate
 
 from .test_operaton_client import PARSE_REFUSAL
 from .test_publish_unit import matrix_retail
+
+RULES = Path(__file__).parents[3] / "packages" / "schema" / "tests" / "valid" / "rule_tables.json"
 
 BASE = "http://sandbox.test:8080/engine-rest"
 run = asyncio.run
@@ -512,3 +516,51 @@ def test_explain_reads_start_case_steps_and_people_from_a_field() -> None:
         lines
     )
     assert "    - Review: one of the people in Reviewers" in lines
+
+
+def test_explain_reads_rule_steps_their_approvers_and_conditions() -> None:
+    """Issue 228: a rule step, an approval to the group a rule table gives, a rule's output."""
+    flow = json.loads(RULES.read_text())
+    assert sandbox.explain(flow, "capex").splitlines()[2:] == [
+        "  - Pick the approver: looks the case up in rule table approver_matrix",
+        "  - Confirm the request: whoever started the case",
+        "    then approved by: the level rule table approver_matrix gives; not by whoever"
+        " submitted it",
+        "  - Big ticket? (the first that holds):",
+        "    - Board pack, if rule table approver_matrix gave level management__L2:",
+        "      - Prepare the board pack: Management L1",
+        "    - Otherwise: go on",
+    ]
+
+
+def test_evaluating_a_rule_table_deploys_finds_its_decision_and_reads_the_row() -> None:
+    """Issue 228: the decision of this deployment (others may share its key), evaluated with the
+    values as typed variables; no row matched is row null."""
+    release = compile(migrate(json.loads(RULES.read_text())), "pilot")
+    base = "http://sandbox/engine-rest"
+    with respx.mock(base_url=base) as mock:
+        mock.get("/deployment").respond(json=[])
+        mock.post("/deployment/create").respond(json={"id": "dep-1"})
+        decisions = mock.get(
+            "/decision-definition",
+            params={"deploymentId": "dep-1", "key": "zm_pilot__rule__approver_matrix"},
+        ).respond(json=[{"id": "dec-1"}])
+        evaluate = mock.post("/decision-definition/dec-1/evaluate")
+        evaluate.side_effect = [
+            httpx.Response(200, json=[{"level": {"value": "finance__L3"}, "zm_row": {"value": 1}}]),
+            httpx.Response(200, json=[]),
+        ]
+        mock.delete("/deployment/dep-1").respond(204)
+        engine = OperatonClient(base, auth=("u", "p"), client="sandbox")
+        values = {"region": "north", "category": "it", "amount": 1_200_000}
+        got = asyncio.run(sandbox.test_rule(engine, "pilot", release, "approver_matrix", values))
+        none = asyncio.run(sandbox.test_rule(engine, "pilot", release, "approver_matrix", {}))
+    assert got == {"row": 1, "outputs": {"level": "finance__L3"}}
+    assert none == {"row": None, "outputs": {}}
+    assert decisions.called
+    sent = json.loads(evaluate.calls[0].request.content)["variables"]
+    assert sent == {
+        "region": {"value": "north", "type": "String"},
+        "category": {"value": "it", "type": "String"},
+        "amount": {"value": 1_200_000, "type": "Long"},
+    }

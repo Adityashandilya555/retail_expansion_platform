@@ -3489,7 +3489,8 @@ export interface components {
             version: number;
             /**
              * Warnings
-             * @description Roles a flow uses that nobody holds yet; shown after Publish, never blocking.
+             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
+             *     Publish, never blocking.
              * @default []
              */
             warnings: string[];
