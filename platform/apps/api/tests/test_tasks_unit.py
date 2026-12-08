@@ -1295,3 +1295,50 @@ def test_a_barred_user_reads_the_step_but_may_not_claim_or_submit_it(
     ctx = SimpleNamespace(operaton=Engine(), db=SimpleNamespace(connect=lambda: Conn()))
     view = asyncio.run(tasks.open_task(ctx, me, "t"))  # type: ignore[arg-type]
     assert view.editable is False and view.read_only_reason == tasks.SELF_APPROVAL
+
+
+# --- S3-55: the six types the app draws now --------------------------------------------------
+
+TYPES_FORM = {"schema": json.loads((FIXTURES / "site_types.schema.json").read_text())}
+SITE = {"site_name": "Andheri West", "facilities": ["parking"]}
+
+
+@pytest.mark.parametrize(
+    ("values", "path", "message"),
+    [
+        ({"facilities": []}, "/facilities", "Required"),
+        (
+            {"lease_lock_in": {"from": "2030-03-31", "to": "2027-04-01"}},
+            "/lease_lock_in",
+            "The end is before the start",
+        ),
+        (
+            {"site_address": {"text": "12 SV Road, 01234", "pin": "01234"}},
+            "/site_address/pin",
+            "Enter a 6-digit PIN code",
+        ),
+        ({"rent_escalation": 101}, "/rent_escalation", "At most 100"),
+        ({"fit_out_share": 5}, "/fit_out_share", "At least 10"),
+        ({"noc_note": "seen"}, "/noc_note", "Not a field of this form"),  # info: no value
+    ],
+)
+def test_each_new_type_is_a_422_at_its_field(
+    values: dict[str, Any], path: str, message: str
+) -> None:
+    with pytest.raises(FormInvalid) as e:
+        tasks._validate(TYPES_FORM, {**SITE, **values})
+    assert {f.path: f.message for f in e.value.errors} == {path: message}
+
+
+def test_the_new_types_pass_and_an_address_stored_as_text_still_reads() -> None:
+    tasks._validate(
+        TYPES_FORM,
+        {
+            **SITE,
+            "lease_lock_in": {"from": "2027-04-01", "to": "2030-03-31"},
+            "rent_escalation": 5,
+            "fit_out_share": 12.5,
+            "footfall": 4,
+            "site_address": {"text": "12 SV Road, Andheri West, Mumbai"},  # before S3-55
+        },
+    )

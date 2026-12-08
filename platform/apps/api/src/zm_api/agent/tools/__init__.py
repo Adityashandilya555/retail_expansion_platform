@@ -728,6 +728,9 @@ class NewField(_Edit):
     formula: str
     """computed: arithmetic over this form's number, currency, percent and computed fields, and
     `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
+    help: str
+    """Guidance shown under the field's input, and an `info` field's text (its only content):
+    paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -757,6 +760,10 @@ class FieldChanges(_Edit):
     formula: str
     """computed: arithmetic over this form's number, currency, percent and computed fields, and
     `sum(<line_items field>)`; "" = none (sending "" removes it)."""
+    help: str
+    """Guidance shown under the field's input, and an `info` field's text (its only content):
+    paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none (sending ""
+    removes it)."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -2307,7 +2314,7 @@ def _field_rules(a: NewField | FieldChanges) -> Doc:
 def add_field(doc: Doc, a: NewField) -> Patch:
     field = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if"})
     field |= _field_rules(a)
-    for empty in ("options", "template_rows", "seed_from", "formula", *_field_rules(a)):
+    for empty in ("options", "template_rows", "seed_from", "formula", "help", *_field_rules(a)):
         if not field[empty]:
             del field[empty]
     return _new_field(doc, a.key, field)
@@ -2315,7 +2322,7 @@ def add_field(doc: Doc, a: NewField) -> Patch:
 
 def update_field(doc: Doc, a: FieldChanges) -> Patch:
     values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if"})
-    for unset in ("seed_from", "formula"):  # "" = none: removed, never stored empty
+    for unset in ("seed_from", "formula", "help"):  # "" = none: removed, never stored empty
         values[unset] = values[unset] or None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a))
 
