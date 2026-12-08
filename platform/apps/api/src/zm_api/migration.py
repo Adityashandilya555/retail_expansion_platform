@@ -51,6 +51,7 @@ from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
+from zm_schema.rules import var as rule_var
 
 _PARALLEL = 8
 """Operaton calls in flight at once while reading the cases' activity trees."""
@@ -261,6 +262,29 @@ def _required_notes(
     return out
 
 
+def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[str, str]]:
+    """#228: each variable a rule approver of `flow` reads, with its table's name and default
+    row's group: what the approval falls back to when the variable is unset."""
+    out: dict[str, tuple[str, str]] = {}
+    tables = workflow.get("rules") or {}
+    stack = [flow]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+        elif isinstance(node, dict):
+            stack += node.values()
+            table = tables.get(node.get("rule"))
+            if table and "output" in node and "is" not in node:
+                rows = table.get("rows", [])
+                row = next(
+                    (r for r in rows if all(c.get("op", "any") == "any" for c in r["when"])), {}
+                )
+                group = (row.get("then") or {}).get(node["output"], "")
+                out[rule_var(node["rule"], node["output"])] = (table.get("name", ""), group)
+    return out
+
+
 async def _assess(
     operaton: OperatonClient,
     plans: Plans,
@@ -359,6 +383,14 @@ async def _assess(
             )
         except UnprocessableContent as e:
             out.problems.append(e.detail or str(e))
+    # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
+    # step, its approvals go to the table's default row
+    for name, (table, group) in _rule_approvers(new.workflow, new_flow).items():
+        if await operaton.variable(case.process_instance_id, name) is None:
+            out.notes.append(
+                f"No step looked up {table} for it: approvals it picks go to {group}, the "
+                "default row, unless a step ahead looks it up"
+            )
     return out
 
 

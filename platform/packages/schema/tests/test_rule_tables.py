@@ -42,6 +42,8 @@ def test_unique_overlapping_rows_are_an_error_naming_both(doc: dict[str, Any]) -
 def test_unique_rows_that_meet_only_at_an_open_bound_do_not_overlap(doc: dict[str, Any]) -> None:
     t = table(doc)
     t["hit"] = "unique"
+    # no default row below: confirm's approval goes to a fixed level instead
+    stage(doc)[1]["approval"]["chain"][0]["approver"] = {"department": "finance", "level": 2}
     t["rows"] = [
         {
             "when": [{"op": "any"}, {"op": "any"}, {"op": "gt", "value": 10}],
@@ -196,3 +198,33 @@ def test_uses_lists_every_reader_but_the_table_itself(doc: dict[str, Any]) -> No
         "/flows/0/stages/0/tasks/2/branches/0/when",
     ]
     assert uses(copy.deepcopy(doc), "nope") == []
+
+
+def test_an_input_of_a_type_no_cell_tests_is_an_error_not_a_crash(doc: dict[str, Any]) -> None:
+    """A date input is reported once; its cells aren't checked against ops it has none of."""
+    doc["fields"]["start"] = {"type": "date", "label": "Start"}
+    t = table(doc)
+    t["inputs"].append("start")
+    for row in t["rows"]:
+        row["when"].append({"op": "gt", "value": 1})
+    assert "rules.approver_matrix.inputs[3]: a rule table can't test a date field" in messages(doc)
+
+
+def test_a_table_that_picks_an_approver_needs_a_default_row(doc: dict[str, Any]) -> None:
+    """Its group is the engine's candidate groups, which can't be empty: no match falls back to
+    the row whose every cell is `any`."""
+    table(doc)["rows"].pop()
+    assert messages(doc) == [
+        "flows[0].stages[0].tasks[1].approval.chain[0].approver.rule: 'approver_matrix' picks an"
+        " approver: give it a default row, every cell 'any'"
+    ]
+
+
+def test_zm_row_is_reserved_for_the_matched_row(doc: dict[str, Any]) -> None:
+    t = table(doc)
+    t["outputs"].append({"key": "zm_row", "type": "number"})
+    for row in t["rows"]:
+        row["then"]["zm_row"] = 42
+    assert "rules.approver_matrix.outputs[1].key: 'zm_row' is reserved for the matched row" in (
+        messages(doc)
+    )

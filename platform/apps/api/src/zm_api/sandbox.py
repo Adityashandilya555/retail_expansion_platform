@@ -401,7 +401,13 @@ async def _path(engine: OperatonClient, key: str) -> list[str]:
     """Every activity of the case and its stages, by start time, named."""
     acts: list[Json] = []
     for inst in await engine.history_instances(key):
-        for kind in ("userTask", "exclusiveGateway", "parallelGateway", "callActivity"):
+        for kind in (
+            "userTask",
+            "businessRuleTask",
+            "exclusiveGateway",
+            "parallelGateway",
+            "callActivity",
+        ):
             acts += await engine.history_activities(inst["id"], kind)
     acts.sort(key=lambda a: (a.get("startTime") or "", a.get("id") or ""))
     return [a.get("activityName") or a["activityId"] for a in acts]

@@ -42,6 +42,7 @@ from zm_schema.models import (
     SubflowUse,
     Task,
 )
+from zm_schema.rules import default_row
 from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     FIELD_KEY,
@@ -691,8 +692,13 @@ class _Compiler:
             who = a.from_field if any(e in label for e in ("${", "#{")) else label
             return f"{t.name}: approval by {who}", {"assignee": f"${{{a.from_field}}}"}
         if isinstance(a, RuleApprover):  # #228: the group the table gave, set by its rule step
-            name = self.wf.rules[a.rule].name
-            return f"{t.name}: approval by {name}", {"groups": f"${{{rule_var(a.rule, a.output)}}}"}
+            table = self.wf.rules[a.rule]
+            row = default_row(table)
+            assert row is not None  # the validator's rule
+            # unset (the step was skipped, or the case moved here past it) or null: the default
+            got = f"execution.getVariable('{rule_var(a.rule, a.output)}')"
+            groups = f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"
+            return f"{t.name}: approval by {table.name}", {"groups": groups}
         assert isinstance(a, DeptLevel)
         dept = next(d for d in self.wf.org.departments if d.key == a.department)
         return (

@@ -195,7 +195,8 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         link = step.approval["chain"][step.ids.index(task_def_key)]
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         fields = tasks.field_labels(workflow, workflow.get("fields", {}))
-        return f"{step.task['name']}: {approvals.approver_name(link, names, fields)} approval"
+        who = approvals.approver_name(link, names, fields, step.rules)
+        return f"{step.task['name']}: {who} approval"
     for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
             if t["id"] == task_def_key:

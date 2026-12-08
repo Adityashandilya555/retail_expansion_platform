@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from zm_schema.conditions import CONTROL, NUMBER, TEXT, value_problem
-from zm_schema.models import FieldCondition, FieldDef, RuleCell, RuleTable
+from zm_schema.models import FieldCondition, FieldDef, RuleCell, RuleRow, RuleTable
 
 CELL_OPS: dict[str, tuple[str, ...]] = {
     **{t: ("any", "eq", "gt", "gte", "lt", "lte", "between") for t in NUMBER},
@@ -29,6 +29,8 @@ FEEL_WORDS = frozenset(
     " between return".split()
 )
 """FEEL keywords: an input field so named couldn't be read by the table."""
+ROW = "zm_row"
+"""The DMN output holding the matched row's number, from 1: no table output may take it."""
 
 
 def var(rule: str, output: str) -> str:
@@ -50,6 +52,12 @@ def uses(doc: Any, key: str) -> list[str]:
         elif isinstance(node, list):
             stack += [(f"{at}/{i}", v) for i, v in enumerate(node)]
     return sorted(found)
+
+
+def default_row(table: RuleTable) -> RuleRow | None:
+    """The first row whose every cell is `any`: what the table gives when nothing else matches,
+    and what an approver it picks falls back to when its step never ran (`compile.approver`)."""
+    return next((r for r in table.rows if all(c.op == "any" for c in r.when)), None)
 
 
 # ── a table's own problems ───────────────────────────────────────────────────
@@ -106,11 +114,13 @@ def table_problems(
             out.append(Problem(f"inputs[{i}]", f"'{key}' is a FEEL word: rename the field"))
         elif key in table.inputs[:i]:
             out.append(Problem(f"inputs[{i}]", f"'{key}' is an input twice"))
-        types.append(f.type if f is not None else "")
+        types.append(f.type if f is not None and f.type in CELL_OPS else "")
     keys = [o.key for o in table.outputs]
     for i, o in enumerate(table.outputs):
         if o.key in keys[:i]:
             out.append(Problem(f"outputs[{i}].key", f"duplicate output '{o.key}'"))
+        if o.key == ROW:
+            out.append(Problem(f"outputs[{i}].key", f"'{ROW}' is reserved for the matched row"))
         if (o.type == "select") != bool(o.options):
             msg = (
                 "a select output needs options" if o.type == "select" else "only select has options"

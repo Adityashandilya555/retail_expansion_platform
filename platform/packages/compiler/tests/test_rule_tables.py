@@ -63,7 +63,10 @@ def test_a_rule_step_is_a_business_rule_task_whose_outputs_are_plain_variables()
         t for t in root.iter(f"{BPMN}userTask") if t.get("id").startswith("confirm__appr_")
     )
     assert approval.get("id") == "confirm__appr_rule_approver_matrix_level"
-    assert approval.get(f"{OPERATON}candidateGroups") == "${approver_matrix__level}"
+    assert approval.get(f"{OPERATON}candidateGroups") == (
+        "${execution.getVariable('approver_matrix__level') != null"
+        " ? execution.getVariable('approver_matrix__level') : 'finance__L2'}"
+    )
     # the inputs reach the engine from the start form that fills them (D5)
     assert r.routing_vars["start:capex"][2:] == ["region", "category", "amount"]
 
@@ -80,12 +83,12 @@ def test_a_condition_reads_the_output_null_safe() -> None:
     [
         ({"op": "any"}, ""),
         ({"op": "eq", "value": 5}, "5"),
-        ({"op": "ne", "value": "a"}, 'not("a")'),
+        ({"op": "ne", "value": "a"}, 'not(null, "a")'),
         ({"op": "gte", "value": 1.5}, ">= 1.5"),
         ({"op": "lt", "value": -2}, "< -2"),
         ({"op": "between", "value": [1, 10]}, "[1..10]"),
         ({"op": "in", "value": ["a", "b"]}, '"a", "b"'),
-        ({"op": "not_in", "value": ["a", "b"]}, 'not("a", "b")'),
+        ({"op": "not_in", "value": ["a", "b"]}, 'not(null, "a", "b")'),
         ({"op": "is_true"}, "true"),
         ({"op": "is_false"}, "false"),
     ],
@@ -104,6 +107,7 @@ def test_feel_literals_have_no_exponent_and_refuse_quotes() -> None:
 def test_a_unique_table_compiles_with_its_hit_policy() -> None:
     d = rule_doc()
     d["rules"]["approver_matrix"]["hit"] = "unique"
-    d["rules"]["approver_matrix"]["rows"] = d["rules"]["approver_matrix"]["rows"][:1]
+    # its approver needs a default row: the only row
+    d["rules"]["approver_matrix"]["rows"] = d["rules"]["approver_matrix"]["rows"][2:]
     r = compile(migrate(d), "pilot")
     assert b'hitPolicy="UNIQUE"' in r.bpmn["zm_pilot__rule__approver_matrix.dmn"]

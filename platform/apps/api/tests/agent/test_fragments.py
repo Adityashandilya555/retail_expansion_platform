@@ -304,3 +304,46 @@ def test_a_reused_department_missing_a_needed_level_is_refused(held: SimpleNames
     )
     assert result["ok"] is False
     assert result["summary"] == "Department legal here has no level 2; add it first"
+
+
+def _capex() -> Doc:
+    import json
+    from pathlib import Path
+
+    here = Path(__file__).resolve().parents[4] / "packages/schema/tests/valid/rule_tables.json"
+    return json.loads(here.read_text())
+
+
+def test_a_flow_comes_with_the_rule_tables_it_reads_and_their_inputs() -> None:
+    """#228: the rule step, approver and branch name `approver_matrix`: it comes along, with
+    its input fields."""
+    src = _capex()
+    doc = {"org": copy.deepcopy(src["org"]), "flows": []}
+    pick = SimpleNamespace(flow="capex", stage=None)
+    out = fragments.plan(doc, src, pick, SimpleNamespace(flow="capex", after=[]), None)
+    for what in ("rule table approver_matrix", "field region", "field category", "field amount"):
+        assert what in out.added
+    assert {"op": "add", "path": "/rules", "value": src["rules"]} in out.patch
+
+
+def test_a_rule_table_the_draft_has_otherwise_is_renamed_with_its_readers() -> None:
+    import jsonpatch
+
+    from zm_schema import validate
+
+    src = _capex()
+    doc = copy.deepcopy(src)
+    doc["rules"]["approver_matrix"]["rows"][2]["then"]["level"] = "finance__L1"
+    pick = SimpleNamespace(flow="capex", stage=None)
+    into = SimpleNamespace(flow="capex2", after=[])
+    with pytest.raises(Exception, match="approver_matrix"):
+        fragments.plan(doc, src, pick, into, None)
+    out = fragments.plan(doc, src, pick, into, "p")
+    assert out.remaps["approver_matrix"] == "p_approver_matrix"
+    merged = jsonpatch.apply_patch(doc, out.patch)
+    assert merged["rules"]["p_approver_matrix"] == src["rules"]["approver_matrix"]
+    pick_step, confirm, decision = merged["flows"][1]["stages"][0]["tasks"]
+    assert pick_step["rule"] == "p_approver_matrix"
+    assert confirm["approval"]["chain"][0]["approver"]["rule"] == "p_approver_matrix"
+    assert decision["branches"][0]["when"]["rule"] == "p_approver_matrix"
+    assert validate(merged) == []

@@ -375,6 +375,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "rule"), f"unknown rule table '{a.rule}'")
             elif out is None or out.type != "group":
                 err(join(path, "output"), f"'{a.output}' is not a group output of '{a.rule}'")
+            elif rule_tables.default_row(table) is None:
+                # the engine's candidate groups can't be empty: no match, a skipped step or a
+                # migrated case falls back to the default row's group
+                msg = f"'{a.rule}' picks an approver: give it a default row, every cell 'any'"
+                err(join(path, "rule"), msg)
 
     def check_audience(visible_to: list[str] | None, path: str) -> None:
         """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""

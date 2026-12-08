@@ -48,7 +48,7 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${CLIENT}/draft/validate`]: () => json([]),
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
-      json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, blocks: [], theme: null, accent: null }),
+      json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, blocks: [], theme: null, accent: null }),
     [`GET ${CLIENT}/draft/changes`]: (r) => json(log().slice(0, Number(new URL(r.url).searchParams.get("limit") ?? 100))),
     ...routes,
   };

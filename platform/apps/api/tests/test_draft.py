@@ -2,9 +2,11 @@
 the insert-only trigger against the pilot vault (`pytest -m integration` after dev-up.sh)."""
 
 import asyncio
+import copy
 import json
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, get_args
 
 import jsonpatch
@@ -228,10 +230,25 @@ def test_no_difference_between_draft_and_live_is_an_empty_diff() -> None:
         "stages": {"added": [], "removed": [], "changed": []},
         "tasks": {"added": [], "removed": [], "changed": []},
         "fields": {"added": [], "removed": [], "changed": []},
+        "rules": {"added": [], "removed": [], "changed": []},
         "blocks": [],
         "theme": None,
         "accent": None,
     }
+
+
+def test_the_diff_names_changed_rule_tables_and_rule_steps() -> None:
+    """#228: a table's row, or a rule step at a stage's end, changes what Publish ships."""
+    path = Path(__file__).parents[3] / "packages/schema/tests/valid/rule_tables.json"
+    wf = json.loads(path.read_text())
+    draft = copy.deepcopy(wf)
+    draft["rules"]["approver_matrix"]["rows"][0]["then"]["level"] = "finance__L1"
+    found = drafts.diff(live(wf), draft)
+    assert found.rules.model_dump() == {"added": [], "removed": [], "changed": ["approver_matrix"]}
+    draft = copy.deepcopy(wf)
+    tasks = draft["flows"][0]["stages"][0]["tasks"]
+    tasks.append({"id": "again", "name": "Again", "rule": "approver_matrix"})
+    assert drafts.diff(live(wf), draft).stages.changed == ["capex.approval"]
 
 
 def test_one_added_field_is_the_whole_diff() -> None:
@@ -439,6 +456,7 @@ def test_the_diff_is_against_the_active_release(pilot: Clients) -> None:
         "stages": {"added": [], "removed": [], "changed": []},
         "tasks": {"added": [], "removed": [], "changed": []},
         "fields": {"added": [], "removed": [], "changed": []},
+        "rules": {"added": [], "removed": [], "changed": []},
         "blocks": [],
         "theme": None,
         "accent": None,

@@ -467,3 +467,16 @@ def test_a_case_at_an_unmapped_join_is_told_to_wait_for_its_other_lane() -> None
     ]
     old_doc = v3_of(release(2).workflow)
     assert assess(AtJoin(), old_doc=old_doc).problems == []  # renamed: it moves
+
+
+def test_a_rule_approver_falls_back_to_its_tables_default_row() -> None:
+    """#228: what a moved case's approval goes to when no rule step looked the table up."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parents[3] / "packages/schema/tests/valid/rule_tables.json"
+    wf = json.loads(path.read_text())
+    assert migration._rule_approvers(wf, wf["flows"][0]) == {
+        "approver_matrix__level": ("Capex approver matrix", "finance__L2")
+    }
+    assert migration._rule_approvers(wf, None) == {}

@@ -840,13 +840,37 @@ def test_the_deployed_decision_table_decides_as_written(
     assert (hit["zm_row"]["value"], hit["level"]["value"]) == (row, level)
 
 
+def test_a_blank_input_matches_no_ne_cell(rest, deploy) -> None:
+    """`ne` on a blank (null) input is false, as in a condition: the default row decides."""
+    wf = json.loads(RULES.read_text())
+    wf["rules"]["approver_matrix"]["rows"][0]["when"][0] = {"op": "ne", "value": "south"}
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    body = deploy(compile(doc(wf), slug), "rule-table-null-test")
+    [found] = rest.get(
+        "/decision-definition",
+        params={"deploymentId": body["id"], "key": f"zm_{slug}__rule__approver_matrix"},
+    ).json()
+    values = _engine_variables({"region": None, "category": "it", "amount": 12 * LAKH})
+    result = rest.post(f"/decision-definition/{found['id']}/evaluate", json={"variables": values})
+    assert result.status_code == 200, result.text
+    assert [h["level"]["value"] for h in result.json()] == ["finance__L2"]
+
+
 @pytest.mark.parametrize(
-    ("region", "amount", "group"),
-    [("north", 12 * LAKH, "finance__L3"), ("south", 60 * LAKH, "management__L2")],
+    ("region", "amount", "group", "cleared"),
+    [
+        ("north", 12 * LAKH, "finance__L3", False),
+        ("south", 60 * LAKH, "management__L2", False),
+        # as for a skipped step or a case moved past it: the default row's group
+        ("north", 12 * LAKH, "finance__L2", True),
+    ],
 )
-def test_a_case_goes_to_the_level_the_rule_table_gives(rest, deploy, region, amount, group) -> None:
+def test_a_case_goes_to_the_level_the_rule_table_gives(
+    rest, deploy, region, amount, group, cleared
+) -> None:
     """The rule step sets `approver_matrix__level` before the task; its approval step goes to
-    that group; and a branch reading the output runs the board pack only for management."""
+    that group (the default row's when it is null); and a branch reading the output runs the
+    board pack only for management."""
     release = compile(doc(json.loads(RULES.read_text())), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "rule-table-case-test")
     business_key = f"CX-{uuid.uuid4().hex[:6]}"
@@ -865,6 +889,9 @@ def test_a_case_goes_to_the_level_the_rule_table_gives(rest, deploy, region, amo
         },
     )
     assert started.status_code == 200, started.text
+    if cleared:
+        var = f"/process-instance/{started.json()['id']}/variables/approver_matrix__level"
+        assert rest.put(var, json={"value": None, "type": "Null"}).status_code == 204
     complete(rest, business_key, "confirm")
     step = "confirm__appr_rule_approver_matrix_level"
     found = eventually(

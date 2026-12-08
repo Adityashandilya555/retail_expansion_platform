@@ -5,10 +5,11 @@ makes it undoable), so an invalid import changes nothing.
 
 Copied with the pick: every task's form and the fields of those forms; the fields rules
 (`route`, `skip_if`) and performers read; the departments and roles it names, only when the
-draft lacks them (an existing key is reused, never remapped); a sub-flow a pick uses. An id
-(stage, task, field, form, sub-flow) the draft has already with a *different* definition is
-renamed `<prefix>_<id>` everywhere the copy refers to it; a field, form or sub-flow with the same
-definition is reused.
+draft lacks them (an existing key is reused, never remapped); a sub-flow a pick uses; the rule
+tables (#228) its rule steps, approvers and conditions name, with their input fields and the
+groups they give. An id (stage, task, field, form, sub-flow, rule table) the draft has already
+with a *different* definition is renamed `<prefix>_<id>` everywhere the copy refers to it; a
+field, form, sub-flow or rule table with the same definition is reused.
 """
 
 import copy
@@ -20,7 +21,7 @@ from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_compiler.compile import IDENT
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import blocks_in, is_block, sequences, tasks_in
+from zm_schema.blocks import blocks_in, is_block, sequences, steps_in, tasks_in
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -45,6 +46,7 @@ class _Maps:
     subflows: dict[str, str]
     stages: dict[str, str]
     tasks: dict[str, str]
+    rules: dict[str, str]
 
 
 def _tasks(stage: Doc) -> list[Doc]:
@@ -69,6 +71,21 @@ def _sub(rule: Any, fields: dict[str, str]) -> Any:
     return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
 
 
+def _rule_refs(node: Any) -> list[Doc]:
+    """Every rule step, rule approver and rule-output condition (#228) in `node`: the dicts
+    naming a rule table under `rule`."""
+    out, stack = [], [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, list):
+            stack += x
+        elif isinstance(x, dict):
+            if isinstance(x.get("rule"), str):
+                out.append(x)
+            stack += x.values()
+    return out
+
+
 def _performers(value: Any) -> list[Doc]:
     return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
 
@@ -84,6 +101,7 @@ class _Needs:
         self.roles: list[str] = []
         self.levels: list[tuple[str, int]] = []
         """(department, level) pairs the pick names."""
+        self.rules: list[str] = []
         self._depts = {d["key"] for d in src["org"]["departments"]}
         self._roles = {r["key"]: r for r in src["org"].get("roles", [])}
 
@@ -121,6 +139,21 @@ class _Needs:
         if isinstance(rule, dict):
             self.level(rule.get("initiator_at_least", {}))
 
+    def rule_table(self, key: str) -> None:
+        table = self.src.get("rules", {}).get(key)
+        if table is None or key in self.rules:
+            return
+        self.rules.append(key)
+        for name in table["inputs"]:
+            self.field(name)
+        groups = {o["key"] for o in table["outputs"] if o["type"] == "group"}
+        for row in table["rows"]:
+            for g in (str(row["then"].get(o, "")) for o in groups):
+                if g.startswith("role__"):
+                    self.role(g.removeprefix("role__"))
+                elif (d := g.rpartition("__L"))[1] and d[2].isdigit():
+                    self.level({"department": d[0], "level": int(d[2])})
+
     def form(self, key: Any) -> None:
         form = self.src.get("forms", {}).get(key)
         if form is None or key in self.forms:
@@ -151,6 +184,8 @@ class _Needs:
         for b in blocks_in(stage["tasks"]):  # a decision's branch rules (#215)
             for br in b.get("branches", []):
                 self.rule(br.get("when"))
+        for ref in _rule_refs(stage):
+            self.rule_table(ref["rule"])
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -179,6 +214,11 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
         out["after"] = [m.stages.get(k, k) for k in out.get("after", [])]
     for t in _tasks(out) if "tasks" in out else []:
         _rename_task(t, m)
+    for step in steps_in(out.get("tasks")):
+        if "start_case" in step or "rule" in step:
+            step["id"] = m.tasks.get(step["id"], step["id"])
+    for ref in _rule_refs(out):
+        ref["rule"] = m.rules.get(ref["rule"], ref["rule"])
     return out
 
 
@@ -375,7 +415,8 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     collided: list[str] = []
     have_fields, have_forms = doc.get("fields", {}), doc.get("forms", {})
     have_subs = doc.get("subflows") or {}
-    maps = _Maps({}, {}, {}, {}, {})
+    have_rules = doc.get("rules") or {}
+    maps = _Maps({}, {}, {}, {}, {}, {})
 
     def taken(kind: dict[str, str], old: str) -> None:
         collided.append(old)
@@ -388,6 +429,9 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         form = _rename_form(src["forms"][key], maps.fields)
         if key in have_forms and have_forms[key] != form:
             taken(maps.forms, key)
+    for key in needs.rules:
+        if key in have_rules and have_rules[key] != _rename_table(src["rules"][key], maps):
+            taken(maps.rules, key)
     reused: set[str] = set()
     for key, sub in used.items():
         renamed = {**sub, "stages": [_rename_stage(s, maps, after=False) for s in sub["stages"]]}
@@ -396,12 +440,15 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         elif key in have_subs:
             taken(maps.subflows, key)
     stage_keys = {k for f in doc["flows"] for k in _keys(doc, f)}
-    task_ids = {t["id"] for f in doc["flows"] for s in flat_stages(doc, f) for t in _tasks(s)}
+    # a rule or start-case step's id is a task id too (#228)
+    task_ids = {
+        t["id"] for f in doc["flows"] for s in flat_stages(doc, f) for t in steps_in(s["tasks"])
+    }
     fresh = list(entries) + [s for k, sub in used.items() if k not in reused for s in sub["stages"]]
     for s in fresh:
         if s["key"] in stage_keys:
             taken(maps.stages, s["key"])
-        for t in _tasks(s) if "tasks" in s else []:
+        for t in steps_in(s["tasks"]) if "tasks" in s else []:
             if t["id"] in task_ids:
                 taken(maps.tasks, t["id"])
     if collided and not prefix:
@@ -411,6 +458,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         (maps.fields, have_fields),
         (maps.forms, have_forms),
         (maps.subflows, have_subs),
+        (maps.rules, have_rules),
         (maps.stages, stage_keys),
         (maps.tasks, task_ids),
     )
@@ -437,6 +485,11 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         for k, sub in used.items()
         if k not in reused
     }
+    rules = {
+        maps.rules.get(k, k): _rename_table(src["rules"][k], maps)
+        for k in needs.rules
+        if k not in have_rules or k in maps.rules
+    }
     new_entries = [_rename_stage(e, maps, after=pick.flow is not None) for e in entries]
     depts = [d for d in src["org"]["departments"] if d["key"] in needs.departments]
     have_depts = {d["key"] for d in doc["org"]["departments"]}
@@ -455,6 +508,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         ("fields", fields, doc.get("fields")),
         ("forms", forms, doc.get("forms")),
         ("subflows", subflows, doc.get("subflows")),
+        ("rules", rules, doc.get("rules")),
     ):
         if values and have is None:
             patch.append({"op": "add", "path": f"/{section}", "value": values})
@@ -480,8 +534,16 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         + [f"department {d['key']}" for d in new_depts]
         + [f"role {r['key']}" for r in new_roles]
         + [f"subflow {k}" for k in subflows]
+        + [f"rule table {k}" for k in rules]
     )
-    remaps = {**maps.fields, **maps.forms, **maps.subflows, **maps.stages, **maps.tasks}
+    remaps = {
+        **maps.fields,
+        **maps.forms,
+        **maps.subflows,
+        **maps.rules,
+        **maps.stages,
+        **maps.tasks,
+    }
     return Imported(patch, added, {k: v for k, v in remaps.items() if k != v}, dropped)
 
 
@@ -498,6 +560,12 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
         out["seed_from"] = m.fields.get(out["seed_from"], out["seed_from"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
+    return out
+
+
+def _rename_table(table: Doc, m: _Maps) -> Doc:
+    out = copy.deepcopy(table)
+    out["inputs"] = [m.fields.get(k, k) for k in out["inputs"]]
     return out
 
 

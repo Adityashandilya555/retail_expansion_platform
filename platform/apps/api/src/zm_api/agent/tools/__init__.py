@@ -245,6 +245,10 @@ class RuleTableIn(_Edit):
     `is_true`, `is_false`); `then`: every output's value. null removes the table."""
 
 
+class RuleTableRef(_Args):
+    key: str
+
+
 class RuleTableTry(_Args):
     key: str
     values: dict[str, Any]
@@ -1112,7 +1116,7 @@ def _insert_at(doc: Doc, flow: str, stage: str, before: str | None) -> str:
     at = _stage(doc, flow, stage)
     if before is None:
         return f"{at}/tasks/-"
-    path, _ = _task(doc, before)
+    path, _ = _task(doc, before, steps=True)
     if not path.startswith(f"{at}/tasks/"):
         raise NotFound(f"No task '{before}' in stage '{stage}'")
     return path
@@ -1182,6 +1186,34 @@ def _hit(department: Any, level: Any, key: str, n: int | None) -> bool:
     return department == key and (n is None or level == n)
 
 
+def _rule_groups(doc: Doc) -> Iterator[tuple[Doc, str, str]]:
+    """(holder, key, phrase) for each department level group a rule table (#228) gives or a
+    rule-output condition compares to: `holder[key]` is a `<dept>__L<n>` string, maybe."""
+    tables = doc.get("rules", {})
+    groups = {
+        k: {o["key"] for o in t["outputs"] if o["type"] == "group"} for k, t in tables.items()
+    }
+    for k, t in tables.items():
+        for ri, row in enumerate(t["rows"]):
+            for o in groups[k] & row["then"].keys():
+                yield row["then"], o, f"rule table {k} (row {ri + 1})"
+    stack: list[Any] = [{x: v for x, v in doc.items() if x != "rules"}]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+        elif isinstance(node, dict):
+            stack += node.values()
+            if "is" in node and node.get("output") in groups.get(node.get("rule"), ()):
+                yield node, "is", f"a condition on rule table {node['rule']}"
+
+
+def _level_of(group: Any, key: str) -> int | None:
+    """n of a `<key>__L<n>` group, else None."""
+    n = group.removeprefix(f"{key}__L") if isinstance(group, str) else ""
+    return int(n) if n != group and n.isdigit() else None
+
+
 def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
     for entry in entries or []:
         try:
@@ -1249,6 +1281,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     for item in doc.get("apps", {}).get("nav", []):
         if _audience_hit(item["visible_to"], key, n):
             uses.append(f"menu item '{item['page']}'")
+    for holder, at, phrase in _rule_groups(doc):
+        if (got := _level_of(holder[at], key)) is not None and n in (None, got):
+            if phrase not in uses:
+                uses.append(phrase)
     return uses
 
 
@@ -1689,14 +1725,14 @@ def add_step(doc: Doc, a: StepIn) -> Patch:
 
 
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
-    at, task = _task(doc, a.task_id)
+    at, task = _task(doc, a.task_id, steps=True)
     return _set(at, task, a.model_dump(exclude={"task_id"}))
 
 
 def move_task(doc: Doc, a: TaskMove) -> Patch:
     if a.into is not None:
         return move_task_into(doc, a)
-    _, task = _task(doc, a.task_id)
+    _, task = _task(doc, a.task_id, steps=True)
     out = _take(doc, a.task_id)
     at = _insert_at(jsonpatch.apply_patch(doc, out), a.flow, a.stage, a.before)
     return [*out, {"op": "add", "path": at, "value": task}]
@@ -2126,6 +2162,9 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
             pg["visible_to"] = entries(pg["visible_to"])
     for item in doc.get("apps", {}).get("nav", []):
         item["visible_to"] = entries(item["visible_to"])
+    for holder, at, _ in list(_rule_groups(doc)):
+        if (n := _level_of(holder[at], key)) in move:
+            holder[at] = f"{key}__L{move[n]}"
 
 
 def explain_renumber(doc: Doc, a: Renumber) -> str:
@@ -2477,6 +2516,16 @@ def overview(doc: Doc) -> Doc:
             ]
             for k, form in sorted(doc.get("forms", {}).items())
         },
+        "rules": {
+            k: {
+                "name": t["name"],
+                "inputs": t["inputs"],
+                "outputs": [o["key"] for o in t["outputs"]],
+                "rows": len(t["rows"]),
+                "used_at": rule_tables.uses(doc, k),
+            }
+            for k, t in sorted(doc.get("rules", {}).items())
+        },
     }
 
 
@@ -2489,7 +2538,8 @@ def brief(t: Doc) -> Doc:
         "sla" if t.get("sla") or t.get("approval", {}).get("sla") else "",
     ]
     flags = ",".join(p for p in parts if p)
-    return {"id": t["id"], "name": t["name"], **({"flags": flags} if flags else {})}
+    more = {"rule": t["rule"]} if "rule" in t else {}  # a rule step (#228)
+    return {"id": t["id"], "name": t["name"], **more, **({"flags": flags} if flags else {})}
 
 
 def _stage_brief(s: Doc) -> Doc:
@@ -2539,7 +2589,15 @@ async def get_overview(ctx: ClientContext, _: NoArgs) -> Result:
 
 async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok(f"Task {a.task_id}", _task(doc, a.task_id)[1], draft_sha256=sha)
+    return _ok(f"Task {a.task_id}", _task(doc, a.task_id, steps=True)[1], draft_sha256=sha)
+
+
+async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
+    doc, sha = await _draft(ctx)
+    table = doc.get("rules", {}).get(a.key)
+    if table is None:
+        raise NotFound(f"No rule table '{a.key}' in the draft")
+    return _ok(f"Rule table {a.key}", table, draft_sha256=sha)
 
 
 async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
@@ -2929,7 +2987,15 @@ TOOLS: dict[str, Tool] = {
         NoArgs,
         read=get_overview,
     ),
-    "get_task": Tool("One task as the draft holds it.", TaskRef, read=get_task),
+    "get_task": Tool(
+        "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
+    ),
+    "get_rule_table": Tool(
+        "One rule table as the draft holds it, every row: read it before set_rule_table, which"
+        " replaces the whole table.",
+        RuleTableRef,
+        read=get_rule_table,
+    ),
     "get_flow": Tool(
         "One flow as the draft holds it: every stage and every task in full (performer, form,"
         " show, outcomes, approval, rules and route).",

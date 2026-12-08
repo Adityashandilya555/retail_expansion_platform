@@ -16,10 +16,8 @@ from xml.sax.saxutils import escape, quoteattr
 from zm_compiler.bpmn import NAMESPACE, CompileError
 from zm_schema.conditions import CONTROL
 from zm_schema.models import FieldDef, RuleCell, RuleTable
-from zm_schema.rules import FEEL_UNSAFE
+from zm_schema.rules import FEEL_UNSAFE, ROW
 
-ROW = "zm_row"
-"""The output holding the matched row's number, from 1."""
 HIT = {"first": "FIRST", "unique": "UNIQUE"}
 
 
@@ -53,7 +51,7 @@ def unary_test(cell: RuleCell) -> str:
         case "eq":
             return feel(x)
         case "ne":
-            return f"not({feel(x)})"
+            return f"not(null, {feel(x)})"  # a blank input matches no op, as in a condition
         case "gt" | "gte" | "lt" | "lte":
             sign = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[op]
             return f"{sign} {feel(x)}"
@@ -62,7 +60,7 @@ def unary_test(cell: RuleCell) -> str:
         case "in":
             return ", ".join(feel(v) for v in many)
         case "not_in":
-            return "not(" + ", ".join(feel(v) for v in many) + ")"
+            return "not(null, " + ", ".join(feel(v) for v in many) + ")"
         case "is_true" | "is_false":
             return "true" if op == "is_true" else "false"
     raise CompileError(f"unknown cell op {op!r}")  # pragma: no cover - the model's Literal

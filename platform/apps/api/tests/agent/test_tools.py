@@ -799,6 +799,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ),
         True,
     ),
+    (  # no table in the template
+        "get_rule_table",
+        {"key": "rent_matrix"},
+        lambda r: (r["ok"], r["summary"]),
+        (False, "No rule table 'rent_matrix' in the draft"),
+    ),
     (  # no table in the template: refused before the sandbox is asked
         "test_rule_table",
         {"key": "rent_matrix", "values": {}},
@@ -3327,3 +3333,79 @@ def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
         "values": values,
         "deleted": "dep-1",
     }
+
+
+def _rent_step(held: SimpleNamespace) -> None:
+    assert call(
+        held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": RENT_TABLE})
+    )["ok"]
+    step = {"id": "pick_rent_approver", "name": "Pick the rent approver", "rule": "rent"}
+    at = {"flow": "store_launch", "stage": "bd_loi", "before": None}
+    assert call(held, "add_step", sent("add_step", {**at, "step": step}))["ok"]
+
+
+def test_a_task_goes_before_a_rule_step_and_the_step_reads_and_moves(
+    held: SimpleNamespace,
+) -> None:
+    _rent_step(held)
+    args = {**ARGS["add_task"], "before": "pick_rent_approver"}
+    assert call(held, "add_task", args)["ok"]
+    assert ids(held.doc, "bd_loi")[-2:] == ["bd_check_loi", "pick_rent_approver"]
+    got = call(held, "get_task", {"task_id": "pick_rent_approver"})
+    assert got["data"] == {
+        "id": "pick_rent_approver",
+        "name": "Pick the rent approver",
+        "rule": "rent",
+    }
+    move = {
+        "task_id": "pick_rent_approver",
+        "flow": "store_launch",
+        "stage": "bd_loi",
+        "into": None,
+    }
+    moved = call(held, "move_task", sent("move_task", {**move, "before": "bd_check_loi"}))
+    assert moved["ok"], moved
+    assert ids(held.doc, "bd_loi")[-2:] == ["pick_rent_approver", "bd_check_loi"]
+
+
+def test_the_overview_lists_rule_tables_and_marks_rule_steps(held: SimpleNamespace) -> None:
+    _rent_step(held)
+    data = call(held, "get_overview", {})["data"]
+    assert data["rules"] == {
+        "rent": {
+            "name": "Rent approver",
+            "inputs": ["store_model"],
+            "outputs": ["level"],
+            "rows": 2,
+            "used_at": ["/flows/0/stages/1/tasks/2"],
+        }
+    }
+    [bd_loi] = [s for s in data["flows"][0]["stages"] if s["key"] == "bd_loi"]
+    assert bd_loi["tasks"][-1] == {
+        "id": "pick_rent_approver",
+        "name": "Pick the rent approver",
+        "rule": "rent",
+    }
+    got = call(held, "get_rule_table", {"key": "rent"})
+    assert (got["ok"], got["data"]) == (True, RENT_TABLE)
+
+
+def test_renumber_levels_rewrites_the_groups_a_rule_table_gives(held: SimpleNamespace) -> None:
+    table = copy.deepcopy(RENT_TABLE)
+    table["rows"][0]["then"]["level"] = "legal__L2"
+    assert call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))[
+        "ok"
+    ]
+    top = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
+    top.append({"name": "Legal Trainee", "scope": None})
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
+        "ok"
+    ]
+    move = [{"from_n": 3, "to_n": 1}, {"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 3}]
+    result = call(
+        held, "renumber_levels", sent("renumber_levels", {"department": "legal", "mapping": move})
+    )
+    assert result["ok"], result
+    assert "rule table rent (row 1)" in result["summary"]
+    rows = held.doc["rules"]["rent"]["rows"]
+    assert [r["then"]["level"] for r in rows] == ["legal__L3", "bd__L2"]
