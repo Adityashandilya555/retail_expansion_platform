@@ -6,15 +6,20 @@ import { TONE_COLORS } from "./theme";
 
 const SKELETON_ROWS = 3;
 
-/** The keys of rows that weren't there the last time the table had rows (S3-37): what a refetch
- * brought in. `null` while there are no rows to show (loading, error); the first rows bring none,
- * so a page's first load doesn't flash. */
+/** The keys of rows this table has never shown before (S3-37): what a refetch brought in. Every key
+ * the table has shown is remembered while it's mounted, so rows a search or filter hid and then
+ * shows again don't flash. Empty while there are no rows to show (loading, error) and for the first
+ * rows, so a page's first load doesn't flash. */
 function useArrived(keys: string[] | null): Set<string> {
   const joined = keys?.join("\n") ?? null;
-  const [state, setState] = useState(() => ({ joined, seen: joined, arrived: new Set<string>() }));
+  const [state, setState] = useState(() => ({ joined, seen: keys ? new Set(keys) : null, arrived: new Set<string>() }));
   if (keys && joined !== state.joined) {
-    const seen = state.seen === null ? null : new Set(state.seen.split("\n"));
-    setState({ joined, seen: joined, arrived: new Set(seen ? keys.filter((k) => !seen.has(k)) : []) });
+    const { seen } = state;
+    setState({
+      joined,
+      seen: new Set([...(seen ?? []), ...keys]),
+      arrived: new Set(seen ? keys.filter((k) => !seen.has(k)) : []),
+    });
   } else if (!keys && state.joined !== null) {
     setState({ ...state, joined: null });
   }
