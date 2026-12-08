@@ -21,7 +21,7 @@ import hashlib
 import json
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -33,6 +33,7 @@ from zm_api.drafts import NO_DRAFT, OwnedClient
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
+from zm_compiler.forms import percent_checks
 from zm_schema import group_id
 from zm_schema.blocks import tasks_in
 
@@ -101,10 +102,24 @@ def sample(field: Mapping[str, Any], n: int) -> Any:
     kind = field["type"]
     if kind in {"text", "textarea"}:
         return f"{field['label']} {n}"
-    if kind in {"number", "currency", "percent", "rating"}:
+    if kind in {"number", "currency"}:
         return n
+    if kind == "percent":  # within its bounds: its validate's, else 0-100 (S3-55)
+        bounds = percent_checks(field.get("validate"))
+        value = min(n, bounds["max"]) if "max" in bounds else n
+        return max(value, bounds["min"]) if "min" in bounds else value
+    if kind == "rating":
+        return (n - 1) % 5 + 1
+    today = datetime.now(UTC).date()
     if kind == "date":
-        return datetime.now(UTC).date().isoformat()
+        return today.isoformat()
+    if kind == "date_range":  # a three-year lock-in from today
+        end = today.replace(year=today.year + 3, day=min(today.day, 28)) - timedelta(days=1)
+        return {"from": today.isoformat(), "to": end.isoformat()}
+    if kind == "address":
+        line1, city, state, pin = f"{n} MG Road", "Bengaluru", "Karnataka", "560001"
+        text = f"{line1}, {city}, {state} {pin}"
+        return {"text": text, "line1": line1, "city": city, "state": state, "pin": pin}
     if kind == "yes_no":
         return True
     options = field.get("options") or []

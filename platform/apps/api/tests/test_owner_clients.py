@@ -10,6 +10,7 @@ import os
 import re
 import uuid
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +70,49 @@ def test_every_owner_route_refuses_a_client_users_token() -> None:
         response = api.request(method, url, headers=bearer(token("client")), json={})
         assert response.status_code == 403, (method, path)
         assert api.request(method, url, json={}).status_code == 401, (method, path)
+
+
+GB = 1024**3
+
+
+def reading(**overrides: Any) -> dict[str, Any]:
+    """A `platform.engine_history` row as the worker writes it (S3-60)."""
+    return {
+        "measured_at": "2026-12-07T03:00:00Z",
+        "operaton_bytes": 13 * GB // 10,
+        "history_bytes": 12 * GB // 10,
+        "database_bytes": 14 * GB // 10,
+        "growth_bytes_30d": 80 * 1024**2,
+        "rows_30d": 4200,
+        "disk_bytes": 8 * GB,
+        "disk_used_bytes": 2 * GB,
+        "largest": '[{"name": "act_hi_detail", "bytes": 900, "rows": 10, "rows_30d": 3}]',
+        **overrides,
+    }
+
+
+def test_the_engine_history_reading_works_out_the_disk_share() -> None:
+    out = clients.engine_history(reading())
+    assert out.disk_share == 0.25 and not out.disk_warning
+    assert out.largest[0].name == "act_hi_detail" and out.largest[0].rows_30d == 3
+    assert out.growth_bytes_30d == 80 * 1024**2
+
+
+@pytest.mark.parametrize(
+    ("disk", "used", "database", "share", "warning"),
+    [
+        (10 * GB, 7 * GB, GB, 0.7, True),  # at 70%: warn
+        (10 * GB, 69 * GB // 10, GB, 0.69, False),
+        (10 * GB, None, 8 * GB, 0.8, True),  # no used bytes: the database's size
+        (None, None, 8 * GB, None, False),  # disk unknown: no share, no warning
+    ],
+)
+def test_the_console_is_warned_at_70_percent_of_the_disk(
+    disk: int | None, used: int | None, database: int, share: float | None, warning: bool
+) -> None:
+    row = reading(disk_bytes=disk, disk_used_bytes=used, database_bytes=database, largest=[])
+    out = clients.engine_history(row)
+    assert (out.disk_share, out.disk_warning) == (share, warning)
 
 
 # --- integration: the platform database -----------------------------------------------------
@@ -321,3 +365,35 @@ def test_ready_clients_show_their_releases_newest_first(api: TestClient) -> None
 def test_an_unknown_client_is_404(api: TestClient) -> None:
     assert api.get(f"/owner/clients/{uuid.uuid4()}").status_code == 404
     assert api.post(f"/owner/clients/{uuid.uuid4()}/provisioning/retry").status_code == 404
+
+
+@pytest.mark.integration
+def test_each_client_shows_its_newest_engine_history_reading(api: TestClient) -> None:
+    """Two clients, each with its own readings: the detail shows that client's newest (S3-60)."""
+    one, two = (create(api, name=f"History {n} {RUN}").json() for n in ("one", "two"))
+    assert api.get(f"/owner/clients/{one['id']}").json()["engine_history"] is None
+    rows = [
+        (one, "2026-12-05T03:00:00+00:00", GB, GB),
+        (one, "2026-12-06T03:00:00+00:00", 2 * GB, 8 * GB),  # the newest: 2 GB used of 8
+        (two, "2026-12-06T03:00:00+00:00", 3 * GB, 4 * GB),  # 75%: warned
+    ]
+    for client, at, used, disk in rows:
+        asyncio.run(
+            sql(
+                "insert into platform.engine_history (client_id, measured_at, operaton_bytes,"
+                " history_bytes, database_bytes, rows_30d, growth_bytes_30d, disk_bytes,"
+                " disk_used_bytes, largest) values (:id, :at, 100, 90, 200, 5, 30, :disk, :used,"
+                " cast(:largest as jsonb))",
+                id=client["id"],
+                at=datetime.fromisoformat(at),
+                disk=disk,
+                used=used,
+                largest='[{"name": "act_hi_detail", "bytes": 60, "rows": 10, "rows_30d": 2}]',
+            )
+        )
+    first = api.get(f"/owner/clients/{one['id']}").json()["engine_history"]
+    assert (first["disk_share"], first["disk_warning"]) == (0.25, False)
+    assert first["history_bytes"] == 90 and first["growth_bytes_30d"] == 30
+    assert first["largest"] == [{"name": "act_hi_detail", "bytes": 60, "rows": 10, "rows_30d": 2}]
+    second = api.get(f"/owner/clients/{two['id']}").json()["engine_history"]
+    assert (second["disk_share"], second["disk_warning"]) == (0.75, True)

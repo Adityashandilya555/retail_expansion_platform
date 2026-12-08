@@ -1,7 +1,10 @@
 // jsdom lacks APIs Mantine relies on; shared by every TS project that renders @zm/ui (see vitest configs).
 import { notifications } from "@mantine/notifications";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+
+// a findBy waits 3 s, not 1: a form loads lazily (S3-55), which takes longer on a busy run
+configure({ asyncUtilTimeout: 3000 });
 
 afterEach(() => {
   cleanup();

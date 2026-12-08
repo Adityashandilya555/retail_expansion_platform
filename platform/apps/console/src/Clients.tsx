@@ -21,6 +21,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { ClientCards } from "./ClientCards";
+import { EngineHistory } from "./EngineHistory";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RunningSites } from "./RunningSites";
@@ -465,6 +466,8 @@ export function ClientPage() {
                 ]}
               />
             </Stack>
+
+            {c.status === "ready" && <EngineHistory clientName={c.name} reading={c.engine_history} />}
 
             {c.status === "ready" && <Look clientId={id} />}
 

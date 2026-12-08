@@ -60,7 +60,9 @@ afterEach(() => {
 async function openStart(): Promise<{ user: UserEvent; dialog: HTMLElement }> {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "New Site" }));
-  return { user, dialog: await screen.findByRole("dialog", { name: "New Site" }) };
+  const dialog = await screen.findByRole("dialog", { name: "New Site" });
+  await within(dialog).findByLabelText(/Site name/); // the form loads with the first one a page shows
+  return { user, dialog };
 }
 
 /** One paste per text field (keystroke by keystroke is slow on a busy runner). */
