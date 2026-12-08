@@ -6,9 +6,14 @@ instance: its interrupting event subprocess cancels every running stage and ends
 ended): that is 409 here.
 
 Hold suspends every running instance of the case (the main one and each stage, sub-flow and
-lane: they share the case's business key; a case another step opened has its own) and sets
-`case_on_hold` on the main one, which the case list reads from history. A suspended task can't be
-completed and its timers don't fire. Resume activates them again.
+lane: they share the case's business key; a case another step opened has its own, and isn't held
+with it) and sets `case_on_hold` on the main one, which the case list reads from history. A
+suspended task can't be completed and its timers don't fire; their due dates don't move, so an
+SLA that fell due while held fires on resume. Resume activates them again.
+
+`hold_case` is the hold without the permission check, for a system step (`by` None). A worker step
+is an external task of the case's own instance: complete it first, then hold, since a suspended
+instance refuses the task's complete.
 
 Like `corrections`: the engine first, then one short write recording who did it and why for the
 case's activity; a hold that fails part-way activates what it suspended.
@@ -35,13 +40,17 @@ ON_HOLD = "case_on_hold"
 HELD = "The case is on hold"
 
 
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+"""Bounded: it goes to the engine as a String variable (a varchar(4000) column)."""
+
+
 class WithdrawIn(BaseModel):
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    reason: Reason | None = None
     """Shown in the case's activity; required when the flow's `withdraw.reason_required`."""
 
 
 class HoldIn(BaseModel):
-    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    reason: Reason | None = None
 
 
 class ControlOut(BaseModel):
@@ -124,7 +133,7 @@ async def _load(
 
 
 async def _record(
-    ctx: ClientContext, case: tasks.Case, action: str, reason: str | None, user_id: UUID
+    ctx: ClientContext, case: tasks.Case, action: str, reason: str | None, user_id: UUID | None
 ) -> None:
     async with ctx.db.begin() as conn:
         await conn.execute(
@@ -165,11 +174,14 @@ async def _set_suspended(
 
 # --- the actions ---------------------------------------------------------------------------------
 
+RELIST = 5
+"""Hold lists the case's instances again after suspending, for a stage that started meanwhile."""
+
 
 async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawIn) -> ControlOut:
     """End the case as withdrawn: every open task goes. 422 at `reason` when the flow needs one,
-    409 when the case has ended. A held case is resumed first: a suspended instance takes no
-    message."""
+    409 when the case has ended. A held case is activated first (a suspended instance takes no
+    message) and held again if the withdraw doesn't go through."""
     case, workflow = await _load(ctx, user_id, code, "withdraw")
     control = control_of(workflow, case.flow, "withdraw") or {}
     if control.get("reason_required") and not body.reason:
@@ -178,41 +190,67 @@ async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawI
             errors=[FieldError(path="/reason", message="A reason is required")],
         )
     instances = await _running(ctx, case)
+    held = bool(instances[0].get("suspended"))
     await _set_suspended(ctx, instances, False)
     values = {"withdraw_reason": body.reason, "withdrawn_by": str(user_id), ON_HOLD: False}
     message = withdraw_message(process_key(ctx.client.slug, case.flow))
-    if not await ctx.operaton.correlate(message, case.process_instance_id, values):
+    ok = False
+    try:
+        ok = await ctx.operaton.correlate(message, case.process_instance_id, values)
+    finally:
+        if not ok and held:  # back on hold, as it was
+            await _set_suspended(ctx, [{**i, "suspended": False} for i in instances], True)
+    if not ok:
         raise Conflict("The case has already ended")
     await _record(ctx, case, "withdraw", body.reason, user_id)
     return ControlOut(code=code, status="withdrawn")
 
 
-async def hold(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
-    """Pause the case: its tasks can't be done and its timers wait. 409 when it is already on
-    hold or has ended."""
-    case, _ = await _load(ctx, user_id, code, "hold")
+async def hold_case(
+    ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
+) -> ControlOut:
+    """Pause the case, without a permission check (`by` None: the system). 409 when it is already
+    on hold or has ended."""
     instances = await _running(ctx, case)
     if instances[0].get("suspended"):
         raise Conflict("The case is already on hold")
-    # shortcut: a stage starting in this very moment (its async job already taken) may start after
-    # the listing, unsuspended; resume and hold again if a held case still shows a task
     await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})
+    held: list[dict[str, Any]] = []
     try:
-        await _set_suspended(ctx, instances, True)
+        batch = instances
+        for _ in range(RELIST):  # until a fresh listing finds nothing still active
+            active = [i for i in batch if not i.get("suspended")]
+            if not active:
+                break
+            await _set_suspended(ctx, active, True)
+            held += active
+            batch = await ctx.operaton.find_instances({"businessKey": case.code})
     except BaseException:
+        await _set_suspended(ctx, [{**i, "suspended": True} for i in held], False)
         await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: False})
         raise
-    await _record(ctx, case, "hold", body.reason, user_id)
-    return ControlOut(code=code, status="on_hold")
+    await _record(ctx, case, "hold", reason, by)
+    return ControlOut(code=case.code, status="on_hold")
+
+
+async def hold(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
+    """Pause the case: its tasks can't be done and its timers wait."""
+    case, _ = await _load(ctx, user_id, code, "hold")
+    return await hold_case(ctx, case, body.reason, user_id)
 
 
 async def resume(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
-    """Go on with a held case. 409 when it isn't on hold."""
+    """Go on with a held case. 409 when it isn't on hold. The flag goes first (as hold sets it
+    first), and comes back if activating fails."""
     case, _ = await _load(ctx, user_id, code, "hold")
     instances = await _running(ctx, case)
     if not instances[0].get("suspended"):
         raise Conflict("The case isn't on hold")
-    await _set_suspended(ctx, instances, False)
     await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: False})
+    try:
+        await _set_suspended(ctx, instances, False)
+    except BaseException:
+        await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})
+        raise
     await _record(ctx, case, "resume", body.reason, user_id)
     return ControlOut(code=code, status="open")

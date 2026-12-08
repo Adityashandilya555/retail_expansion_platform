@@ -53,7 +53,8 @@ def test_waits_are_timer_catch_events_on_a_date_field_or_a_duration() -> None:
     root = ET.fromstring(release.bpmn[LEGAL])
     until = root.find(".//bpmn:intermediateCatchEvent[@id='wait_start']//bpmn:timeDate", NS)
     after = root.find(".//bpmn:intermediateCatchEvent[@id='cool_off']//bpmn:timeDuration", NS)
-    assert until is not None and until.text == "${contract_start}"
+    # an empty date doesn't wait: a null timeDate fails the engine's transaction
+    assert until is not None and until.text == "${empty contract_start ? 'PT0S' : contract_start}"
     assert after is not None and after.text == "P2D"
     xml = release.bpmn[LEGAL].decode()
     assert 'sourceRef="start" targetRef="wait_start"' in xml

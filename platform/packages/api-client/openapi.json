@@ -3172,6 +3172,7 @@
           "reason": {
             "anyOf": [
               {
+                "maxLength": 1000,
                 "minLength": 1,
                 "type": "string"
               },
@@ -6628,6 +6629,7 @@
           "reason": {
             "anyOf": [
               {
+                "maxLength": 1000,
                 "minLength": 1,
                 "type": "string"
               },

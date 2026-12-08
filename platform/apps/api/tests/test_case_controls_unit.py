@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from zm_api import case_controls, cases, tasks
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
@@ -74,12 +75,22 @@ class Engine:
         self.correlates = correlates
         self.calls: list[tuple[Any, ...]] = []
 
+        self.late: dict[str, Any] | None = None
+        """An instance that appears after the first listing (a stage starting meanwhile)."""
+
     async def find_instances(self, query: dict) -> list[dict]:
         assert query == {"businessKey": "MX-0001"}
-        return self.instances
+        found = [dict(i) for i in self.instances]
+        if self.late is not None:
+            self.instances.append(self.late)
+            self.late = None
+        return found
 
     async def suspend(self, instance: str, suspended: bool) -> None:
         self.calls.append(("suspend", instance, suspended))
+        for i in self.instances:
+            if i["id"] == instance:
+                i["suspended"] = suspended
 
     async def set_variables(self, instance: str, values: dict) -> None:
         self.calls.append(("vars", instance, values))
@@ -196,8 +207,11 @@ def test_hold_suspends_every_instance_and_resume_activates_them(
         ("suspend", "pi-1", True),  # the main instance first
         ("suspend", "pi-2", True),
     ]
-    with pytest.raises(Conflict):  # nothing to resume
-        asyncio.run(case_controls.resume(ctx, RAVI, "MX-0001", case_controls.HoldIn()))
+    with pytest.raises(Conflict):  # held now: a second hold is 409
+        asyncio.run(case_controls.hold(ctx, RAVI, "MX-0001", case_controls.HoldIn()))
+    with pytest.raises(Conflict):  # an open case has nothing to resume
+        fresh = world(monkeypatch, roles=frozenset({"cfo"}))
+        asyncio.run(case_controls.resume(fresh, RAVI, "MX-0001", case_controls.HoldIn()))
 
     held = world(monkeypatch, roles=frozenset({"cfo"}), engine=Engine(held=True))
     with pytest.raises(Conflict):
@@ -205,9 +219,9 @@ def test_hold_suspends_every_instance_and_resume_activates_them(
     out = asyncio.run(case_controls.resume(held, RAVI, "MX-0001", case_controls.HoldIn()))
     assert out.status == "open"
     assert held.operaton.calls == [
+        ("vars", "pi-1", {"case_on_hold": False}),  # the flag first, as hold sets it first
         ("suspend", "pi-1", False),
         ("suspend", "pi-2", False),
-        ("vars", "pi-1", {"case_on_hold": False}),
     ]
     assert [w["a"] for w in ctx.db.writes + held.db.writes] == ["hold", "resume"]
 
@@ -237,3 +251,45 @@ def test_a_failing_suspend_puts_the_others_back(monkeypatch: pytest.MonkeyPatch)
         ("vars", "pi-1", {"case_on_hold": False}),
     ]
     assert ctx.db.writes == []
+
+
+def test_a_withdraw_that_fails_puts_a_held_case_back_on_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = world(monkeypatch, engine=Engine(held=True, correlates=False))
+    body = case_controls.WithdrawIn(reason="x")
+    with pytest.raises(Conflict):
+        asyncio.run(case_controls.withdraw(ctx, ASHA, "MX-0001", body))
+    assert [c[:3] for c in ctx.operaton.calls if c[0] == "suspend"] == [
+        ("suspend", "pi-1", False),
+        ("suspend", "pi-2", False),
+        ("suspend", "pi-1", True),
+        ("suspend", "pi-2", True),
+    ]
+    assert all(i["suspended"] for i in ctx.operaton.instances)
+    assert ctx.db.writes == []
+
+
+def test_hold_also_suspends_a_stage_that_started_meanwhile(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = Engine()
+    engine.late = {"id": "pi-3", "suspended": False}
+    ctx = world(monkeypatch, roles=frozenset({"cfo"}), engine=engine)
+    asyncio.run(case_controls.hold(ctx, RAVI, "MX-0001", case_controls.HoldIn()))
+    assert all(i["suspended"] for i in engine.instances) and len(engine.instances) == 3
+
+
+def test_a_system_hold_needs_no_permission_and_records_no_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = world(monkeypatch, controls=None)
+    out = asyncio.run(case_controls.hold_case(ctx, CASE, "rent changed", None))
+    assert out.status == "on_hold"
+    assert ctx.db.writes == [{"c": CASE.id, "a": "hold", "r": "rent changed", "u": None}]
+
+
+def test_a_reason_is_at_most_1000_characters() -> None:
+    with pytest.raises(ValidationError):
+        case_controls.WithdrawIn(reason="x" * 1001)
+    with pytest.raises(ValidationError):
+        case_controls.HoldIn(reason="x" * 1001)
+    assert case_controls.WithdrawIn(reason="x" * 1000).reason

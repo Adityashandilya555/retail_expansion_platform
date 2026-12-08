@@ -567,9 +567,12 @@ class _Compiler:
     @staticmethod
     def wait(p: Proc, step: WaitStep, nxt: str) -> None:
         """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date
-        string) or a duration from reaching it."""
+        string) or a duration from reaching it. An empty date doesn't wait (`PT0S`, which the
+        engine's due-date calendar reads as a duration): a null `timeDate` would fail the
+        transaction and leave the case stuck."""
         if step.wait.until is not None:
-            p.node(step.id, "timer", step.name, date=f"${{{step.wait.until}}}")
+            f = step.wait.until
+            p.node(step.id, "timer", step.name, date=f"${{empty {f} ? 'PT0S' : {f}}}")
         else:
             p.node(step.id, "timer", step.name, duration=step.wait.after)
         p.flow(step.id, nxt)

@@ -166,7 +166,7 @@ function Controls({ c }: { c: CaseDetail }) {
             <Button variant="default" onClick={close}>
               Cancel
             </Button>
-            <Button color="red" disabled={needsReason} loading={sending} onClick={() => void post("withdraw", reason.trim() ? { reason: reason.trim() } : {})}>
+            <Button color={TONE_COLORS.error} disabled={needsReason} loading={sending} onClick={() => void post("withdraw", reason.trim() ? { reason: reason.trim() } : {})}>
               Withdraw
             </Button>
           </Group>
@@ -228,7 +228,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 </Badge>
               )}
               {c.on_hold && (
-                <Badge variant="light" color="yellow">
+                <Badge variant="light" color={TONE_COLORS.warning}>
                   On hold
                 </Badge>
               )}

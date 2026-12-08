@@ -96,7 +96,8 @@ def stage_states(
     From `m_<stage>`: none → queued, `in progress` → open, `done` → done, `skipped` (its
     `run_if` didn't hold, issue 216) → skipped; done with `<stage>_result = rejected` (an approval
     that ends the stage) → rejected. `case_status =
-    closed:<k>` makes `k` closed and the stages after it queued. With the call activities'
+    closed:<k>` makes `k` closed and the stages after it queued; `withdrawn` closes every stage
+    not yet reached. With the call activities'
     history (`activities`), cancelled ones are closed (a parallel stage the close ended) and the
     times are filled in. Without it, a stage started when its `m_<stage>` was first set: `started`
     holds each variable's history `createTime`, which updates don't change (S2-29).
@@ -136,6 +137,8 @@ def stage_states(
             state = "closed"
         elif k in later:
             state = "queued"
+        if status == "withdrawn" and state == "queued":  # issue 220: it won't run now
+            state = "closed"
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         out.append(
             Stage(

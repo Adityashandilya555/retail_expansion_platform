@@ -233,6 +233,14 @@ class OperatonClient:
         """`POST /job/{id}/execute`: runs it now, due or not (a timer, an async continuation)."""
         await self._call("execute_job", "POST", f"job/{_id(job_id)}/execute")
 
+    async def recalculate_due(self, job_id: str) -> None:
+        """`POST /job/{id}/duedate/recalculate`: a timer's due date from its expression again, as
+        of now (`creationDateBased=false`): after the variable it reads changed."""
+        params = {"creationDateBased": "false"}
+        await self._call(
+            "recalculate_due", "POST", f"job/{_id(job_id)}/duedate/recalculate", params=params
+        )
+
     async def process_definition(self, key: str) -> Json:
         """The latest version of a process definition."""
         return await self._call("process_definition", "GET", f"process-definition/key/{_id(key)}")

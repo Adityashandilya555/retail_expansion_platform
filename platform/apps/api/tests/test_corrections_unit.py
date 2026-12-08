@@ -633,3 +633,39 @@ def test_the_case_row_is_locked_and_a_value_changed_meanwhile_is_409(
     assert ctx.db.writes == []
     assert engine.vars[("pi-1", "rent")] == engine.vars[("pi-2", "rent")] == 120000
     assert engine.vars[("pi-1", "double")] == 240000
+
+
+def test_a_corrected_date_moves_the_wait_timers_that_read_it() -> None:
+    """Issue 220 review: a wait the case reached made its timer from the old date."""
+    flows = [
+        {
+            "stages": [
+                {"tasks": [{"id": "w1", "name": "W", "wait": {"until": "start"}}]},
+                {"tasks": [{"id": "s", "start_case": {"flow": "v"}, "wait": True}]},
+                {"tasks": [{"id": "w2", "name": "W", "wait": {"after": "P1D"}}]},
+            ]
+        }
+    ]
+    sub = {"setup": {"stages": [{"tasks": [{"id": "w3", "wait": {"until": "start"}}]}]}}
+    assert corrections.waits_on(flows, "start") == {"w1"}
+    assert corrections.waits_on(sub, "start") == {"w3"}
+    moved: list[str] = []
+    queries: list[dict] = []
+
+    class Jobs:
+        async def find_instances(self, query: dict) -> list[dict]:
+            return [{"id": "pi-1"}]
+
+        async def jobs(self, query: dict) -> list[dict]:
+            queries.append(query)
+            return [{"id": f"job-{query['activityId']}"}]
+
+        async def recalculate_due(self, job_id: str) -> None:
+            moved.append(job_id)
+
+    ctx: Any = SimpleNamespace(operaton=Jobs())
+    asyncio.run(corrections._move_waits(ctx, {"flows": flows, "subflows": sub}, "start", "MX-1"))
+    assert moved == ["job-w1", "job-w3"]
+    assert queries[0] == {"processInstanceId": "pi-1", "activityId": "w1", "timers": "true"}
+    asyncio.run(corrections._move_waits(ctx, {"flows": flows}, "rent", "MX-1"))
+    assert moved == ["job-w1", "job-w3"]  # no wait reads rent

@@ -77,6 +77,15 @@ def test_closed_in_legal_from_variables() -> None:
     assert cases.case_status(variables) == "closed"
 
 
+def test_a_withdrawn_case_closes_the_stages_it_never_reached() -> None:
+    """Issue 220: the stages after a withdraw won't run, so they read closed, not queued."""
+    variables = {"case_status": "withdrawn", "m_bd_qualification": "done", "m_bd_loi": "done"}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_qualification"] == found["bd_loi"] == "done"
+    assert found["legal"] == found["closure"] == "closed"
+    assert cases.case_status(variables) == "withdrawn"
+
+
 def test_a_skipped_and_a_rejected_stage_from_variables() -> None:
     """Issue 216: a stage whose run_if didn't hold reads skipped (its gateway's marker); one an
     approval ended with `on_reject: end_stage` reads rejected, and the case stays open."""
