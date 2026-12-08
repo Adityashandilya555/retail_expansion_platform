@@ -11,6 +11,7 @@ import {
   inTableScope,
   inTile,
   overdueStage,
+  stagesOf,
   startFieldText,
   STATUS,
   tileKey,
@@ -32,7 +33,8 @@ const MAX_CHIPS = 5;
 /** case_table v1 (S1-25, #92) and v2 (S3-36): a flow's cases, e.g. the Sites list. A row opens the
  * case page. Tabs with counts (`?tab=`, default Active / Completed / Closed) split the cases as
  * kpi_strip tiles count them; the stage filter (`?stage=`) is chips with counts for a short flow and
- * a Stage dropdown of the stages holding the tab's cases for a long one. The `status_label` column
+ * a searchable Stage dropdown of the stages holding the tab's cases for a long one; a case counts
+ * and filters under every stage it is open in (parallel lanes). The `status_label` column
  * and a status Select (`?status=<key>`) show the business status (S3-33). A kpi_strip tile picked in
  * the URL (`?kpi=`, #94) shows the cases it counts instead of the tab and stage filter, so the table
  * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
@@ -75,14 +77,14 @@ export function CaseTable({ props, ui }: BlockProps) {
   const scoped = (cases.data?.rows ?? []).filter((c) => inTableScope(c, only));
   const inTab = scoped.filter((c) => !tab || inTile(tab, c, flow));
   const inView = tile ? scoped.filter((c) => inTile(tile, c, flow)) : inTab;
-  const stageOf = (c: CaseRow) => currentStage(c.stages)?.key ?? "";
-  // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them
+  // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them.
+  // A case counts under every stage it is open in (parallel lanes), so they can add up past the tab's.
   const held = new Map<string, number>();
-  for (const c of inTab) held.set(stageOf(c), (held.get(stageOf(c)) ?? 0) + 1);
+  for (const c of inTab) for (const key of stagesOf(c.stages)) held.set(key, (held.get(key) ?? 0) + 1);
   const counted = (key: string) => `${stageName(key)} (${held.get(key) ?? 0}${plus})`;
   const rows = inView.filter(
     (c) =>
-      (tile || picked.length === 0 || picked.includes(stageOf(c))) &&
+      (tile || picked.length === 0 || stagesOf(c.stages).some((key) => picked.includes(key))) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term)),
   );
   const pickTab = (key: string | null) =>
@@ -202,6 +204,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         value={picked}
         onChange={pickStages}
         clearable
+        searchable
         w={{ base: "100%", sm: 320 }}
       />
     );

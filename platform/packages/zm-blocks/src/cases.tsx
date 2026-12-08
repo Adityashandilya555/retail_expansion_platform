@@ -48,6 +48,14 @@ export function runsOf<T extends Grouped>(stages: T[]): { via: string | null; na
 export const currentStage = (stages: StageOut[]): StageOut | undefined =>
   stages.find((s) => s.state === "open") ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
 
+/** The stages the case is in: every open one (parallel lanes too), else its current stage (where
+ * it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
+ * counts under both. */
+export function stagesOf(stages: StageOut[]): string[] {
+  const open = stages.filter((s) => s.state === "open").map((s) => s.key);
+  return open.length > 0 ? open : [currentStage(stages)?.key ?? ""];
+}
+
 /** A value as text: Yes/No, a file's name, an em dash when empty. */
 export function display(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
@@ -141,12 +149,14 @@ export function tileOf(key: string | null): Tile | null {
 
 /** Whether a tile (or a case_table tab) counts the case; case_table shows exactly these cases while
  * the tile is picked. `stage` narrows a tile to cases in that stage; for `done`, to cases past it;
- * for `closed`, to cases closed in it or whose approval there rejected it (issue 216). */
+ * for `closed`, to closed cases closed in it (the close's stage, or one the close cancelled while it
+ * ran), the plain Closed tab's cases narrowed to that stage. A stage `rejected` with
+ * `on_reject: end_stage` doesn't count: only that stage ended and the case goes on (issue 216). */
 export function inTile(t: Tile | Tab, c: CaseRow, flow: Flow): boolean {
   const at = (state: StageOut["state"]) => c.stages.some((s) => s.key === t.stage && s.state === state);
   switch (t.kind) {
     case "closed":
-      return t.stage ? at("closed") || at("rejected") : c.status === "closed";
+      return c.status === "closed" && (!t.stage || at("closed"));
     case "open_cases":
     case "in_stage":
       return t.stage ? at("open") : c.status === "open";
