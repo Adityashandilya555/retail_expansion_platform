@@ -307,6 +307,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "NSO - Ready to open",
             "department": None,
             "sla_days": 5,
+            "short": None,
+            "icon": None,
             "run_if": None,
         },
         lambda d: (
@@ -1676,6 +1678,8 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
         "name": None,
         "department": None,
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": rule,
     }
     result = call(held, "update_stage", sent("update_stage", args))
@@ -1684,6 +1688,30 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
     result = call(held, "update_stage", sent("update_stage", {**args, "run_if": {}}))
     assert result["ok"], result
     assert "run_if" not in held.doc["flows"][0]["stages"][1]
+
+
+def test_update_stage_sets_and_removes_short_and_icon(held: SimpleNamespace) -> None:
+    """S3-40: the case cards' stage strip shows a stage's `short` and `icon`; "" removes them."""
+    args = {
+        "flow": "store_launch",
+        "stage": "nso",
+        "name": None,
+        "department": None,
+        "sla_days": None,
+        "short": "NSO",
+        "icon": "rocket",
+        "run_if": None,
+    }
+    result = call(held, "update_stage", sent("update_stage", args))
+    assert result["ok"], result
+    assert (stage(held.doc, "nso")["short"], stage(held.doc, "nso")["icon"]) == ("NSO", "rocket")
+    result = call(held, "update_stage", sent("update_stage", {**args, "short": "", "icon": ""}))
+    assert result["ok"], result
+    assert "short" not in stage(held.doc, "nso") and "icon" not in stage(held.doc, "nso")
+    # the schema bounds them: a long short name or an unknown icon fails validation
+    for bad in ({"short": "Ready to open!"}, {"icon": "unicorn"}):
+        refused = call(held, "update_stage", sent("update_stage", {**args, **bad}))
+        assert refused["ok"] is False, bad
 
 
 def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
@@ -2055,6 +2083,8 @@ def test_update_stage_keeps_task_performers(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": None,
     }
     result = call(held, "update_stage", sent("update_stage", args))
@@ -2368,6 +2398,8 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": None,
     }
     result = call(held, "apply_batch", batch([{"tool": "update_stage", "args": args}], "Moved NSO"))
@@ -2682,6 +2714,8 @@ def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
                 "name": "x",
                 "department": None,
                 "sla_days": None,
+                "short": None,
+                "icon": None,
                 "run_if": None,
             },
         ),

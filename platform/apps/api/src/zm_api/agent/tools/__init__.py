@@ -941,6 +941,12 @@ class StageChanges(_Edit):
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None
     """Days a case may spend in the stage; null keeps it."""
+    short: str | None
+    """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
+    null keeps it, "" removes it."""
+    icon: str | None
+    """A Lucide icon for the stage, one of the schema's stage icons (e.g. "scale", "rocket");
+    null keeps it, "" removes it."""
     run_if: dict[str, Any] | None
     """The stage runs only when this rule holds, else it is skipped and the stages after it go
     on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
@@ -2058,13 +2064,15 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     if a.department is not None:
         _department(doc, a.department)
     values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
     patch: Patch = [
         {"op": "add", "path": f"{at}/{k}", "value": v} for k, v in values.items() if v is not None
     ]
-    if a.run_if == {} and "run_if" in JsonPointer(at).resolve(doc):
-        patch.append({"op": "remove", "path": f"{at}/run_if"})
+    stage = JsonPointer(at).resolve(doc)
+    cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    patch += [{"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage]
     return patch
 
 

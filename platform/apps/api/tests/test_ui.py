@@ -110,6 +110,8 @@ def test_client_look_release_version_and_flows() -> None:
         "after": [],
         "via": None,
         "via_name": None,
+        "short": None,
+        "icon": None,
     }
     assert [s.department for s in flow.stages][:4] == ["bd", "bd", "legal", "bd"]
     # #53: the flow map's arrows, and the document checklist's slots (none hidden from BD L1)
@@ -449,3 +451,8 @@ def test_stages_without_an_after_key_are_roots() -> None:
     assert [(s.key, s.after, s.via) for s in found] == [("first", [], None), ("a", [], "kyc_step")]
     plain = {"flows": [{"key": "f", "stages": [{"key": "x", "name": "X", "department": "bd"}]}]}
     assert ui.ui_stages(plain, plain["flows"][0])[0].after == []
+    # S3-40: a stage's short name and icon reach the shell (null when unset)
+    assert (found[0].short, found[0].icon) == (None, None)
+    plain["flows"][0]["stages"][0] |= {"short": "X1", "icon": "scale"}
+    drawn = ui.ui_stages(plain, plain["flows"][0])[0]
+    assert (drawn.short, drawn.icon) == ("X1", "scale")
