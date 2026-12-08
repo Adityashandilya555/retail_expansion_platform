@@ -889,8 +889,14 @@ def test_a_case_goes_to_the_level_the_rule_table_gives(
         },
     )
     assert started.status_code == 200, started.text
-    if cleared:
-        var = f"/process-instance/{started.json()['id']}/variables/approver_matrix__level"
+    if cleared:  # the rule step set it in the stage's own process, where confirm waits
+        [confirm] = eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "confirm"},
+            ).json()
+        )
+        var = f"/process-instance/{confirm['processInstanceId']}/variables/approver_matrix__level"
         assert rest.put(var, json={"value": None, "type": "Null"}).status_code == 204
     complete(rest, business_key, "confirm")
     step = "confirm__appr_rule_approver_matrix_level"

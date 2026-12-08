@@ -111,3 +111,14 @@ def test_a_unique_table_compiles_with_its_hit_policy() -> None:
     d["rules"]["approver_matrix"]["rows"] = d["rules"]["approver_matrix"]["rows"][2:]
     r = compile(migrate(d), "pilot")
     assert b'hitPolicy="UNIQUE"' in r.bpmn["zm_pilot__rule__approver_matrix.dmn"]
+
+
+def test_the_rule_step_and_the_approval_it_picks_share_the_stage_process() -> None:
+    """The step's output parameters set `<rule>__<output>` in the stage's own process (a call
+    activity's child instance): the approval reads it there, and the case's main process holds
+    neither, so a variable set on the main instance can't stand in for it."""
+    r = compile(migrate(rule_doc()), "pilot")
+    stage = r.bpmn["zm_pilot__capex__approval.bpmn"].decode()
+    main = r.bpmn["zm_pilot__capex.bpmn"].decode()
+    assert "businessRuleTask" in stage and "approver_matrix__level" in stage
+    assert "businessRuleTask" not in main and "approver_matrix__level" not in main

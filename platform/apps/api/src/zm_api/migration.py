@@ -384,9 +384,11 @@ async def _assess(
         except UnprocessableContent as e:
             out.problems.append(e.detail or str(e))
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
-    # step, its approvals go to the table's default row
+    # step, its approvals go to the table's default row. A rule step sets its variable in its
+    # stage's own process, which hands it to the case's only when the stage ends
+    holders = [case.process_instance_id, *(c["id"] for c in children)]
     for name, (table, group) in _rule_approvers(new.workflow, new_flow).items():
-        if await operaton.variable(case.process_instance_id, name) is None:
+        if all([await operaton.variable(i, name) is None for i in holders]):
             out.notes.append(
                 f"No step looked up {table} for it: approvals it picks go to {group}, the "
                 "default row, unless a step ahead looks it up"
