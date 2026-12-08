@@ -507,6 +507,25 @@ def test_a_published_warm_look_reaches_sign_in_and_every_screen(clients: Clients
     assert ui["client"] == {"name": "Pilot", "theme": "warm", "accent": "slate"}
 
 
+def test_the_owner_sets_the_clients_kpi_scope_on_the_draft(clients: Clients) -> None:
+    """S3-41: viewer (absent), client or switchable, logged as a draft change; null clears it."""
+    asyncio.run(_seed(clients, "pilot"))
+    jwt_ = jwt.encode(
+        {"sub": str(clients.owner), "kind": "owner", "exp": 4102444800}, JWT_SECRET, "HS256"
+    )
+    owner = {"Authorization": f"Bearer {jwt_}"}
+    at = f"/owner/clients/{clients.ids['pilot']}/draft/kpi-scope"
+    with TestClient(create_app()) as api:
+        on = api.patch(at, headers=owner, json={"kpi_scope": "switchable"})
+        bad = api.patch(at, headers=owner, json={"kpi_scope": "everyone"})
+        off = api.patch(at, headers=owner, json={"kpi_scope": None})
+        log = api.get(at.replace("kpi-scope", "changes"), headers=owner).json()
+    assert (on.status_code, bad.status_code, off.status_code) == (200, 422, 200)
+    assert on.json()["workflow"]["kpi_scope"] == "switchable"
+    assert "kpi_scope" not in off.json()["workflow"]
+    assert [c["summary"] for c in log[:2]] == ["KPI scope: viewer", "KPI scope: switchable"]
+
+
 async def _seed(clients: Clients, name: str) -> None:
     async with Stack(clients) as stack:
         await seed_draft(await stack.ctx(name), "matrix-retail")

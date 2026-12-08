@@ -999,13 +999,43 @@ class Apps(_Model):
     pages: list[Page] = []
 
 
+KpiScope = Literal["viewer", "client"]
+"""Over whose cases a KPI is counted (S3-41): `viewer`, the cases the person may see (their
+level's scope, as their case list); `client`, every case of the client."""
+
+KpiScopeSetting = Literal["viewer", "client", "switchable"]
+"""The client's KPI scope (S3-41): `viewer` or `client` for everyone, or `switchable`: each
+person picks Mine (`viewer`), Department (the cases that reached their departments) or All."""
+
+
 class Kpi(_Model):
+    """A number the client app shows (blueprint §12), computed in the client's database from
+    stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
+    period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
+    `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
+    open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
+    stage."""
+
     key: Id
     label: Text
-    type: Literal["duration", "count"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
     from_: str | None = Field(default=None, alias="from")
-    """Stage key the measurement starts at."""
+    """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
+    """Stage key the measurement ends at (`count`, `duration`)."""
+    flow: str | None = None
+    """Only this flow's cases; null: every flow's."""
+    per: Literal["month", "week"] | None = None
+    """A series of one point per month or week over the range; null: the value only."""
+    compare: Literal["previous_period"] | None = None
+    """Also the value over the range just before (the tile's delta)."""
+    stat: Literal["median", "mean"] = "median"
+    """How durations are summed up."""
+    visible_to: Audience | None = Field(default=None, min_length=1)
+    """Who gets the KPI, as a nav item's (S3-41); absent: every user."""
+    scope: KpiScope | None = None
+    """Over whose cases, for this KPI only, whatever the person picks; absent: the document's
+    `kpi_scope`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -1043,6 +1073,9 @@ class WorkflowV1(_Model):
     forms: dict[str, Form] = {}
     apps: Apps = Apps()
     kpis: list[Kpi] = []
+    kpi_scope: KpiScopeSetting | None = None
+    """Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
+    `scope` wins."""
     date_rules: list[DateRule] = []
     rules: dict[Id, RuleTable] = {}
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
