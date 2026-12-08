@@ -16,6 +16,16 @@ const catalogue = JSON.parse(readFileSync(new URL("../../packages/zm-blocks/cata
 const { presets: PRESETS, accents: ACCENTS } = catalogue;
 const SCHEMES = ["light", "dark"] as const;
 
+/** The accents a preset is audited in, besides its own default (the screenshot pass). quartz, the
+ * default look, in every accent; every other look in three, taken in turn round the list, so each
+ * accent is seen on several looks without 12 × 15 page loads (S3-38). theme.test.ts proves the
+ * accent's contrast numerically on every look. */
+function accentsFor(preset: string): string[] {
+  if (preset === PRESETS[0]) return ACCENTS;
+  const at = PRESETS.indexOf(preset) * 3;
+  return [0, 1, 2].map((i) => ACCENTS[(at + i) % ACCENTS.length] as string);
+}
+
 /** `drawn`: the view's own content is on the page (a page that failed to load would pass axe).
  * `tabs`: the page has tabs (the `case` layout), each checked in turn: a hidden panel isn't. */
 type View = { name: string; path: string; drawn: (page: Page) => Promise<void>; tabs?: boolean };
@@ -88,11 +98,12 @@ async function eachTab(page: Page, view: View, check: (tab: string) => Promise<v
 for (const view of VIEWS) {
   for (const preset of PRESETS) {
     for (const scheme of SCHEMES) {
-      test(`${view.name} · ${preset} · ${scheme}: no serious axe finding in any accent`, async ({ page }, info) => {
+      test(`${view.name} · ${preset} · ${scheme}: no serious axe finding in its accents`, async ({ page }, info) => {
         await page.emulateMedia({ colorScheme: scheme });
+        // a look may start in its own scheme (S3-38): pick the scheme, as a person would
+        await page.addInitScript((picked) => localStorage.setItem("zm:color-scheme:anon", picked), scheme);
         const found: string[] = [];
-        for (const accent of ACCENTS) {
-          await show(page, view, preset, scheme, accent);
+        const check = async (accent: string) => {
           await eachTab(page, view, async (tab) => {
             const findings = await audit(page);
             const where = tab ? `${accent} ${tab}` : accent;
@@ -103,9 +114,14 @@ for (const view of VIEWS) {
             const unsure = describe(undecided(findings));
             if (unsure.length > 0) info.annotations.push({ type: "contrast to check", description: `${where}: ${unsure.join("; ")}` });
           });
+        };
+        for (const accent of accentsFor(preset)) {
+          await show(page, view, preset, scheme, accent);
+          await check(accent);
         }
-        // the sign-off's screenshots: the page's own default accent
+        // the page's own default accent: audited, and the sign-off's screenshots
         await show(page, view, preset, scheme);
+        await check("default");
         await eachTab(page, view, async (tab) => {
           const name = [view.name, tab, preset, scheme].filter(Boolean).join("-");
           await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });

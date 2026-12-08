@@ -1,13 +1,15 @@
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "./focus.css";
+import "./looks.css";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/plus-jakarta-sans";
 import "@fontsource-variable/jetbrains-mono";
 import { MantineProvider, localStorageColorSchemeManager, type MantineColorScheme } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { type Accent, type Preset, createZmTheme, isAccent, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
+import { loadDisplayFont } from "./fonts";
+import { type Accent, type Preset, createZmTheme, isAccent, presetScheme, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
 /** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key + default accent. */
 export type ZmClientLook = { theme?: string | null; accent?: string | null };
@@ -28,6 +30,10 @@ export function appearanceScope(userId?: string | null): string {
 export function accentStorageKey(userId?: string | null): string {
   return `zm:accent:${appearanceScope(userId)}`;
 }
+
+/** The client look's default scheme (`light`, `dark` or `auto`), kept for the inline script in the
+ * client app's index.html: until the person picks a scheme, the next load starts in the look's. */
+export const DEFAULT_SCHEME_KEY = "zm:default-scheme";
 
 /** Also built by the inline script in each app's index.html. */
 export function schemeStorageKey(userId?: string | null): string {
@@ -50,6 +56,14 @@ function storedAccent(userId?: string | null): string | null {
     return localStorage.getItem(accentStorageKey(userId));
   } catch {
     return null;
+  }
+}
+
+function rememberDefaultScheme(scheme: string): void {
+  try {
+    localStorage.setItem(DEFAULT_SCHEME_KEY, scheme);
+  } catch {
+    // Blocked storage: the next load starts from the system scheme until the look arrives.
   }
 }
 
@@ -90,6 +104,12 @@ export function ZmProvider({
   );
 
   useEffect(() => rememberUser(userId), [userId]);
+  // only the look's own display font reaches the browser (S3-38)
+  useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);
+  const defaultScheme = presetScheme(preset);
+  useEffect(() => {
+    if (client?.theme) rememberDefaultScheme(defaultScheme);
+  }, [client?.theme, defaultScheme]);
   const accent = resolveAccent({ user: userAccent, client: client?.accent, preset });
 
   useEffect(() => {
@@ -117,12 +137,14 @@ export function ZmProvider({
   );
 
   return (
+    // keyed on the look's default scheme too: Mantine reads the default only when it mounts, so a
+    // look that arrives (or changes) with another default starts again in it
     <MantineProvider
-      key={appearanceScope(userId)}
+      key={`${appearanceScope(userId)}:${defaultScheme}`}
       theme={theme}
       cssVariablesResolver={zmCssVariablesResolver}
       colorSchemeManager={colorSchemeManager}
-      defaultColorScheme="auto"
+      defaultColorScheme={defaultScheme}
       forceColorScheme={forceColorScheme}
       env={env}
     >

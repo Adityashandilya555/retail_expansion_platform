@@ -57,9 +57,12 @@ describe.each(Object.keys(PRESETS))("%s", (preset) => {
     expect(screen.getByRole("list", { name: "Compact stages" })).toBeDefined();
     const table = screen.getByRole("table", { name: "Sites" });
     expect(within(table).getByText("Koramangala 5th Block")).toBeDefined();
-    expect(screen.getAllByText("₹42,50,000").length).toBe(2); // the Num sample and the table row
+    // the Num sample and the table row; each look's preview draws one in light and in dark
+    const amounts = screen.getAllByText("₹42,50,000");
+    expect(amounts.filter((el) => !el.closest("[data-look-preview]")).length).toBe(2);
+    expect(amounts.length).toBe(2 + 2 * Object.keys(PRESETS).length);
     const presets = within(screen.getByRole("radiogroup", { name: "Theme preset" }));
-    expect(presets.getAllByRole("radio").map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    expect(presets.getAllByRole("radio").map((r) => r.getAttribute("aria-checked"))).toEqual(Object.keys(PRESETS).map((k) => String(k === "warm")));
     expect(screen.getByRole("button", { name: "Accent: Teal" }).getAttribute("aria-pressed")).toBe("true");
     await expectNoAxeViolations();
   });

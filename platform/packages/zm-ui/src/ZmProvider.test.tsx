@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { expectNoAxeViolations } from "./test";
-import { APPEARANCE_USER_KEY, ZmProvider, useAppearance, type ZmClientLook } from "./ZmProvider";
+import { APPEARANCE_USER_KEY, DEFAULT_SCHEME_KEY, ZmProvider, useAppearance, type ZmClientLook } from "./ZmProvider";
 
 function Probe() {
   const { accent, preset } = useAppearance();
@@ -134,6 +134,33 @@ test("the theme gives every Modal and Drawer a named close button and no second 
   );
   expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(2);
   await expectNoAxeViolations();
+});
+
+test("a look starts in its own scheme until the person picks one (S3-38)", async () => {
+  const user = userEvent.setup();
+  const first = renderApp({ theme: "espresso" });
+  expect(screen.getByTestId("probe").textContent).toBe("espresso:caramel");
+  expect(scheme()).toBe("dark");
+  expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBe("dark"); // for the pre-paint script's next load
+  await user.click(screen.getByRole("button", { name: "Appearance" }));
+  await user.click(screen.getByRole("radio", { name: "Light" }));
+  first.unmount();
+
+  renderApp({ theme: "espresso" });
+  expect(scheme()).toBe("light"); // the person's pick wins
+});
+
+test("a look that arrives after the first paint switches to its scheme", () => {
+  const view = renderApp();
+  expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBeNull(); // no client look yet: nothing kept
+  view.rerender(
+    <ZmProvider env="test" client={{ theme: "linen" }}>
+      <Probe />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("probe").textContent).toBe("linen:terracotta");
+  expect(scheme()).toBe("light");
+  expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBe("light");
 });
 
 test("signing out clears the pointer the pre-paint script reads", () => {

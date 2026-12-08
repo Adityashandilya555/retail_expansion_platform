@@ -1,5 +1,6 @@
-// The one Z-Matrix look (D19 / ADR-001): Mantine theme, curated accents and client presets.
-// This is the only file in packages/*/src allowed to hold colour literals (no-hex.test.ts).
+// The one Z-Matrix look (D19 / ADR-001, widened by D19a, S3-38): Mantine theme, curated accents and
+// client presets, each preset a complete look. This is the only file in packages/*/src allowed to
+// hold colour literals (no-hex.test.ts).
 import {
   DEFAULT_THEME,
   createTheme,
@@ -7,19 +8,117 @@ import {
   mergeMantineTheme,
   type CSSVariablesResolver,
   type MantineColorsTuple,
+  type MantineTheme,
   type MantineThemeOverride,
 } from "@mantine/core";
+import { MONO_FONT_STACK, TEXT_FONT_STACK, displayFontStack, type DisplayFontKey } from "./fonts";
 
 /** Meaning → palette for states that aren't the accent. Components take these through @zm/ui
  * (StatusPill, StageTracker, Notice, …); colour never carries meaning alone. */
 export const TONE_COLORS = { success: "green", error: "red", warning: "orange", neutral: "gray" } as const;
 
-/** Accents a user (or a client default) can pick. The first one is the default. */
-export const ACCENTS = ["slate", "blue", "indigo", "teal", "green", "copper", "plum", "pink"] as const;
+/** Accents a user (or a client default) can pick. The first one is the default. Additive only (D14):
+ * a released id is never removed or renamed, and new ones go at the end. */
+export const ACCENTS = [
+  "slate",
+  "blue",
+  "indigo",
+  "teal",
+  "green",
+  "copper",
+  "plum",
+  "pink",
+  "caramel",
+  "terracotta",
+  "brass",
+  "saffron",
+  "orchid",
+  "ocean",
+  "electric",
+] as const;
 export type Accent = (typeof ACCENTS)[number];
 
-// 10-shade palettes generated once as OKLCH ramps around a seed (shade 6 = seed) and committed as
-// literals. slate, copper and plum are seeded from the Z-Matrix kit (#496580, #9A6321, #6B4789).
+// OKLCH → sRGB (Björn Ottosson's matrices), for the ramps below.
+const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const gamma = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+const rgbOf = (hex: string) => [1, 3, 5].map((i) => linear(Number.parseInt(hex.slice(i, i + 2), 16) / 255)) as [number, number, number];
+
+/** `#rrggbb` → OKLCH [lightness, chroma, hue°]. */
+function toOklch(hex: string): [number, number, number] {
+  const [r, g, b] = rgbOf(hex);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const z = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, Math.hypot(a, z), (Math.atan2(z, a) * 180) / Math.PI];
+}
+
+/** OKLCH → `#rrggbb`, its chroma eased off until the colour is inside sRGB. */
+function oklch(L: number, C: number, H: number): string {
+  const [ca, sa] = [Math.cos((H * Math.PI) / 180), Math.sin((H * Math.PI) / 180)];
+  for (let c = C; ; c -= 0.0005) {
+    const [a, b] = [c * ca, c * sa];
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+    if (c <= 0 || rgb.every((v) => v >= -1e-4 && v <= 1 + 1e-4)) {
+      return `#${rgb.map((v) => Math.round(Math.min(1, Math.max(0, gamma(Math.min(1, Math.max(0, v))))) * 255).toString(16).padStart(2, "0")).join("")}`;
+    }
+  }
+}
+
+const tuple = (shades: string[]) => shades as unknown as MantineColorsTuple;
+const luminance = (hex: string) => rgbOf(hex).reduce((sum, c, i) => sum + c * ([0.2126, 0.7152, 0.0722][i] ?? 0), 0);
+
+/** An accent's 10 shades from its seed, the way the committed ones were made (see PALETTES): the seed
+ * darkened (lightness only, never hue) in .005 steps until shade 6 is AA as a link on a hovered row. */
+export function accentRamp(seed: string): MantineColorsTuple {
+  const [L, C, H] = toOklch(seed);
+  const ramp = (L6: number) =>
+    [0.97, 0.93, 0.87, 0.8, 0.74, (0.74 + L6) / 2, L6, L6 - 0.06, L6 - 0.12, L6 - 0.18].map((l, i) =>
+      oklch(l, C * ([0.1, 0.22, 0.42, 0.62, 0.8, 0.92, 1, 0.95, 0.88, 0.8][i] ?? 1), H),
+    );
+  let L6 = L;
+  let shades = ramp(L6);
+  while (luminance(shades[6] ?? "") > 0.15) shades = ramp((L6 -= 0.005));
+  return tuple(shades);
+}
+
+/** A look's neutrals from the palette catalogue's colours. Light (Mantine's `gray`): its page (shade 0)
+ * and border (3), the other shades at Mantine's own lightness per shade in the page's hue, at `chroma`.
+ * Dark (`dark`): its page (8), panel (7) and border (4); 5 and 6 step from the panel to the border, the
+ * text shades 0–3 at Mantine's lightness, 9 below the page; all in the panel's hue and chroma. */
+export function neutralRamps(
+  [page, border, chroma]: [page: string, border: string, chroma: number],
+  [night, panel, edge]: [page: string, panel: string, border: string],
+): { gray: MantineColorsTuple; dark: MantineColorsTuple } {
+  const [, pc, ph] = toOklch(page);
+  const gray = [0.982, 0.969, 0.942, 0.911, 0.867, 0.769, 0.643, 0.428, 0.345, 0.262].map((L, i) =>
+    i === 0 ? page : i === 3 ? border : oklch(L, i < 5 ? Math.max(pc, chroma * 0.6) : chroma, ph),
+  );
+  const [Lp, c, H] = toOklch(panel);
+  const [Lb] = toOklch(edge);
+  const [Lg] = toOklch(night);
+  const dark = [
+    ...[0.836, 0.783, 0.607, 0.521].map((L, i) => oklch(L, c * (0.6 + 0.1 * i), H)),
+    edge,
+    oklch(Lp + (Lb - Lp) * 0.62, c, H),
+    oklch(Lp + (Lb - Lp) * 0.3, c, H),
+    panel,
+    night,
+    oklch(Lg - 0.04, c, H),
+  ];
+  return { gray: tuple(gray), dark: tuple(dark) };
+}
+
+// 10-shade palettes as OKLCH ramps around a seed (shade 6 = seed): shades 0–4 at OKLCH lightness
+// .97/.93/.87/.80/.74, shade 5 halfway to the seed, 7–9 the seed's lightness less .06/.12/.18, chroma
+// rising to the seed's and easing off, hue the seed's. The first eight were generated once and
+// committed as literals; slate, copper and plum are seeded from the Z-Matrix kit (#496580, #9A6321,
+// #6B4789). The looks' accents (S3-38) are generated from the palette catalogue's seeds by
+// accentRamp, which keeps the client app's bundle small.
 // Each keeps WCAG AA 4.5:1 for filled buttons and links in light and dark (theme.test.ts).
 const PALETTES: Record<Accent, MantineColorsTuple> = {
   slate: ["#f2f5f9", "#e2e9f0", "#c9d6e3", "#adc0d3", "#96aec6", "#6e89a3", "#496580", "#3a546d", "#2c445a", "#1f3447"],
@@ -30,16 +129,53 @@ const PALETTES: Record<Accent, MantineColorsTuple> = {
   copper: ["#faf4ee", "#f3e5d8", "#e9cfb6", "#dbb691", "#d0a070", "#b58149", "#9a6321", "#855311", "#714303", "#5b3501"],
   plum: ["#f7f3fb", "#ece4f5", "#dccdec", "#cab3e0", "#ba9cd6", "#9270b0", "#6b4789", "#593875", "#482960", "#371c4c"],
   pink: ["#fff1f5", "#fddfe8", "#fac2d5", "#f2a3bf", "#ea87ac", "#cf608c", "#b03a6e", "#992b5d", "#821d4c", "#6a103c"],
+  caramel: accentRamp("#c08552"),
+  terracotta: accentRamp("#b4532a"),
+  brass: accentRamp("#c9a227"),
+  saffron: accentRamp("#d9731a"),
+  orchid: accentRamp("#b57edc"),
+  ocean: accentRamp("#1f5fa8"),
+  electric: accentRamp("#2f6fed"),
 };
 
-/** What a client preset may change: never components or layout, only these (D19). The neutrals
- * are Mantine's `gray` (light scheme) and `dark` (dark scheme) palettes; theme.test.ts enforces it. */
+/** How much the app moves (S3-37). A look sets its level (S3-38); `prefers-reduced-motion: reduce`
+ * forces `none`. Until the motion system lands the level is carried on the theme (`other.motion`)
+ * and changes nothing. */
+export const MOTION_LEVELS = ["none", "subtle", "expressive"] as const;
+export type MotionLevel = (typeof MOTION_LEVELS)[number];
+export const DEFAULT_MOTION: MotionLevel = "subtle";
+
+/** Every `Paper` and card: `flat` (as Mantine draws it), `layered` (a hairline and a soft inner
+ * gradient), `glass` (translucent over the page canvas, which it blurs). */
+export const SURFACES = ["flat", "layered", "glass"] as const;
+export type Surface = (typeof SURFACES)[number];
+/** The page canvas behind the app's content, drawn in CSS from the theme's own colours. */
+export const BACKGROUNDS = ["plain", "grid", "dots", "grain", "glow"] as const;
+export type Background = (typeof BACKGROUNDS)[number];
+export type SchemeDefault = "light" | "dark" | "auto";
+export type Density = "comfortable" | "compact";
+
+/** What a client preset may change (D19a, S3-38): its palette, display font, surface, background,
+ * default scheme, density and motion level. Never components or layout. The neutrals are Mantine's
+ * `gray` (light scheme) and `dark` (dark scheme) palettes; theme.test.ts enforces the list. */
 export type PresetOverrides = {
   gray?: MantineColorsTuple;
   dark?: MantineColorsTuple;
   /** The `md` radius: every component's default, and what `radius="md"` asks for. */
   radius?: string;
   headingsFontWeight?: string;
+  /** Page titles, the hero greeting and panel titles (every Mantine heading). Default Plus Jakarta Sans. */
+  displayFont?: DisplayFontKey;
+  /** `tinted`: the page canvas sits a step off the panels (light: gray.0 under white panels; dark:
+   * dark.8 under dark.7 panels). Default `body`: canvas and panels alike, as Mantine draws them. */
+  canvas?: "body" | "tinted";
+  surface?: Surface;
+  background?: Background;
+  /** The colour scheme until the user picks one. Default `auto` (the device's). */
+  scheme?: SchemeDefault;
+  /** `compact` tightens the spacing scale and table rows; the type scale stays. */
+  density?: Density;
+  motion?: MotionLevel;
 };
 
 export type Preset = {
@@ -53,7 +189,27 @@ export type Preset = {
 export const DEFAULT_PRESET = "quartz";
 
 /** Pre-built looks a client can choose in the owner console. Additive only (D14): a released key is
- * never removed or renamed. Each has its intent in packages/zm-ui/presets/<key>/DESIGN.md. */
+ * never removed or renamed. Each has its intent in packages/zm-ui/presets/<key>/DESIGN.md.
+ *
+ * The looks from the palette catalogue (S3-38) take their neutrals from the catalogue's page, panel
+ * and border colours: light gray.0 / white / gray.3, dark dark.8 / dark.7 / dark.4. The other shades
+ * are Mantine's own lightness per shade in the look's hue, so text and dimmed text keep quartz's
+ * contrast; a dark-first look's light scheme (and a light-first look's dark scheme) is a tinted twin. */
+/** The palette catalogue's page / panel / border per look and scheme (S3-38), as the neutrals below
+ * carry them; theme.test.ts checks each against what the look draws. */
+export const CATALOGUE_NEUTRALS: Record<string, Partial<Record<"light" | "dark", [page: string, panel: string, border: string]>>> = {
+  espresso: { dark: ["#16110e", "#211a16", "#3a2e27"] },
+  linen: { light: ["#faf6f0", "#ffffff", "#e8dfd3"] },
+  midnight: { dark: ["#0b1220", "#121b2f", "#22304a"] },
+  forest: { dark: ["#0f1a14", "#17251d", "#2a3d31"] },
+  saffron: { light: ["#fffbf2", "#ffffff", "#f0e4cc"] },
+  graphite: { light: ["#f4f4f5", "#ffffff", "#e4e4e7"], dark: ["#18181b", "#27272a", "#3f3f46"] },
+  sage: { light: ["#f5f8f5", "#ffffff", "#dce5dc"] },
+  plum_noir: { dark: ["#151018", "#1f1724", "#35283d"] },
+  harbor: { light: ["#f4f7fb", "#ffffff", "#dce4ee"] },
+  rose: { light: ["#fff6f7", "#ffffff", "#f1dde2"] },
+};
+
 export const PRESETS: Record<string, Preset> = {
   quartz: {
     key: "quartz",
@@ -74,6 +230,173 @@ export const PRESETS: Record<string, Preset> = {
       dark: ["#cdc8c2", "#bcb7b1", "#86817c", "#6d6863", "#45413e", "#3e3a37", "#312d2a", "#272320", "#221e1b", "#161411"],
       radius: "14px",
       headingsFontWeight: "600",
+    },
+  },
+  espresso: {
+    key: "espresso",
+    label: "Espresso",
+    description: "Dark roast neutrals, a caramel accent, Fraunces titles over a fine grid: for cafés and QSR.",
+    defaultAccent: "caramel",
+    overrides: {
+      // dark: page #16110E, panel #211A16, border #3A2E27; light: its warm paper twin
+      ...neutralRamps(["#fbf6f1", "#eaddd3", 0.016], ["#16110e", "#211a16", "#3a2e27"]),
+      radius: "12px",
+      headingsFontWeight: "600",
+      displayFont: "fraunces",
+      canvas: "tinted",
+      surface: "layered",
+      background: "grid",
+      scheme: "dark",
+    },
+  },
+  linen: {
+    key: "linen",
+    label: "Linen",
+    description: "Warm paper, a terracotta accent and Fraunces titles on a grain: Espresso's light twin, for lifestyle retail.",
+    defaultAccent: "terracotta",
+    overrides: {
+      // light: page #FAF6F0, panel white, border #E8DFD3; dark: Espresso's roast
+      ...neutralRamps(["#faf6f0", "#e8dfd3", 0.016], ["#16110e", "#211a16", "#3a2e27"]),
+      radius: "12px",
+      headingsFontWeight: "600",
+      displayFont: "fraunces",
+      canvas: "tinted",
+      surface: "layered",
+      background: "grain",
+      scheme: "light",
+    },
+  },
+  midnight: {
+    key: "midnight",
+    label: "Midnight",
+    description: "Deep navy, a teal accent and Space Grotesk titles on glass panels over a soft glow: for logistics and tech.",
+    defaultAccent: "teal",
+    overrides: {
+      // dark: page #0B1220, panel #121B2F, border #22304A; light: page #F4F7FB, border #DCE4EE
+      ...neutralRamps(["#f4f7fb", "#dce4ee", 0.02], ["#0b1220", "#121b2f", "#22304a"]),
+      radius: "10px",
+      headingsFontWeight: "600",
+      displayFont: "space-grotesk",
+      canvas: "tinted",
+      surface: "glass",
+      background: "glow",
+      scheme: "dark",
+      motion: "expressive",
+    },
+  },
+  forest: {
+    key: "forest",
+    label: "Forest",
+    description: "Deep green neutrals, a brass accent and Playfair Display titles on a grain: for hospitality and premium brands.",
+    defaultAccent: "brass",
+    overrides: {
+      // dark: page #0F1A14, panel #17251D, border #2A3D31; light: its pale green twin
+      ...neutralRamps(["#f4f9f5", "#d8e3d9", 0.016], ["#0f1a14", "#17251d", "#2a3d31"]),
+      radius: "12px",
+      headingsFontWeight: "600",
+      displayFont: "playfair-display",
+      canvas: "tinted",
+      surface: "layered",
+      background: "grain",
+      scheme: "dark",
+    },
+  },
+  saffron: {
+    key: "saffron",
+    label: "Saffron",
+    description: "Cream neutrals, a saffron accent and Figtree titles over a dot pattern: for Indian retail, QSR and festive brands.",
+    defaultAccent: "saffron",
+    overrides: {
+      // light: page #FFFBF2, panel white, border #F0E4CC; dark: a warm roast in the same hue
+      ...neutralRamps(["#fffbf2", "#f0e4cc", 0.02], ["#130f0a", "#1e1812", "#3a3128"]),
+      radius: "14px",
+      headingsFontWeight: "700",
+      displayFont: "figtree",
+      canvas: "tinted",
+      background: "dots",
+      scheme: "light",
+      motion: "expressive",
+    },
+  },
+  graphite: {
+    key: "graphite",
+    label: "Graphite",
+    description: "Crisp zinc neutrals, an electric blue accent, Inter titles and compact spacing: for corporate and finance.",
+    defaultAccent: "electric",
+    overrides: {
+      // light: page #F4F4F5, panel white, border #E4E4E7; dark: page #18181B, panel #27272A, border #3F3F46
+      ...neutralRamps(["#f4f4f5", "#e4e4e7", 0.005], ["#18181b", "#27272a", "#3f3f46"]),
+      radius: "6px",
+      headingsFontWeight: "600",
+      displayFont: "inter",
+      canvas: "tinted",
+      scheme: "auto",
+      density: "compact",
+    },
+  },
+  sage: {
+    key: "sage",
+    label: "Sage",
+    description: "Soft green-grey neutrals, a green accent and Manrope titles on a grain: for healthcare and wellness.",
+    defaultAccent: "green",
+    overrides: {
+      // light: page #F5F8F5, panel white, border #DCE5DC; dark: a green-grey night
+      ...neutralRamps(["#f5f8f5", "#dce5dc", 0.014], ["#0c110d", "#161b17", "#2d362e"]),
+      radius: "12px",
+      headingsFontWeight: "650",
+      displayFont: "manrope",
+      canvas: "tinted",
+      background: "grain",
+      scheme: "light",
+    },
+  },
+  plum_noir: {
+    key: "plum_noir",
+    label: "Plum noir",
+    description: "Near-black plum, an orchid accent and DM Serif Display titles on glass over a glow: for fashion and beauty.",
+    defaultAccent: "orchid",
+    overrides: {
+      // dark: page #151018, panel #1F1724, border #35283D; light: its pale plum twin
+      ...neutralRamps(["#faf6fb", "#e6dce8", 0.018], ["#151018", "#1f1724", "#35283d"]),
+      radius: "14px",
+      headingsFontWeight: "400",
+      displayFont: "dm-serif-display",
+      canvas: "tinted",
+      surface: "glass",
+      background: "glow",
+      scheme: "dark",
+      motion: "expressive",
+    },
+  },
+  harbor: {
+    key: "harbor",
+    label: "Harbor",
+    description: "Cool harbour greys, an ocean blue accent and layered panels: for real estate and logistics.",
+    defaultAccent: "ocean",
+    overrides: {
+      // light: page #F4F7FB, panel white, border #DCE4EE; dark: a blue-grey night
+      ...neutralRamps(["#f4f7fb", "#dce4ee", 0.018], ["#0a1017", "#131a24", "#293442"]),
+      radius: "8px",
+      headingsFontWeight: "650",
+      displayFont: "plus-jakarta-sans",
+      canvas: "tinted",
+      surface: "layered",
+      scheme: "light",
+    },
+  },
+  rose: {
+    key: "rose",
+    label: "Rosé",
+    description: "Blush neutrals, a rose accent and Instrument Serif titles with round 16 px corners: for beauty and lifestyle.",
+    defaultAccent: "pink",
+    overrides: {
+      // light: page #FFF6F7, panel white, border #F1DDE2; dark: a rosewood night
+      ...neutralRamps(["#fff6f7", "#f1dde2", 0.016], ["#140d0f", "#1f1719", "#3c2f32"]),
+      radius: "16px",
+      headingsFontWeight: "400",
+      displayFont: "instrument-serif",
+      canvas: "tinted",
+      scheme: "light",
     },
   },
 };
@@ -97,26 +420,70 @@ export function resolveAccent(options: { user?: string | null; client?: string |
   return options.preset.defaultAccent;
 }
 
+/** The colour scheme a preset starts in, until the user picks one. */
+export function presetScheme(preset: Preset): SchemeDefault {
+  return preset.overrides.scheme ?? "auto";
+}
+
+/** The motion level a preset sets. */
+export function presetMotion(preset: Preset): MotionLevel {
+  return preset.overrides.motion ?? DEFAULT_MOTION;
+}
+
+/** One modular scale (ratio 1.2) for text and headings, the same in every preset: Utopia's fluid
+ * type calculation from 16 px at a 360 px viewport to 17 px at 1280 px, both at ratio 1.2. Steps
+ * −2 to 4: xs, sm, md (body), lg, xl; h6 −1 up to h1 4. */
+const STEP = {
+  "-2": "clamp(0.6944rem, 0.6775rem + 0.0755vw, 0.7378rem)",
+  "-1": "clamp(0.8333rem, 0.813rem + 0.0906vw, 0.8854rem)",
+  "0": "clamp(1rem, 0.9755rem + 0.1087vw, 1.0625rem)",
+  "1": "clamp(1.2rem, 1.1707rem + 0.1304vw, 1.275rem)",
+  "2": "clamp(1.44rem, 1.4048rem + 0.1565vw, 1.53rem)",
+  "3": "clamp(1.728rem, 1.6857rem + 0.1878vw, 1.836rem)",
+  "4": "clamp(2.0736rem, 2.0229rem + 0.2254vw, 2.2032rem)",
+} as const;
+export const TYPE_SCALE = {
+  fontSizes: { xs: STEP["-2"], sm: STEP["-1"], md: STEP["0"], lg: STEP["1"], xl: STEP["2"] },
+  headings: { h1: STEP["4"], h2: STEP["3"], h3: STEP["2"], h4: STEP["1"], h5: STEP["0"], h6: STEP["-1"] },
+} as const;
+
+/** `compact` density: Mantine's spacing scale tightened (comfortable is Mantine's own), and table rows. */
+const COMPACT_SPACING = { xs: "0.5rem", sm: "0.625rem", md: "0.75rem", lg: "1rem", xl: "1.5rem" };
+const ROW_SPACING: Record<Density, string> = { comfortable: "xs", compact: "0.375rem" };
+
+/** The look's own tokens beyond Mantine's, carried on the theme for `zmCssVariablesResolver`. */
+type Look = { canvas: "body" | "tinted"; surface: Surface; background: Background };
+
+function lookOf(preset: Preset): Look {
+  const { canvas = "body", surface = "flat", background = "plain" } = preset.overrides;
+  return { canvas, surface, background };
+}
+
 const DIALOG = { closeButtonProps: { "aria-label": "Close" }, attributes: { header: { role: "presentation" } } };
 
 export function createZmTheme({ preset, accent }: { preset: Preset; accent: Accent }): MantineThemeOverride {
-  const { gray, dark, radius, headingsFontWeight } = preset.overrides;
+  const { gray, dark, radius, headingsFontWeight, displayFont, density = "comfortable" } = preset.overrides;
+  const headingSizes = Object.fromEntries(Object.entries(TYPE_SCALE.headings).map(([h, fontSize]) => [h, { fontSize }]));
   return createTheme({
     primaryColor: accent,
     primaryShade: { light: 6, dark: 8 },
     autoContrast: true,
     colors: { ...PALETTES, ...(gray && { gray }), ...(dark && { dark }) },
-    fontFamily: "'Inter Variable', system-ui, sans-serif",
-    fontFamilyMonospace: "'JetBrains Mono Variable', ui-monospace, monospace",
+    fontFamily: TEXT_FONT_STACK,
+    fontFamilyMonospace: MONO_FONT_STACK,
+    fontSizes: TYPE_SCALE.fontSizes,
     headings: {
-      fontFamily: "'Plus Jakarta Sans Variable', 'Inter Variable', system-ui, sans-serif",
+      fontFamily: displayFontStack(displayFont),
       fontWeight: headingsFontWeight ?? "650",
+      sizes: headingSizes,
     },
+    ...(density === "compact" && { spacing: COMPACT_SPACING }),
     radius: { md: radius ?? "10px" },
     defaultRadius: "md",
     cursorType: "pointer",
+    other: { motion: presetMotion(preset), look: lookOf(preset) },
     components: {
-      Table: { defaultProps: { verticalSpacing: "xs", highlightOnHover: true } },
+      Table: { defaultProps: { verticalSpacing: ROW_SPACING[density], highlightOnHover: true } },
       Badge: { defaultProps: { radius: "sm" } },
       // Mantine draws a dialog's header as <header>, which reads as a second page banner, and its
       // close button has no name
@@ -140,11 +507,95 @@ export function mixHex(a: string, b: string, t: number): string {
   return `#${from.map((c, i) => Math.round(c + ((to[i] ?? c) - c) * k).toString(16).padStart(2, "0")).join("")}`;
 }
 
+/** `#rrggbb` plus an alpha (0–1) as `#rrggbbaa`. */
+const withAlpha = (hex: string, alpha: number) => `${mixHex(hex, hex, 0)}${Math.round(alpha * 255).toString(16).padStart(2, "0")}`;
+
+// The page canvas's patterns. Grain is SVG fractal noise (no colour of its own: a grey whose alpha is
+// at most GRAIN_ALPHA, half that on average) that darkens a light canvas and lightens a dark one.
+const GRAIN_ALPHA = { light: 0.03, dark: 0.06 };
+const grain = (tone: number, alpha: number) =>
+  `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 ${tone} 0 0 0 0 ${tone} 0 0 0 0 ${tone} 0 0 0 ${alpha} 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E")`;
+const GLOW_ALPHA = { light: 0.3, dark: 0.18 };
+const GLASS_ALPHA = { light: 0.8, dark: 0.78 };
+
+/** The solid colours text sits on in a look × accent × scheme, by where: the page canvas, panels,
+ * a hovered table row, and what the surface and background add (a layered panel's gradient ends,
+ * the grain and glow at their average and peak over the canvas, a glass panel over that). Grid lines
+ * and dots are 1 px decoration, not a background text sits on. theme.test.ts checks text, dimmed
+ * text and links on each. */
+export type LookSurfaces = { canvas: string; panel: string; hoveredRow: string } & Record<string, string>;
+
+function look(theme: MantineTheme, scheme: "light" | "dark") {
+  const { gray, dark } = theme.colors;
+  const at = (tuple: MantineColorsTuple | undefined, i: number) => tuple?.[i] ?? "#000";
+  const accent = theme.colors[theme.primaryColor];
+  const { canvas: canvasKind, surface, background } = (theme.other["look"] as Look | undefined) ?? lookOf(PRESETS[DEFAULT_PRESET] as Preset);
+  const light = scheme === "light";
+  const white = mixHex(theme.white, theme.white, 0);
+  const panel = light ? white : at(dark, 7);
+  const tinted = canvasKind === "tinted";
+  const canvas = light ? (tinted ? at(gray, 0) : white) : tinted ? at(dark, 8) : at(dark, 7);
+  const surfaces: LookSurfaces = { canvas, panel, hoveredRow: light ? at(gray, 1) : at(dark, 5) };
+  const css: Record<string, string> = {
+    "--zm-canvas": canvas,
+    "--zm-canvas-image": "none",
+    "--zm-canvas-size": "auto",
+    "--zm-panel": panel,
+    "--zm-panel-image": "none",
+    "--zm-panel-ring": "0 0 transparent",
+    "--zm-panel-filter": "none",
+  };
+
+  let behind = canvas; // what a glass panel shows through, at its brightest
+  if (background === "grid" || background === "dots") {
+    const ink = background === "grid" ? (light ? at(gray, 4) : at(dark, 4)) : light ? at(gray, 5) : at(dark, 3);
+    const line = mixHex(canvas, ink, background === "grid" ? 0.55 : 0.7);
+    css["--zm-canvas-image"] =
+      background === "grid"
+        ? `linear-gradient(${line} 1px, transparent 1px), linear-gradient(90deg, ${line} 1px, transparent 1px)`
+        : `radial-gradient(${line} 1px, transparent 1.5px)`;
+    css["--zm-canvas-size"] = background === "grid" ? "32px 32px" : "18px 18px";
+  } else if (background === "grain") {
+    const tone = light ? 0 : 1;
+    css["--zm-canvas-image"] = grain(tone, GRAIN_ALPHA[scheme]);
+    css["--zm-canvas-size"] = "180px 180px";
+    surfaces["grain"] = mixHex(canvas, light ? "#000" : "#fff", GRAIN_ALPHA[scheme] / 2);
+  } else if (background === "glow") {
+    const haze = light ? at(accent, 1) : at(accent, 6); // light: a pale tint, never darker than a hovered row
+    const alpha = GLOW_ALPHA[scheme];
+    css["--zm-canvas-image"] = `radial-gradient(64rem 36rem at 85% -10%, ${withAlpha(haze, alpha)}, ${withAlpha(haze, 0)} 72%)`;
+    css["--zm-canvas-size"] = "100% 100%";
+    behind = mixHex(canvas, haze, alpha);
+    surfaces["glow"] = behind;
+  }
+
+  if (surface === "layered") {
+    const [top, bottom] = light ? [white, mixHex(white, at(gray, 1), 0.6)] : [mixHex(panel, at(dark, 5), 0.5), panel];
+    css["--zm-panel-image"] = `linear-gradient(180deg, ${top}, ${bottom} 70%)`;
+    css["--zm-panel-ring"] = `inset 0 0 0 1px ${light ? at(gray, 3) : at(dark, 4)}`;
+    Object.assign(surfaces, { panelTop: top, panelBottom: bottom });
+  } else if (surface === "glass") {
+    const alpha = GLASS_ALPHA[scheme];
+    css["--zm-panel"] = withAlpha(panel, alpha);
+    css["--zm-panel-ring"] = `inset 0 0 0 1px ${light ? at(gray, 3) : mixHex(at(dark, 4), at(dark, 3), 0.3)}`;
+    css["--zm-panel-filter"] = "blur(14px) saturate(1.15)";
+    surfaces["glass"] = mixHex(behind, panel, alpha);
+  }
+  return { css, surfaces };
+}
+
+/** The colours text sits on in this look (see LookSurfaces). */
+export function lookSurfaces(preset: Preset, accent: Accent, scheme: "light" | "dark"): LookSurfaces {
+  return look(mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent })), scheme).surfaces;
+}
+
 /** Mantine's CSS variables, with the text it draws too faint for WCAG AA 4.5:1 made darker (design
  * QA, S2-19): `dimmed` (descriptions, captions, field labels, secondary lines) sits halfway between
  * the neutrals' shades 6 and 7 in light, and 70% of the way from dark's 2 to 1 in dark: ≥ 4.5:1 on
- * every page, panel and hovered-row background of both presets (theme.test.ts); the warning tone's text on its light fill is orange 9 taken 30% toward
- * the darkest neutral (5.5:1). Taken from the preset's own palettes, so a preset keeps its hue. */
+ * every page, panel and hovered-row background of every preset (theme.test.ts); the warning tone's
+ * text on its light fill is orange 9 taken 30% toward the darkest neutral (5.5:1). Taken from the
+ * preset's own palettes, so a preset keeps its hue. Plus the look's `--zm-*` variables (S3-38):
+ * the page canvas (AppFrame) and every panel (looks.css). */
 export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
   const base = defaultCssVariablesResolver(theme);
   const { gray, dark, orange } = theme.colors;
@@ -155,8 +606,9 @@ export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
       ...base.light,
       "--mantine-color-dimmed": mixHex(at(gray, 6), at(gray, 7), 0.5),
       "--mantine-color-orange-light-color": mixHex(at(orange, 9), at(gray, 9), 0.3),
+      ...look(theme, "light").css,
     },
-    dark: { ...base.dark, "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7) },
+    dark: { ...base.dark, "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7), ...look(theme, "dark").css },
   };
 };
 

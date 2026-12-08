@@ -1,0 +1,26 @@
+/* A preset's surface and background (S3-38). Every value is a --zm-* variable that
+   zmCssVariablesResolver (theme.ts) sets per scheme from the look's own colours, so this file holds
+   none. The variables are inherited, so PresetPicker's previews, which set a look's variables on an
+   element, draw that look inside the page's own. Loaded after Mantine's styles. */
+
+/* Every Paper and card (Card, Modal and Drawer content are Papers): flat as Mantine draws it, a
+   layered panel's gradient and hairline, or a glass panel's translucency and blur. A `bg` prop or an
+   inline background still wins. */
+.mantine-Paper-root {
+  background-color: var(--zm-panel, var(--mantine-color-body));
+  background-image: var(--zm-panel-image, none);
+  -webkit-backdrop-filter: var(--zm-panel-filter, none);
+  backdrop-filter: var(--zm-panel-filter, none);
+}
+
+/* The hairline goes inside a panel that has no border, so it moves nothing, and keeps its shadow. */
+.mantine-Paper-root:not([data-with-border]) {
+  box-shadow: var(--zm-panel-ring, 0 0 transparent), var(--paper-shadow, 0 0 transparent);
+}
+
+/* The page canvas behind the app's content (AppFrame): the look's canvas colour and pattern. */
+.zm-canvas {
+  background-color: var(--zm-canvas, var(--mantine-color-body));
+  background-image: var(--zm-canvas-image, none);
+  background-size: var(--zm-canvas-size, auto);
+}

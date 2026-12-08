@@ -580,9 +580,9 @@ const ready = () => json(detail({ status: "ready", steps: steps(allDone) }));
 const presetGroup = () => within(screen.getByRole("radiogroup", { name: "Theme preset" }));
 const checkedPreset = () => presetGroup().getAllByRole("radio", { checked: true }).map((r) => r.querySelector("p")?.textContent);
 const pressedAccent = () => screen.getAllByRole("button", { pressed: true, name: /^Accent: / }).map((b) => b.getAttribute("aria-label"));
-/** The live preview inside a preset's card: Mantine's own CSS variables for that preset. */
+/** The live preview inside a preset's card (its light mini page): Mantine's own CSS variables for that preset. */
 const preview = (label: string, variable: string) =>
-  presetGroup().getByRole("radio", { name: new RegExp(`^${label}`) }).querySelector<HTMLElement>(".mantine-Paper-root")?.style.getPropertyValue(variable);
+  presetGroup().getByRole("radio", { name: new RegExp(`^${label}`) }).querySelector<HTMLElement>("[data-look-preview=light]")?.style.getPropertyValue(variable);
 
 /** A ready client whose draft starts at `apps`; each `PATCH …/draft/theme` is applied and recorded in `sent`. */
 function lookApi(start: object) {
@@ -688,12 +688,12 @@ test("arrow keys through the preset cards save once, where they stop", async () 
   const { sent } = lookApi({ theme: "quartz" });
   const user = await openLook();
   presetGroup().getByRole("radio", { name: /^Quartz/ }).focus();
-  await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}"); // Warm, Quartz (it wraps), Warm
+  await user.keyboard("{ArrowRight}{ArrowLeft}{ArrowRight}"); // Warm, Quartz, Warm
   expect(checkedPreset()).toEqual(["Warm"]); // the cards follow the keys at once
   expect(sent).toEqual([]);
   await settle();
   await waitFor(() => expect(sent).toEqual([{ theme: "warm" }])); // one change-log row
-  await user.keyboard("{ArrowRight}{ArrowRight}"); // Quartz, then back to the saved Warm
+  await user.keyboard("{ArrowRight}{ArrowLeft}"); // Espresso, then back to the saved Warm
   await settle();
   expect(checkedPreset()).toEqual(["Warm"]);
   expect(sent).toHaveLength(1); // nothing new to save

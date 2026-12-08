@@ -1,20 +1,29 @@
+import { DEFAULT_THEME, mergeMantineTheme } from "@mantine/core";
 import { describe, expect, test, vi } from "vitest";
+import { displayFontStack } from "./fonts";
 import focusCss from "./focus.css?raw";
 import {
   ACCENTS,
+  CATALOGUE_NEUTRALS,
+  MOTION_LEVELS,
   PRESETS,
+  TYPE_SCALE,
   type Accent,
   type Preset,
   type PresetOverrides,
   createZmTheme,
   isAccent,
+  lookSurfaces,
   mixHex,
   presetCssVariables,
+  presetMotion,
+  presetScheme,
   resolveAccent,
   resolvePreset,
 } from "./theme";
 
 type Scheme = "light" | "dark";
+const SCHEMES = ["light", "dark"] as const;
 
 /** Mantine's own CSS variables for a preset × accent × scheme, with var() references resolved. */
 function cssVariables(presetKey: string, accent: Accent, scheme: Scheme) {
@@ -50,9 +59,8 @@ function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const matrix = Object.keys(PRESETS).flatMap((preset) =>
-  ACCENTS.flatMap((accent) => (["light", "dark"] as const).map((scheme) => ({ preset, accent, scheme }))),
-);
+const matrix = Object.keys(PRESETS).flatMap((preset) => ACCENTS.flatMap((accent) => SCHEMES.map((scheme) => ({ preset, accent, scheme }))));
+const presetsBySchemes = Object.keys(PRESETS).flatMap((preset) => SCHEMES.map((scheme) => ({ preset, scheme })));
 
 /** The colours focus.css draws focus in: outline rings, and the input border on focus (WCAG asks
  * 3:1 against the page). */
@@ -66,15 +74,22 @@ describe("contrast (WCAG AA: 4.5:1 text, 3:1 focus ring) for every preset × acc
     expect(contrast(v("--mantine-primary-color-contrast"), v("--mantine-primary-color-filled"))).toBeGreaterThanOrEqual(4.5);
   });
 
-  test.each(matrix)("$preset · $accent · $scheme: link on page", ({ preset, accent, scheme }) => {
+  test.each(matrix)("$preset · $accent · $scheme: link on page, panel, hovered row and the look's surfaces", ({ preset, accent, scheme }) => {
     const v = cssVariables(preset, accent, scheme);
     expect(contrast(v("--mantine-color-anchor"), v("--mantine-color-body"))).toBeGreaterThanOrEqual(4.5);
+    for (const [where, surface] of Object.entries(lookSurfaces(resolvePreset(preset), accent, scheme))) {
+      expect([where, contrast(v("--mantine-color-anchor"), surface)]).toEqual([where, expect.toSatisfy((c: number) => c >= 4.5)]);
+    }
   });
 
   test.each(matrix)("$preset · $accent · $scheme: focus ring on page", ({ preset, accent, scheme }) => {
     const v = cssVariables(preset, accent, scheme);
     expect(FOCUS_COLOURS).toHaveLength(2); // the outline ring and the input border
-    for (const ring of FOCUS_COLOURS) expect(contrast(v(ring), v("--mantine-color-body"))).toBeGreaterThanOrEqual(3);
+    for (const ring of FOCUS_COLOURS) {
+      for (const page of [v("--mantine-color-body"), lookSurfaces(resolvePreset(preset), accent, scheme).canvas]) {
+        expect(contrast(v(ring), page)).toBeGreaterThanOrEqual(3);
+      }
+    }
   });
 
   test.each(matrix)("$preset · $accent · $scheme: a focused input's border against its unfocused one and its fill", ({ preset, accent, scheme }) => {
@@ -98,12 +113,84 @@ describe("palettes", () => {
     expect(PRESETS.warm?.defaultAccent).toBe("copper");
     expect(Object.values(PRESETS).map((p) => p.key)).toEqual(Object.keys(PRESETS));
   });
+
+  test("accents and presets only grow (D14): the released ones keep their place", () => {
+    expect(ACCENTS.slice(0, 8)).toEqual(["slate", "blue", "indigo", "teal", "green", "copper", "plum", "pink"]);
+    expect(Object.keys(PRESETS).slice(0, 2)).toEqual(["quartz", "warm"]);
+  });
 });
 
-// D19: a preset changes the neutrals (Mantine's gray, and dark for the dark scheme), the radius and
-// the heading weight; its default accent is `defaultAccent`. Nothing else: no fonts, components or layout.
-const OVERRIDE_KEYS = ["gray", "dark", "radius", "headingsFontWeight"] satisfies (keyof PresetOverrides)[];
-const THEME_PATHS = /^(colors\.(gray|dark)\.\d|radius\.md|headings\.fontWeight)$/;
+// The palette catalogue (S3-38): each look's accent, default scheme, display font, surface and
+// background. Its neutrals are checked by colour below; its seeds became the ramps in theme.ts.
+const CATALOGUE: [string, Accent, string, string, string, string][] = [
+  ["quartz", "slate", "auto", "plus-jakarta-sans", "flat", "plain"],
+  ["warm", "copper", "auto", "plus-jakarta-sans", "flat", "plain"],
+  ["espresso", "caramel", "dark", "fraunces", "layered", "grid"],
+  ["linen", "terracotta", "light", "fraunces", "layered", "grain"],
+  ["midnight", "teal", "dark", "space-grotesk", "glass", "glow"],
+  ["forest", "brass", "dark", "playfair-display", "layered", "grain"],
+  ["saffron", "saffron", "light", "figtree", "flat", "dots"],
+  ["graphite", "electric", "auto", "inter", "flat", "plain"],
+  ["sage", "green", "light", "manrope", "flat", "grain"],
+  ["plum_noir", "orchid", "dark", "dm-serif-display", "glass", "glow"],
+  ["harbor", "ocean", "light", "plus-jakarta-sans", "layered", "plain"],
+  ["rose", "pink", "light", "instrument-serif", "flat", "plain"],
+];
+
+describe("the palette catalogue", () => {
+  test("every look is registered, in the catalogue's order", () => {
+    expect(Object.keys(PRESETS)).toEqual(CATALOGUE.map(([key]) => key));
+  });
+
+  test.each(CATALOGUE)("%s: %s accent, %s scheme, %s titles, %s surface, %s background", (key, accent, scheme, font, surface, background) => {
+    const preset = resolvePreset(key);
+    const { displayFont = "plus-jakarta-sans", surface: s = "flat", background: b = "plain" } = preset.overrides;
+    expect([preset.defaultAccent, presetScheme(preset), displayFont, s, b]).toEqual([accent, scheme, font, surface, background]);
+    expect(createZmTheme({ preset, accent }).headings?.fontFamily).toBe(displayFontStack(font));
+  });
+
+  // the catalogue's page / panel / border: light gray.0 / white / gray.3, dark dark.8 / dark.7 / dark.4
+  const neutrals = Object.entries(CATALOGUE_NEUTRALS).flatMap(([key, schemes]) =>
+    SCHEMES.flatMap((scheme) => (schemes[scheme] ? [{ key, scheme, colours: schemes[scheme] }] : [])),
+  );
+  test("every new look is in the catalogue's neutrals", () => {
+    expect(Object.keys(CATALOGUE_NEUTRALS)).toEqual(Object.keys(PRESETS).slice(2));
+  });
+  test.each(neutrals)("$key $scheme: the catalogue's page, panel and border", ({ key, scheme, colours: [page, panel, border] }) => {
+    const preset = resolvePreset(key);
+    const surfaces = lookSurfaces(preset, preset.defaultAccent, scheme);
+    expect([surfaces.canvas, surfaces.panel]).toEqual([page, panel]);
+    expect(scheme === "light" ? preset.overrides.gray?.[3] : preset.overrides.dark?.[4]).toBe(border);
+  });
+
+  test("quartz and warm keep Mantine's canvas: the page is the panels' colour", () => {
+    for (const key of ["quartz", "warm"]) {
+      for (const scheme of SCHEMES) {
+        const { canvas, panel } = lookSurfaces(resolvePreset(key), "slate", scheme);
+        expect(canvas).toBe(panel);
+      }
+    }
+  });
+});
+
+// D19a (S3-38): a preset changes its palette (neutrals, the page canvas, the default accent), its
+// radius, display font and heading weight, its surface and background, its default scheme, density
+// and motion level. Nothing else: no components or layout.
+const OVERRIDE_KEYS = [
+  "gray",
+  "dark",
+  "radius",
+  "headingsFontWeight",
+  "displayFont",
+  "canvas",
+  "surface",
+  "background",
+  "scheme",
+  "density",
+  "motion",
+] satisfies (keyof PresetOverrides)[];
+const THEME_PATHS =
+  /^(colors\.(gray|dark)\.\d|radius\.md|headings\.(fontWeight|fontFamily)|spacing\.\w+|components\.Table\.defaultProps\.verticalSpacing|other\.(motion|look\.\w+))$/;
 
 function leaves(value: unknown, path = ""): [string, unknown][] {
   if (value === null || typeof value !== "object") return [[path, value]];
@@ -125,20 +212,72 @@ function strayOverrides(preset: Preset): string[] {
   ];
 }
 
-describe("presets change only neutrals, radius and heading weight", () => {
+describe("presets change only the look's tokens (D19a), never components or layout", () => {
   test.each(Object.values(PRESETS))("$key", (preset) => {
     expect(strayOverrides(preset)).toEqual([]);
   });
 
-  test("warm changes each of them", () => {
+  test("warm changes neutrals, radius and heading weight", () => {
     const paths = moved(PRESETS.warm as Preset).map((p) => p.replace(/\.\d$/, ""));
     expect(new Set(paths)).toEqual(new Set(["colors.gray", "colors.dark", "radius.md", "headings.fontWeight"]));
+  });
+
+  test("espresso changes its display font, canvas, surface and background too", () => {
+    const paths = new Set(moved(PRESETS.espresso as Preset));
+    for (const path of ["headings.fontFamily", "other.look.canvas", "other.look.surface", "other.look.background"]) expect(paths).toContain(path);
+  });
+
+  test("graphite's compact density tightens spacing and table rows; the type scale is every preset's", () => {
+    const compact = mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset: PRESETS.graphite as Preset, accent: "electric" }));
+    const comfortable = mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset: PRESETS.quartz as Preset, accent: "slate" }));
+    expect(compact.spacing.md).toBe("0.75rem");
+    expect(comfortable.spacing.md).toBe(DEFAULT_THEME.spacing.md);
+    expect(compact.components["Table"]?.defaultProps?.["verticalSpacing"]).toBe("0.375rem");
+    expect(comfortable.components["Table"]?.defaultProps?.["verticalSpacing"]).toBe("xs");
+    for (const theme of [compact, comfortable]) {
+      expect(theme.fontSizes).toMatchObject(TYPE_SCALE.fontSizes);
+      expect(theme.headings.sizes.h1.fontSize).toBe(TYPE_SCALE.headings.h1);
+    }
+  });
+
+  test("the type scale is fluid and steps by 1.2", () => {
+    const ends = (clamp: string) => (/^clamp\(([\d.]+)rem, [^,]+, ([\d.]+)rem\)$/.exec(clamp) ?? []).slice(1).map(Number);
+    const { fontSizes: f, headings: h } = TYPE_SCALE;
+    const steps = [f.xs, f.sm, f.md, f.lg, f.xl, h.h2, h.h1].map(ends);
+    expect(steps[2]).toEqual([1, 1.0625]); // body: 16 px on a phone, 17 px on a wide screen
+    expect([h.h6, h.h5, h.h4, h.h3]).toEqual([f.sm, f.md, f.lg, f.xl]);
+    for (let i = 1; i < steps.length; i++) {
+      const [a = 0, b = 0] = steps[i - 1] ?? [];
+      const [c = 0, d = 0] = steps[i] ?? [];
+      expect(c / a).toBeCloseTo(1.2, 2);
+      expect(d / b).toBeCloseTo(1.2, 2);
+    }
+  });
+
+  test("the motion level travels on the theme, for the motion system (S3-37)", () => {
+    expect(MOTION_LEVELS).toEqual(["none", "subtle", "expressive"]);
+    expect(createZmTheme({ preset: PRESETS.midnight as Preset, accent: "teal" }).other?.["motion"]).toBe("expressive");
+    expect(presetMotion(PRESETS.quartz as Preset)).toBe("subtle");
   });
 
   test("an override outside that list fails the check, and the type refuses it", () => {
     // @ts-expect-error fontFamily is not a preset override
     const font: PresetOverrides = { fontFamily: "Comic Sans MS" };
     expect(strayOverrides({ ...(PRESETS.quartz as Preset), overrides: font })).toEqual(["fontFamily"]);
+  });
+
+  test("an older shell still draws a look from a newer release (D14)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // a preset key it doesn't know falls back to quartz…
+    expect(resolvePreset("aurora").key).toBe("quartz");
+    expect(warn).toHaveBeenCalledOnce();
+    // …and tokens a newer release might add (a font or surface it doesn't know) draw the defaults
+    const newer = { ...(PRESETS.quartz as Preset), overrides: { displayFont: "geist", surface: "neon", background: "waves" } as unknown as PresetOverrides };
+    const css = presetCssVariables(newer, "slate", "dark");
+    expect(css["--mantine-font-family-headings"]).toBe(displayFontStack("plus-jakarta-sans"));
+    expect(css["--zm-panel-image"]).toBe("none");
+    expect(css["--zm-canvas-image"]).toBe("none");
+    warn.mockRestore();
   });
 });
 
@@ -167,19 +306,26 @@ describe("resolution order", () => {
   });
 });
 
-describe("text Mantine draws faint is AA in every preset (design QA, S2-19)", () => {
-  // the page (body), panels and table stripes, and the hovered row: where dimmed text sits
+describe("text is AA in every preset, on page, panel and hovered row (design QA, S2-19; S3-38)", () => {
+  // Mantine's page (body), panels and table stripes, and the hovered row, plus the look's own
+  // surfaces (its canvas, a layered panel's gradient, grain, glow and glass): where text sits
   const SURFACES = {
     light: ["--mantine-color-white", "--mantine-color-gray-0", "--mantine-color-gray-1"],
-    dark: ["--mantine-color-dark-7", "--mantine-color-dark-6", "--mantine-color-dark-5"], // dark-5: a hovered table row
+    dark: ["--mantine-color-dark-8", "--mantine-color-dark-7", "--mantine-color-dark-6", "--mantine-color-dark-5"], // dark-5: a hovered table row
   };
-  test.each(Object.keys(PRESETS).flatMap((preset) => (["light", "dark"] as const).map((scheme) => ({ preset, scheme }))))(
-    "$preset $scheme: dimmed text is ≥ 4.5:1 on every surface",
-    ({ preset, scheme }) => {
-      const css = cssVariables(preset, "slate", scheme);
-      for (const surface of SURFACES[scheme]) expect(contrast(css("--mantine-color-dimmed"), css(surface))).toBeGreaterThanOrEqual(4.5);
-    },
-  );
+  const everywhere = (preset: string, scheme: Scheme, accent: Accent = "slate") => {
+    const css = cssVariables(preset, accent, scheme);
+    return { css, surfaces: [...SURFACES[scheme].map(css), ...Object.values(lookSurfaces(resolvePreset(preset), accent, scheme))] };
+  };
+
+  test.each(presetsBySchemes)("$preset $scheme: body text and dimmed text are ≥ 4.5:1 on every surface", ({ preset, scheme }) => {
+    // the glow is the accent's, so check it in the look's own accent
+    const { css, surfaces } = everywhere(preset, scheme, resolvePreset(preset).defaultAccent);
+    for (const surface of surfaces) {
+      expect(contrast(css("--mantine-color-text"), surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(css("--mantine-color-dimmed"), surface)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 
   test.each(Object.keys(PRESETS))("%s light: the warning tone's text is ≥ 4.5:1 on its light fill", (preset) => {
     const css = cssVariables(preset, "slate", "light");
@@ -199,5 +345,27 @@ describe("text Mantine draws faint is AA in every preset (design QA, S2-19)", ()
     expect(mixHex(white, black, 2)).toBe(mixHex(white, black, 1));
     expect(() => mixHex("", black, 0.5)).toThrow(/not a #rgb or #rrggbb/);
     expect(() => mixHex("teal", black, 0.5)).toThrow(/not a #rgb or #rrggbb/);
+  });
+});
+
+describe("the look's CSS variables", () => {
+  test.each(presetsBySchemes)("$preset $scheme: every --zm-* variable is set, so a preview never inherits the page's", ({ preset, scheme }) => {
+    const css = presetCssVariables(resolvePreset(preset), resolvePreset(preset).defaultAccent, scheme);
+    for (const name of ["--zm-canvas", "--zm-canvas-image", "--zm-canvas-size", "--zm-panel", "--zm-panel-image", "--zm-panel-ring", "--zm-panel-filter"]) {
+      expect(css[name], name).toBeTruthy();
+    }
+  });
+
+  test("each background and surface draws from the theme's colours", () => {
+    const vars = (key: string, scheme: Scheme) => presetCssVariables(resolvePreset(key), resolvePreset(key).defaultAccent, scheme);
+    expect(vars("espresso", "dark")["--zm-canvas-image"]).toMatch(/^linear-gradient\(#[0-9a-f]{6} 1px, transparent 1px\)/);
+    expect(vars("saffron", "light")["--zm-canvas-image"]).toMatch(/^radial-gradient\(#[0-9a-f]{6} 1px/);
+    expect(vars("linen", "light")["--zm-canvas-image"]).toMatch(/^url\("data:image\/svg\+xml,.*feTurbulence/);
+    expect(vars("midnight", "dark")["--zm-canvas-image"]).toMatch(/^radial-gradient\(64rem 36rem/);
+    expect(vars("quartz", "light")["--zm-canvas-image"]).toBe("none");
+    expect(vars("espresso", "dark")["--zm-panel-image"]).toMatch(/^linear-gradient\(180deg/);
+    expect(vars("midnight", "dark")["--zm-panel"]).toMatch(/^#[0-9a-f]{8}$/); // translucent
+    expect(vars("midnight", "dark")["--zm-panel-filter"]).toContain("blur(");
+    expect(vars("quartz", "dark")["--zm-panel-ring"]).toBe("0 0 transparent");
   });
 });

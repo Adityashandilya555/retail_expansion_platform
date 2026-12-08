@@ -385,7 +385,17 @@
   },
   "presets": [
     "quartz",
-    "warm"
+    "warm",
+    "espresso",
+    "linen",
+    "midnight",
+    "forest",
+    "saffron",
+    "graphite",
+    "sage",
+    "plum_noir",
+    "harbor",
+    "rose"
   ],
   "accents": [
     "slate",
@@ -395,6 +405,13 @@
     "green",
     "copper",
     "plum",
-    "pink"
+    "pink",
+    "caramel",
+    "terracotta",
+    "brass",
+    "saffron",
+    "orchid",
+    "ocean",
+    "electric"
   ]
 }

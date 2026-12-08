@@ -1,3 +1,4 @@
+import { DEFAULT_THEME, defaultCssVariablesResolver } from "@mantine/core";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PRESETS, presetCssVariables } from "@zm/ui";
@@ -17,10 +18,14 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   const user = userEvent.setup();
   await user.click(screen.getByRole("radio", { name: new RegExp(`^${preset.label}`) }));
   await user.click(screen.getByRole("button", { name: "Appearance" })); // one pick per render: jsdom has no layout
-  await user.click(await screen.findByRole("radio", { name: scheme }));
+  // hidden: true: under a full parallel run the menu can still be in its enter transition, which
+  // jsdom never ends, so its radios read as hidden
+  await user.click(await screen.findByRole("radio", { name: scheme, hidden: true }));
   expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe(scheme.toLowerCase());
   const own = presetCssVariables(preset, preset.defaultAccent, "light");
-  for (const name of ["--mantine-heading-font-weight", "--mantine-radius-default"]) expect(rootVar(name)).toBe(own[name]);
+  // Mantine leaves out a variable that has its default value (saffron's 700 heading weight)
+  const mantine = defaultCssVariablesResolver(DEFAULT_THEME).variables as Record<string, string>;
+  for (const name of ["--mantine-heading-font-weight", "--mantine-radius-default"]) expect(rootVar(name) ?? mantine[name]).toBe(own[name]);
   expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
     "Presets (the owner console's picker)",
     "Status pills",

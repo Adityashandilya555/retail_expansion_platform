@@ -1,5 +1,6 @@
-// @zm/ui: the one Z-Matrix look on Mantine (D19 / ADR-001). Apps and blocks import Mantine directly
-// for everything else; this package holds the theme, the provider and the extras Mantine lacks.
+// @zm/ui: the one Z-Matrix look on Mantine (D19 / ADR-001; a preset is a complete look, D19a).
+// Apps and blocks import Mantine directly for everything else; this package holds the theme, the
+// provider and the extras Mantine lacks.
 export { AppFrame, type NavItem } from "./AppFrame";
 export { AccentSwatches, AppearanceMenu, accentLabel } from "./AppearanceMenu";
 export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
@@ -14,20 +15,35 @@ export { StageTracker, type Stage, type StageState } from "./StageTracker";
 export { StatusPill, type StatusTone } from "./StatusPill";
 export {
   ACCENTS,
+  BACKGROUNDS,
+  DEFAULT_MOTION,
   DEFAULT_PRESET,
+  MOTION_LEVELS,
   PRESETS,
+  SURFACES,
   TONE_COLORS,
+  TYPE_SCALE,
   createZmTheme,
   isAccent,
+  lookSurfaces,
   presetCssVariables,
+  presetMotion,
+  presetScheme,
   resolveAccent,
   resolvePreset,
   type Accent,
+  type Background,
+  type Density,
+  type MotionLevel,
   type Preset,
   type PresetOverrides,
+  type SchemeDefault,
+  type Surface,
 } from "./theme";
+export { DISPLAY_FONTS, MONO_FONT_STACK, TEXT_FONT_STACK, displayFontStack, loadDisplayFont, type DisplayFontKey } from "./fonts";
 export {
   APPEARANCE_USER_KEY,
+  DEFAULT_SCHEME_KEY,
   ZmProvider,
   accentStorageKey,
   appearanceScope,
