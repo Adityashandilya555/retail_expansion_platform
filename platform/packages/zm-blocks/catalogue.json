@@ -58,7 +58,8 @@
           "description": "Across the top of the page, e.g. a KPI strip.",
           "max": 1,
           "allowed_blocks": [
-            "kpi_strip"
+            "kpi_strip",
+            "welcome_hero"
           ]
         },
         {
@@ -68,7 +69,8 @@
             "case_table",
             "flow_map",
             "stage_pipeline",
-            "task_inbox"
+            "task_inbox",
+            "trend_chart"
           ]
         },
         {
@@ -257,6 +259,89 @@
                     "stage"
                   ]
                 }
+              }
+            }
+          }
+        }
+      },
+      "3": {
+        "name": "case_table",
+        "version": 3,
+        "description": "The cases of a flow, e.g. the Sites list: tabs with counts, a stage filter, search, status, days in the current stage and a mini stage tracker. `tabs` (1 to 6; default Active = `open_cases`, Completed = `done`, Closed = `closed`) split the cases the way kpi_strip tiles count them: `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, and `closed` (cases closed early; with `stage`, the closed cases closed in that stage, not a stage an approval rejected with `on_reject: end_stage`, since the case goes on); two tabs may not share a kind and stage; each shows its count, `label` replaces the default label, and the picked tab is kept in the URL as `?tab=`. The stage filter, kept in the URL as `?stage=`, is chips with counts when the flow (after `stages`) has 5 stages or fewer, else a searchable Stage dropdown listing only the stages that hold cases in the picked tab, with their counts, in flow order. A case counts and filters under every stage it is open in, so with parallel stages the stage counts can add up to more than the tab's. `columns` picks from code, title, the flow's start field keys, stage, status, age, open_tasks, my_tasks and status_label (the business status); `stages` keeps only cases currently in those stages. Status shows Overdue in <stage> for a case longer in an open stage than its `sla_days`, and days in stage then counts that stage. A kpi_strip tile picked on the page shows the cases it counts instead of the tabs and the stage filter (`stages` still applies); picking a tab clears it. A row opens the case page. A user who may start the flow gets a New <case label> button that opens its start form and, once submitted, the new case's page. A Status filter lists the business statuses its cases hold, kept in the URL as `?status=`. `view` (v3) draws the cases as a table (the default) or as cards: each card shows the code, the title, `subtitle_fields` (start field keys, e.g. city) joined, \"At <stage>\", a stage strip with each stage's short name and icon in its state colour, and History and Open actions.",
+        "regions": [
+          "main"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "stages": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "tabs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "open_cases",
+                      "in_stage",
+                      "awaiting_me",
+                      "overdue",
+                      "done",
+                      "closed"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "in_stage"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "stage"
+                  ]
+                }
+              }
+            },
+            "view": {
+              "enum": [
+                "table",
+                "cards"
+              ]
+            },
+            "subtitle_fields": {
+              "type": "array",
+              "items": {
+                "type": "string"
               }
             }
           }
@@ -468,6 +553,177 @@
                   "due",
                   "assignee",
                   "priority"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "trend_chart": {
+      "1": {
+        "name": "trend_chart",
+        "version": 1,
+        "description": "An area chart of a flow's cases per month, e.g. sites launched: `measure` is `{\"stage_done\": <stage>}` (cases that finished that stage, by the month it ended), `{\"started\": true}` (cases opened, by their start) or `{\"kpi\": <key>}` (one of the client's KPIs with `per: month`, its series). `planned_field` names a date start field: cases that haven't reached the measure yet and whose date is ahead are drawn as a dashed planned series into the coming months. A \"Today\" line marks the current month; a toggle picks the range among `ranges` (months back, from 3, 6 and 12; default all three, the longest first). Under the chart a text summary says the totals, e.g. \"6 opened in the last 12 months · 3 planned\". `title` replaces the default (\"Sites through Launch\", \"Sites opened\", or the KPI's label). `flow` names the flow (else the page's, else the release's first). Counted in the browser over the newest 500 cases.",
+        "regions": [
+          "main"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "measure"
+          ],
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "measure": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "stage_done"
+                  ],
+                  "properties": {
+                    "stage_done": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "started"
+                  ],
+                  "properties": {
+                    "started": {
+                      "const": true
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kpi"
+                  ],
+                  "properties": {
+                    "kpi": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "planned_field": {
+              "type": "string"
+            },
+            "ranges": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  3,
+                  6,
+                  12
+                ]
+              }
+            },
+            "title": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "welcome_hero": {
+      "1": {
+        "name": "welcome_hero",
+        "version": 1,
+        "description": "A greeting across the top of a page, e.g. Home: \"Good afternoon, <first name>\" (the user's local time of day), today's date, and with `summary: tasks` (the default) how many tasks wait for the user (\"Nothing is waiting for your sign-off\", \"3 tasks are waiting for you\"); `none` leaves that out. `tiles` (0 to 4) adds metric cards, counted as kpi_strip counts them over `flow`'s cases (else the release's first): `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, and `kpi` (one of the client's KPIs, named by `kpi`, with its change and a sparkline when the KPI has them); `label` replaces a tile's default label. Cards show compact figures (₹1.2Cr) and filter nothing. `image` names a brand image key; until the client has that image, the hero shows the look's pattern.",
+        "regions": [
+          "hero"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "image": {
+              "type": "string"
+            },
+            "summary": {
+              "enum": [
+                "tasks",
+                "none"
+              ]
+            },
+            "tiles": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "open_cases",
+                      "in_stage",
+                      "awaiting_me",
+                      "overdue",
+                      "done",
+                      "kpi"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "kpi": {
+                    "type": "string"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "in_stage"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "stage"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "kpi"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "kpi"
+                      ]
+                    }
+                  }
                 ]
               }
             }

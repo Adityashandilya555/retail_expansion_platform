@@ -1,0 +1,30 @@
+{
+  "name": "trend_chart",
+  "version": 1,
+  "description": "An area chart of a flow's cases per month, e.g. sites launched: `measure` is `{\"stage_done\": <stage>}` (cases that finished that stage, by the month it ended), `{\"started\": true}` (cases opened, by their start) or `{\"kpi\": <key>}` (one of the client's KPIs with `per: month`, its series). `planned_field` names a date start field: cases that haven't reached the measure yet and whose date is ahead are drawn as a dashed planned series into the coming months. A \"Today\" line marks the current month; a toggle picks the range among `ranges` (months back, from 3, 6 and 12; default all three, the longest first). Under the chart a text summary says the totals, e.g. \"6 opened in the last 12 months · 3 planned\". `title` replaces the default (\"Sites through Launch\", \"Sites opened\", or the KPI's label). `flow` names the flow (else the page's, else the release's first). Counted in the browser over the newest 500 cases.",
+  "regions": ["main"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["measure"],
+    "properties": {
+      "flow": { "type": "string" },
+      "measure": {
+        "oneOf": [
+          { "type": "object", "additionalProperties": false, "required": ["stage_done"], "properties": { "stage_done": { "type": "string" } } },
+          { "type": "object", "additionalProperties": false, "required": ["started"], "properties": { "started": { "const": true } } },
+          { "type": "object", "additionalProperties": false, "required": ["kpi"], "properties": { "kpi": { "type": "string" } } }
+        ]
+      },
+      "planned_field": { "type": "string" },
+      "ranges": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 3,
+        "uniqueItems": true,
+        "items": { "enum": [3, 6, 12] }
+      },
+      "title": { "type": "string" }
+    }
+  }
+}

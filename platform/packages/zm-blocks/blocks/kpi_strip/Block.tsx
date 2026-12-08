@@ -16,26 +16,11 @@ import {
   type KpiView,
   type Tile,
 } from "../../src/cases";
+import { change, isKpi, over, tileLabel } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { flow?: string; tiles: (Tile | KpiTile)[] };
-
-const isKpi = (t: Tile | KpiTile): t is KpiTile => t.kind === "kpi";
-
-/** "+4 vs the period before" (days: one decimal); null without a previous value. */
-function change(k: KpiValue): string | null {
-  if (k.previous == null) return null;
-  const d = Math.round((k.value - k.previous) * 10) / 10;
-  return `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d)} vs the period before`;
-}
-
-/** Whose cases a figure wider than the user's own counts: "All sites", "Legal sites" (S3-41). */
-function over(kpi: KpiValue | undefined, cases: string): string | null {
-  if (kpi?.scope === "client") return `All ${cases}`;
-  if (kpi?.scope === "department") return `${kpi.departments.join(" & ")} ${cases}`;
-  return null;
-}
 
 /** A tile with one of the client's KPIs (S3-41), from `GET /app/kpis`: its number, its unit, and
  * its change against the period before when the KPI compares; whose cases it counts when wider
@@ -90,17 +75,7 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   if (cases.isError) return <Failed message="Couldn't load the counts." onRetry={() => void cases.refetch()} />;
   if (kpis.isError) return <Failed message="Couldn't load the figures." onRetry={() => void kpis.refetch()} />;
 
-  const label = (t: Tile) => {
-    const at = t.stage && (flow.stages.find((s) => s.key === t.stage)?.name ?? t.stage);
-    const named = {
-      open_cases: at ? `In ${at}` : `Open ${flow.case_label.toLowerCase()}s`,
-      in_stage: `In ${at}`,
-      awaiting_me: at ? `Awaiting me in ${at}` : "Awaiting me",
-      overdue: at ? `Overdue in ${at}` : "Overdue",
-      done: at ? `Past ${at}` : "Completed",
-    };
-    return t.label ?? named[t.kind];
-  };
+  const label = (t: Tile) => tileLabel(t, flow);
   const picked = params.get("kpi");
   // counted within the page's case_table's `stages`, so a picked tile's count is the rows it shows
   const scope = tableStages(page, ui, flow);
