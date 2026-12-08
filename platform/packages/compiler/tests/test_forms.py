@@ -223,6 +223,44 @@ def test_a_percent_is_checked_0_to_100_unless_its_validate_says_otherwise() -> N
     assert number is not None and "x-zm-validate" not in number
 
 
+@pytest.mark.parametrize(
+    ("validate", "compiled", "ok", "refused"),
+    [
+        ({"min": 150}, {"min": 150}, 150, 50),  # no max: 100 that no value could meet
+        ({"max": -5}, {"max": -5}, -10, 0),  # a cut only: no min: 0
+        ({"min": -10}, {"min": -10, "max": 100}, -5, 101),  # a cut allowed, still at most 100
+        ({"max": 50}, {"min": 0, "max": 50}, 50, -1),
+    ],
+)
+def test_a_percent_s_default_bounds_never_contradict_its_validate(
+    validate: dict[str, Any], compiled: dict[str, Any], ok: float, refused: float
+) -> None:
+    """S3-55 review: each 0-100 default only where `validate` leaves that bound unset and the
+    bound it sets allows it, so a field is never impossible to fill."""
+    from zm_schema import submission_errors
+
+    f = FieldDef.model_validate({"type": "percent", "label": "X", "validate": validate})
+    prop = field_schema("x", f)
+    assert prop is not None and prop["x-zm-validate"] == compiled
+    assert compiled.get("min", float("-inf")) <= compiled.get("max", float("inf"))
+    form = {"type": "object", "properties": {"x": prop}}
+    assert submission_errors(form, {"x": ok}) == []
+    assert [e["path"] for e in submission_errors(form, {"x": refused})] == ["/x"]
+
+
+def test_a_required_address_needs_some_text() -> None:
+    """S3-55 review: `{text: ""}` is no address; an optional one takes any text."""
+    from zm_schema import submission_errors
+
+    required = field_schema("a", FieldDef(type="address", label="A", required=True))
+    optional = field_schema("a", FieldDef(type="address", label="A"))
+    form = {"type": "object", "properties": {"a": required}, "required": ["a"]}
+    said = submission_errors(form, {"a": {"text": ""}})
+    assert said == [{"path": "/a/text", "message": "Required"}]
+    assert submission_errors(form, {"a": {"text": "12 SV Road"}}) == []
+    assert optional is not None and "minLength" not in optional["properties"]["text"]
+
+
 def test_help_is_the_field_s_description_and_an_info_field_s_body() -> None:
     schema = field_schema("x", FieldDef(type="text", label="X", help="As on the **lease**."))
     assert schema is not None and schema["description"] == "As on the **lease**."
@@ -233,5 +271,16 @@ def test_help_is_the_field_s_description_and_an_info_field_s_body() -> None:
         "noc_note": {
             "title": "Landlord's NOC",
             "description": "Attach the landlord's NOC **on letterhead**.\n\n- Signed\n- Dated",
-        }
+        },
+        # S3-55 review: an info field's own visible_if goes with it; its section's stays on the
+        # section (x-zm-layout)
+        "escalation_note": {
+            "title": "High escalation",
+            "description": "Above 10 % needs the CFO's sign-off.",
+            "visible_if": {"field": "rent_escalation", "op": "gt", "value": 10},
+        },
+        "landlord_note": {
+            "title": "Landlord meeting",
+            "description": "Meet the landlord before the LOI.",
+        },
     }

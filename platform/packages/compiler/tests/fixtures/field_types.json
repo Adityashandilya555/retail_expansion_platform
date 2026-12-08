@@ -153,6 +153,21 @@
       "type": "info",
       "label": "Landlord's NOC",
       "help": "Attach the landlord's NOC **on letterhead**.\n\n- Signed\n- Dated"
+    },
+    "escalation_note": {
+      "type": "info",
+      "label": "High escalation",
+      "help": "Above 10 % needs the CFO's sign-off.",
+      "visible_if": {
+        "field": "rent_escalation",
+        "op": "gt",
+        "value": 10
+      }
+    },
+    "landlord_note": {
+      "type": "info",
+      "label": "Landlord meeting",
+      "help": "Meet the landlord before the LOI."
     }
   },
   "forms": {
@@ -200,6 +215,27 @@
             [
               {
                 "field": "noc_note"
+              }
+            ],
+            [
+              {
+                "field": "escalation_note"
+              }
+            ]
+          ]
+        },
+        {
+          "key": "landlord",
+          "title": "Landlord",
+          "visible_if": {
+            "field": "footfall",
+            "op": "gte",
+            "value": 4
+          },
+          "rows": [
+            [
+              {
+                "field": "landlord_note"
               }
             ]
           ]

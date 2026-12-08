@@ -351,8 +351,17 @@ def test_sample_values_of_the_six_types_the_app_draws_now_are_valid() -> None:
     from zm_schema.models import FieldDef
 
     options = [{"id": "a", "label": "A"}]
-    for kind in ("multi_select", "date_range", "percent", "rating", "address"):
-        field = {"type": kind, "label": "X", **({"options": options} if "select" in kind else {})}
+    kinds: list[dict[str, Any]] = [
+        {"type": kind, "label": "X", **({"options": options} if "select" in kind else {})}
+        for kind in ("multi_select", "date_range", "percent", "rating", "address")
+    ]
+    # a percent's own bounds (S3-55 review): above 100, a cut only, a narrow band
+    kinds += [
+        {"type": "percent", "label": "X", "validate": v}
+        for v in ({"min": 150}, {"max": -5}, {"min": 10, "max": 50})
+    ]
+    for field in kinds:
+        kind = field["type"]
         for n in (1, 7, 250):
             value = preview.sample(field, n)
             prop = field_schema("x", FieldDef.model_validate(field))

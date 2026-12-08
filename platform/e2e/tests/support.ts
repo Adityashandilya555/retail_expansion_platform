@@ -99,7 +99,28 @@ export class People {
   }
 }
 
-/** Fills each field by its label, whatever input draws it. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Picks `iso` (YYYY-MM-DD) in a date picker (S3-55): opens it, goes up to the decade, then down by year, month, day. */
+async function pickDate(input: Locator, iso: string): Promise<void> {
+  const [year = 0, month = 1, day = 1] = iso.split("-").map(Number);
+  const page = input.page();
+  await input.click();
+  // a popover from sm up, a modal at phone width
+  const picker = page.locator("[data-dates-dropdown], .mantine-Modal-content").last();
+  await picker.getByRole("button", { name: "Pick a month" }).click(); // month → year
+  await picker.getByRole("button", { name: "Pick a year" }).click(); // year → decade
+  for (let i = 0; i < 20 && (await picker.getByRole("button", { name: String(year), exact: true }).count()) === 0; i++) {
+    const first = Number(await picker.getByRole("button", { name: /^\d{4}$/ }).first().textContent());
+    await picker.getByRole("button", { name: year < first ? "Previous decade" : "Next decade" }).click();
+  }
+  await picker.getByRole("button", { name: String(year), exact: true }).click();
+  await picker.getByRole("button", { name: MONTHS[month - 1], exact: true }).click();
+  const label = `${day} ${new Date(year, month - 1, 1).toLocaleString("en-GB", { month: "long" })} ${year}`;
+  await picker.getByRole("button", { name: label, exact: true }).first().click();
+}
+
+/** Fills each field by its label, whatever input draws it; a date as YYYY-MM-DD. */
 export async function fill(scope: Locator, answers: Answers): Promise<void> {
   for (const [label, answer] of Object.entries(answers)) {
     const group = scope.getByRole("radiogroup", { name: label, exact: true });
@@ -114,6 +135,8 @@ export async function fill(scope: Locator, answers: Answers): Promise<void> {
       await input.click();
       // a person picker's option reads "<name> <email>"
       await scope.page().getByRole("option", { name: new RegExp(`^${escape(answer)}(\\s|$)`) }).click();
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(answer) && (await input.evaluate((e) => e.tagName)) === "BUTTON") {
+      await pickDate(input, answer);
     } else {
       await input.fill(answer);
     }

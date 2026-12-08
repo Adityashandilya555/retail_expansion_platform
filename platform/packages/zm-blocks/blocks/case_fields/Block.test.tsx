@@ -111,6 +111,18 @@ test("S3-53: the history icon opens the field's timeline, old → new", async ()
   expect(found[1]?.textContent).toContain("— → Pune");
 });
 
+test("S3-55: a step-form date range's history reads by its type, not as JSON", async () => {
+  const lockIn = { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null };
+  const history = {
+    entries: [{ field: "lock_in", label: "Lease lock-in", at: "2026-10-21T09:00:00Z", old: { from: "2027-04-01", to: "2030-03-31" }, new: lockIn.value, by: "u-1", by_name: "Asha", step: "legal_lease", step_name: "Lease", source: "submission" }],
+  };
+  const routes = { "GET /app/cases/MX-0001": () => sampleCase({ sections: [{ key: "lease", title: "Lease", fields: [lockIn] }] }), "GET /app/cases/MX-0001/history": () => history };
+  drawPage(overview(), { path: PATH, routes });
+  await userEvent.click(await screen.findByRole("button", { name: "History of Lease lock-in" }));
+  const found = within(await screen.findByRole("list", { name: "Lease lock-in history" })).getAllByRole("listitem");
+  expect(found[0]?.textContent).toContain("1 Apr 2027 – 31 Mar 2030 (3 yrs) → 1 May 2027 – 30 Apr 2030 (3 yrs)");
+});
+
 test("S3-53: the drawer says loading, then that nothing changed, or offers a retry", async () => {
   let release: (v: unknown) => void = () => undefined;
   const slow = new Promise((resolve) => (release = resolve));

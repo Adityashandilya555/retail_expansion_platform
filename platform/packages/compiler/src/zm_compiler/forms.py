@@ -27,6 +27,18 @@ PERCENT = {"min": 0, "max": 100}
 """A percent's bounds when its `validate` sets none (S3-55)."""
 
 
+def percent_checks(checks: dict[str, Any] | None) -> dict[str, Any]:
+    """A percent's checks with the 0-100 default for each bound `validate` leaves unset, when the
+    bound it sets allows it: `{min: 150}` stays as it is, `{max: -5}` gets no `min: 0`, and
+    `{min: -10}` (a rent cut) gets `max: 100` (S3-55)."""
+    out = dict(checks or {})
+    if "min" not in out and out.get("max", PERCENT["min"]) >= PERCENT["min"]:
+        out["min"] = PERCENT["min"]
+    if "max" not in out and out.get("min", PERCENT["max"]) <= PERCENT["max"]:
+        out["max"] = PERCENT["max"]
+    return out
+
+
 def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
     """JSON Schema for one field value; `None` for display-only fields (`info`)."""
     opts = [o.id for o in f.options or []]
@@ -79,6 +91,8 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
             "required": ["text"],
             "additionalProperties": False,
         }
+        if f.required:  # a required address says something, not just `{text: ""}` (S3-55)
+            s["properties"]["text"]["minLength"] = 1
     elif t == "checklist":
         s = {
             "type": "object",
@@ -132,7 +146,7 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
     # #221: checked by @zm/forms and the API (zm_schema.forms.rule_errors), not by the schema
     checks = f.validate_.model_dump(mode="json", exclude_none=True) if f.validate_ else None
     if t == "percent":
-        checks = PERCENT | (checks or {})
+        checks = percent_checks(checks)
     if checks:
         s["x-zm-validate"] = checks
     for name, rule in (
@@ -180,6 +194,10 @@ def build_form(
                         info[cell.field] = {"title": f.label} | (
                             {"description": f.help} if f.help else {}
                         )
+                        if f.visible_if is not None:  # shown only when it holds, as a field
+                            info[cell.field]["visible_if"] = f.visible_if.model_dump(
+                                mode="json", by_alias=True, exclude_none=True
+                            )
                         continue
                     props[cell.field] = s
                     if f.required and f.type != "computed":

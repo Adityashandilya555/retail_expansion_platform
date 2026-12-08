@@ -5,15 +5,16 @@ import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { addressText, rangeText, type Address } from "./format";
 import { Guidance } from "./Guidance";
-// address, date range and rating load with the first form that places one (S3-55): the client
+// date, date range (@mantine/dates), address and rating load with the first form that places one (S3-55): the client
 // app's initial JS stays within its budget (apps/web check-build)
 const more = () => import("./MoreFieldTypes");
+const DateField = lazy(() => more().then((m) => ({ default: m.DateField })));
 const DateRangeField = lazy(() => more().then((m) => ({ default: m.DateRangeField })));
 const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })));
 const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
-import { formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
+import { dateBounds, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
 
@@ -214,18 +215,32 @@ function FileList({ name, label, rule, value, onChange, error, required, readOnl
   );
 }
 
+/** The types whose input announces its help as its description (aria-describedby); the others draw it under the field. */
+const DESCRIBED = new Set(["text", "date", "date_range", "rating", "address", "textarea", "number", "currency", "percent", "select", "multi_select", "yes_no"]);
+
 function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
+  // help under a Mantine input is its description, so it is announced with it (aria-describedby); the form draws it
+  // under the input for the other types (S3-55)
+  const help = typeof field.description === "string" && field.description ? field.description : null;
+  const description = help ? <Guidance text={help} /> : undefined;
+  const described = description
+    ? { description, descriptionProps: { component: "div" }, inputWrapperOrder: ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[] }
+    : {};
   const text = typeof value === "string" ? value : "";
   switch (type) {
     case "text":
-      return <TextInput {...common} value={text} onChange={onChange} />;
+      return <TextInput {...common} {...described} value={text} onChange={onChange} />;
     case "date":
-      return <TextInput {...common} type="date" value={text} onChange={onChange} />;
+      return (
+        <Suspense fallback={<Skeleton h={36} />}>
+          <DateField {...common} description={description} {...dateBounds(field, form.getValues())} value={value} onChange={onChange} />
+        </Suspense>
+      );
     case "textarea":
-      return <Textarea {...common} autosize minRows={3} value={text} onChange={onChange} />;
+      return <Textarea {...common} {...described} autosize minRows={3} value={text} onChange={onChange} />;
     case "number":
     case "currency":
     case "percent":
@@ -233,6 +248,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
       return (
         <NumberInput
           {...common}
+          {...described}
           value={typeof value === "number" || typeof value === "string" ? value : ""}
           onChange={onChange}
           {...(type === "currency" && { prefix: "₹ ", thousandSeparator: ",", thousandsGroupStyle: "lakh" as const })}
@@ -240,11 +256,12 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
         />
       );
     case "select":
-      return <Select {...common} clearable data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))} value={text || null} onChange={onChange} />;
+      return <Select {...common} {...described} clearable data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))} value={text || null} onChange={onChange} />;
     case "multi_select":
       return (
         <MultiSelect
           {...common}
+          {...described}
           searchable
           clearable={!readOnly}
           data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))}
@@ -255,24 +272,24 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
     case "date_range":
       return (
         <Suspense fallback={<Skeleton h={36} />}>
-          <DateRangeField {...common} value={value} onChange={onChange} />
+          <DateRangeField {...common} description={description} value={value} onChange={onChange} />
         </Suspense>
       );
     case "rating":
       return (
         <Suspense fallback={<Skeleton h={36} />}>
-          <RatingField {...common} value={value} onChange={onChange} />
+          <RatingField {...common} description={description} value={value} onChange={onChange} />
         </Suspense>
       );
     case "address":
       return (
         <Suspense fallback={<Skeleton h={36} />}>
-          <AddressField {...common} field={field} value={value} onChange={onChange} />
+          <AddressField {...common} description={description} field={field} value={value} onChange={onChange} />
         </Suspense>
       );
     case "yes_no":
       return (
-        <Radio.Group {...common} value={value === true ? "yes" : value === false ? "no" : null} onChange={(v) => onChange(v === "yes")}>
+        <Radio.Group {...common} {...described} value={value === true ? "yes" : value === false ? "no" : null} onChange={(v) => onChange(v === "yes")}>
           <Group mt={4}>
             <Radio value="yes" label="Yes" />
             <Radio value="no" label="No" />
@@ -381,7 +398,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     setFormLevel(other);
     const first = [...(root.current?.querySelectorAll<HTMLElement>("[data-zm-field]") ?? [])].find((el) => (el.dataset.zmField ?? "") in byField);
     // a document slot that can't upload (unavailable, read-only) has no button: its group takes focus (S3-11)
-    (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
+    (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-dates-input], [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
   }
 
   async function submit(outcome?: string, reason?: string) {
@@ -458,7 +475,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                     const field = props[cell.field]; // absent when the field is hidden
                     const note = info[cell.field]; // an `info` field: guidance, no value (S3-55)
                     if (!field && note)
-                      return (
+                      return hidden.has(cell.field) ? null : (
                         <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }}>
                           <Paper withBorder p="sm" role="note" aria-label={note.title}>
                             <Text size="sm" fw={600}>
@@ -471,7 +488,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
                         <Field name={cell.field} field={field} form={form} required={required.has(cell.field) || needed.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
-                        {typeof field.description === "string" && field.description && (
+                        {typeof field.description === "string" && field.description && !DESCRIBED.has(field["x-zm-type"] ?? "text") && (
                           <Box mt={4}>
                             <Guidance text={field.description} />
                           </Box>

@@ -33,6 +33,7 @@ from zm_api.drafts import NO_DRAFT, OwnedClient
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
+from zm_compiler.forms import percent_checks
 from zm_schema import group_id
 from zm_schema.blocks import tasks_in
 
@@ -103,8 +104,10 @@ def sample(field: Mapping[str, Any], n: int) -> Any:
         return f"{field['label']} {n}"
     if kind in {"number", "currency"}:
         return n
-    if kind == "percent":  # within the 0-100 a percent is checked to (S3-55)
-        return min(n, 100)
+    if kind == "percent":  # within its bounds: its validate's, else 0-100 (S3-55)
+        bounds = percent_checks(field.get("validate"))
+        value = min(n, bounds["max"]) if "max" in bounds else n
+        return max(value, bounds["min"]) if "min" in bounds else value
     if kind == "rating":
         return (n - 1) % 5 + 1
     today = datetime.now(UTC).date()

@@ -9,6 +9,7 @@ import {
   DEFAULT_TABS,
   FieldValue,
   flowOf,
+  type FlowOf,
   inTableScope,
   inTile,
   overdueStage,
@@ -30,6 +31,17 @@ type Props = { flow?: string; columns?: string[]; stages?: string[]; tabs?: Tab[
 
 /** Up to this many stages (after `stages`) the stage filter is chips; past it, a dropdown (S3-36). */
 const MAX_CHIPS = 5;
+
+const NUMBERS = new Set(["number", "currency", "percent", "rating", "computed"]);
+
+/** What a start field's column sorts by (S3-55): a number by itself (no answer first), a date range by its start
+ * (YYYY-MM-DD sorts as text), the rest by the text shown. One kind per column, so the order is consistent. */
+function sortable(flow: FlowOf, key: string, value: unknown): number | string {
+  const type = flow?.start_fields.find((f) => f.key === key)?.type;
+  if (type && NUMBERS.has(type)) return typeof value === "number" ? value : Number.NEGATIVE_INFINITY;
+  if (type === "date_range") return value && typeof value === "object" && "from" in value && typeof value.from === "string" ? value.from : "";
+  return startFieldText(flow, key, value);
+}
 
 /** case_table v1 (S1-25, #92) and v2 (S3-36): a flow's cases, e.g. the Sites list. A row opens the
  * case page. Tabs with counts (`?tab=`, default Active / Completed / Closed) split the cases as
@@ -155,7 +167,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         key,
         header: flow.start_fields.find((f) => f.key === key)?.label ?? key,
         render: (c) => <FieldValue flow={flow} field={key} value={c.fields[key]} />,
-        sortValue: (c) => startFieldText(flow, key, c.fields[key]),
+        sortValue: (c) => sortable(flow, key, c.fields[key]),
       },
   );
 

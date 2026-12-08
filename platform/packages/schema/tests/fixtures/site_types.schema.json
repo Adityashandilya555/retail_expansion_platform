@@ -162,6 +162,19 @@
   ],
   "type": "object",
   "x-zm-info": {
+    "escalation_note": {
+      "description": "Above 10 % needs the CFO's sign-off.",
+      "title": "High escalation",
+      "visible_if": {
+        "field": "rent_escalation",
+        "op": "gt",
+        "value": 10
+      }
+    },
+    "landlord_note": {
+      "description": "Meet the landlord before the LOI.",
+      "title": "Landlord meeting"
+    },
     "noc_note": {
       "description": "Attach the landlord's NOC **on letterhead**.\n\n- Signed\n- Dated",
       "title": "Landlord's NOC"
@@ -218,9 +231,32 @@
             "field": "noc_note",
             "span": 12
           }
+        ],
+        [
+          {
+            "field": "escalation_note",
+            "span": 12
+          }
         ]
       ],
       "title": "Site"
+    },
+    {
+      "key": "landlord",
+      "rows": [
+        [
+          {
+            "field": "landlord_note",
+            "span": 12
+          }
+        ]
+      ],
+      "title": "Landlord",
+      "visible_if": {
+        "field": "footfall",
+        "op": "gte",
+        "value": 4
+      }
     }
   ]
 }

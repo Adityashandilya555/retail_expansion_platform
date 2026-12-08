@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
 import vendorRules from "../../schema/tests/fixtures/vendor_rules.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
+import { pickDate } from "./test/pickDate";
 import type { FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
@@ -478,7 +479,7 @@ describe("field types", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { user, onSubmit } = renderForm({ schema: ALL, layout, values: { rent: 250000 } });
     expect((screen.getByLabelText(/Rent/) as HTMLInputElement).value).toBe("₹ 2,50,000");
-    expect(screen.getByLabelText(/Opened/).getAttribute("type")).toBe("date");
+    expect((await screen.findByLabelText(/Opened/)).tagName).toBe("BUTTON"); // @mantine/dates' DatePickerInput (S3-55)
     expect(screen.getByLabelText("Checks").getAttribute("placeholder")).toBe("Not available in the app yet");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("map"));
     expect(columnCss("Name")).toEqual({ base: expect.stringContaining("100%"), sm: expect.stringContaining("50%") });
@@ -488,7 +489,8 @@ describe("field types", () => {
     await user.type(screen.getByLabelText(/Area/), "1200");
     await user.click(screen.getByLabelText(/Model/, { selector: "input" }));
     await user.click(await screen.findByRole("option", { name: "Café" }));
-    await user.type(screen.getByLabelText(/Opened/), "2026-11-01");
+    await user.click(screen.getByLabelText(/Opened/));
+    await pickDate(user, "2026-11-01");
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ name: "Indiranagar", area: 1200, rent: 250000, opened: "2026-11-01", model: "cafe" });
     warn.mockRestore();

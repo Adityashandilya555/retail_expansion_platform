@@ -102,6 +102,30 @@ test("S3-61: a correction reads who, from what to what and why; hidden values ar
   ]);
 });
 
+test("S3-55: a corrected step-form date range or percent reads by its type, not as JSON", async () => {
+  const base = { at: "2026-10-18T09:00:00Z", stage: null, task: null, task_name: null, by: "u-1", by_name: "Asha", from_name: null, to_name: null, action: null, reason: null };
+  const events = [
+    { ...base, kind: "corrected", field: "lock_in", label: "Lease lock-in", old: { from: "2027-04-01", to: "2030-03-31" }, new: { from: "2027-05-01", to: "2030-04-30" } },
+    { ...base, kind: "corrected", field: "escalation", label: "Rent escalation", old: 5, new: 7.5 },
+  ];
+  // fields of a step form: the start form doesn't have them, the case's sections do
+  const sections = [
+    {
+      key: "lease",
+      title: "Lease",
+      fields: [
+        { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null },
+        { key: "escalation", label: "Rent escalation", type: "percent", value: 7.5, since: null, property: { type: "number", "x-zm-type": "percent" } },
+      ],
+    },
+  ];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never, sections }) } });
+  expect(titles(await items())).toEqual([
+    "Lease lock-in corrected from 1 Apr 2027 – 31 Mar 2030 (3 yrs) to 1 May 2027 – 30 Apr 2030 (3 yrs) by Asha",
+    "Rent escalation corrected from 5 % to 7.5 % by Asha",
+  ]);
+});
+
 test("SLA: an SLA breach reads what it did: Auto-rejected after SLA, or Closed after SLA", async () => {
   const at = "2026-10-21T09:00:00Z";
   drawPage(activityPage, {

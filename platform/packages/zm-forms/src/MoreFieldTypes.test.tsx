@@ -6,6 +6,7 @@ import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { describe, expect, test, vi } from "vitest";
 import siteTypes from "../../schema/tests/fixtures/site_types.schema.json";
 import type { FormSchema } from "./validate";
+import { pickDate } from "./test/pickDate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
 const SITE = siteTypes as FormSchema;
@@ -52,15 +53,18 @@ describe("multi_select", () => {
 });
 
 describe("date_range", () => {
-  test("from and to keep YYYY-MM-DD, store as {from, to}, and show the length", async () => {
+  test("one range picker; stores {from, to} as YYYY-MM-DD and shows the length", async () => {
     const { user, onSubmit } = renderForm({ values: BASE });
-    const range = group(/Lease lock-in/);
-    await user.type(within(range).getByLabelText("From"), "2027-04-01");
-    await user.type(within(range).getByLabelText("To"), "2030-03-31");
+    const picker = screen.getByLabelText(/^Lease lock-in/);
+    expect(picker.tagName).toBe("BUTTON"); // @mantine/dates' DatePickerInput
+    await user.click(picker);
+    await pickDate(user, "2027-04-01");
+    await pickDate(user, "2030-03-31");
+    expect(picker.textContent).toBe("1 Apr 2027 – 31 Mar 2030");
     expect(screen.getByText("3 yrs")).toBeTruthy();
     await submit(user);
     expect(onSubmit).toHaveBeenCalledWith({ ...BASE, lease_lock_in: { from: "2027-04-01", to: "2030-03-31" } });
-  });
+  }, 20_000);
 
   test("an end before the start stops at the field", async () => {
     const { user, onSubmit } = renderForm({ values: { ...BASE, lease_lock_in: { from: "2030-03-31", to: "2027-04-01" } } });
@@ -69,17 +73,19 @@ describe("date_range", () => {
     expect(screen.getByText("The end is before the start")).toBeTruthy();
   });
 
-  test("a start with no end asks for the end", async () => {
+  test("a start with no end stops at the field", async () => {
     const { user, onSubmit } = renderForm({ values: { ...BASE, lease_lock_in: { from: "2027-04-01" } } });
     await submit(user);
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(within(group(/Lease lock-in/)).getByLabelText("To").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByLabelText(/^Lease lock-in/).getAttribute("aria-invalid")).toBe("true");
   });
 
-  test("read-only shows the dates and can't change them", () => {
-    renderForm({ readOnly: true, values: { ...BASE, lease_lock_in: { from: "2027-04-01", to: "2030-03-31" } } });
-    const from = within(group(/Lease lock-in/)).getByLabelText("From") as HTMLInputElement;
-    expect([from.value, from.readOnly]).toEqual(["2027-04-01", true]);
+  test("read-only shows the dates and can't change them", async () => {
+    const { user } = renderForm({ readOnly: true, values: { ...BASE, lease_lock_in: { from: "2027-04-01", to: "2030-03-31" } } });
+    const picker = screen.getByLabelText(/^Lease lock-in/);
+    expect(picker.textContent).toBe("1 Apr 2027 – 31 Mar 2030");
+    await user.click(picker);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
@@ -163,6 +169,21 @@ describe("address", () => {
     expect(onSubmit).toHaveBeenCalledWith({ ...BASE, site_address: old });
   });
 
+  test("on a form compiled before its parts, one line of text that keeps lat/lng", async () => {
+    // a running case keeps its release's forms: `{text, lat, lng}` and nothing else (review of S3-55)
+    const old = { type: "object", title: "Shop address", "x-zm-type": "address", additionalProperties: false, required: ["text"], properties: { text: { type: "string" }, lat: { type: "number" }, lng: { type: "number" } } };
+    const schema: FormSchema = { type: "object", additionalProperties: false, properties: { where: old } };
+    const onSubmit = vi.fn<ZmFormProps["onSubmit"]>(async () => undefined);
+    renderWithZm(<ZmForm schema={schema} layout={[{ key: "s", title: "Site", rows: [[{ field: "where" }]] }]} values={{ where: { text: "12th Main", lat: 12.97, lng: 77.64 } }} onSubmit={onSubmit} />);
+    const user = userEvent.setup();
+    const input = (await screen.findByLabelText("Shop address")) as HTMLInputElement;
+    expect(screen.queryByLabelText("PIN code")).toBeNull();
+    await user.clear(input);
+    await user.type(input, "14th Main, Indiranagar");
+    await submit(user);
+    expect(onSubmit).toHaveBeenCalledWith({ where: { lat: 12.97, lng: 77.64, text: "14th Main, Indiranagar" } });
+  });
+
   test("read-only", () => {
     renderForm({ readOnly: true, values: { ...BASE, site_address: { text: "x", line1: "12 SV Road", pin: "400058" } } });
     const pin = within(group(/Site address/)).getByLabelText("PIN code") as HTMLInputElement;
@@ -180,11 +201,30 @@ describe("info and help", () => {
     expect(onSubmit).toHaveBeenCalledWith(BASE);
   });
 
-  test("a field's help shows under its input", () => {
+  test("a field's help shows under its input, which it describes", () => {
     renderForm({ values: BASE });
     const input = screen.getByLabelText(/Site name/);
     const help = screen.getByText("lease", { selector: "strong" });
     expect(input.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // announced with the input (review of S3-55): its aria-describedby names the help
+    const described = (input.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id));
+    expect(described.some((el) => el?.contains(help))).toBe(true);
+  });
+
+  test("an info field's own visible_if hides it until it holds", async () => {
+    const { user } = renderForm({ values: BASE });
+    expect(screen.queryByRole("note", { name: "High escalation" })).toBeNull();
+    await user.type(screen.getByLabelText(/Rent escalation/), "12");
+    expect(screen.getByRole("note", { name: "High escalation" })).toBeTruthy();
+  });
+
+  test("a section's visible_if hides its info field, and the section with it", async () => {
+    const { user } = renderForm({ values: BASE });
+    expect(screen.queryByRole("note", { name: "Landlord meeting" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Landlord" })).toBeNull(); // no legend over nothing
+    within(group(/Footfall potential/)).getByLabelText("4 of 5").focus();
+    await user.keyboard("{Enter}");
+    expect(within(screen.getByRole("group", { name: "Landlord" })).getByRole("note", { name: "Landlord meeting" })).toBeTruthy();
   });
 
   test("a link in help is a link; anything else stays text", () => {

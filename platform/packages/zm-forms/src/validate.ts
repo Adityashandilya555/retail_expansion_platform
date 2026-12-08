@@ -26,7 +26,7 @@ export type FormSchema = {
   "x-zm-layout"?: FormSection[];
   "x-zm-show"?: string[];
   /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
-  "x-zm-info"?: Record<string, { title: string; description?: string }>;
+  "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition }>;
   [keyword: string]: unknown;
 };
 
@@ -81,20 +81,23 @@ const cells = (s: FormSection) => s.rows.flat().map((c) => c.field);
 const empty = (v: unknown) =>
   v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
 
-/** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out. */
+/** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out; and
+ * the `info` fields it hides (S3-55), which hold no value: only the form's drawing reads those. */
 export function hiddenFields(schema: FormSchema, values: Values): Set<string> {
   const props = schema.properties;
+  const info = schema["x-zm-info"] ?? {};
   const types = typesOf(schema);
   let hidden = new Set<string>();
   for (let i = 0; i <= Object.keys(props).length; i++) {
     const seen = Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
     const now = new Set(Object.entries(props).flatMap(([k, p]) => ("x-zm-visible-if" in p && !holds(p["x-zm-visible-if"], seen, types) ? [k] : [])));
+    for (const [k, note] of Object.entries(info)) if (note.visible_if && !holds(note.visible_if, seen, types)) now.add(k);
     for (const section of schema["x-zm-layout"] ?? []) if (section.visible_if && !holds(section.visible_if, seen, types)) cells(section).forEach((f) => now.add(f));
     const same = now.size === hidden.size && [...now].every((k) => hidden.has(k));
     hidden = now;
     if (same) break;
   }
-  return new Set([...hidden].filter((k) => k in props));
+  return new Set([...hidden].filter((k) => k in props || k in info));
 }
 
 /** The fields a `required_if` (the field's, or its section's) makes required now. */
@@ -122,6 +125,12 @@ function bound(b: unknown, values: Values, today: Date): string | null {
   const months = today.getMonth() + n * (m[3] === "Y" ? 12 : 1);
   const last = new Date(today.getFullYear(), months + 1, 0).getDate(); // 31 Jan + 1 month: 28/29 Feb
   return iso(new Date(today.getFullYear(), months, Math.min(today.getDate(), last)));
+}
+
+/** The dates a date field's picker offers now (S3-55): its `min_date`/`max_date` over `values`; null for no bound. */
+export function dateBounds(field: FieldSchema, values: Values, today: Date = new Date()): { minDate: string | null; maxDate: string | null } {
+  const rule = (field["x-zm-validate"] ?? {}) as Checks;
+  return { minDate: rule.min_date === undefined ? null : bound(rule.min_date, values, today), maxDate: rule.max_date === undefined ? null : bound(rule.max_date, values, today) };
 }
 
 /** The whole value matches; a pattern this browser can't read passes here (the API checks it on submit). */
