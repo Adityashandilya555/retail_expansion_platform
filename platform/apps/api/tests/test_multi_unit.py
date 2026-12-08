@@ -7,11 +7,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from zm_api import errors, tasks
+from zm_api.context import Resolver
+from zm_api.main import create_app
 from zm_api.operaton import OperatonError
+from zm_api.registry import Client
 
-from .test_tasks_unit import _with_approval
+from .conftest import bearer, token
+from .test_tasks_unit import FakeRegistry, _with_approval
 
 N_OF_M = [{"approver": {"department": "bd", "level": 2}, "mode": "at_least", "of": 3, "k": 2}]
 
@@ -284,3 +289,86 @@ def test_one_items_approval_inside_a_for_each_doesnt_approve_the_case() -> None:
     flow = wf["flows"][0]["key"]
     assert notifications.effects(wf, flow, step, "approve").kinds == []
     assert notifications.effects(wf, flow, step, "reject").kinds == ["rejected"]
+
+
+def test_a_pending_approval_doesnt_count_toward_the_kth() -> None:
+    """Review of issue 218: an approval the engine hasn't taken (and may refuse) doesn't make the
+    next one the k-th; the step ends with the second approval the engine took."""
+    from zm_api import approvals
+
+    wf, tid, step = _step(N_OF_M)
+    s = approvals.step_of(wf, step)
+    assert s is not None
+    seen = _round(tid, step, "approve", "approve", "approve")
+    seen[1]["status"] = "pending"
+    assert [approvals.ends_step(s, step, seen, f"s{i}") for i in (1, 2, 3)] == [
+        False,
+        False,
+        True,
+    ]
+
+
+def _quote_per_store() -> tuple[dict[str, Any], str, str]:
+    """bd_review_draft inside a for-each over stores, filling `amount` on its form, approved by
+    BD L2."""
+    wf, tid, step = _step([{"approver": {"department": "bd", "level": 2}}])
+    stage = wf["flows"][0]["stages"][0]
+    stage["tasks"] = [{"key": "each", "for_each": "stores", "steps": stage["tasks"][:1]}]
+    stage["tasks"][0]["steps"][0]["form"] = "quote"
+    wf["fields"]["amount"] = {"type": "number", "label": "Amount"}
+    wf["forms"]["quote"] = {
+        "sections": [{"key": "q", "title": "Q", "rows": [[{"field": "amount"}]]}]
+    }
+    return wf, tid, step
+
+
+def test_the_fields_a_for_each_fills_are_its_tasks_and_approvals() -> None:
+    wf, tid, step = _quote_per_store()
+    assert tasks.each_filled(wf, tid) == {"amount"}
+    assert tasks.each_filled(wf, step) == {"amount"}
+    plain, other, _ = _step([{"approver": {"department": "bd", "level": 2}}])
+    assert tasks.each_filled(plain, other) == set()
+
+
+def test_a_for_each_approval_never_shows_another_items_answer(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of issue 218: the panel reads the case's latest value, which may be another item's;
+    a release compiled before the compiler left the block's fields off still lists them."""
+    wf, _, step = _quote_per_store()
+    asked: list[list[str]] = []
+
+    async def shown(ctx: Any, case_id: Any, fields: list[str], defs: Any) -> dict[str, Any]:
+        asked.append(fields)
+        return dict.fromkeys(fields, 1)
+
+    async def no_delegation(*_: Any) -> None:
+        return None
+
+    when = tasks.datetime.now(tasks.UTC)
+    item = tasks.TaskItem("t1", "Approve", "f", "C-1", None, when, None, f"zm:{step}")
+    case = tasks.Case(uuid.uuid4(), "C-1", wf["flows"][0]["key"], 1, "p1", when)
+    form = {"schema": {"properties": {}, "x-zm-show": ["site_name", "amount"]}, "layout": []}
+    view = tasks.TaskView(
+        item=item,
+        task={"id": "t1", "taskDefinitionKey": step},
+        case=case,
+        release=SimpleNamespace(workflow=wf),  # type: ignore[arg-type]
+        me=tasks.Person(uuid.uuid4(), {"bd": 2}),
+        editable=True,
+        form_key=step,
+        form=form,
+    )
+
+    async def open_task(*_: Any) -> tasks.TaskView:
+        return view
+
+    from zm_api import delegation
+
+    monkeypatch.setattr(tasks, "shown_values", shown)
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(delegation, "for_task", no_delegation)
+    with TestClient(create_app(Resolver(FakeRegistry(rows)))) as http:
+        detail = http.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert asked == [["site_name"]]
+    assert detail["show"] == {"site_name": 1}

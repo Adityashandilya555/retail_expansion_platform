@@ -122,6 +122,17 @@ class _Compiler:
             if isinstance(item, ForEachBlock)
         }
         """Issue 218: fields a for-each runs over; a form filling one sends `<field>_count`."""
+        self.each_filled: dict[str, set[str]] = {}
+        """Issue 218: of each task inside a for-each, the fields its block's tasks fill. Every
+        item writes them to the one case, so the case's latest value may be another item's."""
+        for st in every:
+            for item, _, _ in stage_items(st.tasks, "", Place(())):
+                if isinstance(item, ForEachBlock):
+                    inside = [x for x, _, _ in stage_items(item.steps, "", Place(()))]
+                    tasks = [x for x in inside if isinstance(x, Task)]
+                    filled = {f for x in tasks for f in _filled(wf, x)}
+                    for x in tasks:
+                        self.each_filled.setdefault(x.id, set()).update(filled)
 
     def counts(self, form_id: str | None) -> list[str]:
         """The item counts a form's for-each fields send (issue 218)."""
@@ -718,8 +729,12 @@ class _Compiler:
 
     def judged(self, t: Task) -> list[str]:
         """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
-        answers and documents), so the approver sees, and can open, what they approve."""
-        return list(dict.fromkeys([*t.show, *_filled(self.wf, t)]))
+        answers and documents), so the approver sees, and can open, what they approve. Inside a
+        for-each (issue 218) it leaves out what the block fills: the panel reads the case's
+        latest value, which may be another item's, so the approver sees the item's name (the
+        task's label) and what was filled before the block, never another item's answers."""
+        each = self.each_filled.get(t.id, set())
+        return [f for f in dict.fromkeys([*t.show, *_filled(self.wf, t)]) if f not in each]
 
     def stage_tasks(self, t: Task) -> list[Task]:
         """Every task of the stage that holds `t` (send-back targets are among them)."""

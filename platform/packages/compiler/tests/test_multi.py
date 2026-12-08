@@ -256,3 +256,31 @@ def test_nothing_inside_a_for_each_reads_a_field_filled_inside_it() -> None:
     assert f"{EACH}.steps[1].performer.from_field" in paths
     assert f"{EACH}.steps[1].show[0]" in paths
     assert any("every item overwrites it" in e.message for e in validate(data))
+
+
+def test_an_approval_inside_a_for_each_shows_no_answer_another_item_may_have_overwritten() -> None:
+    """Review of issue 218: the panel reads the case's latest values, and every item writes the
+    block's fields there, so item A's approver would see item B's amount. It keeps what was
+    filled before the block; outside a for-each the approved task's answers stay."""
+    data = per_store()
+    data["fields"]["amount"] = {"type": "number", "label": "Amount"}
+    data["forms"]["quote"] = {
+        "sections": [{"key": "q", "title": "Q", "rows": [[{"field": "amount"}]]}]
+    }
+    review = data["flows"][0]["stages"][1]["tasks"][0]["steps"][0]
+    review |= {
+        "form": "quote",
+        "show": ["site_name"],
+        "approval": {
+            "chain": [{"approver": {"department": "legal", "level": 2}}],
+            "allow_self": True,
+        },
+    }
+    forms = compile(doc(data), "t").forms
+    assert forms["fit_out__appr_legal_L2"].schema["x-zm-show"] == ["site_name"]
+    assert forms["fit_out"].schema["properties"].keys() >= {"amount"}  # still filled per item
+    outside = copy.deepcopy(data)
+    legal = outside["flows"][0]["stages"][1]
+    legal["tasks"] = [review, *legal["tasks"][1:]]
+    shown = compile(doc(outside), "t").forms["fit_out__appr_legal_L2"].schema["x-zm-show"]
+    assert shown == ["site_name", "amount"]

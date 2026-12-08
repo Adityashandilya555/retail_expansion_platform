@@ -139,14 +139,18 @@ def ends_step(
     step: Step, key: str, decisions: Iterable[Mapping[str, Any]], submission_id: Any
 ) -> bool:
     """Issue 218: whether approval `submission_id` on step `key` ends it: always for mode one;
-    for an N-of-M step only the round's k-th approval (the engine then closes the others)."""
+    for an N-of-M step only the round's k-th approval (the engine then closes the others). An
+    approval still `pending` (the engine hasn't taken it, and may refuse it) doesn't count
+    before this one."""
     link = step.approval["chain"][step.ids.index(key)]
     if policy.mode(link) == "one":
         return True
     approves = [
         d["id"]
         for d in this_round(step, decisions)
-        if d["task_def_key"] == key and d["outcome"] == "approve"
+        if d["task_def_key"] == key
+        and d["outcome"] == "approve"
+        and (d["id"] == submission_id or d.get("status") != "pending")
     ]
     return submission_id in approves and approves.index(submission_id) == policy.needed(link) - 1
 

@@ -241,7 +241,10 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is None
         else tasks.hidden_fields(view.release.workflow, view.me.levels)
     )
-    fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in hidden]
+    # issue 218: inside a for-each the case's latest value of a field the block fills may be
+    # another item's; a release compiled before the compiler left those off still lists them
+    unsure = hidden | tasks.each_filled(view.release.workflow, view.form_key)
+    fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in unsure]
     defs = view.release.workflow.get("fields", {})
     show = (
         made_up

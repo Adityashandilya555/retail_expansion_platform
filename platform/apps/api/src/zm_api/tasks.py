@@ -355,9 +355,8 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
     return None
 
 
-def for_each_field(workflow: Mapping[str, Any], task_def_key: str) -> str | None:
-    """The field a for-each block holding the task (or its approval step) runs over (issue 218);
-    None outside one."""
+def _for_each_block(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
+    """The for-each block holding the task (or its approval step), issue 218; None outside one."""
     task_id = task_def_key.split("__appr_", 1)[0]
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
@@ -365,8 +364,30 @@ def for_each_field(workflow: Mapping[str, Any], task_def_key: str) -> str | None
                 if "for_each" in block and any(
                     t["id"] == task_id for t in steps_in(block["steps"])
                 ):
-                    return str(block["for_each"])
+                    return dict(block)
     return None
+
+
+def for_each_field(workflow: Mapping[str, Any], task_def_key: str) -> str | None:
+    """The field a for-each block holding the task (or its approval step) runs over (issue 218);
+    None outside one."""
+    block = _for_each_block(workflow, task_def_key)
+    return None if block is None else str(block["for_each"])
+
+
+def each_filled(workflow: Mapping[str, Any], task_def_key: str) -> set[str]:
+    """Issue 218: the fields the forms of the for-each holding the task (or its approval step)
+    fill; empty outside one. Every item writes them to the one case, so the case's latest value
+    of one may be another item's: a panel inside the block must not show it."""
+    block = _for_each_block(workflow, task_def_key)
+    forms = workflow.get("forms", {})
+    return {
+        cell["field"]
+        for t in tasks_in(block["steps"] if block else [])
+        for section in forms.get(t.get("form"), {}).get("sections", [])
+        for row in section["rows"]
+        for cell in row
+    }
 
 
 def counter_key(pattern: str) -> str:
@@ -1589,10 +1610,11 @@ async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
 
 
 async def decisions_in(conn: AsyncConnection, case_id: UUID) -> list[dict[str, Any]]:
-    """`decisions` in the caller's transaction, each with its submission `id`."""
+    """`decisions` in the caller's transaction, each with its submission `id` and `status`."""
     rows = await conn.execute(
         text(
-            "select s.id, s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at"
+            "select s.id, s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at,"
+            " s.status"
             " from app.submissions s left join app.users u on u.id = s.submitted_by"
             # a submission the engine took but not committed yet still starts a round, so a
             # resubmission awaiting the reconciler never shows the old round's decisions
