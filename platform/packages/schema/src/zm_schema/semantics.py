@@ -64,6 +64,7 @@ from zm_schema.models import (
     Subflow,
     SubflowUse,
     Task,
+    WaitStep,
     WorkflowV1,
 )
 from zm_schema.subflows import flat_stage_models
@@ -542,6 +543,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
 
+    def check_wait_until(key: str, path: str, before: set[str]) -> None:
+        """A wait's date (issue 220): the timer reads it when the stage reaches the wait."""
+        f = doc.fields.get(key)
+        if f is None or f.type != "date":
+            err(path, f"'{key}' is not a date field")
+        elif rules and key in unreadable:
+            err(path, f"'{key}' {UNREADABLE_WHY}: rename the field to wait on it")
+        elif rules and key not in before:
+            err(path, f"'{key}' is not filled before this wait: collect it in an earlier step")
+
     def check_sla(
         sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
     ) -> None:
@@ -899,6 +910,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
+            for kind, control in (
+                ("withdraw", flow.controls.withdraw if flow.controls else None),
+                ("hold", flow.controls.hold if flow.controls else None),
+            ):
+                for wi, perf in enumerate(control.who if control else []):
+                    check_performer(perf, join(fp, "controls", kind, "who", wi))
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:
@@ -982,7 +999,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(ip, "id"),
                             f"'{item.id}' is a stage key too: both would set {item.id}_result",
                         )
-                if isinstance(item, Task | StartCaseStep):
+                if isinstance(item, WaitStep):  # issue 220: its id names its timer event
+                    check_text(item.name, join(ip, "name"))
+                    starts.add(item.id)
+                if isinstance(item, Task | StartCaseStep | WaitStep):
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1186,6 +1206,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
+                elif isinstance(item, WaitStep) and item.wait.until is not None:
+                    check_wait_until(item.wait.until, join(ip, "wait.until"), before)
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)

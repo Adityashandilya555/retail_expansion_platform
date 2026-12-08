@@ -105,6 +105,10 @@ export interface Flow {
    */
   statuses?: StatusDef[];
   /**
+   * Withdraw and hold a running case (issue 220). Unset: neither.
+   */
+  controls?: FlowControls | null;
+  /**
    * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
    * app, approved and rejected to the initiator by email, escalated to its targets in the app);
    * `[]`: nobody.
@@ -170,7 +174,10 @@ export interface Stage {
   /**
    * @minItems 1
    */
-  tasks: [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]];
+  tasks: [
+    Task | Parallel | Decision | StartCaseStep | WaitStep,
+    ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+  ];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
@@ -558,9 +565,18 @@ export interface Parallel {
    * @minItems 2
    */
   lanes: [
-    [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]],
-    [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]],
-    ...[Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]][]
+    [
+      Task | Parallel | Decision | StartCaseStep | WaitStep,
+      ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+    ],
+    [
+      Task | Parallel | Decision | StartCaseStep | WaitStep,
+      ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+    ],
+    ...[
+      Task | Parallel | Decision | StartCaseStep | WaitStep,
+      ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+    ][]
   ];
 }
 /**
@@ -576,7 +592,7 @@ export interface Decision {
    * @minItems 1
    */
   branches: [Branch, ...Branch[]];
-  otherwise?: (Task | Parallel | Decision | StartCaseStep)[];
+  otherwise?: (Task | Parallel | Decision | StartCaseStep | WaitStep)[];
 }
 export interface Branch {
   label: string;
@@ -593,7 +609,10 @@ export interface Branch {
   /**
    * @minItems 1
    */
-  steps: [Task | Parallel | Decision | StartCaseStep, ...(Task | Parallel | Decision | StartCaseStep)[]];
+  steps: [
+    Task | Parallel | Decision | StartCaseStep | WaitStep,
+    ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+  ];
 }
 /**
  * A step with no performer: the worker opens a case of another flow (#223).
@@ -618,6 +637,24 @@ export interface StartCase {
    * True: the stage waits until the opened case ends, then routes on `<step>_result`.
    */
   wait?: boolean;
+}
+/**
+ * A step with no performer: the stage waits until a date, or for a while (issue 220).
+ */
+export interface WaitStep {
+  id: string;
+  name: string;
+  wait: WaitFor;
+}
+export interface WaitFor {
+  /**
+   * A `date` field filled before the step: the stage goes on on that date.
+   */
+  until?: string | null;
+  /**
+   * How long the stage waits, from when it reaches the step.
+   */
+  after?: string | null;
 }
 /**
  * Each a key of the flow's `statuses` (#231).
@@ -681,6 +718,38 @@ export interface StatusDef {
    * What the case header and the case table show.
    */
   label: string;
+}
+/**
+ * What may be done to a running case besides its steps (issue 220); unset: nothing.
+ */
+export interface FlowControls {
+  /**
+   * Ends the case as `withdrawn`: every open task goes.
+   */
+  withdraw?: WithdrawControl | null;
+  /**
+   * Pauses the case (its tasks can't be done and its timers wait) until resumed.
+   */
+  hold?: HoldControl | null;
+}
+export interface WithdrawControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
+  reason_required?: boolean;
+}
+export interface HoldControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
 }
 export interface NotifyRule {
   on: string;

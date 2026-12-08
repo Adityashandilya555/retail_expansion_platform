@@ -284,7 +284,7 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
             if is_block(item):
                 ends = [walk(seq, before) for seq in sequences(item)]
                 before = set.intersection(*ends) if "branches" in item else before.union(*ends)
-            elif "start_case" not in item:
+            elif "start_case" not in item and "wait" not in item:
                 keep = [k for k in item.get("show", []) if k in before]
                 for k in item.get("show", []):
                     if k not in before and k not in dropped:

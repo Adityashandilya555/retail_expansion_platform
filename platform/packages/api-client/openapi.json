@@ -543,10 +543,22 @@
             "title": "Can Correct",
             "type": "boolean"
           },
+          "can_hold": {
+            "default": false,
+            "description": "The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`\nand `/resume`.",
+            "title": "Can Hold",
+            "type": "boolean"
+          },
           "can_repair": {
             "default": false,
             "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
             "title": "Can Repair",
+            "type": "boolean"
+          },
+          "can_withdraw": {
+            "default": false,
+            "description": "The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220).",
+            "title": "Can Withdraw",
             "type": "boolean"
           },
           "code": {
@@ -596,6 +608,12 @@
           "my_tasks": {
             "title": "My Tasks",
             "type": "integer"
+          },
+          "on_hold": {
+            "default": false,
+            "description": "The case is on hold (issue 220): its tasks can't be submitted until it resumes.",
+            "title": "On Hold",
+            "type": "boolean"
           },
           "open_tasks": {
             "title": "Open Tasks",
@@ -656,7 +674,8 @@
             "enum": [
               "open",
               "completed",
-              "closed"
+              "closed",
+              "withdrawn"
             ],
             "title": "Status",
             "type": "string"
@@ -695,6 +714,11 @@
             "description": "The case's first text start field (e.g. the site's name), else its code.",
             "title": "Title",
             "type": "string"
+          },
+          "withdraw_reason_required": {
+            "default": false,
+            "title": "Withdraw Reason Required",
+            "type": "boolean"
           }
         },
         "required": [
@@ -803,6 +827,12 @@
             "title": "My Tasks",
             "type": "integer"
           },
+          "on_hold": {
+            "default": false,
+            "description": "The case is on hold (issue 220): its tasks can't be submitted until it resumes.",
+            "title": "On Hold",
+            "type": "boolean"
+          },
           "open_tasks": {
             "title": "Open Tasks",
             "type": "integer"
@@ -823,7 +853,8 @@
             "enum": [
               "open",
               "completed",
-              "closed"
+              "closed",
+              "withdrawn"
             ],
             "title": "Status",
             "type": "string"
@@ -1675,6 +1706,29 @@
         "title": "CommentOut",
         "type": "object"
       },
+      "ControlOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "withdrawn",
+              "on_hold",
+              "open"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "status"
+        ],
+        "title": "ControlOut",
+        "type": "object"
+      },
       "ConversationIn": {
         "additionalProperties": false,
         "properties": {
@@ -2387,7 +2441,10 @@
               "reassigned",
               "repaired",
               "corrected",
-              "sla_breach"
+              "sla_breach",
+              "withdrawn",
+              "held",
+              "resumed"
             ],
             "title": "Kind",
             "type": "string"
@@ -3108,6 +3165,25 @@
           "bytes"
         ],
         "title": "HistoryTableSize",
+        "type": "object"
+      },
+      "HoldIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "HoldIn",
         "type": "object"
       },
       "ImpactOut": {
@@ -6731,6 +6807,25 @@
         "title": "ValueChange",
         "type": "object"
       },
+      "WithdrawIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "WithdrawIn",
+        "type": "object"
+      },
       "WorkspaceIn": {
         "properties": {
           "workspace_code": {
@@ -7283,7 +7378,8 @@
                   "enum": [
                     "open",
                     "completed",
-                    "closed"
+                    "closed",
+                    "withdrawn"
                   ],
                   "type": "string"
                 },
@@ -7945,6 +8041,59 @@
         ]
       }
     },
+    "/app/cases/{code}/hold": {
+      "post": {
+        "description": "Put the case on hold: its tasks can't be submitted and its timers wait until it resumes.\n403 unless the flow's `controls.hold` admits the user, 409 when it is on hold or ended.",
+        "operationId": "post_hold_app_cases__code__hold_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Hold",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases/{code}/repair": {
       "post": {
         "description": "Move the case to a stage, skip a running stage or reopen a closed case, with a reason that\nthe case's activity shows. 422 with the engine's message when it refuses, and nothing is\nrecorded.",
@@ -8078,6 +8227,112 @@
           }
         },
         "summary": "Preview Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/resume": {
+      "post": {
+        "description": "Go on with a held case. 403 as hold, 409 when it isn't on hold.",
+        "operationId": "post_resume_app_cases__code__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HoldIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Resume",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/withdraw": {
+      "post": {
+        "description": "End the case as withdrawn (issue 220): every open task goes. 403 unless the flow's\n`controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has\nalready ended.",
+        "operationId": "post_withdraw_app_cases__code__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Withdraw",
         "tags": [
           "app"
         ]

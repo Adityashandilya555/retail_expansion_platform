@@ -525,6 +525,13 @@ def _items(
             out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "wait" in item:  # issue 220: a timer
+            w = item["wait"]
+            if "until" in w:
+                when = f"until {(fields.get(w['until']) or {}).get('label') or w['until']}"
+            else:
+                when = f"for {w['after']}"
+            out.append(f"{pad}- {item['name']}: waits {when}")
         elif "start_case" in item:  # #223: no performer, the worker opens the case
             sc = item["start_case"]
             wait = ", and waits until it ends" if sc.get("wait") else ""
@@ -585,6 +592,12 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     steps = {t["id"]: t["name"] for st in stages for t in steps_in(st["tasks"])}
     starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
+    for kind, verb in (("withdraw", "withdrawn"), ("hold", "put on hold and resumed")):
+        control = (flow.get("controls") or {}).get(kind)
+        if control:  # issue 220
+            who = ", ".join(_who(p, fields, names) for p in control["who"])
+            why = " with a reason" if control.get("reason_required") else ""
+            lines.append(f"A case may be {verb} by {who}{why}.")
     for st in stages:
         after = st.get("after") or []
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
