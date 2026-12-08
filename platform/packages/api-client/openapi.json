@@ -3361,6 +3361,189 @@
         "title": "KeyChanges",
         "type": "object"
       },
+      "KpiPoint": {
+        "properties": {
+          "period": {
+            "description": "The first day of the month, or the Monday of the week, in the request's `tz`.",
+            "format": "date",
+            "title": "Period",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "period",
+          "value"
+        ],
+        "title": "KpiPoint",
+        "type": "object"
+      },
+      "KpiScopeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "kpi_scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "viewer",
+                  "client",
+                  "switchable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whose cases the client's KPIs count (S3-41): `viewer`, each person's own (their case\nlist's); `client`, every case; `switchable`, each person picks. Null: back to `viewer`.",
+            "title": "Kpi Scope"
+          }
+        },
+        "required": [
+          "kpi_scope"
+        ],
+        "title": "KpiScopeIn",
+        "type": "object"
+      },
+      "KpiStageValue": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "value": {
+            "description": "Days a run of the stage took (the KPI's `stat`); 0 when none ended in the range.",
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "stage",
+          "name",
+          "value"
+        ],
+        "title": "KpiStageValue",
+        "type": "object"
+      },
+      "KpiValue": {
+        "properties": {
+          "departments": {
+            "default": [],
+            "description": "`department` view: the names of the user's departments it is counted over.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Departments",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The same over the period before, of the same length: the months (or weeks) before the\nrange, the last of them only as far as now is into the current one, so a partial month is\ncompared with the same part of a month (for `open` and `overdue`: at that point). Null unless\nthe KPI compares (`compare: previous_period`).",
+            "title": "Previous"
+          },
+          "scope": {
+            "default": "mine",
+            "description": "Whose cases it is counted over: those the user may see (their case list's), those that\nreached one of their departments (`departments`), or every case of the client. A tile wider\nthan `mine` says so (\"All sites\", \"Legal sites\").",
+            "enum": [
+              "mine",
+              "department",
+              "client"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "scopes": {
+            "default": [
+              "mine"
+            ],
+            "description": "The views the user may ask for (`?scope=`): the client's `kpi_scope` (`switchable`: all\nthree), or the KPI's own `scope` alone.",
+            "items": {
+              "enum": [
+                "mine",
+                "department",
+                "client"
+              ],
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "series": {
+            "description": "One point per month or week of the range, oldest first, 0 where nothing happened; empty\nunless the KPI has `per`. The last point is the current, partial, month or week.",
+            "items": {
+              "$ref": "#/components/schemas/KpiPoint"
+            },
+            "title": "Series",
+            "type": "array"
+          },
+          "stages": {
+            "default": [],
+            "description": "`stage_duration`: the value per stage, in flow order.",
+            "items": {
+              "$ref": "#/components/schemas/KpiStageValue"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "type": {
+            "enum": [
+              "duration",
+              "count",
+              "open",
+              "overdue",
+              "stage_duration"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "unit": {
+            "enum": [
+              "count",
+              "days"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "value": {
+            "description": "Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);\nfor `open` and `overdue`, how many are now.",
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type",
+          "unit",
+          "value",
+          "previous",
+          "series"
+        ],
+        "title": "KpiValue",
+        "type": "object"
+      },
       "LastRelease": {
         "properties": {
           "published_at": {
@@ -8370,6 +8553,109 @@
         ]
       }
     },
+    "/app/kpis": {
+      "get": {
+        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser), those named in `keys` only when given, over `range`: `12m` is this month and the 11\nbefore, `8w` this week and the 7 before, months and weeks in `tz` (the client's,\nAsia/Kolkata). Over whose cases (`scope`) is what the client's `kpi_scope` allows, 403\notherwise: `viewer` (the default), `mine` only, the cases the user's scope admits (S3-D4), as\ntheir case list; `client`, every case only; `switchable`, any of `mine` (the default),\n`department` (the cases that reached one of the user's departments) and `client`. A KPI's own\n`scope` pins it. Counts and durations only, from the client's stage history, read at most\nonce per 5 minutes per client and cut to the user on every request: nothing of one user's is\nkept. Under a preview token (S2-08): the draft's KPIs over made-up history, cut to the role\nas its case list is.",
+        "operationId": "get_kpis_app_kpis_get",
+        "parameters": [
+          {
+            "description": "Comma-separated KPI keys; none: all.",
+            "in": "query",
+            "name": "keys",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma-separated KPI keys; none: all.",
+              "title": "Keys"
+            }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "12m",
+              "pattern": "^[1-9][0-9]?[mw]$",
+              "title": "Range",
+              "type": "string"
+            }
+          },
+          {
+            "description": "IANA time zone of the months.",
+            "in": "query",
+            "name": "tz",
+            "required": false,
+            "schema": {
+              "default": "Asia/Kolkata",
+              "description": "IANA time zone of the months.",
+              "maxLength": 64,
+              "title": "Tz",
+              "type": "string"
+            }
+          },
+          {
+            "description": "mine, department or client; none: the client's default.",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "mine",
+                    "department",
+                    "client"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "mine, department or client; none: the client's default.",
+              "title": "Scope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/KpiValue"
+                  },
+                  "title": "Response Get Kpis App Kpis Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Kpis",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/me": {
       "get": {
         "description": "The signed-in user and memberships, read on every call so level changes apply at once.",
@@ -10940,6 +11226,60 @@
           }
         },
         "summary": "Get Diff",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/kpi-scope": {
+      "patch": {
+        "description": "Whose cases the client's KPIs count (S3-41), as the agent's `set_kpi_scope` sets it.",
+        "operationId": "set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KpiScopeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Kpi Scope",
         "tags": [
           "owner"
         ]

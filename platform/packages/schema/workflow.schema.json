@@ -1543,6 +1543,7 @@
     },
     "Kpi": {
       "additionalProperties": false,
+      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the\nperiod; `duration`: days from `from` starting to `to` completing, per case reaching `to`;\n`open`: cases still running at the period's end; `overdue`: of those, cases longer in an\nopen stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per\nstage.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -1556,7 +1557,10 @@
         "type": {
           "enum": [
             "duration",
-            "count"
+            "count",
+            "open",
+            "overdue",
+            "stage_duration"
           ],
           "type": "string"
         },
@@ -1570,7 +1574,7 @@
             }
           ],
           "default": null,
-          "description": "Stage key the measurement starts at."
+          "description": "Stage key the measurement starts at (`duration` only)."
         },
         "to": {
           "anyOf": [
@@ -1581,7 +1585,90 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Stage key the measurement ends at (`count`, `duration`)."
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only this flow's cases; null: every flow's."
+        },
+        "per": {
+          "anyOf": [
+            {
+              "enum": [
+                "month",
+                "week"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A series of one point per month or week over the range; null: the value only."
+        },
+        "compare": {
+          "anyOf": [
+            {
+              "const": "previous_period",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Also the value over the range just before (the tile's delta)."
+        },
+        "stat": {
+          "default": "median",
+          "description": "How durations are summed up.",
+          "enum": [
+            "median",
+            "mean"
+          ],
+          "type": "string"
+        },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who gets the KPI, as a nav item's (S3-41); absent: every user."
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "viewer",
+                "client"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Over whose cases, for this KPI only, whatever the person picks; absent: the document's\n`kpi_scope`."
         }
       },
       "required": [
@@ -3168,6 +3255,23 @@
         "$ref": "#/$defs/Kpi"
       },
       "type": "array"
+    },
+    "kpi_scope": {
+      "anyOf": [
+        {
+          "enum": [
+            "viewer",
+            "client",
+            "switchable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own\n`scope` wins."
     },
     "date_rules": {
       "default": [],
