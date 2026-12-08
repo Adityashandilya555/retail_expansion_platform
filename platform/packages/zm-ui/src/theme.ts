@@ -565,6 +565,9 @@ function look(theme: MantineTheme, scheme: "light" | "dark") {
     css["--zm-panel-filter"] = "blur(14px) saturate(1.15)";
     surfaces["glass"] = mixHex(behind, panel, alpha);
   }
+  // A Card on a flat look keeps the shade Mantine gives it (dark: a step above the panels); on a
+  // layered or glass look it is a panel like every other Paper.
+  css["--zm-card"] = surface === "layered" || surface === "glass" ? (css["--zm-panel"] as string) : light ? white : at(dark, 6);
   return { css, surfaces };
 }
 

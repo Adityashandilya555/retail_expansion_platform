@@ -2,6 +2,7 @@ import { DEFAULT_THEME, mergeMantineTheme } from "@mantine/core";
 import { describe, expect, test, vi } from "vitest";
 import { displayFontStack } from "./fonts";
 import focusCss from "./focus.css?raw";
+import looksCss from "./looks.css?raw";
 import { PRESET_DESCRIPTIONS } from "./presetCopy";
 import {
   ACCENTS,
@@ -320,12 +321,12 @@ describe("text is AA in every preset, on page, panel and hovered row (design QA,
     return { css, surfaces: [...SURFACES[scheme].map(css), ...Object.values(lookSurfaces(resolvePreset(preset), accent, scheme))] };
   };
 
-  test.each(presetsBySchemes)("$preset $scheme: body text and dimmed text are ≥ 4.5:1 on every surface", ({ preset, scheme }) => {
-    // the glow is the accent's, so check it in the look's own accent
-    const { css, surfaces } = everywhere(preset, scheme, resolvePreset(preset).defaultAccent);
+  // every accent, not only the look's default: a person can pick any, and the glow is the accent's
+  test.each(matrix)("$preset · $accent · $scheme: body text and dimmed text are ≥ 4.5:1 on every surface", ({ preset, accent, scheme }) => {
+    const { css, surfaces } = everywhere(preset, scheme, accent);
     for (const surface of surfaces) {
-      expect(contrast(css("--mantine-color-text"), surface)).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(css("--mantine-color-dimmed"), surface)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(css("--mantine-color-text"), surface), `text on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(css("--mantine-color-dimmed"), surface), `dimmed on ${surface}`).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -351,9 +352,25 @@ describe("text is AA in every preset, on page, panel and hovered row (design QA,
 });
 
 describe("the look's CSS variables", () => {
+  test.each(["quartz", "warm"])("%s: a Card keeps Mantine's own shade (white; dark.6 in dark), as before looks v2", (preset) => {
+    const light = cssVariables(preset, "slate", "light");
+    const dark = cssVariables(preset, "slate", "dark");
+    expect(relativeLuminance(light("--zm-card"))).toBe(relativeLuminance(light("--mantine-color-white")));
+    expect(relativeLuminance(dark("--zm-card"))).toBe(relativeLuminance(dark("--mantine-color-dark-6")));
+    // looks.css draws every Card in --zm-card, after (so over) its rule for every Paper
+    const cardRule = looksCss.indexOf(".mantine-Card-root {");
+    expect(cardRule).toBeGreaterThan(looksCss.indexOf(".mantine-Paper-root {"));
+    expect(looksCss.slice(cardRule)).toMatch(/^\.mantine-Card-root \{\s*background-color: var\(--zm-card\b/);
+  });
+
+  test.each(["espresso", "midnight"])("%s: a Card on a layered or glass look is a panel like every other Paper", (preset) => {
+    const css = presetCssVariables(resolvePreset(preset), resolvePreset(preset).defaultAccent, "dark");
+    expect(css["--zm-card"]).toBe(css["--zm-panel"]);
+  });
+
   test.each(presetsBySchemes)("$preset $scheme: every --zm-* variable is set, so a preview never inherits the page's", ({ preset, scheme }) => {
     const css = presetCssVariables(resolvePreset(preset), resolvePreset(preset).defaultAccent, scheme);
-    for (const name of ["--zm-canvas", "--zm-canvas-image", "--zm-canvas-size", "--zm-panel", "--zm-panel-image", "--zm-panel-ring", "--zm-panel-filter"]) {
+    for (const name of ["--zm-canvas", "--zm-canvas-image", "--zm-canvas-size", "--zm-panel", "--zm-panel-image", "--zm-panel-ring", "--zm-panel-filter", "--zm-card"]) {
       expect(css[name], name).toBeTruthy();
     }
   });
