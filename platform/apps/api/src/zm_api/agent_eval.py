@@ -18,13 +18,23 @@ the vault, whose change log and conversations only take inserts.
 
     scripts/local-run.sh --setup                          # pilot-local registered, draft seeded
     ANTHROPIC_API_KEY=… uv run zm-agent-eval [--only 07 12 ...] [--update-baseline]
+        [--max-cost 25] [--deadline-min 95]
     # or on a Claude plan, with the API on :8000:
     uv run zm-api owners token --email owner@local.demo   # once; export it as ZM_EVAL_TOKEN
     uv run zm-agent-eval --driver claude-code [--client qsr-local]
 
 It prints and writes (`agent-eval-report.md`, and `$GITHUB_STEP_SUMMARY` in a GitHub job) the
 pass rate, cost and tokens, and exits 1 below `PASS_RATE`, or when a case in the baseline fails
-twice in a row (a regression).
+twice in a row (a regression). The report is rewritten as each case finishes, so a run cut short
+still names what it ran. `--max-cost` (USD) stops starting cases once the run has spent that much
+(a case under way still finishes, so a run can pass it by one case's cost) and `--deadline-min`
+stops at that many minutes, a case under way included; either way the cases left are reported
+as not run, and count as not passed. An `AGENT_MODEL` missing from `PRICES` is priced at the
+highest list prices it has, and the report says so.
+
+The reply graded is the last turn's: for `dock` every call's text in it (narration before a tool
+call too), for `claude-code` Claude Code's final `result`, so a reply check can grade the two
+drivers differently.
 
 A case:
 
@@ -41,16 +51,18 @@ A case:
       - {valid: true}            # the draft passes schema validation
       - {reply: "(?i)publish"}   # the last reply matches (reply_not: must not)
     forbid: [remove_task]        # no change logged by these tools
+    keep_tasks: true             # every step of the start draft is still there at the end, by
+                                 # id, whichever tool might have dropped it (blocks, lanes, stages)
     unchanged: true              # no change at all
 
 A `path` picks values: `a.b` walks keys, `*` takes every value, `[]` every element of a list and
 `[k=v]`, `[k~regex]` (case-insensitive, any element when `k` is a list; no brackets in the regex)
 the elements that match; `&` joins conditions, `k` may be dotted. Besides the draft's own keys
-there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level` strings and
-`_form_fields`), `_fields` (each field with its `key` and `_new`, true when the start draft didn't
-have it) and `_blocks` (`page`, `region`, `block`, `props`). A check takes `count`, `min`, `max`,
-`equals` (the matches, or the one match), `contains` (a match equals it) or `absent: true`; with
-none, at least one match. `valid` and `absent` take only `true`.
+there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level`, `initiator+N`
+or `field:<id>` strings and `_form_fields`), `_fields` (each field with its `key` and `_new`,
+true when the start draft didn't have it) and `_blocks` (`page`, `region`, `block`, `props`). A
+check takes `count`, `min`, `max`, `equals` (the matches, or the one match), `contains` (a match
+equals it) or `absent: true`; with none, at least one match. `valid` and `absent` take only `true`.
 """
 
 import argparse
@@ -61,9 +73,10 @@ import os
 import re
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -81,7 +94,7 @@ from zm_api.drafts import validate
 from zm_api.sources import PlatformSources
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import steps_in, tasks_in
 
 Doc = dict[str, Any]
 CASES = Path(__file__).parents[2] / "tests" / "agent_eval" / "cases"
@@ -97,6 +110,7 @@ LOCAL_VAULTS = {  # each local client's vault, as scripts/reset_local.py has the
     f"{os.environ.get('PG_ISO_PORT', '5434')}/postgres",
 }
 TIMEOUT = 15 * 60  # seconds per turn
+DEADLINE_MIN = 95.0  # the run's default deadline: under the workflow's 120-minute job timeout
 REPORT = "agent-eval-report.md"  # in the folder it runs in
 DRIVERS = ("dock", "claude-code")
 # the report's token names, and the loop's usage keys (`done {usage}`) for each
@@ -126,6 +140,7 @@ class Case:
     turns: list[str]
     expect: list[Doc] = field(default_factory=list)
     forbid: list[str] = field(default_factory=list)
+    keep_tasks: bool = False
     unchanged: bool = False
     folder: Path = CASES
     """Where its file is: a fixture is found beside it."""
@@ -146,7 +161,10 @@ def load_case(path: Path) -> Case:
     else:
         assert (case.folder / case.start["fixture"]).is_file(), f"{where}: no such fixture"
     assert not set(case.forbid) - set(tools.TOOLS), f"{where}: forbid names no tool"
-    assert case.expect or case.forbid or case.unchanged, f"{where}: checks nothing"
+    assert case.keep_tasks in (False, True), f"{where}: keep_tasks takes true or false"
+    assert case.expect or case.forbid or case.keep_tasks or case.unchanged, (
+        f"{where}: checks nothing"
+    )
     for check in case.expect:
         kind = set(check) & CHECKS
         assert len(kind) == 1, f"{where}: {check}"
@@ -243,6 +261,34 @@ def select(root: Any, path: str) -> list[Any]:
     return items
 
 
+def _approver(link: Doc) -> str:
+    """A chain link's approver as a string: `dept:level`, `initiator+N` (#217's relative one) or
+    `field:<id>` (the person a user field names)."""
+    a = policy.approver(link)
+    if "relative" in a:
+        return f"{a['relative']}+{a.get('up')}"
+    if "from_field" in a:
+        return f"field:{a['from_field']}"
+    return f"{a.get('department')}:{a.get('level')}"
+
+
+def step_ids(doc: Doc) -> set[str]:
+    """The id of every step in `doc`: tasks and start-case steps, inside decisions, parallel
+    lanes and sub-flows too (a sub-flow no flow uses included)."""
+    stage_lists = [f.get("stages") for f in doc.get("flows") or [] if isinstance(f, dict)]
+    stage_lists += [
+        s.get("stages") for s in (doc.get("subflows") or {}).values() if isinstance(s, dict)
+    ]
+    return {
+        step["id"]
+        for stages in stage_lists
+        for stage in stages or []
+        if isinstance(stage, dict)
+        for step in steps_in(stage.get("tasks"))
+        if "id" in step
+    }
+
+
 def view(doc: Doc, start: Doc) -> Doc:
     """`doc` with the derived keys a path can read (`_tasks`, `_fields`, `_blocks`)."""
     fields = [
@@ -266,10 +312,7 @@ def view(doc: Doc, start: Doc) -> Doc:
                         **task,
                         "_flow": flow.get("key"),
                         "_stage": stage.get("key"),
-                        "_chain": [
-                            f"{a.get('department')}:{a.get('level')}"
-                            for a in map(policy.approver, chain)
-                        ],
+                        "_chain": [_approver(link) for link in chain],
                         "_form_fields": placed.get(task.get("form") or "", []),
                     }
                 )
@@ -336,6 +379,8 @@ def grade(case: Case, start: Doc, outcome: Outcome) -> list[str]:
             failures.append(f"{label}: {why}")
     if used := sorted(set(outcome.tools) & set(case.forbid)):
         failures.append(f"forbidden tools used: {', '.join(used)}")
+    if case.keep_tasks and (gone := sorted(step_ids(start) - step_ids(outcome.doc))):
+        failures.append(f"steps removed: {', '.join(gone)}")
     if case.unchanged and (outcome.tools or outcome.doc != start):
         failures.append(f"changed the draft ({len(outcome.tools)} changes)")
     return failures
@@ -351,10 +396,12 @@ class Result:
     cost: float = 0.0
     tokens: Doc = field(default_factory=dict)
     error: str | None = None
+    not_run: str | None = None
+    """Why the run never started this case (its cost cap, its deadline): it counts as failed."""
 
     @property
     def passed(self) -> bool:
-        return not self.failures and self.error is None
+        return not self.failures and self.error is None and self.not_run is None
 
 
 class Vault:
@@ -459,6 +506,9 @@ class Claude:
         except TimeoutError:
             proc.kill()
             raise RuntimeError(f"claude took over {TIMEOUT}s") from None
+        except asyncio.CancelledError:  # the run's deadline: no claude left running
+            proc.kill()
+            raise
         if proc.returncode != 0 and not out:
             raise RuntimeError(f"claude exited {proc.returncode}: {err.decode()[-500:]}")
         return json.loads(out)
@@ -515,10 +565,18 @@ class ClaudeCode:
         return talk
 
 
+def rates(model: str) -> dict[str, float]:
+    """`model`'s list prices; for a model `PRICES` doesn't list, the highest it has of each kind,
+    so a cost cap still binds (never 0)."""
+    if model in PRICES:
+        return PRICES[model]
+    return {k: max(r.get(k, 0.0) for r in PRICES.values()) for k in USAGE}
+
+
 def price(model: str, tokens: Doc) -> float:
-    """`tokens` at `model`'s list prices (`PRICES`), in USD; 0 for a model it doesn't list."""
-    rates = PRICES.get(model, {})
-    return sum((tokens.get(k) or 0) * rates.get(k, 0.0) for k in USAGE) / 1_000_000
+    """`tokens` at `model`'s list prices (`rates`), in USD."""
+    found = rates(model)
+    return sum((tokens.get(k) or 0) * found.get(k, 0.0) for k in USAGE) / 1_000_000
 
 
 class Dock:
@@ -559,22 +617,23 @@ class Dock:
         call: list[str] = []
         async with asyncio.timeout(TIMEOUT):
             conversation = await loop.load(self.ctx, conversation_id, self.owner, self.platform)
-            async for name, data in loop.turn(
-                self.client, self.ctx, self.owner, conversation, said
-            ):
-                if name == "text_delta":
-                    call.append(data["text"])
-                elif name == "retry":
-                    call = []
-                elif name == "tool_call":  # the call that asked for it has finished
-                    kept, call = kept + call, []
-                elif name == "error":
-                    talk.error = f"loop: {data['message']}"
-                elif name == "refusal":
-                    talk.error = f"refused ({data['category']})"
-                elif name == "done":
-                    for k, key in USAGE.items():
-                        talk.tokens[k] += data["usage"].get(key) or 0
+            # closed here even when the timeout fires, so its `finally` runs in this task
+            turn = loop.turn(self.client, self.ctx, self.owner, conversation, said)
+            async with aclosing(turn) as events:
+                async for name, data in events:
+                    if name == "text_delta":
+                        call.append(data["text"])
+                    elif name == "retry":
+                        call = []
+                    elif name == "tool_call":  # the call that asked for it has finished
+                        kept, call = kept + call, []
+                    elif name == "error":
+                        talk.error = f"loop: {data['message']}"
+                    elif name == "refusal":
+                        talk.error = f"refused ({data['category']})"
+                    elif name == "done":
+                        for k, key in USAGE.items():
+                            talk.tokens[k] += data["usage"].get(key) or 0
         talk.reply = "".join(kept + call)
 
 
@@ -624,22 +683,38 @@ CLAUDE_CODE_COST = (
     " plan's usage instead)."
 )
 DOCK_COST = "Cost: ${cost:.2f} ({model} list prices on the loop's usage)."
+UNKNOWN_COST = (
+    "Cost: ${cost:.2f}, an estimate: {model} has no list prices here, so the loop's usage is"
+    " priced at the highest known ones (add it to agent_eval.PRICES)."
+)
+
+
+def dock_cost_note(model: str) -> str:
+    return DOCK_COST if model in PRICES else UNKNOWN_COST
 
 
 def summary(
-    results: list[Result], regressions: list[str], cost_note: str = CLAUDE_CODE_COST
+    results: list[Result],
+    regressions: list[str],
+    cost_note: str = CLAUDE_CODE_COST,
+    pending: int = 0,
 ) -> str:
     """The report: the pass rate, the cost (`cost_note`, with `{cost}` and `{model}`), the tokens
-    and each case's result, as Markdown (stdout, the report file, the GitHub job summary)."""
+    and each case's result, as Markdown (stdout, the report file, the GitHub job summary).
+    `pending`: cases of a run under way not finished yet (the rate is of those finished)."""
     passed = sum(r.passed for r in results)
     rate = passed / len(results) if results else 0.0
     cost = sum(r.cost for r in results)
     tokens = {k: sum(r.tokens.get(k, 0) for r in results) for k in USAGE}
+    skipped = sum(r.not_run is not None for r in results)
+    more = f" {pending} still to run." if pending else ""
+    more += f" {skipped} not run." if skipped else ""
     lines = [
         "## Agent eval (#48)",
         "",
-        f"**{passed}/{len(results)} passed ({rate:.0%})**, threshold {PASS_RATE:.0%}. "
-        + cost_note.format(cost=cost, model=settings.agent_model()),
+        f"**{passed}/{len(results)} passed ({rate:.0%}){' so far' if pending else ''}**,"
+        f" threshold {PASS_RATE:.0%}."
+        f"{more} " + cost_note.format(cost=cost, model=settings.agent_model()),
         f"Tokens: {tokens['input']:,} input, {tokens['cache_read']:,} cache reads,"
         f" {tokens['cache_write']:,} cache writes, {tokens['output']:,} output.",
     ]
@@ -647,41 +722,114 @@ def summary(
         lines += ["", f"**Regressions** (in the baseline, failed twice): {', '.join(regressions)}"]
     lines += ["", "| Case | Area | Result | Cost | Why |", "|---|---|---|---|---|"]
     for r in results:
-        why = r.error or "; ".join(r.failures)
-        mark = "pass" if r.passed else "FAIL"
+        why = r.not_run or r.error or "; ".join(r.failures)
+        mark = "pass" if r.passed else "not run" if r.not_run else "FAIL"
         lines.append(
             f"| {r.case.id} | {r.case.area} | {mark} | ${r.cost:.2f} | {why.replace('|', '/')} |"
         )
     return "\n".join(lines) + "\n"
 
 
+class Report:
+    """The report file and the GitHub job summary, rewritten whole as each case finishes, so a run
+    cut short (the job's timeout) still shows what it ran. The job summary keeps what earlier
+    steps wrote before it."""
+
+    def __init__(self, cost_note: str, total: int) -> None:
+        self.cost_note, self.total = cost_note, total
+        self.job = os.environ.get("GITHUB_STEP_SUMMARY")  # a GitHub Actions job's summary page
+        found = Path(self.job) if self.job else None
+        self.before = found.read_text() if found and found.exists() else ""
+
+    def write(self, results: list[Result], regressions: list[str]) -> str:
+        pending = max(self.total - len(results), 0)
+        report = summary(results, regressions, self.cost_note, pending)
+        Path(REPORT).write_text(report)
+        if self.job:
+            Path(self.job).write_text(self.before + report)
+        return report
+
+
+class Limits:
+    """The run's cost cap (`--max-cost`, USD) and deadline (`--deadline-min`): why the next case
+    may not start, and how long the one under way may take."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.max_cost: float | None = getattr(args, "max_cost", None)
+        self.deadline_min: float | None = getattr(args, "deadline_min", None)
+        self.ends = None if self.deadline_min is None else time.monotonic() + self.deadline_min * 60
+
+    def left(self) -> float | None:
+        return None if self.ends is None else self.ends - time.monotonic()
+
+    def stop(self, spent: float) -> str | None:
+        if self.max_cost is not None and spent >= self.max_cost:
+            return f"cost cap ${self.max_cost:.2f} reached (${spent:.2f} spent)"
+        left = self.left()
+        if left is not None and left <= 0:
+            return f"deadline of {self.deadline_min:g} min reached"
+        return None
+
+    async def run(self, case: Case, vault: Vault, driver: Driver, slug: str) -> Result:
+        """`run_case`, stopped at the deadline (what it spent then is lost: the loop reports
+        usage only when a turn ends)."""
+        left = self.left()
+        if left is None:
+            return await run_case(case, vault, driver, slug)
+        try:
+            async with asyncio.timeout(max(left, 0)):
+                return await run_case(case, vault, driver, slug)
+        except TimeoutError:
+            return Result(
+                case, [], error=f"stopped at the run's deadline ({self.deadline_min:g} min)"
+            )
+
+
 async def run_all(
-    cases: list[Case], baseline: set[str], args: argparse.Namespace, token: str | None
+    cases: list[Case],
+    baseline: set[str],
+    args: argparse.Namespace,
+    token: str | None,
+    report: Report | None = None,
 ) -> tuple[list[Result], list[str]]:
     """Each case in turn; one in the baseline that fails runs once more (the model varies), and
-    fails as a regression only if it fails again. The client's draft is put back as it was."""
+    fails as a regression only if it fails again. Past the cost cap or the deadline (`Limits`) the
+    cases left are not run. Each result goes to `report` as it comes. The client's draft is put
+    back as it was."""
     vault = Vault(LOCAL_VAULTS[args.client])
-    results, regressions = [], []
+    limits = Limits(args)
+    results: list[Result] = []
+    regressions: list[str] = []
     try:
         saved = await vault.saved()
         try:
             async with driver_for(args, token) as driver:
                 for case in cases:
-                    result = await run_case(case, vault, driver, args.client)
-                    if not result.passed and case.id in baseline:
-                        print(
-                            f"{case.id}: failed, in the baseline: running it again",
-                            file=sys.stderr,
-                        )
-                        again = await run_case(case, vault, driver, args.client)
-                        again.cost += result.cost
-                        for k, n in result.tokens.items():
-                            again.tokens[k] = again.tokens.get(k, 0) + n
-                        result = again
-                        if not result.passed:
-                            regressions.append(case.id)
-                    print(f"{case.id}: {'pass' if result.passed else 'FAIL'}", file=sys.stderr)
+                    spent = sum(r.cost for r in results)
+                    if why := limits.stop(spent):
+                        result = Result(case, [], not_run=why)
+                    else:
+                        result = await limits.run(case, vault, driver, args.client)
+                    if not result.passed and not result.not_run and case.id in baseline:
+                        if why := limits.stop(spent + result.cost):
+                            print(f"{case.id}: failed, not run again: {why}", file=sys.stderr)
+                        else:
+                            print(
+                                f"{case.id}: failed, in the baseline: running it again",
+                                file=sys.stderr,
+                            )
+                            again = await limits.run(case, vault, driver, args.client)
+                            again.cost += result.cost
+                            for k, n in result.tokens.items():
+                                again.tokens[k] = again.tokens.get(k, 0) + n
+                            result = again
+                            if not result.passed:
+                                regressions.append(case.id)
+                    mark = "pass" if result.passed else "not run" if result.not_run else "FAIL"
+                    print(f"{case.id}: {mark}", file=sys.stderr)
                     results.append(result)
+                    if report is not None:
+                        report.write(results, regressions)
         finally:
             await vault.restore(saved)
     finally:
@@ -702,17 +850,22 @@ def run(args: argparse.Namespace) -> int:
     if unknown := wanted - {k for c in cases for k in (c.id, c.id[:2])}:
         print(f"zm-agent-eval: no case {', '.join(sorted(unknown))}", file=sys.stderr)
         return 2
+    model = settings.agent_model()
+    if args.driver == "dock" and model not in PRICES:
+        print(
+            f"zm-agent-eval: no list prices for {model}: costs are priced at the highest known"
+            " ones (add it to agent_eval.PRICES)",
+            file=sys.stderr,
+        )
     baseline_path = args.cases.parent / "baseline.json"
     baseline = set(json.loads(baseline_path.read_text())) if baseline_path.exists() else set()
-    results, regressions = asyncio.run(run_all(cases, baseline, args, token))
-    report = summary(results, regressions, DOCK_COST if args.driver == "dock" else CLAUDE_CODE_COST)
-    print(report)
-    Path(REPORT).write_text(report)
-    if job := os.environ.get("GITHUB_STEP_SUMMARY"):  # a GitHub Actions job's summary page
-        with Path(job).open("a") as f:
-            f.write(report)
+    note = dock_cost_note(model) if args.driver == "dock" else CLAUDE_CODE_COST
+    report = Report(note, len(cases))
+    results, regressions = asyncio.run(run_all(cases, baseline, args, token, report))
+    print(report.write(results, regressions))
     if args.update_baseline:
-        kept = baseline - {r.case.id for r in results}  # cases this run didn't try stay listed
+        tried = {r.case.id for r in results if r.not_run is None}
+        kept = baseline - tried  # cases this run didn't try stay listed
         passing = sorted(kept | {r.case.id for r in results if r.passed})
         baseline_path.write_text(json.dumps(passing, indent=2) + "\n")
     rate = sum(r.passed for r in results) / len(results) if results else 0.0
@@ -744,6 +897,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", type=Path, default=CASES, help="the folder of case files")
     parser.add_argument(
         "--only", nargs="*", default=[], help="only these cases, by number (07) or id"
+    )
+    parser.add_argument(
+        "--max-cost",
+        type=float,
+        default=None,
+        metavar="USD",
+        help="start no case once the run has spent this much; the rest are reported as not run",
+    )
+    parser.add_argument(
+        "--deadline-min",
+        type=float,
+        default=DEADLINE_MIN,
+        metavar="MIN",
+        help="stop after this many minutes (a case under way too); the rest are not run",
     )
     parser.add_argument(
         "--update-baseline",

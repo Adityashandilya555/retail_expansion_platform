@@ -155,10 +155,10 @@ def test_a_turn_that_raises_fails_that_case_only(
     assert result.error is not None and "vault gone" in result.error
 
 
-def test_prices_are_per_million_tokens_and_an_unknown_model_costs_nothing() -> None:
+def test_prices_are_per_million_tokens_and_an_unknown_model_never_costs_nothing() -> None:
     million = dict.fromkeys(ev.USAGE, 1_000_000)
     assert ev.price("claude-opus-5-5", million) == pytest.approx(4 + 5 + 0.2 + 20)
-    assert ev.price("some-other-model", million) == 0.0
+    assert ev.price("some-other-model", million) > 0
 
 
 # --- the driver's setup ------------------------------------------------------------------------
@@ -234,7 +234,7 @@ def test_a_dock_run_needs_no_mcp_token_and_writes_the_github_job_summary(
 ) -> None:
     c = case("04-publish-it")
 
-    async def fake_all(cs: list[ev.Case], _b: Any, args: Any, token: Any) -> Any:
+    async def fake_all(cs: list[ev.Case], _b: Any, args: Any, token: Any, *_: Any) -> Any:
         assert args.driver == "dock" and token is None
         return [ev.Result(cs[0], [], cost=0.42, tokens={"input": 7})], []
 
