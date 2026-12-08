@@ -1,6 +1,7 @@
 import { Drawer, Modal } from "@mantine/core";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { expectNoAxeViolations } from "./test";
@@ -161,6 +162,44 @@ test("a look that arrives after the first paint switches to its scheme", () => {
   expect(screen.getByTestId("probe").textContent).toBe("linen:terracotta");
   expect(scheme()).toBe("light");
   expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBe("light");
+});
+
+function Draft() {
+  const [text, setText] = useState("");
+  return <input aria-label="Draft" value={text} onChange={(event) => setText(event.currentTarget.value)} />;
+}
+
+test("a new default scheme from a ui refetch doesn't remount the app once the person has picked a scheme", async () => {
+  const user = userEvent.setup();
+  localStorage.setItem("zm:color-scheme:user-a", "light");
+  const app = (theme: string) => (
+    <ZmProvider env="test" client={{ theme }} userId="user-a">
+      <Draft />
+    </ZmProvider>
+  );
+  const view = render(app("quartz"));
+  await user.type(screen.getByRole("textbox", { name: "Draft" }), "half filled");
+  view.rerender(app("espresso")); // auto → dark
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Draft" }).value).toBe("half filled");
+  expect(scheme()).toBe("light"); // the person's pick still wins
+});
+
+test("picking a scheme doesn't remount the app on the next render", async () => {
+  const user = userEvent.setup();
+  const app = (theme: string) => (
+    <ZmProvider env="test" client={{ theme }} userId="user-a">
+      <AppearanceMenu />
+      <Draft />
+    </ZmProvider>
+  );
+  const view = render(app("espresso"));
+  await user.type(screen.getByRole("textbox", { name: "Draft" }), "kept");
+  await user.click(screen.getByRole("button", { name: "Appearance" }));
+  await user.click(screen.getByRole("radio", { name: "Light" }));
+  await user.keyboard("{Escape}");
+  view.rerender(app("linen"));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Draft" }).value).toBe("kept");
+  expect(scheme()).toBe("light");
 });
 
 test("signing out clears the pointer the pre-paint script reads", () => {

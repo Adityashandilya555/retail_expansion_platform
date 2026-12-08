@@ -59,6 +59,14 @@ function storedAccent(userId?: string | null): string | null {
   }
 }
 
+function hasStoredScheme(userId?: string | null): boolean {
+  try {
+    return localStorage.getItem(schemeStorageKey(userId)) != null;
+  } catch {
+    return false;
+  }
+}
+
 function rememberDefaultScheme(scheme: string): void {
   try {
     localStorage.setItem(DEFAULT_SCHEME_KEY, scheme);
@@ -107,6 +115,12 @@ export function ZmProvider({
   // only the look's own display font reaches the browser (S3-38)
   useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);
   const defaultScheme = presetScheme(preset);
+  // Mantine reads the default scheme only when it mounts, so a look that arrives (or changes) with
+  // another default needs a remount to start in it. Only while the person hasn't picked a scheme:
+  // their pick wins anyway, and a remount would lose unsaved input (a ui refetch on window focus).
+  // Kept in state so a pick made later never changes the key by itself.
+  const [keyedScheme, setKeyedScheme] = useState(defaultScheme);
+  if (keyedScheme !== defaultScheme && !hasStoredScheme(userId)) setKeyedScheme(defaultScheme);
   useEffect(() => {
     if (client?.theme) rememberDefaultScheme(defaultScheme);
   }, [client?.theme, defaultScheme]);
@@ -137,10 +151,8 @@ export function ZmProvider({
   );
 
   return (
-    // keyed on the look's default scheme too: Mantine reads the default only when it mounts, so a
-    // look that arrives (or changes) with another default starts again in it
     <MantineProvider
-      key={`${appearanceScope(userId)}:${defaultScheme}`}
+      key={`${appearanceScope(userId)}:${keyedScheme}`}
       theme={theme}
       cssVariablesResolver={zmCssVariablesResolver}
       colorSchemeManager={colorSchemeManager}
