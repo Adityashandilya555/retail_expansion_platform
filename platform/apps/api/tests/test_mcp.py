@@ -163,6 +163,10 @@ async def test_resources_are_the_catalogues_read_only(app) -> None:
     assert {"zm://field-types", "zm://layouts", "zm://blocks"} <= uris
     assert any(u.startswith("zm://templates/") for u in uris)
     assert {"type": "document", "v1_renders": True} in types
+    assert all(t["v1_renders"] for t in types)  # S3-55: the app draws every type
+    assert {"multi_select", "date_range", "percent", "rating", "address", "info"} <= {
+        t["type"] for t in types
+    }
 
 
 def test_the_instructions_keep_the_method_and_say_never_publish() -> None:

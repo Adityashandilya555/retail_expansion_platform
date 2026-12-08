@@ -29,6 +29,7 @@ from pydantic import (
 # Ids that end up in BPMN element ids and form keys (`zm:<task id>`): an XML-name-safe subset.
 Id = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
 Text = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+HelpText = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
 LevelNo = Annotated[int, Field(ge=1)]
 
 
@@ -874,6 +875,9 @@ class FieldDef(_Model):
     """user: who may be picked; unset, the department of the step it assigns, else anyone."""
     multiple: bool = False
     """user: several people (a list of user ids), for a `people_from_field` performer (#250)."""
+    help: HelpText | None = None
+    """Guidance shown under the field's input; an `info` field's body (S3-55). Light formatting:
+    paragraphs (a blank line), `**bold**`, `[links](https://...)` and `- ` bullets."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 

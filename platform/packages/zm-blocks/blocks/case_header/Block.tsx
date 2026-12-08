@@ -4,7 +4,7 @@ import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_C
 import { useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
-import { flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { FieldValue, flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
 
@@ -159,7 +159,9 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                       {label}
                     </Text>
                     <Group component="dd" gap={4} m={0} wrap="nowrap">
-                      <Text size="sm">{startFieldText(flow, key, c.fields[key])}</Text>
+                      <Text size="sm" component="div">
+                        <FieldValue flow={flow} field={key} value={c.fields[key]} />
+                      </Text>
                       <FieldHistory code={c.code} field={key} label={label} flow={flow} />
                     </Group>
                   </Group>

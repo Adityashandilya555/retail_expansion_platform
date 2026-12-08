@@ -97,11 +97,46 @@ export function resolveAccent(options: { user?: string | null; client?: string |
   return options.preset.defaultAccent;
 }
 
+/** How much the app moves (S3-37). `subtle` until the preset carries it (S3-38); `prefers-reduced-motion:
+ * reduce` forces `none` (motion.css for CSS, motionOff() in motion.tsx for script). */
+export const MOTION_LEVELS = ["none", "subtle", "expressive"] as const;
+export type MotionLevel = (typeof MOTION_LEVELS)[number];
+export const DEFAULT_MOTION: MotionLevel = "subtle";
+
+/** The motion tokens at `subtle`. The curve is a quick start and a long settle (an ease-out). */
+export const MOTION = { durFast: 120, dur: 220, durSlow: 400, ease: "cubic-bezier(.2,.8,.2,1)", rise: 8, stagger: 40 } as const;
+
+/** The `--zm-*` motion variables for a level: `expressive` doubles rise and stagger, `none` stills everything. */
+export function motionCssVariables(level: MotionLevel): Record<string, string> {
+  const on = level === "none" ? 0 : 1;
+  const travel = level === "expressive" ? 2 : on;
+  return {
+    "--zm-dur-fast": `${MOTION.durFast * on}ms`,
+    "--zm-dur": `${MOTION.dur * on}ms`,
+    "--zm-dur-slow": `${MOTION.durSlow * on}ms`,
+    "--zm-ease": MOTION.ease,
+    "--zm-rise": `${MOTION.rise * travel}px`,
+    "--zm-stagger": `${MOTION.stagger * travel}ms`,
+  };
+}
+
 const DIALOG = { closeButtonProps: { "aria-label": "Close" }, attributes: { header: { role: "presentation" } } };
 
-export function createZmTheme({ preset, accent }: { preset: Preset; accent: Accent }): MantineThemeOverride {
+export function createZmTheme({
+  preset,
+  accent,
+  motion = DEFAULT_MOTION,
+}: {
+  preset: Preset;
+  accent: Accent;
+  motion?: MotionLevel;
+}): MantineThemeOverride {
   const { gray, dark, radius, headingsFontWeight } = preset.overrides;
   return createTheme({
+    other: { motion },
+    // Mantine's own transitions stop for prefers-reduced-motion through motion.css (its `*` rule
+    // zeroes every transition), not `respectReducedMotion`: that flag reads matchMedia in a hook
+    // after the first render, which remounted the appearance menu mid-open in tests (S3-37)
     primaryColor: accent,
     primaryShade: { light: 6, dark: 8 },
     autoContrast: true,
@@ -122,6 +157,12 @@ export function createZmTheme({ preset, accent }: { preset: Preset; accent: Acce
       // close button has no name
       Modal: { defaultProps: DIALOG },
       Drawer: { defaultProps: DIALOG },
+      // motion.css (S3-37): a card that opens something lifts on hover, a button presses, a
+      // skeleton shimmers
+      Paper: { classNames: { root: "zm-surface" } },
+      Card: { classNames: { root: "zm-surface" } },
+      Button: { classNames: { root: "zm-press" } },
+      Skeleton: { classNames: { root: "zm-skeleton" } },
     },
   });
 }
@@ -149,8 +190,9 @@ export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
   const base = defaultCssVariablesResolver(theme);
   const { gray, dark, orange } = theme.colors;
   const at = (tuple: MantineColorsTuple | undefined, i: number) => tuple?.[i] ?? "";
+  const motion = MOTION_LEVELS.find((level) => level === theme.other["motion"]) ?? DEFAULT_MOTION;
   return {
-    variables: base.variables,
+    variables: { ...base.variables, ...motionCssVariables(motion) },
     light: {
       ...base.light,
       "--mantine-color-dimmed": mixHex(at(gray, 6), at(gray, 7), 0.5),

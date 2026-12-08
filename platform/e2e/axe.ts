@@ -10,6 +10,23 @@ export type Finding = { id: string; impact: string | null; help: string; nodes: 
  * a gradient or an overlapping element: never dropped silently (see `undecided`). */
 export type Audit = { violations: Finding[]; incomplete: Finding[] };
 
+/** Mantine's transitions (tabs, accordion, notifications) and the fonts settle before anything is
+ * measured. Blocks fading in (S3-37) are part-transparent until done, and axe would measure their
+ * contrast mid-fade; loops (a skeleton's shimmer) never finish, so only finite animations are awaited. */
+export async function settle(page: Page): Promise<void> {
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(300);
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  );
+}
+
 /** axe's WCAG 2.x A/AA results on the page as it stands. */
 export async function audit(page: Page): Promise<Audit> {
   await page.addScriptTag({ path: AXE });

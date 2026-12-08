@@ -15,12 +15,16 @@ type Field = CaseDetail["sections"][number]["fields"][number];
 const BY_TYPE: Record<string, FieldSchema> = {
   number: { type: "number", "x-zm-type": "number" },
   currency: { type: "number", "x-zm-type": "currency" },
-  percent: { type: "number", "x-zm-type": "percent" },
+  percent: { type: "number", "x-zm-type": "percent", "x-zm-validate": { min: 0, max: 100 } },
   yes_no: { type: "boolean", "x-zm-type": "yes_no" },
   date: { type: "string", "x-zm-type": "date" },
   textarea: { type: "string", "x-zm-type": "textarea" },
   select: { type: "string", "x-zm-type": "select" },
   user: { type: "string", "x-zm-type": "user" },
+  // S3-55: a multi-select without its options falls back to text below; a percent is checked 0-100
+  rating: { type: "integer", minimum: 1, maximum: 5, "x-zm-type": "rating" },
+  date_range: { type: "object", properties: { from: { type: "string", format: "date" }, to: { type: "string", format: "date" } }, required: ["from", "to"], "x-zm-type": "date_range" },
+  address: { type: "object", properties: { text: { type: "string" } }, required: ["text"], "x-zm-type": "address" },
 };
 
 /** The field's schema as its start form has it (options, bounds); a field of a step form is
