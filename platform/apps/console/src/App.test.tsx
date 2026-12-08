@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
-import { PRESETS } from "@zm/ui";
+import { PRESET_DESCRIPTIONS } from "@zm/ui";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
@@ -603,9 +603,9 @@ const ready = () => json(detail({ status: "ready", steps: steps(allDone) }));
 const presetGroup = () => within(screen.getByRole("radiogroup", { name: "Theme preset" }));
 const checkedPreset = () => presetGroup().getAllByRole("radio", { checked: true }).map((r) => r.querySelector("p")?.textContent);
 const pressedAccent = () => screen.getAllByRole("button", { pressed: true, name: /^Accent: / }).map((b) => b.getAttribute("aria-label"));
-/** The live preview inside a preset's card: Mantine's own CSS variables for that preset. */
+/** The live preview inside a preset's card (its light mini page): Mantine's own CSS variables for that preset. */
 const preview = (label: string, variable: string) =>
-  presetGroup().getByRole("radio", { name: new RegExp(`^${label}`) }).querySelector<HTMLElement>(".mantine-Paper-root")?.style.getPropertyValue(variable);
+  presetGroup().getByRole("radio", { name: new RegExp(`^${label}`) }).querySelector<HTMLElement>("[data-look-preview=light]")?.style.getPropertyValue(variable);
 
 /** A ready client whose draft starts at `apps`; each `PATCH …/draft/theme` is applied and recorded in `sent`. */
 function lookApi(start: object) {
@@ -653,6 +653,8 @@ async function openLook() {
   return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 }
 const settle = () => act(() => vi.advanceTimersByTimeAsync(1000));
+/** The Look panel draws every look live (two mini pages each): slower than 5 s under a full parallel run. */
+const LOOK_TIMEOUT = 20_000;
 
 test("the Look panel saves the preset and default accent to the draft; nothing is live until publish", async () => {
   const { sent, calls } = lookApi({ theme: "quartz" });
@@ -666,7 +668,7 @@ test("the Look panel saves the preset and default accent to the draft; nothing i
   expect(preview("Quartz", "--mantine-primary-color-filled")).toContain("slate");
   expect(preview("Warm", "--mantine-primary-color-filled")).toContain("copper");
   // dimmed text is under AA (3.3:1 light, 4.0:1 dark): the panel's words use the body colour
-  for (const text of [/once you publish/, "Slate, the preset's default", ...Object.values(PRESETS).map((p) => p.description)]) {
+  for (const text of [/once you publish/, "Slate, the preset's default", ...Object.values(PRESET_DESCRIPTIONS)]) {
     expect(screen.getByText(text).getAttribute("style") ?? "").not.toContain("dimmed");
   }
 
@@ -683,7 +685,7 @@ test("the Look panel saves the preset and default accent to the draft; nothing i
 
   expect(sent).toEqual([{ theme: "warm" }, { accent: "plum" }, { accent: null }]);
   expect(calls).not.toContain(`POST /owner/clients/${ID}/publish`);
-});
+}, LOOK_TIMEOUT);
 
 test("a new preset drops an accent that was only the old preset's default, and keeps a picked one", async () => {
   const { sent } = lookApi({ theme: "quartz", accent: "slate" }); // as the matrix-retail template seeds it
@@ -700,7 +702,7 @@ test("a new preset drops an accent that was only the old preset's default, and k
   await waitFor(() => expect(checkedPreset()).toEqual(["Quartz"]));
   expect(pressedAccent()).toEqual(["Accent: Plum"]);
   expect(sent.at(-1)).toEqual({ theme: "quartz" });
-});
+}, LOOK_TIMEOUT);
 
 test("picking Quartz while Warm is still being saved ends on Quartz", async () => {
   let release = () => {};
@@ -726,22 +728,22 @@ test("picking Quartz while Warm is still being saved ends on Quartz", async () =
   release();
   await waitFor(() => expect(sent).toEqual([{ theme: "warm" }, { theme: "quartz" }]));
   await waitFor(() => expect(checkedPreset()).toEqual(["Quartz"]));
-});
+}, LOOK_TIMEOUT);
 
 test("arrow keys through the preset cards save once, where they stop", async () => {
   const { sent } = lookApi({ theme: "quartz" });
   const user = await openLook();
   presetGroup().getByRole("radio", { name: /^Quartz/ }).focus();
-  await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}"); // Warm, Quartz (it wraps), Warm
+  await user.keyboard("{ArrowRight}{ArrowLeft}{ArrowRight}"); // Warm, Quartz, Warm
   expect(checkedPreset()).toEqual(["Warm"]); // the cards follow the keys at once
   expect(sent).toEqual([]);
   await settle();
   await waitFor(() => expect(sent).toEqual([{ theme: "warm" }])); // one change-log row
-  await user.keyboard("{ArrowRight}{ArrowRight}"); // Quartz, then back to the saved Warm
+  await user.keyboard("{ArrowRight}{ArrowLeft}"); // Espresso, then back to the saved Warm
   await settle();
   expect(checkedPreset()).toEqual(["Warm"]);
   expect(sent).toHaveLength(1); // nothing new to save
-});
+}, LOOK_TIMEOUT);
 
 test("a look the API refuses stays unsaved and says why", async () => {
   const refused = { type: "about:blank", title: "x", status: 422, detail: "The change would make the draft invalid", request_id: "r", errors: [] };
@@ -751,7 +753,7 @@ test("a look the API refuses stays unsaved and says why", async () => {
   await settle();
   expect(await screen.findByText("The change would make the draft invalid")).toBeDefined();
   expect(checkedPreset()).toEqual(["Quartz"]);
-});
+}, LOOK_TIMEOUT);
 
 // --- the client admin's invite (#169) ---------------------------------------------------------
 

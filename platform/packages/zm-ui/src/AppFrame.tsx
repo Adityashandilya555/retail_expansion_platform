@@ -99,7 +99,8 @@ export function AppFrame({
         ))}
       </AppShell.Navbar>
 
-      <AppShell.Main>{children}</AppShell.Main>
+      {/* the look's page canvas: its colour and pattern (looks.css, S3-38) */}
+      <AppShell.Main className="zm-canvas">{children}</AppShell.Main>
     </AppShell>
   );
 }

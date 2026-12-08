@@ -1,10 +1,12 @@
 import { Drawer, Modal } from "@mantine/core";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { useMotionLevel } from "./motion";
 import { expectNoAxeViolations } from "./test";
-import { APPEARANCE_USER_KEY, ZmProvider, useAppearance, type ZmClientLook } from "./ZmProvider";
+import { APPEARANCE_USER_KEY, DEFAULT_SCHEME_KEY, ZmProvider, useAppearance, type ZmClientLook } from "./ZmProvider";
 
 function Probe() {
   const { accent, preset } = useAppearance();
@@ -136,8 +138,97 @@ test("the theme gives every Modal and Drawer a named close button and no second 
   await expectNoAxeViolations();
 });
 
+test("a look starts in its own scheme until the person picks one (S3-38)", async () => {
+  const user = userEvent.setup();
+  const first = renderApp({ theme: "espresso" });
+  expect(screen.getByTestId("probe").textContent).toBe("espresso:caramel");
+  expect(scheme()).toBe("dark");
+  expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBe("dark"); // for the pre-paint script's next load
+  await user.click(screen.getByRole("button", { name: "Appearance" }));
+  await user.click(screen.getByRole("radio", { name: "Light" }));
+  first.unmount();
+
+  renderApp({ theme: "espresso" });
+  expect(scheme()).toBe("light"); // the person's pick wins
+});
+
+test("a look that arrives after the first paint switches to its scheme", () => {
+  const view = renderApp();
+  expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBeNull(); // no client look yet: nothing kept
+  view.rerender(
+    <ZmProvider env="test" client={{ theme: "linen" }}>
+      <Probe />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("probe").textContent).toBe("linen:terracotta");
+  expect(scheme()).toBe("light");
+  expect(localStorage.getItem(DEFAULT_SCHEME_KEY)).toBe("light");
+});
+
+function Draft() {
+  const [text, setText] = useState("");
+  return <input aria-label="Draft" value={text} onChange={(event) => setText(event.currentTarget.value)} />;
+}
+
+test("a new default scheme from a ui refetch doesn't remount the app once the person has picked a scheme", async () => {
+  const user = userEvent.setup();
+  localStorage.setItem("zm:color-scheme:user-a", "light");
+  const app = (theme: string) => (
+    <ZmProvider env="test" client={{ theme }} userId="user-a">
+      <Draft />
+    </ZmProvider>
+  );
+  const view = render(app("quartz"));
+  await user.type(screen.getByRole("textbox", { name: "Draft" }), "half filled");
+  view.rerender(app("espresso")); // auto → dark
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Draft" }).value).toBe("half filled");
+  expect(scheme()).toBe("light"); // the person's pick still wins
+});
+
+test("picking a scheme doesn't remount the app on the next render", async () => {
+  const user = userEvent.setup();
+  const app = (theme: string) => (
+    <ZmProvider env="test" client={{ theme }} userId="user-a">
+      <AppearanceMenu />
+      <Draft />
+    </ZmProvider>
+  );
+  const view = render(app("espresso"));
+  await user.type(screen.getByRole("textbox", { name: "Draft" }), "kept");
+  await user.click(screen.getByRole("button", { name: "Appearance" }));
+  await user.click(screen.getByRole("radio", { name: "Light" }));
+  await user.keyboard("{Escape}");
+  view.rerender(app("linen"));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Draft" }).value).toBe("kept");
+  expect(scheme()).toBe("light");
+});
+
 test("signing out clears the pointer the pre-paint script reads", () => {
   localStorage.setItem(APPEARANCE_USER_KEY, "user-a");
   renderApp();
   expect(localStorage.getItem(APPEARANCE_USER_KEY)).toBeNull();
+});
+
+test("a look's motion level applies, and an explicit level overrides it (S3-37, S3-38)", () => {
+  function Level() {
+    return <output data-testid="motion">{useMotionLevel()}</output>;
+  }
+  const { rerender } = render(
+    <ZmProvider env="test" client={{ theme: "midnight" }}>
+      <Level />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("motion").textContent).toBe("expressive");
+  rerender(
+    <ZmProvider env="test" client={{ theme: "quartz" }}>
+      <Level />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("motion").textContent).toBe("subtle");
+  rerender(
+    <ZmProvider env="test" client={{ theme: "midnight" }} motion="none">
+      <Level />
+    </ZmProvider>,
+  );
+  expect(screen.getByTestId("motion").textContent).toBe("none");
 });
