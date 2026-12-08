@@ -179,10 +179,13 @@ test("prefers-reduced-motion: nothing animates and no transition lasts longer th
     const moving = await page.evaluate(() => {
       // in whole microseconds: "1e-05s" (0.01 ms) is 10, without float noise
       const longest = (list: string) => Math.max(...list.split(",").map((s) => Math.round((Number.parseFloat(s) || 0) * 1e6)));
+      // A 0.01 ms transition may be caught at its start (the dev server injects some CSS after the
+      // first paint, which starts one on every element): it's the one motion.css allows, not motion.
       const running = document
         .getAnimations()
         .filter((a) => a.playState === "running")
-        .map((a) => (a instanceof CSSAnimation ? a.animationName : a.constructor.name));
+        .filter((a) => !(a instanceof CSSTransition) || Number(a.effect?.getComputedTiming().duration) > 0.01)
+        .map((a) => (a instanceof CSSAnimation ? a.animationName : `${a.constructor.name} ${(a as CSSTransition).transitionProperty}`));
       const slow = [...document.querySelectorAll<HTMLElement>("body *")]
         .filter((el) => longest(getComputedStyle(el).transitionDuration) > 10)
         .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 80));
