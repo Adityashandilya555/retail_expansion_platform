@@ -14,7 +14,7 @@ const rootVar = (name: string) =>
 const matrix = Object.values(PRESETS).flatMap((preset) => ["Light", "Dark"].map((scheme) => ({ preset, scheme })));
 
 test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)", async ({ preset, scheme }) => {
-  render(<DevUi />);
+  render(<DevUi env="test" />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("radio", { name: new RegExp(`^${preset.label}`) }));
   await user.click(screen.getByRole("button", { name: "Appearance" })); // one pick per render: jsdom has no layout
@@ -35,6 +35,7 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
     "Data table",
     "Sign-in form (AuthCard frames it on /, /login and the console's /login)",
     "Numbers",
+    "Motion",
     "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)",
     "Mantine inputs (used directly, styled by the theme)",
   ]);
@@ -49,3 +50,22 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   // the ApprovalBar (S2-11): send back to a chosen step, reject with a reason
   expect(screen.getAllByRole("button", { name: /^Send back/ }).some((b) => b.getAttribute("aria-haspopup") === "menu")).toBe(true);
 }, 20_000); // the whole preview page draws: slower than one component under a full parallel run
+
+test("/dev/ui's Motion section plays every pattern at the level picked (S3-37)", async () => {
+  render(<DevUi env="test" />);
+  const user = userEvent.setup();
+  const scope = () => document.querySelector("[data-zm-motion]") as HTMLElement;
+  expect(scope().getAttribute("data-zm-motion")).toBe("subtle");
+  expect(scope().style.getPropertyValue("--zm-rise")).toBe("8px");
+  expect(scope().querySelectorAll(".zm-enter")).toHaveLength(3);
+  await user.click(screen.getByRole("radio", { name: "expressive" }));
+  expect(scope().style.getPropertyValue("--zm-stagger")).toBe("80ms");
+  await user.click(screen.getByRole("radio", { name: "none" }));
+  expect(scope().style.getPropertyValue("--zm-dur")).toBe("0ms");
+  // the tile's text is its final value at once; a refetch's new row flashes
+  await user.click(screen.getByRole("button", { name: /^Open sites/ }));
+  expect(screen.getByRole("button", { name: /^Open sites/ }).querySelector("[data-num]")?.textContent).toBe("48");
+  await user.click(screen.getByRole("button", { name: /^Refetch/ }));
+  expect([...document.querySelectorAll("tr[data-flash]")].map((tr) => tr.querySelector("td")?.textContent)).toEqual(["MX-0004"]);
+  expect(screen.getByText("Updated just now")).toBeDefined();
+}, 20_000);

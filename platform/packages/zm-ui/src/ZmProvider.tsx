@@ -2,6 +2,7 @@ import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
 import "./focus.css";
 import "./looks.css";
+import "./motion.css";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/plus-jakarta-sans";
 import "@fontsource-variable/jetbrains-mono";
@@ -9,7 +10,8 @@ import { MantineProvider, localStorageColorSchemeManager, type MantineColorSchem
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { loadDisplayFont } from "./fonts";
-import { type Accent, type Preset, createZmTheme, isAccent, presetScheme, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
+import { MotionProvider } from "./motion";
+import { type Accent, type MotionLevel, type Preset, createZmTheme, isAccent, presetMotion, presetScheme, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
 /** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key + default accent. */
 export type ZmClientLook = { theme?: string | null; accent?: string | null };
@@ -32,7 +34,11 @@ export function accentStorageKey(userId?: string | null): string {
 }
 
 /** The client look's default scheme (`light`, `dark` or `auto`), kept for the inline script in the
- * client app's index.html: until the person picks a scheme, the next load starts in the look's. */
+ * client app's index.html: until the person picks a scheme, the next load starts in the look's.
+ * One key per origin, not per client, on purpose: the script runs before the workspace is known,
+ * and it is only a first-paint hint. If two workspaces share a browser, the next load can start in
+ * the last-seen look's scheme for one frame; ZmProvider then applies this client's look and
+ * overwrites the key. A person's own pick (`zm:color-scheme:*`) always wins over it (S3-38). */
 export const DEFAULT_SCHEME_KEY = "zm:default-scheme";
 
 /** Also built by the inline script in each app's index.html. */
@@ -90,6 +96,7 @@ export function ZmProvider({
   forceColorScheme,
   env,
   onAppearanceChange,
+  motion: motionOverride,
   children,
 }: {
   client?: ZmClientLook;
@@ -99,6 +106,8 @@ export function ZmProvider({
   onAppearanceChange?: (change: AppearanceChange) => void;
   /** For previews and tests; users pick the scheme in the appearance menu. */
   forceColorScheme?: "light" | "dark";
+  /** How much the app moves (S3-37). Omit to use the look's own level (S3-38); set it for previews. */
+  motion?: MotionLevel;
   env?: "default" | "test";
   children: ReactNode;
 }) {
@@ -125,6 +134,7 @@ export function ZmProvider({
     if (client?.theme) rememberDefaultScheme(defaultScheme);
   }, [client?.theme, defaultScheme]);
   const accent = resolveAccent({ user: userAccent, client: client?.accent, preset });
+  const motion = motionOverride ?? presetMotion(preset);
 
   useEffect(() => {
     for (const id of [userAccent, client?.accent]) {
@@ -144,7 +154,7 @@ export function ZmProvider({
     [userId],
   );
 
-  const theme = useMemo(() => createZmTheme({ preset, accent }), [preset, accent]);
+  const theme = useMemo(() => createZmTheme({ preset, accent, motion }), [preset, accent, motion]);
   const appearance = useMemo(
     () => ({ accent, preset, setAccent, onAppearanceChange }),
     [accent, preset, setAccent, onAppearanceChange],
@@ -161,7 +171,9 @@ export function ZmProvider({
       env={env}
     >
       <Notifications />
-      <AppearanceContext.Provider value={appearance}>{children}</AppearanceContext.Provider>
+      <MotionProvider value={motion}>
+        <AppearanceContext.Provider value={appearance}>{children}</AppearanceContext.Provider>
+      </MotionProvider>
     </MantineProvider>
   );
 }

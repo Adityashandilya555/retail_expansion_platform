@@ -41,10 +41,10 @@ test("filtering by stage updates the URL and the rows", async () => {
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");
   const user = userEvent.setup();
-  await user.click(screen.getByRole("checkbox", { name: "Legal" }));
+  await user.click(screen.getByRole("checkbox", { name: "Legal (1)" }));
   expect(location()).toBe("/app/sites?stage=legal");
   expect(codes(table)).toEqual(["MX-0001"]);
-  await user.click(screen.getByRole("checkbox", { name: "Design" }));
+  await user.click(screen.getByRole("checkbox", { name: "Design (1)" }));
   expect(location()).toBe("/app/sites?stage=legal&stage=design");
   expect(codes(table)).toEqual(["MX-0001", "MX-0003"]);
 });
@@ -84,10 +84,9 @@ test("days in stage, my tasks and a closed case", async () => {
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
   expect(headers(table)).toEqual(["Code", "Days in stage", "My tasks", "Status"]);
-  expect(cells(table)).toEqual([
-    ["MX-0001", "5", "1", "Open"],
-    ["MX-0003", "5", "0", "Closed"],
-  ]);
+  expect(cells(table)).toEqual([["MX-0001", "5", "1", "Open"]]); // the Active tab
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Closed 1" }));
+  expect(cells(table)).toEqual([["MX-0003", "5", "0", "Closed"]]);
   vi.useRealTimers();
 });
 
@@ -207,4 +206,196 @@ test("S3-33: no Business status filter while the flow has no statuses", async ()
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");
   expect(screen.queryAllByLabelText("Filter by business status")).toEqual([]);
+});
+
+// --- S3-36: status tabs with counts, and a stage filter that scales ---------------------------------
+
+type Row = (typeof sampleCases)[number];
+type State = Row["stages"][number]["state"];
+const [MX1, MX2, MX3] = sampleCases as [Row, Row, Row];
+/** `c` with its stages in these states (queued after them) and this case status. */
+const as = (c: Row, status: Row["status"], ...states: State[]): Row => ({
+  ...c,
+  status,
+  stages: c.stages.map((s, i) => ({ ...s, state: states[i] ?? "queued" })),
+});
+const finished = { ...as(MX3, "completed", "done", "done", "done"), code: "MX-0004", title: "Whitefield" };
+// Design was skipped: the case counts where it last ran, not at the skipped stage
+const skippedDesign = { ...as(MX3, "completed", "done", "done", "skipped"), code: "MX-0005", title: "Jayanagar" };
+const closedAtLegal = { ...as(MX1, "closed", "done", "closed"), code: "MX-0006", title: "Malleshwaram" };
+const mixed = [...sampleCases, finished, skippedDesign, closedAtLegal];
+// each tab's name is its own text, label and count ("Active 3"): what it shows is what it's called
+const tabs = () => screen.getAllByRole("tab").map((t) => [t.textContent?.replace(/\s+/g, " ").trim(), t.getAttribute("aria-selected")]);
+
+test("S3-36: default tabs Active, Completed and Closed carry their counts; Active is picked", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => mixed } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(tabs()).toEqual([
+    ["Active 3", "true"],
+    ["Completed 2", "false"],
+    ["Closed 1", "false"],
+  ]);
+  expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  // a flow of 5 stages or fewer keeps chips, now with the picked tab's counts
+  expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+  expect(screen.getByRole("checkbox", { name: "BD qualification (1)" })).toBeDefined();
+  expect(screen.getByRole("checkbox", { name: "Legal (1)" })).toBeDefined();
+  expect(screen.getByRole("checkbox", { name: "Design (1)" })).toBeDefined();
+  expect(screen.queryAllByLabelText("Stage")).toEqual([]);
+});
+
+test("S3-36: a tab and its stages round-trip through the URL", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => mixed } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("tab", { name: "Completed 2" }));
+  expect(location()).toBe("/app/sites?tab=done");
+  expect(codes(table)).toEqual(["MX-0004", "MX-0005"]);
+  // the skipped Design isn't where MX-0005 is: it last ran at Legal
+  expect(screen.getByRole("checkbox", { name: "Legal (1)" })).toBeDefined();
+  expect(screen.getByRole("checkbox", { name: "Design (1)" })).toBeDefined();
+  expect(screen.getByRole("checkbox", { name: "BD qualification (0)" })).toBeDefined();
+  await user.click(screen.getByRole("checkbox", { name: "Legal (1)" }));
+  expect(location()).toBe("/app/sites?tab=done&stage=legal");
+  expect(codes(table)).toEqual(["MX-0005"]);
+  // the first tab needs no `tab`, and a new tab starts with every stage
+  await user.click(screen.getByRole("tab", { name: "Active 3" }));
+  expect(location()).toBe("/app/sites");
+  expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  cleanup();
+
+  // the shared link opens the same view
+  drawPage(sitesPage(SITES), { path: "/app/sites?tab=done&stage=legal", routes: { "GET /app/cases": () => mixed } });
+  const shared = await screen.findByRole("table", { name: "Sites" });
+  await within(shared).findByText("MX-0005");
+  expect(codes(shared)).toEqual(["MX-0005"]);
+  expect(screen.getByRole("tab", { name: "Completed 2" }).getAttribute("aria-selected")).toBe("true");
+  expect((screen.getByRole("checkbox", { name: "Legal (1)" }) as HTMLInputElement).checked).toBe(true);
+});
+
+test("S3-36: an in_stage tab counts the cases open in its stage; a closed tab with a stage counts closed cases closed there", async () => {
+  // `on_reject: end_stage`: Legal ended rejected and the case goes on, open in Design
+  const rejectedLegal = { ...as(MX2, "open", "done", "rejected", "open"), code: "MX-0007", title: "HSR Layout" };
+  // Legal ended rejected, then the case was closed in Design: closed, but not in Legal
+  const closedAtDesign = { ...as(MX2, "closed", "done", "rejected", "closed"), code: "MX-0008", title: "Hebbal" };
+  const page = sitesPage({
+    ...SITES,
+    tabs: [
+      { kind: "in_stage", stage: "design", label: "Launching" },
+      { kind: "closed", stage: "legal", label: "Stopped at Legal" },
+    ],
+  });
+  drawPage(page, { path: "/app/sites", routes: { "GET /app/cases": () => [...mixed, rejectedLegal, closedAtDesign] } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0003");
+  expect(tabs()).toEqual([
+    ["Launching 2", "true"],
+    ["Stopped at Legal 1", "false"],
+  ]);
+  expect(codes(table)).toEqual(["MX-0003", "MX-0007"]);
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Stopped at Legal 1" }));
+  expect(location()).toBe("/app/sites?tab=closed.legal");
+  expect(codes(table)).toEqual(["MX-0006"]);
+});
+
+test("S3-36: a case open in two parallel stages counts and filters under both chips", async () => {
+  const parallel = { ...as(MX1, "open", "done", "open", "open"), code: "MX-0009", title: "Yelahanka" };
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => [...sampleCases, parallel] } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0009");
+  expect(screen.getByRole("tab", { name: "Active 4" })).toBeDefined();
+  // stage counts add up past the tab's: MX-0009 is in Legal and in Design
+  expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+  expect(screen.getByRole("checkbox", { name: "BD qualification (1)" })).toBeDefined();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("checkbox", { name: "Design (2)" }));
+  expect(codes(table)).toEqual(["MX-0003", "MX-0009"]);
+  await user.click(screen.getByRole("checkbox", { name: "Design (2)" }));
+  await user.click(screen.getByRole("checkbox", { name: "Legal (2)" }));
+  expect(location()).toBe("/app/sites?stage=legal");
+  expect(codes(table)).toEqual(["MX-0001", "MX-0009"]);
+});
+
+test("S3-36: a picked kpi_strip tile takes over from the tabs; a tab takes back over", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites?kpi=done", routes: { "GET /app/cases": () => mixed } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0004");
+  expect(codes(table)).toEqual(["MX-0004", "MX-0005"]);
+  expect(tabs().map(([, on]) => on)).toEqual(["false", "false", "false"]);
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Closed 1" }));
+  expect(location()).toBe("/app/sites?tab=closed");
+  expect(codes(table)).toEqual(["MX-0006"]);
+});
+
+// 14 stages, 30 open cases in 6 of them
+const LONG = Array.from({ length: 14 }, (_, i) => ({ key: `s${i + 1}`, name: `Stage ${i + 1}`, department: "bd", after: i ? [`s${i}`] : [] }));
+const longUi: AppUi = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, stages: LONG })) };
+const HELD: [number, number][] = [
+  [2, 4],
+  [3, 6],
+  [5, 5],
+  [8, 5],
+  [10, 5],
+  [13, 5],
+];
+const longCases: Row[] = HELD.flatMap(([at, n]) =>
+  Array.from({ length: n }, (_, j) => ({
+    ...MX1,
+    code: `MX-${at}-${j}`,
+    title: `Site ${at}.${j}`,
+    stages: LONG.map((s, i) => ({ ...s, state: (i + 1 < at ? "done" : i + 1 === at ? "open" : "queued") as State, started_at: null, ended_at: null })),
+  })),
+);
+
+test("S3-36: 14 stages and 30 cases in 6: tabs Active 30, Completed 0, Closed 0 and a Stage dropdown of those 6, no chips", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => longCases }, ui: longUi });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-2-0");
+  expect(tabs()).toEqual([
+    ["Active 30", "true"],
+    ["Completed 0", "false"],
+    ["Closed 0", "false"],
+  ]);
+  expect(screen.queryAllByRole("checkbox")).toEqual([]);
+  const user = userEvent.setup();
+  await user.click(screen.getAllByLabelText("Stage")[0] as HTMLElement);
+  const options = await screen.findAllByRole("option");
+  expect(options.map((o) => o.textContent)).toEqual(["Stage 2 (4)", "Stage 3 (6)", "Stage 5 (5)", "Stage 8 (5)", "Stage 10 (5)", "Stage 13 (5)"]);
+  await user.click(screen.getByRole("option", { name: "Stage 3 (6)" }));
+  expect(location()).toBe("/app/sites?stage=s3");
+  expect(codes(table)).toHaveLength(6);
+});
+
+test("S3-36: the Stage dropdown lists a parallel stage held only by cases open in an earlier one too, and is searchable", async () => {
+  // MX-P is open in Stage 2 and, in a parallel lane, Stage 7: no other case is in Stage 7
+  const parallel: Row = {
+    ...MX1,
+    code: "MX-P",
+    title: "Parallel",
+    stages: LONG.map((s, i) => ({ ...s, state: (i === 0 ? "done" : i === 1 || i === 6 ? "open" : "queued") as State, started_at: null, ended_at: null })),
+  };
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => [...longCases, parallel] }, ui: longUi });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-P");
+  const user = userEvent.setup();
+  const input = screen.getAllByLabelText("Stage")[0] as HTMLElement;
+  await user.click(input);
+  const options = await screen.findAllByRole("option");
+  expect(options.map((o) => o.textContent)).toEqual([
+    "Stage 2 (5)",
+    "Stage 3 (6)",
+    "Stage 5 (5)",
+    "Stage 7 (1)",
+    "Stage 8 (5)",
+    "Stage 10 (5)",
+    "Stage 13 (5)",
+  ]);
+  // searchable: typing narrows the options
+  await user.type(input, "Stage 7");
+  expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Stage 7 (1)"]);
+  await user.click(screen.getByRole("option", { name: "Stage 7 (1)" }));
+  expect(location()).toBe("/app/sites?stage=s7");
+  expect(codes(table)).toEqual(["MX-P"]);
 });

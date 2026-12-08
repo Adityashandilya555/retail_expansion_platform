@@ -6,6 +6,7 @@ export { AccentSwatches, AppearanceMenu, accentLabel } from "./AppearanceMenu";
 export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
 export { DataTable, type Column } from "./DataTable";
 export { InviteLink } from "./InviteLink";
+export { MotionScope, motionOff, prefersReducedMotion, useMotionLevel, useViewTransition } from "./motion";
 export { Notice } from "./Notice";
 export { Num, formatNum } from "./Num";
 export { PageHeader } from "./PageHeader";
@@ -19,6 +20,7 @@ export {
   BACKGROUNDS,
   DEFAULT_MOTION,
   DEFAULT_PRESET,
+  MOTION,
   MOTION_LEVELS,
   PRESETS,
   SURFACES,
@@ -27,6 +29,7 @@ export {
   createZmTheme,
   isAccent,
   lookSurfaces,
+  motionCssVariables,
   presetCssVariables,
   presetMotion,
   presetScheme,

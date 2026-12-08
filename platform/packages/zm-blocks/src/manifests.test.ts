@@ -14,7 +14,7 @@ const REGION_KEYS = Object.values(layouts).flatMap((l) => l.manifest.regions.map
 const REGIONS = new Set(REGION_KEYS);
 
 type Named = { name: string; version: number };
-const blockFiles = import.meta.glob<Named>("../blocks/*/manifest.json", { eager: true, import: "default" });
+const blockFiles = import.meta.glob<Named>("../blocks/*/manifest*.json", { eager: true, import: "default" });
 const layoutFiles = import.meta.glob<Named>("../layouts/*/manifest.json", { eager: true, import: "default" });
 
 /** [folder, name, version] of each manifest file, sorted. */
@@ -45,6 +45,22 @@ test("the registry and the manifest files match one to one", () => {
   expect(Object.entries(layouts).map(([name, { manifest }]) => [name, manifest.name, manifest.version]).sort()).toEqual(files(layoutFiles));
   // a block registered without its own manifest file (the stand-in kpi_tile) fails it
   expect(registeredBlocks(testBlocks)).not.toEqual(files(blockFiles));
+});
+
+test("S3-36: case_table v2 adds `tabs`; a page without tabs still validates against v1 (D14)", () => {
+  const { 1: v1, 2: v2 } = blocks.case_table ?? {};
+  if (!v1 || !v2) throw new Error("case_table keeps v1 and adds v2");
+  const props = (m: BlockManifest) => ajv.compile(m.props);
+  const plain = { flow: "store_launch", columns: ["code", "stage"], stages: ["legal"] };
+  const tabbed = { ...plain, tabs: [{ kind: "in_stage", stage: "launch", label: "Launching" }, { kind: "closed" }] };
+  expect(props(v1.manifest)(plain)).toBe(true);
+  expect(props(v2.manifest)(plain)).toBe(true);
+  expect(props(v1.manifest)(tabbed)).toBe(false);
+  expect(props(v2.manifest)(tabbed)).toBe(true);
+  // an in_stage tab needs its stage; kinds are kpi_strip's and `closed`
+  expect(props(v2.manifest)({ tabs: [{ kind: "in_stage" }] })).toBe(false);
+  expect(props(v2.manifest)({ tabs: [{ kind: "rejected" }] })).toBe(false);
+  expect(props(v2.manifest)({ tabs: [] })).toBe(false);
 });
 
 test("no two layouts share a region key", () => {
