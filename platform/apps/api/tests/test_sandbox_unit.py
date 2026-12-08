@@ -517,3 +517,40 @@ def test_explain_reads_start_case_steps_and_people_from_a_field() -> None:
         lines
     )
     assert "    - Review: one of the people in Reviewers" in lines
+
+
+def test_explain_reads_waits_and_case_controls() -> None:
+    """Issue 220: a wait until a date field (by its label) or for a duration, and who may
+    withdraw (with a reason) or hold the case."""
+    who = {"department": "bd", "level": 1}
+    flow = {
+        "key": "f",
+        "name": "Vendors",
+        "start": {"performers": [who]},
+        "controls": {
+            "withdraw": {"who": [{"initiator": True}], "reason_required": True},
+            "hold": {"who": [who]},
+        },
+        "stages": [
+            {
+                "key": "kyc",
+                "name": "KYC",
+                "department": "bd",
+                "tasks": [
+                    {"id": "w1", "name": "Contract starts", "wait": {"until": "start_on"}},
+                    {"id": "w2", "name": "Cooling off", "wait": {"after": "P2D"}},
+                    {"id": "k", "name": "Check", "performer": who},
+                ],
+            }
+        ],
+    }
+    wf = {
+        "flows": [flow],
+        "fields": {"start_on": {"type": "date", "label": "Start date"}},
+        "org": {"departments": [{"key": "bd", "name": "BD"}]},
+    }
+    text = sandbox.explain(wf, "f")
+    assert "- Contract starts: waits until Start date" in text
+    assert "- Cooling off: waits for P2D" in text
+    assert "A case may be withdrawn by " in text and " with a reason." in text
+    assert "A case may be put on hold and resumed by BD L1." in text

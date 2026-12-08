@@ -6,15 +6,19 @@
     <title>Z-Matrix — client app</title>
     <script>
       // Set the colour scheme before React loads, so there is no flash. Keys are shared with
-      // @zm/ui ZmProvider: the signed-in person's scope (zm:appearance-user) or "anon".
+      // @zm/ui ZmProvider: the signed-in person's scope (zm:appearance-user) or "anon". Until the
+      // person picks a scheme, the client look's default (zm:default-scheme, S3-38) applies.
       (function () {
         var stored = null;
+        var look = null;
         try {
           var scope = localStorage.getItem("zm:appearance-user") || "anon";
           stored = localStorage.getItem("zm:color-scheme:" + scope);
+          look = localStorage.getItem("zm:default-scheme");
         } catch (e) {}
         var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-        var scheme = stored === "light" || stored === "dark" ? stored : dark ? "dark" : "light";
+        var pick = stored || look;
+        var scheme = pick === "light" || pick === "dark" ? pick : dark ? "dark" : "light";
         document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
       })();
     </script>

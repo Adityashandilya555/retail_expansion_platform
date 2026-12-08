@@ -5,7 +5,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, type UiPage } from "@zm/blocks";
 import { fixtureApi, sampleCase, sampleCases, sampleTask, sampleUi } from "@zm/blocks/test";
-import { AppFrame, PageHeader, ZmProvider } from "@zm/ui";
+import { AppFrame, PageHeader, ZmProvider, type ZmClientLook } from "@zm/ui";
 import { useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 
@@ -72,12 +72,13 @@ function demoApi() {
 const asked = new URLSearchParams(window.location.search);
 const look = { ...sampleUi.client, ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
 
-export default function DevLayouts() {
+/** `look`: a preset and accent other than the URL's (tests draw every preset). */
+export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLook } = {}) {
   const [view, setView] = useState<keyof typeof VIEWS>("sites");
   const [api] = useState(demoApi);
   const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
-    <ZmProvider client={look}>
+    <ZmProvider client={asLook}>
       <QueryClientProvider client={queries}>
         <BlocksApi value={api}>
           <AppFrame

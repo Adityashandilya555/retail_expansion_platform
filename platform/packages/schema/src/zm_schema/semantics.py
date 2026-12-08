@@ -67,6 +67,7 @@ from zm_schema.models import (
     Subflow,
     SubflowUse,
     Task,
+    WaitStep,
     WorkflowV1,
 )
 from zm_schema.subflows import flat_stage_models
@@ -239,6 +240,16 @@ def _case_block_stages(
     for at, stage in named:
         if stage is not None and stage not in flow_stages[flow]:
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
+
+
+def _kpi_tiles(block: str, props: dict[str, Any], kpis: set[str]) -> Iterator[tuple[str, str]]:
+    """(path under `props`, message) for each `kpi` tile of a kpi_strip naming no KPI of the
+    document (S3-41)."""
+    if block != "kpi_strip":
+        return
+    for i, t in enumerate(props.get("tiles", [])):
+        if t.get("kind") == "kpi" and t.get("kpi") not in kpis:
+            yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
 
 
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -598,6 +609,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
+
+    def check_wait_until(key: str, path: str, before: set[str]) -> None:
+        """A wait's date (issue 220): the timer reads it when the stage reaches the wait."""
+        f = doc.fields.get(key)
+        if f is None or f.type != "date":
+            err(path, f"'{key}' is not a date field")
+        elif rules and key in unreadable:
+            err(path, f"'{key}' {UNREADABLE_WHY}: rename the field to wait on it")
+        elif rules and key not in before:
+            err(path, f"'{key}' is not filled before this wait: collect it in an earlier step")
 
     def check_sla(
         sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
@@ -963,6 +984,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
+            for kind, control in (
+                ("withdraw", flow.controls.withdraw if flow.controls else None),
+                ("hold", flow.controls.hold if flow.controls else None),
+            ):
+                for wi, perf in enumerate(control.who if control else []):
+                    check_performer(perf, join(fp, "controls", kind, "who", wi))
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:
@@ -1046,7 +1073,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(ip, "id"),
                             f"'{item.id}' is a stage key too: both would set {item.id}_result",
                         )
-                if isinstance(item, Task | StartCaseStep):
+                if isinstance(item, WaitStep):  # issue 220: its id names its timer event
+                    check_text(item.name, join(ip, "name"))
+                    starts.add(item.id)
+                if isinstance(item, Task | StartCaseStep | WaitStep):
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1275,6 +1305,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
+                elif isinstance(item, WaitStep) and item.wait.until is not None:
+                    check_wait_until(item.wait.until, join(ip, "wait.until"), before)
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
@@ -1597,6 +1629,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
                         )
+                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}):
+                        err(
+                            join(bp, "props", at),
+                            f"{on}, region '{key}': block '{ref.block}': {msg}",
+                        )
                     continue
                 newest = max(versions.values(), key=lambda m: m["version"])
                 for e in Draft202012Validator(newest["props"]).iter_errors(ref.props):
@@ -1622,9 +1659,30 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if k.key in kpi_keys:
             err(join(kp, "key"), f"duplicate kpi key '{k.key}'")
         kpi_keys.add(k.key)
+        of_flow = next((f for f in doc.flows if f.key == k.flow), None)
+        if k.flow is not None and of_flow is None:
+            err(join(kp, "flow"), f"unknown flow '{k.flow}'")
+        in_flow = (
+            None
+            if of_flow is None
+            else {
+                *(s.key for s in flat_stage_models(doc, of_flow)),
+                *(s.key for s in of_flow.stages),
+            }
+        )
+        # count and duration's milestones are checked by the agent's KPI tools, not here: releases
+        # published before S3-41 hold KPIs (a count with only `from`) the live gate must pass.
+        # The types S3-41 added take none, and no release before it has them.
         for name, value in (("from", k.from_), ("to", k.to)):
-            if value is not None and value not in stage_keys_all:
+            if value is None:
+                continue
+            if k.type not in ("count", "duration"):
+                err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
+            elif value not in stage_keys_all:
                 err(join(kp, name), f"unknown stage '{value}'")
+            elif in_flow is not None and value not in in_flow:
+                err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
+        check_audience(k.visible_to, join(kp, "visible_to"))
 
     return errs
 

@@ -1730,6 +1730,8 @@ async def submit(
 
     view = await open_task(ctx, user_id, task_id)
     refuse_if_with_another(view, user_id)
+    if view.task.get("suspended"):  # the case is on hold (issue 220): the engine would refuse it
+        raise Conflict("The case is on hold")
     if view.read_only_reason:  # separation of duties (#217): readable, not theirs to do
         raise Forbidden(view.read_only_reason)
     if not view.editable:

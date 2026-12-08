@@ -174,6 +174,7 @@ def test_a_preview_never_calls_operaton(
         "/app/tasks/legal_dd_checklist",
         "/app/cases",
         f"/app/cases/{code}",
+        "/app/kpis",
     ):
         assert api.get(path, headers=who).status_code == 200, path
     assert calls == []

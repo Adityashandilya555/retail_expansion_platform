@@ -21,6 +21,11 @@ export interface WorkflowV1 {
   };
   apps?: Apps;
   kpis?: Kpi[];
+  /**
+   * Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
+   * `scope` wins.
+   */
+  kpi_scope?: ("viewer" | "client" | "switchable") | null;
   date_rules?: DateRule[];
 }
 export interface Org {
@@ -100,6 +105,10 @@ export interface Flow {
    */
   statuses?: StatusDef[];
   /**
+   * Withdraw and hold a running case (issue 220). Unset: neither.
+   */
+  controls?: FlowControls | null;
+  /**
    * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
    * app, approved and rejected to the initiator by email, escalated to its targets in the app);
    * `[]`: nobody.
@@ -166,8 +175,8 @@ export interface Stage {
    * @minItems 1
    */
   tasks: [
-    Task | Parallel | Decision | StartCaseStep | ForEachBlock,
-    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[]
   ];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
@@ -571,16 +580,16 @@ export interface Parallel {
    */
   lanes: [
     [
-      Task | Parallel | Decision | StartCaseStep | ForEachBlock,
-      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[]
     ],
     [
-      Task | Parallel | Decision | StartCaseStep | ForEachBlock,
-      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[]
     ],
     ...[
-      Task | Parallel | Decision | StartCaseStep | ForEachBlock,
-      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[]
     ][]
   ];
 }
@@ -597,7 +606,7 @@ export interface Decision {
    * @minItems 1
    */
   branches: [Branch, ...Branch[]];
-  otherwise?: (Task | Parallel | Decision | StartCaseStep | ForEachBlock)[];
+  otherwise?: (Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[];
 }
 export interface Branch {
   label: string;
@@ -615,8 +624,8 @@ export interface Branch {
    * @minItems 1
    */
   steps: [
-    Task | Parallel | Decision | StartCaseStep | ForEachBlock,
-    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[]
   ];
 }
 /**
@@ -658,9 +667,27 @@ export interface ForEachBlock {
    * @minItems 1
    */
   steps: [
-    Task | Parallel | Decision | StartCaseStep | ForEachBlock,
-    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep)[]
   ];
+}
+/**
+ * A step with no performer: the stage waits until a date, or for a while (issue 220).
+ */
+export interface WaitStep {
+  id: string;
+  name: string;
+  wait: WaitFor;
+}
+export interface WaitFor {
+  /**
+   * A `date` field filled before the step: the stage goes on on that date.
+   */
+  until?: string | null;
+  /**
+   * How long the stage waits, from when it reaches the step.
+   */
+  after?: string | null;
 }
 /**
  * Each a key of the flow's `statuses` (#231).
@@ -724,6 +751,38 @@ export interface StatusDef {
    * What the case header and the case table show.
    */
   label: string;
+}
+/**
+ * What may be done to a running case besides its steps (issue 220); unset: nothing.
+ */
+export interface FlowControls {
+  /**
+   * Ends the case as `withdrawn`: every open task goes.
+   */
+  withdraw?: WithdrawControl | null;
+  /**
+   * Pauses the case (its tasks can't be done and its timers wait) until resumed.
+   */
+  hold?: HoldControl | null;
+}
+export interface WithdrawControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
+  reason_required?: boolean;
+}
+export interface HoldControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
 }
 export interface NotifyRule {
   on: string;
@@ -997,15 +1056,51 @@ export interface BlockRef {
     [k: string]: unknown;
   };
 }
+/**
+ * A number the client app shows (blueprint §12), computed in the client's database from
+ * stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
+ * period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
+ * `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
+ * open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
+ * stage.
+ */
 export interface Kpi {
   key: string;
   label: string;
-  type: "duration" | "count";
+  type: "duration" | "count" | "open" | "overdue" | "stage_duration";
   /**
-   * Stage key the measurement starts at.
+   * Stage key the measurement starts at (`duration` only).
    */
   from?: string | null;
+  /**
+   * Stage key the measurement ends at (`count`, `duration`).
+   */
   to?: string | null;
+  /**
+   * Only this flow's cases; null: every flow's.
+   */
+  flow?: string | null;
+  /**
+   * A series of one point per month or week over the range; null: the value only.
+   */
+  per?: ("month" | "week") | null;
+  /**
+   * Also the value over the range just before (the tile's delta).
+   */
+  compare?: "previous_period" | null;
+  /**
+   * How durations are summed up.
+   */
+  stat?: "median" | "mean";
+  /**
+   * Who gets the KPI, as a nav item's (S3-41); absent: every user.
+   */
+  visible_to?: [string, ...string[]] | null;
+  /**
+   * Over whose cases, for this KPI only, whatever the person picks; absent: the document's
+   * `kpi_scope`.
+   */
+  scope?: ("viewer" | "client") | null;
 }
 /**
  * When a case's date field falls due, start a case of another flow (issue 246).

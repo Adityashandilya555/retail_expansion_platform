@@ -284,3 +284,23 @@ def test_an_approval_inside_a_for_each_shows_no_answer_another_item_may_have_ove
     legal["tasks"] = [review, *legal["tasks"][1:]]
     shown = compile(doc(outside), "t").forms["fit_out__appr_legal_L2"].schema["x-zm-show"]
     assert shown == ["site_name", "amount"]
+
+
+def test_a_wait_inside_a_for_each_and_a_withdraw_beside_it_compile_together() -> None:
+    """Issues 218 and 220 together: a wait step inside a for-each is a timer inside the
+    sub-process; the withdraw event subprocess stays at the main process's top level."""
+    data = per_store()
+    data["flows"][0]["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
+    block = data["flows"][0]["stages"][1]["tasks"][0]
+    block["steps"].insert(0, {"id": "settle", "name": "Settle in", "wait": {"after": "P1D"}})
+    assert validate(data) == []
+    release = compile(doc(data), "t")
+    root = ET.fromstring(release.bpmn[LEGAL])
+    sub = root.find(".//bpmn:subProcess[@id='each_store']", NS)
+    assert sub is not None
+    assert sub.find("bpmn:intermediateCatchEvent[@id='settle']", NS) is not None
+    xml = release.bpmn[LEGAL].decode()
+    assert 'sourceRef="each_store__fe_start" targetRef="settle"' in xml
+    assert 'sourceRef="settle" targetRef="fit_out"' in xml
+    main = ET.fromstring(release.bpmn["zm_t__store_launch.bpmn"])
+    assert main.find("bpmn:process/bpmn:subProcess[@id='withdraw']", NS) is not None

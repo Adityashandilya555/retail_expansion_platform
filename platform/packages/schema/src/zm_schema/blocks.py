@@ -36,8 +36,8 @@ def is_block(item: Any) -> bool:
 
 
 def steps_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
-    """Every step of `items`, in order, those inside blocks included: tasks, and start-case
-    steps (#223)."""
+    """Every step of `items`, in order, those inside blocks included: tasks, start-case steps
+    (#223) and waits (issue 220)."""
     for item in items or []:
         if not isinstance(item, dict):
             continue
@@ -50,8 +50,8 @@ def steps_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
 
 def tasks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
     """Every task of `items`, in order, those inside blocks included; not a start-case step
-    (#223), which has no performer or form."""
-    return (t for t in steps_in(items) if "start_case" not in t)
+    (#223) or a wait (issue 220), which have no performer or form."""
+    return (t for t in steps_in(items) if "start_case" not in t and "wait" not in t)
 
 
 def blocks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:

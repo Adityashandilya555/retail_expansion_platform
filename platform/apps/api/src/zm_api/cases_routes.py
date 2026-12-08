@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Query, Response
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from zm_api import cases, comments, corrections, field_history, preview, repair
+from zm_api import case_controls, cases, comments, corrections, field_history, preview, repair
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
 routes = client_router()
@@ -38,7 +38,7 @@ class CaseRow(_Model):
     flow: str
     title: str
     """The case's first text start field (e.g. the site's name), else its code."""
-    status: Literal["open", "completed", "closed"]
+    status: Literal["open", "completed", "closed", "withdrawn"]
     stages: list[StageOut]
     fields: dict[str, Any]
     """Start-form values, without fields hidden from the user's level."""
@@ -50,6 +50,8 @@ class CaseRow(_Model):
     status_key: str | None = None
     status_label: str | None = None
     """The business status the flow's `sets_status` last set (S3-33); null before any."""
+    on_hold: bool = False
+    """The case is on hold (issue 220): its tasks can't be submitted until it resumes."""
 
 
 class FieldOut(_Model):
@@ -165,6 +167,12 @@ class CaseDetail(CaseRow):
     /app/cases/{code}/repair`."""
     can_correct: bool = False
     """The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`."""
+    can_withdraw: bool = False
+    """The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220)."""
+    withdraw_reason_required: bool = False
+    can_hold: bool = False
+    """The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`
+    and `/resume`."""
     sections: list[SectionOut]
     """The start form of the newer of the active release and the case's own, as the user sees
     it, filled with the case's values; a removed field shows while the case has a value for it.
@@ -195,7 +203,7 @@ async def list_cases(
     uid: Viewer,
     response: Response,
     flow: str | None = None,
-    status: Literal["open", "completed", "closed"] | None = None,
+    status: Literal["open", "completed", "closed", "withdrawn"] | None = None,
     status_key: str | None = None,
 ) -> list[CaseRow]:
     """Every case of the client (newest first, up to 500) with its stage states. `status` is the
@@ -226,6 +234,9 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
             None if detail.started_automatically is None else detail.started_automatically.__dict__
         ),
         can_correct=detail.can_correct,
+        can_withdraw=detail.can_withdraw,
+        withdraw_reason_required=detail.withdraw_reason_required,
+        can_hold=detail.can_hold,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],
@@ -257,6 +268,33 @@ async def post_repair(
     the case's activity shows. 422 with the engine's message when it refuses, and nothing is
     recorded."""
     return await repair.repair(ctx, uid, "client", code, body)
+
+
+@routes.post("/cases/{code}/withdraw")
+async def post_withdraw(
+    code: str, body: case_controls.WithdrawIn, ctx: ClientCtx, uid: UserId
+) -> case_controls.ControlOut:
+    """End the case as withdrawn (issue 220): every open task goes. 403 unless the flow's
+    `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
+    already ended."""
+    return await case_controls.withdraw(ctx, uid, code, body)
+
+
+@routes.post("/cases/{code}/hold")
+async def post_hold(
+    code: str, body: case_controls.HoldIn, ctx: ClientCtx, uid: UserId
+) -> case_controls.ControlOut:
+    """Put the case on hold: its tasks can't be submitted and its timers wait until it resumes.
+    403 unless the flow's `controls.hold` admits the user, 409 when it is on hold or ended."""
+    return await case_controls.hold(ctx, uid, code, body)
+
+
+@routes.post("/cases/{code}/resume")
+async def post_resume(
+    code: str, body: case_controls.HoldIn, ctx: ClientCtx, uid: UserId
+) -> case_controls.ControlOut:
+    """Go on with a held case. 403 as hold, 409 when it isn't on hold."""
+    return await case_controls.resume(ctx, uid, code, body)
 
 
 @routes.get("/cases/{code}/fields/{field}/correct/preview")

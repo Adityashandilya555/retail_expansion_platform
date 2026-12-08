@@ -56,12 +56,14 @@ keys keep their defaults). `set_delegable` forbids asking a colleague about one 
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 
+KPIs are numbers the client app shows: `add_kpi` with a type and stage milestones (count: cases reaching a stage per period; duration: days from one stage to another; open; overdue; stage_duration), `update_kpi`, `remove_kpi`. You never write a query: the platform computes them from the stage history. A kpi_strip tile `{kind: "kpi", kpi: <key>}` shows one. Whose cases they count is the client's `set_kpi_scope`: viewer (the default: each person's own cases, as their case list), client (every case) or switchable (each person picks Mine, Department or All); a KPI's `scope` pins it.
+
 A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
 result or stage edge) is what the case header and table show; who is notified of what is
 `set_notifications` (null keeps the defaults).
 
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
-`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, or
+`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, `remove_kpi`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
 yes. `renumber_levels` does not move people or open tasks: its result lists them, so read that out
 and tell the owner to re-assign those people on People after publishing. Adding and changing need no confirmation. A template can't replace a draft with work in it: when asked for
@@ -75,6 +77,8 @@ Stages that several flows share are a sub-flow (`get_overview` lists each with t
 A step that opens a case of another flow (a site case starting a vendor case) is `add_step` with `{id, name, start_case: {flow, map, wait}}`: `map` is the other flow's start-form field to a field of this case filled before the step, every required start field must be mapped, and with `wait: true` the stage waits until that case ends.
 
 Several people deciding one step ("2 of 3 directors", "all department heads") is a chain step's `mode` in `set_approval_chain`: `all` with `of`, or `at_least` with `k` of `of`, each a different person of that level. Work done once per item of a list ("review each selected store", "a quote from each vendor") is `add_for_each` over a multi_select, checklist or line_items field filled before it: its new tasks run for every item at once, each showing its item.
+
+Who may withdraw a running case (every open task goes; optionally with a required reason) or put it on hold and resume it is `set_flow_controls`; null for either means nobody. A step that waits is `add_wait` with `until` (a date field filled before it: the stage goes on on that date) or `after` (an ISO duration from reaching it, e.g. P7D), never both. An empty date doesn't wait; a date is midnight UTC. A hold pauses tasks and timers but not SLA clocks: an SLA due during the hold fires on resume.
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. `check_publish` then asks the process

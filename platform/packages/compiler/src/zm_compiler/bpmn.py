@@ -54,6 +54,8 @@ class Proc:
         "external": (110, 80),
         "message": (36, 36),
         "sub": (120, 80),
+        "timer": (36, 36),
+        "withdraw": (120, 80),
     }
 
     def __init__(
@@ -128,10 +130,17 @@ class Proc:
                 )
         errors = sorted({n["error"] for n in self.nodes.values() if n.get("error")})
         body = [f'<bpmn:error id="Error_{c}" name="{c}" errorCode="{c}" />' for c in errors]
-        messages = {n["message"] for n in self.nodes.values() if n.get("message")}
+        messages = {
+            n["message"] for n in self.nodes.values() if n.get("message") and n["kind"] == "message"
+        }
         body += [
             f'<bpmn:message id="Msg_{m.removeprefix(MESSAGE_PREFIX)}" name={quoteattr(m)} />'
             for m in sorted(messages)
+        ]
+        body += [  # issue 220: a withdrawable flow's message
+            f'<bpmn:message id="Msg_{i}" name={quoteattr(n["message"])} />'
+            for i, n in self.nodes.items()
+            if n["kind"] == "withdraw"
         ]
         attrs = f'id="{self.pid}" name={quoteattr(self.name)} isExecutable="true"'
         if self.starters:
@@ -277,6 +286,34 @@ class Proc:
                 f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
                 f'<bpmn:messageEventDefinition messageRef="{ref}" />'
                 "</bpmn:intermediateCatchEvent>"
+            )
+        if k == "timer":  # issue 220: a wait step
+            when = (
+                f"<bpmn:timeDate>{escape(n['date'])}</bpmn:timeDate>"
+                if n.get("date")
+                else f"<bpmn:timeDuration>{n['duration']}</bpmn:timeDuration>"
+            )
+            return (
+                f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
+                f'<bpmn:timerEventDefinition id="{id_}_timer">{when}</bpmn:timerEventDefinition>'
+                "</bpmn:intermediateCatchEvent>"
+            )
+        if k == "withdraw":  # issue 220: an interrupting event subprocess, started by a message
+            marks = "".join(
+                '<operaton:executionListener event="start" '
+                f"expression={quoteattr(set_var(var, value))} />"
+                for var, value in n["sets"]
+            )
+            return (
+                f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">'
+                # isInterrupting is read as TRUE.equalsIgnoreCase: always written out
+                f'<bpmn:startEvent id="{id_}_start" name="Withdraw" isInterrupting="true">'
+                f"<bpmn:extensionElements>{marks}</bpmn:extensionElements>"
+                f'<bpmn:messageEventDefinition messageRef="Msg_{id_}" /></bpmn:startEvent>'
+                f'<bpmn:sequenceFlow id="{id_}_flow" sourceRef="{id_}_start" '
+                f'targetRef="{id_}_end" />'
+                f'<bpmn:endEvent id="{id_}_end" name="Withdrawn" />'
+                "</bpmn:subProcess>"
             )
         if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
             return (

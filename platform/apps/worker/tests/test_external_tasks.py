@@ -229,6 +229,7 @@ def test_child_status_maps_to_completed_rejected_withdrawn() -> None:
     assert ext.child_result("INTERNALLY_TERMINATED", "closed:legal") == "rejected"
     assert ext.child_result("EXTERNALLY_TERMINATED", "open") == "withdrawn"
     assert ext.child_result("EXTERNALLY_TERMINATED", None) == "withdrawn"
+    assert ext.child_result("COMPLETED", "withdrawn") == "withdrawn"
     assert ext.child_result("INTERNALLY_TERMINATED", None) is None
 
 

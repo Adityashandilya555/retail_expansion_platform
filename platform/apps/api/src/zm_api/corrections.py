@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from zm_api import cases, field_history, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
+    ApiError,
     Conflict,
     FieldError,
     Forbidden,
@@ -365,7 +366,39 @@ async def correct(
     except BaseException:
         await _undo(ctx, done)
         raise
+    await _move_waits(ctx, found.workflow, name, code)
     return CorrectionOut(id=row, field=name, old=old, new=body.value)
+
+
+def waits_on(node: Any, name: str) -> set[str]:
+    """The ids of the wait steps (issue 220) waiting until the date field `name`."""
+    if isinstance(node, list):
+        return set().union(*(waits_on(v, name) for v in node))
+    if not isinstance(node, dict):
+        return set()
+    wait = node.get("wait")  # a start_case step's `wait` is a bool
+    mine = {node["id"]} if isinstance(wait, dict) and wait.get("until") == name else set()
+    return mine.union(*(waits_on(v, name) for v in node.values()))
+
+
+async def _move_waits(
+    ctx: ClientContext, workflow: Mapping[str, Any], name: str, code: str
+) -> None:
+    """A wait the case already reached read the old date when its timer was made: due again from
+    the new one. After the commit, so a failure here doesn't undo the correction; it's logged."""
+    waits = waits_on(workflow.get("flows", []), name) | waits_on(workflow.get("subflows", []), name)
+    if not waits:
+        return
+    try:
+        for instance in await ctx.operaton.find_instances({"businessKey": code}):
+            for wait in sorted(waits):
+                query = {"processInstanceId": instance["id"], "activityId": wait, "timers": "true"}
+                for job in await ctx.operaton.jobs(query):
+                    await ctx.operaton.recalculate_due(job["id"])
+    except ApiError:
+        # shortcut: logged, not retried; correct the date again to move the timer
+        # no request values in the log line (log injection): the trace names the job
+        _log.exception("correction: couldn't move a wait's timer")
 
 
 def parse_value(raw: str) -> Any:

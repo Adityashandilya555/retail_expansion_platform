@@ -250,7 +250,7 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
               </Button>
             </Group>
             <Text size="sm" c="dimmed" mb="md">
-              The app runs at subtle. With the system set to reduce motion, every level shows as none.
+              The app runs at its look's level (subtle unless the look sets another). With the system set to reduce motion, every level shows as none.
             </Text>
             <MotionScope key={`${motion}:${replay}`} level={motion}>
               <MotionDemo />

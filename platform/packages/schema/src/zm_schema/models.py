@@ -181,6 +181,34 @@ PolicyPerformer = Annotated[
 """Who a flow policy names: a department level (with `or_above`) or a role's holders."""
 
 
+ControlPerformer = Annotated[
+    Annotated[LevelPerformer, Tag("LevelPerformer")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")],
+    Discriminator(_performer_tag),
+]
+"""Who a case control names (issue 220): a department level (that level or above), a role's
+holders, or whoever started the case."""
+
+
+class WithdrawControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+    reason_required: bool = False
+
+
+class HoldControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+
+
+class FlowControls(_Model):
+    """What may be done to a running case besides its steps (issue 220); unset: nothing."""
+
+    withdraw: WithdrawControl | None = None
+    """Ends the case as `withdrawn`: every open task goes."""
+    hold: HoldControl | None = None
+    """Pauses the case (its tasks can't be done and its timers wait) until resumed."""
+
+
 class ReassignPolicy(_Model):
     by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
     reason_required: bool = True
@@ -594,6 +622,27 @@ class StartCase(_Model):
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
 
 
+class WaitFor(_SlaModel):
+    until: str | None = None
+    """A `date` field filled before the step: the stage goes on on that date."""
+    after: Duration | None = None
+    """How long the stage waits, from when it reaches the step."""
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "WaitFor":
+        if (self.until is None) == (self.after is None):
+            raise ValueError("a wait needs exactly one of `until` and `after`")
+        return self
+
+
+class WaitStep(_Model):
+    """A step with no performer: the stage waits until a date, or for a while (issue 220)."""
+
+    id: Id
+    name: Text
+    wait: WaitFor
+
+
 class StartCaseStep(_Model):
     """A step with no performer: the worker opens a case of another flow (#223)."""
 
@@ -621,6 +670,8 @@ def _stage_item_tag(v: Any) -> str:
             return "Decision"
         if "for_each" in v:
             return "ForEachBlock"
+        if "wait" in v:
+            return "WaitStep"
         return "StartCaseStep" if "start_case" in v else "Task"
     return type(v).__name__
 
@@ -630,7 +681,8 @@ StageItem = Annotated[
     | Annotated[Parallel, Tag("Parallel")]
     | Annotated[Decision, Tag("Decision")]
     | Annotated[StartCaseStep, Tag("StartCaseStep")]
-    | Annotated[ForEachBlock, Tag("ForEachBlock")],
+    | Annotated[ForEachBlock, Tag("ForEachBlock")]
+    | Annotated[WaitStep, Tag("WaitStep")],
     Discriminator(_stage_item_tag),
 ]
 for _m in (Parallel, Branch, Decision, ForEachBlock):
@@ -791,6 +843,8 @@ class Flow(_Model):
     """Cases of this flow start by themselves, every period (issue 246)."""
     statuses: list[StatusDef] = []
     """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    controls: FlowControls | None = None
+    """Withdraw and hold a running case (issue 220). Unset: neither."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);
@@ -939,13 +993,43 @@ class Apps(_Model):
     pages: list[Page] = []
 
 
+KpiScope = Literal["viewer", "client"]
+"""Over whose cases a KPI is counted (S3-41): `viewer`, the cases the person may see (their
+level's scope, as their case list); `client`, every case of the client."""
+
+KpiScopeSetting = Literal["viewer", "client", "switchable"]
+"""The client's KPI scope (S3-41): `viewer` or `client` for everyone, or `switchable`: each
+person picks Mine (`viewer`), Department (the cases that reached their departments) or All."""
+
+
 class Kpi(_Model):
+    """A number the client app shows (blueprint §12), computed in the client's database from
+    stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
+    period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
+    `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
+    open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
+    stage."""
+
     key: Id
     label: Text
-    type: Literal["duration", "count"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
     from_: str | None = Field(default=None, alias="from")
-    """Stage key the measurement starts at."""
+    """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
+    """Stage key the measurement ends at (`count`, `duration`)."""
+    flow: str | None = None
+    """Only this flow's cases; null: every flow's."""
+    per: Literal["month", "week"] | None = None
+    """A series of one point per month or week over the range; null: the value only."""
+    compare: Literal["previous_period"] | None = None
+    """Also the value over the range just before (the tile's delta)."""
+    stat: Literal["median", "mean"] = "median"
+    """How durations are summed up."""
+    visible_to: Audience | None = Field(default=None, min_length=1)
+    """Who gets the KPI, as a nav item's (S3-41); absent: every user."""
+    scope: KpiScope | None = None
+    """Over whose cases, for this KPI only, whatever the person picks; absent: the document's
+    `kpi_scope`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -983,6 +1067,9 @@ class WorkflowV1(_Model):
     forms: dict[str, Form] = {}
     apps: Apps = Apps()
     kpis: list[Kpi] = []
+    kpi_scope: KpiScopeSetting | None = None
+    """Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
+    `scope` wins."""
     date_rules: list[DateRule] = []
 
     @model_validator(mode="after")

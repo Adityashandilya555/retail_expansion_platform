@@ -441,6 +441,9 @@
               },
               {
                 "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -608,6 +611,9 @@
               },
               {
                 "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -1398,6 +1404,18 @@
           },
           "type": "array"
         },
+        "controls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowControls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Withdraw and hold a running case (issue 220). Unset: neither."
+        },
         "notify": {
           "anyOf": [
             {
@@ -1423,6 +1441,38 @@
         "stages"
       ],
       "title": "Flow",
+      "type": "object"
+    },
+    "FlowControls": {
+      "additionalProperties": false,
+      "description": "What may be done to a running case besides its steps (issue 220); unset: nothing.",
+      "properties": {
+        "withdraw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WithdrawControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Ends the case as `withdrawn`: every open task goes."
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HoldControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pauses the case (its tasks can't be done and its timers wait) until resumed."
+        }
+      },
+      "title": "FlowControls",
       "type": "object"
     },
     "ForEach": {
@@ -1478,6 +1528,9 @@
               },
               {
                 "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -1508,6 +1561,33 @@
         "sections"
       ],
       "title": "Form",
+      "type": "object"
+    },
+    "HoldControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "HoldControl",
       "type": "object"
     },
     "InitiatorAtLeastRule": {
@@ -1554,6 +1634,7 @@
     },
     "Kpi": {
       "additionalProperties": false,
+      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the\nperiod; `duration`: days from `from` starting to `to` completing, per case reaching `to`;\n`open`: cases still running at the period's end; `overdue`: of those, cases longer in an\nopen stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per\nstage.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -1567,7 +1648,10 @@
         "type": {
           "enum": [
             "duration",
-            "count"
+            "count",
+            "open",
+            "overdue",
+            "stage_duration"
           ],
           "type": "string"
         },
@@ -1581,7 +1665,7 @@
             }
           ],
           "default": null,
-          "description": "Stage key the measurement starts at."
+          "description": "Stage key the measurement starts at (`duration` only)."
         },
         "to": {
           "anyOf": [
@@ -1592,7 +1676,90 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Stage key the measurement ends at (`count`, `duration`)."
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only this flow's cases; null: every flow's."
+        },
+        "per": {
+          "anyOf": [
+            {
+              "enum": [
+                "month",
+                "week"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A series of one point per month or week over the range; null: the value only."
+        },
+        "compare": {
+          "anyOf": [
+            {
+              "const": "previous_period",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Also the value over the range just before (the tile's delta)."
+        },
+        "stat": {
+          "default": "median",
+          "description": "How durations are summed up.",
+          "enum": [
+            "median",
+            "mean"
+          ],
+          "type": "string"
+        },
+        "visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who gets the KPI, as a nav item's (S3-41); absent: every user."
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "viewer",
+                "client"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Over whose cases, for this KPI only, whatever the person picks; absent: the document's\n`kpi_scope`."
         }
       },
       "required": [
@@ -2003,6 +2170,9 @@
                 },
                 {
                   "$ref": "#/$defs/ForEachBlock"
+                },
+                {
+                  "$ref": "#/$defs/WaitStep"
                 }
               ]
             },
@@ -2563,6 +2733,9 @@
               },
               {
                 "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
               }
             ]
           },
@@ -3034,6 +3207,94 @@
       ],
       "title": "Task",
       "type": "object"
+    },
+    "WaitFor": {
+      "additionalProperties": false,
+      "properties": {
+        "until": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A `date` field filled before the step: the stage goes on on that date."
+        },
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long the stage waits, from when it reaches the step."
+        }
+      },
+      "title": "WaitFor",
+      "type": "object"
+    },
+    "WaitStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the stage waits until a date, or for a while (issue 220).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "wait": {
+          "$ref": "#/$defs/WaitFor"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "wait"
+      ],
+      "title": "WaitStep",
+      "type": "object"
+    },
+    "WithdrawControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "reason_required": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "WithdrawControl",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -3091,6 +3352,23 @@
         "$ref": "#/$defs/Kpi"
       },
       "type": "array"
+    },
+    "kpi_scope": {
+      "anyOf": [
+        {
+          "enum": [
+            "viewer",
+            "client",
+            "switchable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own\n`scope` wins."
     },
     "date_rules": {
       "default": [],

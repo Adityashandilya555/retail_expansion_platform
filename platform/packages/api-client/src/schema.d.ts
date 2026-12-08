@@ -373,6 +373,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Hold
+         * @description Put the case on hold: its tasks can't be submitted and its timers wait until it resumes.
+         *     403 unless the flow's `controls.hold` admits the user, 409 when it is on hold or ended.
+         */
+        post: operations["post_hold_app_cases__code__hold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/repair": {
         parameters: {
             query?: never;
@@ -411,6 +432,48 @@ export interface paths {
         get: operations["preview_repair_app_cases__code__repair_preview_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Resume
+         * @description Go on with a held case. 403 as hold, 409 when it isn't on hold.
+         */
+        post: operations["post_resume_app_cases__code__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Withdraw
+         * @description End the case as withdrawn (issue 220): every open task goes. 403 unless the flow's
+         *     `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
+         *     already ended.
+         */
+        post: operations["post_withdraw_app_cases__code__withdraw_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -498,6 +561,36 @@ export interface paths {
          *     `attachment=true`, as a download under the file's name.
          */
         get: operations["download_file_app_files__file_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/kpis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Kpis
+         * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
+         *     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
+         *     before, `8w` this week and the 7 before, months and weeks in `tz` (the client's,
+         *     Asia/Kolkata). Over whose cases (`scope`) is what the client's `kpi_scope` allows, 403
+         *     otherwise: `viewer` (the default), `mine` only, the cases the user's scope admits (S3-D4), as
+         *     their case list; `client`, every case only; `switchable`, any of `mine` (the default),
+         *     `department` (the cases that reached one of the user's departments) and `client`. A KPI's own
+         *     `scope` pins it. Counts and durations only, from the client's stage history, read at most
+         *     once per 5 minutes per client and cut to the user on every request: nothing of one user's is
+         *     kept. Under a preview token (S2-08): the draft's KPIs over made-up history, cut to the role
+         *     as its case list is.
+         */
+        get: operations["get_kpis_app_kpis_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1480,6 +1573,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/kpi-scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Kpi Scope
+         * @description Whose cases the client's KPIs count (S3-41), as the agent's `set_kpi_scope` sets it.
+         */
+        patch: operations["set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch"];
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -2009,12 +2122,25 @@ export interface components {
              */
             can_correct: boolean;
             /**
+             * Can Hold
+             * @description The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`
+             *     and `/resume`.
+             * @default false
+             */
+            can_hold: boolean;
+            /**
              * Can Repair
              * @description The user may repair the case: move it to a stage, skip one, reopen it. `POST
              *     /app/cases/{code}/repair`.
              * @default false
              */
             can_repair: boolean;
+            /**
+             * Can Withdraw
+             * @description The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220).
+             * @default false
+             */
+            can_withdraw: boolean;
             /** Code */
             code: string;
             /**
@@ -2050,6 +2176,12 @@ export interface components {
             linked: components["schemas"]["LinkedCase"][];
             /** My Tasks */
             my_tasks: number;
+            /**
+             * On Hold
+             * @description The case is on hold (issue 220): its tasks can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -2081,7 +2213,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed";
+            status: "open" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2096,6 +2228,11 @@ export interface components {
              * @description The case's first text start field (e.g. the site's name), else its code.
              */
             title: string;
+            /**
+             * Withdraw Reason Required
+             * @default false
+             */
+            withdraw_reason_required: boolean;
         };
         /** CaseIn */
         CaseIn: {
@@ -2157,6 +2294,12 @@ export interface components {
             flow: string;
             /** My Tasks */
             my_tasks: number;
+            /**
+             * On Hold
+             * @description The case is on hold (issue 220): its tasks can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -2170,7 +2313,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed";
+            status: "open" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2484,6 +2627,16 @@ export interface components {
             /** Task Id */
             task_id: string | null;
         };
+        /** ControlOut */
+        ControlOut: {
+            /** Code */
+            code: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "withdrawn" | "on_hold" | "open";
+        };
         /** ConversationIn */
         ConversationIn: {
             /**
@@ -2766,7 +2919,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -3019,6 +3172,11 @@ export interface components {
             /** Rows 30D */
             rows_30d?: number | null;
         };
+        /** HoldIn */
+        HoldIn: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** ImpactOut */
         ImpactOut: {
             /** Notes */
@@ -3090,6 +3248,105 @@ export interface components {
             changed: string[];
             /** Removed */
             removed: string[];
+        };
+        /** KpiPoint */
+        KpiPoint: {
+            /**
+             * Period
+             * Format: date
+             * @description The first day of the month, or the Monday of the week, in the request's `tz`.
+             */
+            period: string;
+            /** Value */
+            value: number;
+        };
+        /** KpiScopeIn */
+        KpiScopeIn: {
+            /**
+             * Kpi Scope
+             * @description Whose cases the client's KPIs count (S3-41): `viewer`, each person's own (their case
+             *     list's); `client`, every case; `switchable`, each person picks. Null: back to `viewer`.
+             */
+            kpi_scope: ("viewer" | "client" | "switchable") | null;
+        };
+        /** KpiStageValue */
+        KpiStageValue: {
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Value
+             * @description Days a run of the stage took (the KPI's `stat`); 0 when none ended in the range.
+             */
+            value: number;
+        };
+        /** KpiValue */
+        KpiValue: {
+            /**
+             * Departments
+             * @description `department` view: the names of the user's departments it is counted over.
+             * @default []
+             */
+            departments: string[];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Previous
+             * @description The same over the period before, of the same length: the months (or weeks) before the
+             *     range, the last of them only as far as now is into the current one, so a partial month is
+             *     compared with the same part of a month (for `open` and `overdue`: at that point). Null unless
+             *     the KPI compares (`compare: previous_period`).
+             */
+            previous: number | null;
+            /**
+             * Scope
+             * @description Whose cases it is counted over: those the user may see (their case list's), those that
+             *     reached one of their departments (`departments`), or every case of the client. A tile wider
+             *     than `mine` says so ("All sites", "Legal sites").
+             * @default mine
+             * @enum {string}
+             */
+            scope: "mine" | "department" | "client";
+            /**
+             * Scopes
+             * @description The views the user may ask for (`?scope=`): the client's `kpi_scope` (`switchable`: all
+             *     three), or the KPI's own `scope` alone.
+             * @default [
+             *       "mine"
+             *     ]
+             */
+            scopes: ("mine" | "department" | "client")[];
+            /**
+             * Series
+             * @description One point per month or week of the range, oldest first, 0 where nothing happened; empty
+             *     unless the KPI has `per`. The last point is the current, partial, month or week.
+             */
+            series: components["schemas"]["KpiPoint"][];
+            /**
+             * Stages
+             * @description `stage_duration`: the value per stage, in flow order.
+             * @default []
+             */
+            stages: components["schemas"]["KpiStageValue"][];
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "count" | "days";
+            /**
+             * Value
+             * @description Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
+             *     for `open` and `overdue`, how many are now.
+             */
+            value: number;
         };
         /** LastRelease */
         LastRelease: {
@@ -4419,6 +4676,11 @@ export interface components {
             /** Live */
             live: string | null;
         };
+        /** WithdrawIn */
+        WithdrawIn: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** WorkspaceIn */
         WorkspaceIn: {
             /** Workspace Code */
@@ -4765,7 +5027,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "completed" | "closed") | null;
+                status?: ("open" | "completed" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;
@@ -5144,6 +5406,41 @@ export interface operations {
             };
         };
     };
+    post_hold_app_cases__code__hold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_repair_app_cases__code__repair_post: {
         parameters: {
             query?: never;
@@ -5201,6 +5498,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_resume_app_cases__code__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HoldIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_withdraw_app_cases__code__withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -5332,6 +5699,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_kpis_app_kpis_get: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated KPI keys; none: all. */
+                keys?: string | null;
+                range?: string;
+                /** @description IANA time zone of the months. */
+                tz?: string;
+                /** @description mine, department or client; none: the client's default. */
+                scope?: ("mine" | "department" | "client") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KpiValue"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -7010,6 +7414,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftDiff"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KpiScopeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
