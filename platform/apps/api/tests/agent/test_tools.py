@@ -585,6 +585,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "visible_if": None,
             "required_if": None,
             "formula": "",
+            "help": "",
         },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
@@ -602,6 +603,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "visible_if": None,
             "required_if": None,
             "formula": "",
+            "help": "",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -1268,6 +1270,7 @@ def test_update_field_never_changes_a_key(held: SimpleNamespace) -> None:
     assert held.doc == matrix_retail() and held.log == []
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional_one_isnt(
     held: SimpleNamespace,
 ) -> None:
@@ -1282,6 +1285,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "visible_if": None,
         "required_if": None,
         "formula": "",
+        "help": "",
     }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
@@ -1301,6 +1305,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
     assert [c["tool"] for c in held.log] == ["add_field", "update_field", "arrange_form"]
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_validate_lists_a_field_the_app_cant_fill_written_outside_the_log(
     held: SimpleNamespace,
 ) -> None:
@@ -2728,6 +2733,34 @@ def test_removing_a_lane_with_tasks_needs_the_owners_yes(held: SimpleNamespace) 
     assert held.doc == matrix_retail()
 
 
+def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespace) -> None:
+    """S3-55: guidance under any field, and an `info` field's text."""
+    note = {
+        "key": "noc_note",
+        "type": "info",
+        "label": "Landlord's NOC",
+        "required": False,
+        "options": [],
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "help": "Attach the landlord's NOC **on letterhead**.",
+        "validate": None,
+        "visible_if": None,
+        "required_if": None,
+    }
+    assert call(held, "add_field", sent("add_field", note))["ok"]
+    assert held.doc["fields"]["noc_note"] == {
+        "type": "info",
+        "label": "Landlord's NOC",
+        "required": False,
+        "help": "Attach the landlord's NOC **on letterhead**.",
+    }
+    cleared = {k: v for k, v in note.items() if k != "type"} | {"help": ""}
+    assert call(held, "update_field", sent("update_field", cleared))["ok"]
+    assert "help" not in held.doc["fields"]["noc_note"]
+
+
 def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> None:
     """Issue 221: add_field takes validate, visible_if and required_if (a null one is left out);
     add_document_slot takes required_if and the file counts; update_field clears a null rule."""
@@ -2740,6 +2773,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "template_rows": [],
         "seed_from": "",
         "formula": "",
+        "help": "",
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,

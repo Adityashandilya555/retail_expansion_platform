@@ -75,6 +75,7 @@ def test_a_non_object_draft_is_422_not_500(draft: Any) -> None:
         publish._compile("pilot-local", draft)
 
 
+@pytest.mark.usefixtures("address_unfillable")
 def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_problems() -> None:
     """Publish and preview (#42) both compile through `_compile`; like /validate, it lists every
     problem at once."""

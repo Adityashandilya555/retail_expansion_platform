@@ -3,6 +3,7 @@
 import { ActionIcon, Drawer, Text, Timeline } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
+import type { FieldSchema } from "@zm/forms";
 import { HistoryIcon } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "./api";
@@ -39,11 +40,16 @@ export function FieldHistory({
   field,
   label,
   flow,
+  property,
+  type,
 }: {
   code: string;
   field: string;
   label: string;
   flow: FlowOf;
+  /** The field's schema or workflow type, for a field the start form doesn't have (S3-55): its values read by type. */
+  property?: FieldSchema | null;
+  type?: string | null;
 }) {
   const [opened, setOpened] = useState(false);
   const found = useFieldHistory(code, field, opened);
@@ -85,7 +91,7 @@ export function FieldHistory({
               <Timeline.Item
                 key={i}
                 role="listitem"
-                title={`${e.old === null ? "—" : startFieldText(flow, field, e.old)} → ${startFieldText(flow, field, e.new)}`}
+                title={`${e.old === null ? "—" : startFieldText(flow, field, e.old, property, type)} → ${startFieldText(flow, field, e.new, property, type)}`}
               >
                 <Text size="sm" c="dimmed">
                   {e.by_name ?? "The system"}

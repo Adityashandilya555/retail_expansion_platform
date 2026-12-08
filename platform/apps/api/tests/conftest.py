@@ -25,6 +25,15 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_SECRET", JWT_SECRET)
 
 
+@pytest.fixture
+def address_unfillable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every type is fillable since S3-55; the #172 check stays for the next new type, so its
+    tests make `address` one the app can't fill again."""
+    from zm_api import drafts
+
+    monkeypatch.setattr(drafts, "FILLABLE", drafts.FILLABLE - {"address"})
+
+
 def client_row(slug: str, operaton_url: str, db_host: str, password: str, **changes: Any) -> Client:
     now = datetime(2026, 10, 19, tzinfo=UTC)
     row = Client(

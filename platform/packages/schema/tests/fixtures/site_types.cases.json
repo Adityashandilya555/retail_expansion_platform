@@ -1,0 +1,185 @@
+[
+  {
+    "name": "types: the base passes",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking", "signage"]
+    },
+    "paths": []
+  },
+  {
+    "name": "multi_select: a required one with no choice",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": []
+    },
+    "paths": ["/facilities"],
+    "messages": {
+      "/facilities": "Required"
+    }
+  },
+  {
+    "name": "multi_select: a required one left out",
+    "values": {
+      "site_name": "Andheri West"
+    },
+    "paths": ["/facilities"],
+    "messages": {
+      "/facilities": "Required"
+    }
+  },
+  {
+    "name": "multi_select: an id that isn't an option",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["pool"]
+    },
+    "paths": ["/facilities/0"]
+  },
+  {
+    "name": "date_range: a lock-in of three years",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "lease_lock_in": { "from": "2027-04-01", "to": "2030-03-31" }
+    },
+    "paths": []
+  },
+  {
+    "name": "date_range: one day",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "lease_lock_in": { "from": "2027-04-01", "to": "2027-04-01" }
+    },
+    "paths": []
+  },
+  {
+    "name": "date_range: the end before the start",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "lease_lock_in": { "from": "2030-03-31", "to": "2027-04-01" }
+    },
+    "paths": ["/lease_lock_in"],
+    "messages": {
+      "/lease_lock_in": "The end is before the start"
+    }
+  },
+  {
+    "name": "date_range: no end",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "lease_lock_in": { "from": "2027-04-01" }
+    },
+    "paths": ["/lease_lock_in/to"],
+    "messages": {
+      "/lease_lock_in/to": "Required"
+    }
+  },
+  {
+    "name": "percent: 5 % and 12.5 %",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "rent_escalation": 5,
+      "fit_out_share": 12.5
+    },
+    "paths": []
+  },
+  {
+    "name": "percent: with no validate, 0 to 100",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "rent_escalation": 120
+    },
+    "paths": ["/rent_escalation"],
+    "messages": {
+      "/rent_escalation": "At most 100"
+    }
+  },
+  {
+    "name": "percent: below 0",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "rent_escalation": -1
+    },
+    "paths": ["/rent_escalation"],
+    "messages": {
+      "/rent_escalation": "At least 0"
+    }
+  },
+  {
+    "name": "percent: its validate's bounds",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "fit_out_share": 60
+    },
+    "paths": ["/fit_out_share"],
+    "messages": {
+      "/fit_out_share": "At most 50"
+    }
+  },
+  {
+    "name": "rating: 1 to 5",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "footfall": 6
+    },
+    "paths": ["/footfall"]
+  },
+  {
+    "name": "address: stored before its parts, as {text}",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "site_address": { "text": "12 SV Road, Andheri West, Mumbai" }
+    },
+    "paths": []
+  },
+  {
+    "name": "address: every part",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "site_address": {
+        "text": "12 SV Road, Andheri West, Mumbai, Maharashtra 400058",
+        "line1": "12 SV Road",
+        "line2": "Andheri West",
+        "city": "Mumbai",
+        "state": "Maharashtra",
+        "pin": "400058"
+      }
+    },
+    "paths": []
+  },
+  {
+    "name": "address: a PIN that starts with 0",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "site_address": { "text": "12 SV Road, 01234", "line1": "12 SV Road", "pin": "01234" }
+    },
+    "paths": ["/site_address/pin"],
+    "messages": {
+      "/site_address/pin": "Enter a 6-digit PIN code"
+    }
+  },
+  {
+    "name": "info: holds no value",
+    "values": {
+      "site_name": "Andheri West",
+      "facilities": ["parking"],
+      "noc_note": "x"
+    },
+    "paths": ["/noc_note"],
+    "messages": {
+      "/noc_note": "Not a field of this form"
+    }
+  }
+]

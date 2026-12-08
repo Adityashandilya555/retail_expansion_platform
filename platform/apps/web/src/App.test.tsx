@@ -391,6 +391,7 @@ test("BD L1 on Sites: New Site, the four start fields, and the new site's page o
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "New Site" }));
     const dialog = within(await screen.findByRole("dialog", { name: "New Site" }));
+    await dialog.findByLabelText(/Site name/); // the form loads with the first one a page shows
     for (const [label, value] of [[/Site name/, "Indiranagar"], [/City/, "Bengaluru"], [/Address/, "12th Main"]] as const) {
       await user.click(dialog.getByLabelText(label));
       await user.paste(value);

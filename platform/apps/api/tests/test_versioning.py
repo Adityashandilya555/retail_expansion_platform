@@ -46,6 +46,7 @@ NONE = {
     "template_rows": [],
     "seed_from": "",
     "formula": "",
+    "help": "",
     "validate": None,
     "visible_if": None,
     "required_if": None,

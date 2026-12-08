@@ -1,8 +1,9 @@
 import { Group, SimpleGrid, Stack, Text, Title } from "@mantine/core";
-import { flowOf, startFieldText, WithCase } from "../../src/cases";
+import { FieldValue, flowOf, WithCase } from "../../src/cases";
 import { CorrectValue } from "../../src/CorrectValue";
 import { FieldHistory } from "../../src/FieldHistory";
 import type { BlockProps } from "../../src/registry";
+import type { FieldSchema } from "@zm/forms";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { sections?: string[] };
@@ -37,14 +38,14 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                       </Text>
                       <Group component="dd" gap={4} m={0} wrap="nowrap">
                         <Text span>
-                          {startFieldText(flow, f.key, f.value)}
+                          <FieldValue flow={flow} field={f.key} value={f.value} property={f.property as FieldSchema | null | undefined} type={f.type} />
                           {f.since !== null && (
                             <Text span size="xs" c="dimmed">
                               {` added in v${f.since}`}
                             </Text>
                           )}
                         </Text>
-                        <FieldHistory code={c.code} field={f.key} label={f.label} flow={flow} />
+                        <FieldHistory code={c.code} field={f.key} label={f.label} flow={flow} property={f.property as FieldSchema | null | undefined} type={f.type} />
                         {c.can_correct && f.type !== "document" && f.type !== "computed" && <CorrectValue code={c.code} field={f} flow={flow} />}
                       </Group>
                     </div>

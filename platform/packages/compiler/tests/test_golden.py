@@ -123,6 +123,14 @@ def test_form_rules_fixture() -> None:
     check(FORM_FIXTURES / "vendor_rules.schema.json", blob.encode())
 
 
+def test_field_types_fixture() -> None:
+    """S3-55's six types as the compiler emits them, for the cases @zm/forms and the API share."""
+    wf = json.loads((Path(__file__).parent / "fixtures" / "field_types.json").read_text())
+    r = compile(doc(wf), "t")
+    blob = json.dumps(r.forms["start:store_launch"].schema, indent=2, sort_keys=True) + "\n"
+    check(FORM_FIXTURES / "site_types.schema.json", blob.encode())
+
+
 def test_drafts_without_stage_rules_compile_as_before() -> None:
     """#216: a draft with no `run_if` and no `on_reject` compiles byte-identically to the
     compiler before them: every template's and the every-construct fixture's BPMN, by hash."""

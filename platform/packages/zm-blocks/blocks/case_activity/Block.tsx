@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useFieldHistory } from "../../src/FieldHistory";
 import { Failed, flowOf, Loading, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+import type { FieldSchema } from "@zm/forms";
 
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
@@ -35,7 +36,10 @@ function Changes({ code }: { code: string }) {
 export function CaseActivity({ ui, page }: BlockProps) {
   const flow = flowOf(ui, page.flow);
   const stageName = (key: string | null | undefined) => flow?.stages.find((s) => s.key === key)?.name ?? key;
-  const title = (e: CaseEvent, label: string) => {
+  // a corrected field's schema, from the case's sections (a step form's field isn't on the start form), so its values
+  // read by type (S3-55)
+  const fieldOf = (c: CaseDetail, key: string) => c.sections.flatMap((s) => s.fields).find((f) => f.key === key);
+  const title = (e: CaseEvent, label: string, c: CaseDetail) => {
     if (e.kind === "created") return `${label} created`;
     if (e.kind === "submitted") return `${e.task_name ?? e.task} submitted`;
     // S3-12: names only when the user may see the person field; else just that it moved
@@ -44,7 +48,9 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // S3-61: "Rent corrected from 120000 to 12000 by Asha: typo in LOI"; no values when the field is hidden from the user
     if (e.kind === "corrected") {
       const key = e.field ?? "";
-      const values = e.old !== null && e.old !== undefined && e.new !== null && e.new !== undefined ? ` from ${startFieldText(flow, key, e.old)} to ${startFieldText(flow, key, e.new)}` : "";
+      const f = fieldOf(c, key);
+      const text = (v: unknown) => startFieldText(flow, key, v, f?.property as FieldSchema | null | undefined, f?.type);
+      const values = e.old !== null && e.old !== undefined && e.new !== null && e.new !== undefined ? ` from ${text(e.old)} to ${text(e.new)}` : "";
       return `${e.label ?? key} corrected${values}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     }
     if (e.kind === "sla_breach") {
@@ -64,7 +70,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
           ) : (
             <Timeline role="list" aria-label="Activity" bulletSize={12} lineWidth={2}>
               {c.events.map((e, i) => (
-                <Timeline.Item key={i} role="listitem" title={title(e, label)}>
+                <Timeline.Item key={i} role="listitem" title={title(e, label, c)}>
                   <Text size="sm" c="dimmed">
                     {e.by_name && `${e.by_name} · `}
                     <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>

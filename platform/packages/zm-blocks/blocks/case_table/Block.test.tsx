@@ -399,3 +399,22 @@ test("S3-36: the Stage dropdown lists a parallel stage held only by cases open i
   expect(location()).toBe("/app/sites?stage=s7");
   expect(codes(table)).toEqual(["MX-P"]);
 });
+
+test("S3-55: a percent column sorts by number and a date range by its start, not by the text shown", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("no sample flow");
+  const ui = { ...sampleUi, flows: [{ ...flow, start_fields: [...flow.start_fields, { key: "esc", label: "Escalation", type: "percent" }, { key: "lock", label: "Lock-in", type: "date_range" }] }] };
+  const values = [
+    { esc: 12, lock: { from: "2030-04-01", to: "2031-03-31" } },
+    { esc: 5, lock: { from: "2027-01-03", to: "2028-01-02" } },
+    {},
+  ];
+  const cases = sampleCases.map((c, i) => ({ ...c, fields: { ...c.fields, ...values[i] } }));
+  drawPage(sitesPage({ flow: "store_launch", columns: ["code", "esc", "lock"] }), { path: "/app/sites", routes: { "GET /app/cases": () => cases }, ui });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  const user = userEvent.setup();
+  await user.click(within(table).getByRole("button", { name: /Escalation/ }));
+  expect(codes(table)).toEqual(["MX-0003", "MX-0002", "MX-0001"]); // none, 5 %, 12 %
+  await user.click(within(table).getByRole("button", { name: /Lock-in/ }));
+  expect(codes(table)).toEqual(["MX-0003", "MX-0002", "MX-0001"]); // none, 3 Jan 2027, 1 Apr 2030
+});

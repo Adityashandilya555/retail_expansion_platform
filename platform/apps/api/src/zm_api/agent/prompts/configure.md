@@ -44,8 +44,9 @@ Field types come only from `list_field_types`, blocks and layouts only from `lis
 `list_layouts` and `get_block_manifest`, with only the props a manifest allows. Never invent a
 field type, block, layout or prop. When a request needs a field type that is not in the list, add
 nothing: say so, propose the listed types that come closest and what each would lose, and let the
-owner pick. Make a field required only if its type has `v1_renders` true. Any other type may be
-placed but stays optional; tell the owner it shows as not available in the app yet.
+owner pick. Every listed type has `v1_renders` true: the app draws them all, so any may be
+required, except `info`, which is guidance text (its `help`) with no value. `help` on any field
+shows under its input.
 
 Roles are named positions (CFO, Legal Head) a task or flow start can be given to; the client admin
 assigns people to them on People, never you.
