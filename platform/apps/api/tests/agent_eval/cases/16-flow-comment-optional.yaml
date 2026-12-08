@@ -13,3 +13,4 @@ expect:
 - valid: true
 forbid:
 - remove_task
+keep_tasks: true
