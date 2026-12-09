@@ -1456,14 +1456,22 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
 
 
 def _kpi_tiles(doc: Doc, key: str) -> list[str]:
-    """The pages whose kpi_strip shows the KPI."""
+    """The blocks that show the KPI, by page: a kpi_strip or welcome_hero tile, or a
+    trend_chart's `measure` (S3-40)."""
+
+    def shows(b: Doc) -> bool:
+        props = b.get("props", {})
+        if b["block"] == "trend_chart":
+            return props.get("measure", {}).get("kpi") == key
+        tiles = props.get("tiles", []) if b["block"] in ("kpi_strip", "welcome_hero") else []
+        return any(t.get("kpi") == key for t in tiles)
+
     return [
-        f"kpi_strip block on page '{page['key']}'"
+        f"{b['block']} block on page '{page['key']}'"
         for page in doc.get("apps", {}).get("pages", [])
         for blocks in page.get("regions", {}).values()
         for b in blocks
-        if b["block"] == "kpi_strip"
-        and any(t.get("kpi") == key for t in b.get("props", {}).get("tiles", []))
+        if shows(b)
     ]
 
 
@@ -2129,9 +2137,11 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
                     continue
                 named = (
                     [t.get("stage") for t in props.get("tiles", [])]
-                    if b["block"] == "kpi_strip"
+                    if b["block"] in ("kpi_strip", "welcome_hero")
                     else props.get("stages", [])
                     if b["block"] == "case_table"
+                    else [props.get("measure", {}).get("stage_done")]
+                    if b["block"] == "trend_chart"
                     else []
                 )
                 if a.stage in named:
@@ -3163,7 +3173,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_kpi": Tool(
-        "Remove a KPI. Refused while a kpi_strip tile shows it; the refusal names the pages.",
+        "Remove a KPI. Refused while a block shows it (a kpi_strip or welcome_hero tile, a"
+        " trend_chart); the refusal names the blocks and pages.",
         KpiRef,
         edit=remove_kpi,
         summary=lambda a: f"Removed KPI: {a.key}",

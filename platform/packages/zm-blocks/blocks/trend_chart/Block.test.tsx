@@ -115,6 +115,14 @@ test("a KPI's monthly series, named by the KPI", async () => {
   expect(kpiTrend(undefined, 3, NOW).points).toEqual([]);
 });
 
+test("a KPI over more than the viewer's own cases says whose, in its caption and its summary (ADR-002)", async () => {
+  const series = [{ period: ymd(0).slice(0, 8) + "01", value: 4 }];
+  const kpi = { key: "sites_launched", label: "Sites launched", type: "count", unit: "count", value: 4, previous: null, series, stages: [], scope: "client", scopes: ["client"], departments: [] };
+  drawPage(page({ measure: { kpi: "sites_launched" } }), { ui, routes: { "GET /app/kpis": () => [kpi] } });
+  expect(await screen.findByText("All sites", {}, { timeout: 10_000 })).toBeDefined();
+  await waitFor(() => expect(summary()).toBe("4 in the last 12 months · All sites"));
+});
+
 test("a failed load says so with Retry", async () => {
   let up = false;
   drawPage(page(LAUNCHES), { ui, routes: { "GET /app/cases": () => (up ? SITES : problem(500)) } });

@@ -112,6 +112,37 @@ def test_s3_40_presentation_blocks_name_stages_and_kpis_of_the_document(
     assert errors(minimal, home) == []
 
 
+@pytest.mark.parametrize(
+    ("kpi", "fits"),
+    [
+        ({"type": "count", "per": "month"}, True),
+        ({"type": "open", "per": "month"}, False),  # a snapshot: adding them up means nothing
+        ({"type": "duration", "per": "month"}, False),  # medians
+        ({"type": "count", "per": "week"}, False),
+        ({"type": "count"}, False),  # no series at all
+    ],
+)
+def test_s3_40_a_trend_charts_a_monthly_count_kpi_only(
+    minimal: dict[str, Any], kpi: dict[str, Any], fits: bool
+) -> None:
+    """Review of PR 303: a trend adds up its KPI's monthly points, which only means something
+    for a count per month."""
+    stages = [s["key"] for s in minimal["flows"][0]["stages"]]
+    extra = {"from": stages[0], "to": stages[-1]} if kpi["type"] == "duration" else {}
+    to = {} if kpi["type"] == "open" else {"to": stages[-1]}
+    minimal["kpis"] = [{"key": "k", "label": "K", **to, **kpi, **extra}]
+    chart = {"block": "trend_chart", "props": {"measure": {"kpi": "k"}}}
+    home = {"key": "home", "layout": "standard", "regions": {"main": [chart]}}
+    found = errors(minimal, home)
+    if fits:
+        assert found == []
+    else:
+        assert found == [
+            "apps.pages[0].regions.main[0].props.measure.kpi: page 'home', region 'main':"
+            " block 'trend_chart': 'k' is not a count per month: a trend adds it up"
+        ]
+
+
 def test_s3_36_case_table_tabs_validate_on_v2_and_name_stages_of_their_flow(
     minimal: dict[str, Any],
 ) -> None:

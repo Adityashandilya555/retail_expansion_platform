@@ -3,10 +3,15 @@
 import { AreaChart } from "@mantine/charts";
 import "@mantine/charts/styles.css";
 import { Group, Paper, SegmentedControl, Stack, Text, Title } from "@mantine/core";
+import { TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
 import { Failed, flowOf, Loading, useCases, useKpis } from "../../src/cases";
+import { over } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 import { caseTrend, kpiTrend, type Measure, type Trend } from "./trend";
+
+/** The planned series and the Today line: the look's neutral (theme.ts), not a colour of their own. */
+const NEUTRAL = `${TONE_COLORS.neutral}.6`;
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { flow?: string; measure: Measure; planned_field?: string; ranges?: number[]; title?: string };
@@ -14,9 +19,10 @@ type Props = { flow?: string; measure: Measure; planned_field?: string; ranges?:
 /** trend_chart v1 (S3-40): a flow's cases per month that finished a stage (or started), or a KPI's
  * monthly series; planned ones dashed into the months ahead, "Today" marked, a range toggle and a
  * text summary that says what the chart shows. */
-export function TrendChart({ props, ui, page }: BlockProps) {
+export function TrendChart({ props, ui }: BlockProps) {
   const { flow: flowKey, measure, planned_field: plannedField, ranges = [3, 6, 12], title } = props as Props;
-  const flow = flowOf(ui, flowKey ?? page.flow);
+  // the flow the release's validation checks `measure` against: `flow`, else the first (as kpi_strip)
+  const flow = flowOf(ui, flowKey);
   const kpiKey = "kpi" in measure ? measure.kpi : null;
   const cases = useCases(flow?.key, undefined, !kpiKey);
   const kpis = useKpis(kpiKey ? [kpiKey] : []);
@@ -28,6 +34,8 @@ export function TrendChart({ props, ui, page }: BlockProps) {
   const stage = "stage_done" in measure ? (flow.stages.find((s) => s.key === measure.stage_done)?.name ?? measure.stage_done) : null;
   const kpi = kpis.data?.find((k) => k.key === kpiKey);
   const heading = title ?? (stage ? `${plural} through ${stage}` : kpiKey ? (kpi?.label ?? kpiKey) : `${plural} opened`);
+  // a KPI over more than the viewer's own cases says whose (ADR-002): "All sites"
+  const wide = kpiKey ? over(kpi, plural.toLowerCase()) : null;
   const query = kpiKey ? kpis : cases;
   const now = new Date();
 
@@ -39,7 +47,8 @@ export function TrendChart({ props, ui, page }: BlockProps) {
     const what = stage ? ` through ${stage}` : kpiKey ? "" : " opened";
     const summary =
       `${trend.total}${!kpiKey && cases.data?.truncated ? "+" : ""}${what} in the last ${months} months` +
-      (plannedField && !kpiKey ? ` · ${trend.planned} planned` : "");
+      (plannedField && !kpiKey ? ` · ${trend.planned} planned` : "") +
+      (wide ? ` · ${wide}` : "");
     const empty = trend.total === 0 && trend.planned === 0;
     body = (
       <Stack gap="xs">
@@ -61,12 +70,12 @@ export function TrendChart({ props, ui, page }: BlockProps) {
               gridAxis="y"
               series={[
                 { name: "done", label: kpiKey ? heading : stage ? `Through ${stage}` : "Opened", color: "var(--mantine-primary-color-filled)" },
-                ...(plannedField && !kpiKey ? [{ name: "planned", label: "Planned", color: "gray.6", strokeDasharray: "5 5" }] : []),
+                ...(plannedField && !kpiKey ? [{ name: "planned", label: "Planned", color: NEUTRAL, strokeDasharray: "5 5" }] : []),
               ]}
               // "Today" is often the last month: its label sits left of the line, and a right margin keeps the
               // chart's top layer (labels, last tick) inside the card on a phone
               areaChartProps={{ margin: { right: 16 } }}
-              referenceLines={[{ x: trend.today, label: "Today", labelPosition: "insideTopLeft", color: "gray.6" }]}
+              referenceLines={[{ x: trend.today, label: "Today", labelPosition: "insideTopLeft", color: NEUTRAL }]}
             />
           </div>
         )}
@@ -81,9 +90,16 @@ export function TrendChart({ props, ui, page }: BlockProps) {
     <Paper withBorder p="md">
       <Stack gap="sm">
         <Group justify="space-between" gap="xs">
-          <Title order={3} size="h4">
-            {heading}
-          </Title>
+          <div>
+            <Title order={3} size="h4">
+              {heading}
+            </Title>
+            {wide && (
+              <Text size="xs" c="dimmed">
+                {wide}
+              </Text>
+            )}
+          </div>
           {sorted.length > 1 && (
             <SegmentedControl
               size="xs"

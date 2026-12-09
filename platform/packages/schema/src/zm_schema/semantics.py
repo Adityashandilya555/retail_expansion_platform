@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -240,12 +240,21 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
-def _kpi_tiles(block: str, props: dict[str, Any], kpis: set[str]) -> Iterator[tuple[str, str]]:
+def _kpi_tiles(
+    block: str, props: dict[str, Any], kpis: Mapping[str, Any]
+) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each `kpi` tile of a kpi_strip or welcome_hero, and a
-    trend_chart's `measure.kpi`, naming no KPI of the document (S3-41, S3-40)."""
+    trend_chart's `measure.kpi`, naming no KPI of the document (S3-41, S3-40). `kpis`: the
+    document's KPIs by key. A trend charts a monthly count: adding up a series of snapshots
+    (`open`, `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI
+    without `per: month` has no monthly points."""
     if block == "trend_chart" and "kpi" in props["measure"]:
-        if props["measure"]["kpi"] not in kpis:
-            yield join("measure", "kpi"), f"'{props['measure']['kpi']}' is not a KPI"
+        key = props["measure"]["kpi"]
+        kpi = kpis.get(key)
+        if kpi is None:
+            yield join("measure", "kpi"), f"'{key}' is not a KPI"
+        elif kpi.type != "count" or kpi.per != "month":
+            yield join("measure", "kpi"), f"'{key}' is not a count per month: a trend adds it up"
         return
     if block not in ("kpi_strip", "welcome_hero"):
         return
@@ -1538,7 +1547,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
                         )
-                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}):
+                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key: k for k in doc.kpis}):
                         err(
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",

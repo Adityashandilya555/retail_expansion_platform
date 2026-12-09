@@ -2334,6 +2334,15 @@ def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNam
     said = refused(held, "remove_stage", gone)
     assert f"kpi_strip block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
     held.doc["apps"]["pages"][0]["regions"]["main"].pop()
+    # S3-40: a welcome_hero tile and a trend_chart's measure name a stage too
+    for block, props in (
+        ("welcome_hero", {"tiles": [{"label": "S", "stage": "scratch"}]}),
+        ("trend_chart", {"measure": {"stage_done": "scratch"}}),
+    ):
+        held.doc["apps"]["pages"][0]["regions"]["main"].append({"block": block, "props": props})
+        said = refused(held, "remove_stage", gone)
+        assert f"{block} block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
+        held.doc["apps"]["pages"][0]["regions"]["main"].pop()
     assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
 
 
@@ -3001,6 +3010,17 @@ def test_a_kpi_that_cant_be_computed_is_refused(
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:
     said = refused(held, "remove_kpi", {"key": "sites_launched"})
     assert said == "KPI 'sites_launched' is shown by: kpi_strip block on page 'home'"
+    # S3-40: a welcome_hero tile or a trend_chart names the block that shows it
+    main = held.doc["apps"]["pages"][0]["regions"].setdefault("main", [])
+    main.append(
+        {"block": "welcome_hero", "props": {"tiles": [{"kind": "kpi", "kpi": "stage_days"}]}}
+    )
+    main.append({"block": "trend_chart", "props": {"measure": {"kpi": "stage_days"}}})
+    said = refused(held, "remove_kpi", {"key": "stage_days"})
+    assert (
+        "welcome_hero block on page 'home'" in said and "trend_chart block on page 'home'" in said
+    )
+    del main[-2:]
     # a KPI no tile shows goes
     assert call(held, "remove_kpi", sent("remove_kpi", {"key": "stage_days"}))["ok"]
 
