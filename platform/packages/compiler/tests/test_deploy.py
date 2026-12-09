@@ -1119,6 +1119,46 @@ def test_a_for_each_over_nothing_goes_straight_on(rest, deploy) -> None:
     _open(rest, business_key, "legal_review", 1)
 
 
+def _review(rest: httpx.Client, task: dict[str, Any], site_ok: bool) -> None:
+    body = {"variables": _engine_variables({"site_ok": site_ok})}
+    done = rest.post(f"/task/{task['id']}/complete", json=body)
+    assert done.status_code == 204, done.text
+
+
+def test_a_sequential_for_each_opens_one_item_at_a_time(rest, deploy) -> None:
+    """Issue 262: three stores, one review open at a time, in order; then Legal's review."""
+    from .test_sequential import in_order
+
+    release = compile(doc(in_order(until=None)), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-seq-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,s3,", stores_count=3)
+    complete(rest, business_key, "bd_task")
+    for n in range(3):
+        [task] = _open(rest, business_key, "fit_out", 1)
+        counter = rest.get(f"/task/{task['id']}/variables/loopCounter").json()["value"]
+        assert counter == n
+        _review(rest, task, site_ok=True)  # no `until`: a yes doesn't stop it
+    _open(rest, business_key, "legal_review", 1)
+
+
+def test_a_sequential_for_each_stops_once_its_until_holds(rest, deploy) -> None:
+    """Issue 262: `until: site_ok is yes`; the second store says yes, so the third never opens
+    and the stage goes on."""
+    from .test_sequential import in_order
+
+    release = compile(doc(in_order()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-until-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,s3,", stores_count=3)
+    complete(rest, business_key, "bd_task")
+    [first] = _open(rest, business_key, "fit_out", 1)
+    _review(rest, first, site_ok=False)
+    [second] = _open(rest, business_key, "fit_out", 1)
+    assert second["id"] != first["id"]
+    _review(rest, second, site_ok=True)
+    _open(rest, business_key, "legal_review", 1)
+    _open(rest, business_key, "fit_out", 0)
+
+
 def _controlled_case(
     rest: httpx.Client, release: Release, contract_start: str | None
 ) -> tuple[str, str]:

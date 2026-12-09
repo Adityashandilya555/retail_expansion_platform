@@ -1536,7 +1536,7 @@
     },
     "ForEachBlock": {
       "additionalProperties": false,
-      "description": "The steps once per item of a list, every item at once (issue 218); the stage goes on once\neach item's steps are done. Its steps can't jump out of the block.",
+      "description": "The steps once per item of a list (issue 218); the stage goes on once each item's steps\nare done, or once `until` holds. Its steps can't jump out of the block.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -1574,6 +1574,58 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "order": {
+          "default": "parallel",
+          "description": "`parallel`: every item at once. `sequential` (issue 262): one item at a time, in the\norder `blocks.for_each_items` lists them, the next once the one before is done.",
+          "enum": [
+            "parallel",
+            "sequential"
+          ],
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 262: checked after each item is done; once it holds, no further item starts and the\nstage goes on (in parallel, the items still open end)."
         }
       },
       "required": [

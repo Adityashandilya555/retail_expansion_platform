@@ -192,7 +192,8 @@ class Proc:
 
     @staticmethod
     def _mi(n: dict[str, Any]) -> str:
-        """Issue 218: a parallel multi-instance, `(cardinality, completion condition or None)`."""
+        """Issue 218: a multi-instance, `(cardinality, completion condition or None)`; parallel
+        unless `sequential` (issue 262)."""
         if not n.get("mi"):
             return ""
         cardinality, completion = n["mi"]
@@ -200,7 +201,8 @@ class Proc:
         if completion:
             inner += f"<bpmn:completionCondition>{escape(completion)}</bpmn:completionCondition>"
         mi = "bpmn:multiInstanceLoopCharacteristics"
-        return f"<{mi}>{inner}</{mi}>"
+        attr = ' isSequential="true"' if n.get("sequential") else ""
+        return f"<{mi}{attr}>{inner}</{mi}>"
 
     @staticmethod
     def _ext(n: dict[str, Any]) -> str:

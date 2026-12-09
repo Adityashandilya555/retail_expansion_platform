@@ -693,9 +693,16 @@ class ForEachIn(_Edit):
     """Unique among the stage's tasks and blocks: a letter, then letters, digits or `_`."""
     field: str
     """A multi_select, checklist or line_items field filled before the block: its steps run once
-    per picked option, ticked item or row, all at once."""
+    per picked option, ticked item or row."""
     steps: list[NewTask]
     """New tasks each item goes through, in order: at least one."""
+    order: Literal["parallel", "sequential"]
+    """`parallel`: every item at once. `sequential`: one item at a time, in the list's order,
+    the next once the one before is done."""
+    until: dict[str, Any] | None
+    """Stop early: a rule as a task's skip_if, checked once each item is done, over fields the
+    block's tasks fill (or filled before it), e.g. `{"field": "site_ok", "op": "is_true"}`; once
+    it holds no further item starts and the stage goes on. Null: every item runs."""
 
 
 class LaneIn(_Edit):
@@ -2142,6 +2149,10 @@ def add_for_each(doc: Doc, a: ForEachIn) -> Patch:
     if not a.steps:
         raise UnprocessableContent("A for-each needs a step")
     value = {"key": a.key, "for_each": a.field, "steps": _new(a.steps)}
+    if a.order == "sequential":  # issue 262; parallel is the default, left out
+        value["order"] = a.order
+    if a.until:
+        value["until"] = _rule(a.until)
     return _insert(_place(doc, a.flow, a.stage, a.before), value)
 
 
@@ -2891,9 +2902,8 @@ def _items_brief(items: list[Doc]) -> list[Doc]:
         if "lanes" in i:
             out.append({"parallel": i["key"], "lanes": [_items_brief(x) for x in i["lanes"]]})
         elif "for_each" in i:  # issue 218
-            out.append(
-                {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
-            )
+            each = {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
+            out.append(each | {k: i[k] for k in ("order", "until") if k in i})  # issue 262
         elif "branches" in i:
             out.append(
                 {
@@ -3812,9 +3822,10 @@ TOOLS: dict[str, Tool] = {
     "add_for_each": Tool(
         "Add a for-each block to a stage: new tasks that run once per item of a list field"
         " (a multi_select's picked options, a checklist's ticked items, a line_items field's"
-        " rows) filled before it, every item at once; each task shows its item, and the stage"
-        " goes on once every item is done. Its tasks can't jump out of the block or end the"
-        " stage, and an approval inside has one approver per step.",
+        " rows) filled before it, every item at once or (order sequential) one at a time; each"
+        " task shows its item, and the stage goes on once every item is done, or once `until`"
+        " holds. Its tasks can't jump out of the block or end the stage, and an approval inside"
+        " has one approver per step.",
         ForEachIn,
         edit=add_for_each,
         summary=lambda a: f"Added a for-each over {a.field}: {a.key}",

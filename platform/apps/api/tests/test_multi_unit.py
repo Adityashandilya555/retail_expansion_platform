@@ -171,6 +171,11 @@ def test_a_task_inside_a_for_each_is_named_with_its_item() -> None:
         tasks._for_each_items(ctx, [(item, case, None)], {7: wf}, {"t1": "stores"})  # type: ignore[arg-type]
     )
     assert out[0][0].item == "Pune"  # the second picked: s1
+    # issue 262: one item at a time, so the task names its place too
+    out = asyncio.run(
+        tasks._for_each_items(ctx, [(item, case, None)], {7: wf}, {"t1": "stores"}, {"t1"})  # type: ignore[arg-type]
+    )
+    assert out[0][0].item == "Item 2 of 2: Pune"
 
 
 def test_a_parallel_completion_is_tried_again_after_an_optimistic_lock() -> None:

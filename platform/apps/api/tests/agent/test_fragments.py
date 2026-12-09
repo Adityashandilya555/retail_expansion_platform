@@ -469,6 +469,12 @@ def test_a_for_each_brings_its_list_field_and_follows_its_rename() -> None:
     out = fragments.plan(doc, src, pick, into, "p")
     assert out.remaps["stores"] == "p_stores"
     assert out.patch[-1]["value"]["tasks"][1]["for_each"] == "p_stores"
+    # issue 262: its early stop's field is needed and renamed too
+    each["until"] = {"field": "ok", "op": "is_true"}
+    src["fields"]["ok"] = {"type": "yes_no"}
+    doc["fields"]["ok"] = {"type": "text"}
+    out = fragments.plan(doc, src, pick, into, "p")
+    assert out.patch[-1]["value"]["tasks"][1]["until"] == {"field": "p_ok", "op": "is_true"}
 
 
 def test_a_copied_wait_steps_id_is_renamed_on_a_collision() -> None:

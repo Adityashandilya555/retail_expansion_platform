@@ -572,12 +572,21 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "key": "per_store",
             "field": "stores",
             "steps": [new("nso_store")],
+            "order": "sequential",
+            "until": {"field": "stores", "op": "contains", "value": "s1"},
         },
         lambda d: (
             blk(d, "per_store")["for_each"],
             [t["id"] for t in blk(d, "per_store")["steps"]],
+            blk(d, "per_store")["order"],
+            blk(d, "per_store")["until"],
         ),
-        ("stores", ["nso_store"]),
+        (
+            "stores",
+            ["nso_store"],
+            "sequential",
+            {"field": "stores", "op": "contains", "value": "s1"},
+        ),
     ),
     (
         "remove_step_block",  # the block goes, its tasks stay in its place

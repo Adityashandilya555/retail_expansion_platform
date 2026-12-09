@@ -220,6 +220,7 @@ class _Needs:
             for br in b.get("branches", []):
                 self.rule(br.get("when"))
             self.field(b.get("for_each"))  # issue 218: the list it runs over
+            self.rule(b.get("until"))  # issue 262: its early stop
         for ref in _rule_refs(stage):
             self.rule_table(ref["rule"])
         for w in stage.get("watch", []):
@@ -271,6 +272,8 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
     for b in blocks_in(out["tasks"]) if "tasks" in out else []:
         if "for_each" in b:  # issue 218
             b["for_each"] = m.fields.get(b["for_each"], b["for_each"])
+            if b.get("until") is not None:  # issue 262
+                b["until"] = _sub(b["until"], m.fields)
     return out
 
 

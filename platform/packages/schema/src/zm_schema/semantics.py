@@ -1449,8 +1449,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         if isinstance(t, Task) and t.form
                         for f in form_fields.get(t.form, set())
                     )
-                    walk(item.steps, join(ip, "steps"), before, decided)
+                    after_item = walk(item.steps, join(ip, "steps"), before, decided)
                     each_filled.clear()  # a for-each holds no for-each
+                    if item.until is not None:  # issue 262: read once an item is done
+                        check_rule(item.until, join(ip, "until"), *after_item)
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
