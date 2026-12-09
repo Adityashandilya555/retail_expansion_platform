@@ -53,6 +53,9 @@ class Proc:
         "boundary": (36, 36),
         "external": (110, 80),
         "message": (36, 36),
+        "rule": (110, 80),
+        "watch": (120, 80),
+        "sub": (120, 80),
         "timer": (36, 36),
         "withdraw": (120, 80),
     }
@@ -63,6 +66,9 @@ class Proc:
         self.pid, self.name, self.starters, self.startable = pid, name, starters, startable
         self.nodes: dict[str, dict[str, Any]] = {}
         self.flows: list[dict[str, Any]] = []
+        self.scope: str | None = None
+        """The sub-process new nodes go in: a for-each's embedded one (issue 218) or a watch's
+        event subprocess (issue 249); None: the process itself."""
 
     def node(self, id_: str, kind: str, name: str = "", **kw: Any) -> str:
         if id_ in self.nodes:
@@ -72,6 +78,10 @@ class Proc:
         if kind == "task" and any(e in name for e in EXPRESSION):
             # Operaton evaluates a user task's name when it creates the task (TaskDecorator)
             raise CompileError(f"task name {name!r} of {id_} must not contain an expression")
+        # a boundary event sits where its host does
+        parent = self.nodes[kw["host"]].get("parent") if kind == "boundary" else self.scope
+        if parent is not None:
+            kw["parent"] = parent
         self.nodes[id_] = dict(kind=kind, name=name, **kw)
         return id_
 
@@ -111,6 +121,8 @@ class Proc:
         for f in self.flows:
             if f["src"] not in self.nodes or f["tgt"] not in self.nodes:
                 raise ValueError(f"dangling flow {f} in {self.pid}")
+            if self.nodes[f["src"]].get("parent") != self.nodes[f["tgt"]].get("parent"):
+                raise CompileError(f"flow {f['src']} -> {f['tgt']} leaves its sub-process")
         for gw, n in self.nodes.items():
             outs = [f for f in self.flows if f["src"] == gw]
             if n["kind"] == "xor" and len(outs) == 1 and outs[0]["cond"]:
@@ -139,23 +151,10 @@ class Proc:
         if not self.startable:
             attrs += ' operaton:isStartableInTasklist="false"'
         body.append(f"<bpmn:process {attrs}>")
-        body += [self._node_xml(i, n) for i, n in self.nodes.items()]
-        for f in self.flows:
-            a = f'id="{f["id"]}" sourceRef="{f["src"]}" targetRef="{f["tgt"]}"'
-            if f["name"]:
-                a += f" name={quoteattr(f['name'])}"
-            ext = self._ext({"kind": "flow", "listeners": f["listeners"]})
-            cond = (
-                '<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">'
-                f"{escape(f['cond'])}</bpmn:conditionExpression>"
-                if f["cond"]
-                else ""
-            )
-            if ext or cond:
-                body.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
-            else:
-                body.append(f"<bpmn:sequenceFlow {a} />")
-        body += ["</bpmn:process>", self._di()]
+        body += self._scope_xml(None)
+        body += ["</bpmn:process>", self._di(None)]
+        # each sub-process (a for-each's or a watch's) is drawn collapsed, on a plane of its own
+        body += [self._di(i) for i, n in self.nodes.items() if n["kind"] in ("sub", "watch")]
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" '
@@ -169,11 +168,49 @@ class Proc:
             + "\n</bpmn:definitions>\n"
         )
 
+    def _scope_xml(self, scope: str | None) -> list[str]:
+        """The nodes, then the flows, of the process (None) or of one embedded sub-process."""
+        out = [self._node_xml(i, n) for i, n in self.nodes.items() if n.get("parent") == scope]
+        for f in self.flows:
+            if self.nodes[f["src"]].get("parent") != scope:
+                continue
+            a = f'id="{f["id"]}" sourceRef="{f["src"]}" targetRef="{f["tgt"]}"'
+            if f["name"]:
+                a += f" name={quoteattr(f['name'])}"
+            ext = self._ext({"kind": "flow", "listeners": f["listeners"]})
+            cond = (
+                '<bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">'
+                f"{escape(f['cond'])}</bpmn:conditionExpression>"
+                if f["cond"]
+                else ""
+            )
+            if ext or cond:
+                out.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
+            else:
+                out.append(f"<bpmn:sequenceFlow {a} />")
+        return out
+
+    @staticmethod
+    def _mi(n: dict[str, Any]) -> str:
+        """Issue 218: a parallel multi-instance, `(cardinality, completion condition or None)`."""
+        if not n.get("mi"):
+            return ""
+        cardinality, completion = n["mi"]
+        inner = f"<bpmn:loopCardinality>{escape(cardinality)}</bpmn:loopCardinality>"
+        if completion:
+            inner += f"<bpmn:completionCondition>{escape(completion)}</bpmn:completionCondition>"
+        mi = "bpmn:multiInstanceLoopCharacteristics"
+        return f"<{mi}>{inner}</{mi}>"
+
     @staticmethod
     def _ext(n: dict[str, Any]) -> str:
         inner = "".join(
             f'<operaton:executionListener event="{ev}" expression={quoteattr(ex)} />'
             for ev, ex in n.get("listeners", [])
+        )
+        inner += "".join(  # issue 218: an N-of-M step's counters
+            f'<operaton:taskListener event="{ev}" expression={quoteattr(ex)} />'
+            for ev, ex in n.get("task_listeners", [])
         )
         for id_, dur, ex in n.get("timeouts", []):  # #219: escalations, counted from creation
             inner += (
@@ -181,6 +218,18 @@ class Proc:
                 f'<bpmn:timerEventDefinition id="{id_}_timer">'
                 f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
                 "</bpmn:timerEventDefinition></operaton:taskListener>"
+            )
+        if n.get("outputs"):  # a rule step (#228): the decision's outputs as plain variables
+            inner += (
+                "<operaton:inputOutput>"
+                + "".join(
+                    f'<operaton:outputParameter name="{var}">'
+                    f"${{decisionResult.isEmpty() ? null : "
+                    f"decisionResult.getSingleResult().getEntry('{out}')}}"
+                    "</operaton:outputParameter>"
+                    for var, out in n["outputs"]
+                )
+                + "</operaton:inputOutput>"
             )
         if n.get("async_before"):
             cycle = "operaton:failedJobRetryTimeCycle"
@@ -195,6 +244,22 @@ class Proc:
     def _node_xml(self, id_: str, n: dict[str, Any]) -> str:
         name = f" name={quoteattr(n['name'])}" if n["name"] else ""
         k, ext = n["kind"], self._ext(n)
+        if k == "start" and n.get("condition"):  # issue 249: a watch's conditional start
+            var = f' operaton:variableName="{n["variable"]}"' if n.get("variable") else ""
+            return (
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="false">{ext}'
+                f'<bpmn:conditionalEventDefinition id="{id_}_cond"{var} '
+                'operaton:variableEvents="create, update">'
+                '<bpmn:condition xsi:type="bpmn:tFormalExpression">'
+                f"{escape(n['condition'])}</bpmn:condition>"
+                "</bpmn:conditionalEventDefinition></bpmn:startEvent>"
+            )
+        if k == "watch":  # issue 249: a non-interrupting event subprocess
+            inner = "\n".join(self._scope_xml(id_))
+            return (
+                f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">{ext}\n'
+                f"{inner}\n</bpmn:subProcess>"
+            )
         if k == "start":
             form = f' operaton:formKey="{n["form"]}"' if n.get("form") else ""
             init = ' operaton:initiator="initiator"' if n.get("initiator") else ""
@@ -220,7 +285,12 @@ class Proc:
             prio = f" operaton:priority={quoteattr(n['priority'])}" if n.get("priority") else ""
             return (
                 f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}{prio}>'
-                f"{ext}</bpmn:userTask>"
+                f"{ext}{self._mi(n)}</bpmn:userTask>"
+            )
+        if k == "sub":
+            inner = "\n".join(self._scope_xml(id_))
+            return (
+                f'<bpmn:subProcess id="{id_}"{name}>{ext}{self._mi(n)}\n{inner}\n</bpmn:subProcess>'
             )
         if k == "xor":
             default = f' default="{n["default"]}"' if n.get("default") else ""
@@ -240,6 +310,12 @@ class Proc:
             return (
                 f'<bpmn:serviceTask id="{id_}"{name} operaton:type="external" '
                 f'operaton:topic="{n["topic"]}">{ext}</bpmn:serviceTask>'
+            )
+        if k == "rule":  # #228: no resultVariable, the engine can't store its Map (D5)
+            return (
+                f'<bpmn:businessRuleTask id="{id_}"{name} operaton:decisionRef="{n["decision"]}" '
+                'operaton:decisionRefBinding="deployment" '
+                f'operaton:mapDecisionResult="singleResult">{ext}</bpmn:businessRuleTask>'
             )
         if k == "message":
             ref = f"Msg_{n['message'].removeprefix(MESSAGE_PREFIX)}"
@@ -292,15 +368,17 @@ class Proc:
         raise ValueError(k)
 
     # auto layout: column = longest path from start, rows by branch order, loops drawn over the top
-    def _layout(self) -> tuple[dict[str, int], dict[str, int], set[tuple[str, str]]]:
-        succ: dict[str, list[str]] = {i: [] for i in self.nodes}
-        for f in self.flows:
+    def _layout(
+        self, nodes: dict[str, dict[str, Any]], flows: list[dict[str, Any]]
+    ) -> tuple[dict[str, int], dict[str, int], set[tuple[str, str]]]:
+        succ: dict[str, list[str]] = {i: [] for i in nodes}
+        for f in flows:
             succ[f["src"]].append(f["tgt"])
         back: set[tuple[str, str]] = set()
         state: dict[str, int] = {}
-        order = list(self.nodes)
+        order = list(nodes)
 
-        for root in sorted(order, key=lambda i: self.nodes[i]["kind"] != "start"):
+        for root in sorted(order, key=lambda i: nodes[i]["kind"] != "start"):
             if root in state:
                 continue
             stack = [(root, iter(succ[root]))]
@@ -316,12 +394,12 @@ class Proc:
                 elif v not in state:
                     state[v] = 1
                     stack.append((v, iter(succ[v])))
-        fwd = [(f["src"], f["tgt"]) for f in self.flows if (f["src"], f["tgt"]) not in back]
+        fwd = [(f["src"], f["tgt"]) for f in flows if (f["src"], f["tgt"]) not in back]
         col = dict.fromkeys(order, 0)
         for _ in order:
             for u, v in fwd:
                 col[v] = max(col[v], col[u] + 1)
-            for i, n in self.nodes.items():
+            for i, n in nodes.items():
                 if n["kind"] == "boundary":
                     col[i] = max(col[i], col[n["host"]])
         row: dict[str, int] = {}
@@ -335,7 +413,7 @@ class Proc:
             used.add((col[i], r))
 
         for u in sorted(order, key=lambda i: (col[i], order.index(i))):
-            n = self.nodes[u]
+            n = nodes[u]
             if n["kind"] == "boundary":
                 row[u] = row[n["host"]]
             elif u not in row:
@@ -345,26 +423,31 @@ class Proc:
                     place(v, row[u] + (1 if n["kind"] == "boundary" else k))
         return col, row, back
 
-    def _di(self) -> str:
-        col, row, back = self._layout()
+    def _di(self, scope: str | None) -> str:
+        """The diagram of the process (None) or of one embedded sub-process's plane."""
+        nodes = {i: n for i, n in self.nodes.items() if n.get("parent") == scope}
+        flows = [f for f in self.flows if f["src"] in nodes]
+        col, row, back = self._layout(nodes, flows)
         box = {}
-        for i, n in self.nodes.items():
+        for i, n in nodes.items():
             w, h = self.SIZE[n["kind"]]
             cx, cy = 120 + col[i] * 165, 120 + row[i] * 140
             if n["kind"] == "boundary":
                 cx, cy = cx + 20, cy + 40
             box[i] = (cx - w / 2, cy - h / 2, w, h)
+        element = scope or self.pid
         out = [
-            f'<bpmndi:BPMNDiagram id="dia_{self.pid}"><bpmndi:BPMNPlane id="plane_{self.pid}" '
-            f'bpmnElement="{self.pid}">'
+            f'<bpmndi:BPMNDiagram id="dia_{element}"><bpmndi:BPMNPlane id="plane_{element}" '
+            f'bpmnElement="{element}">'
         ]
         for i, (x, y, w, h) in box.items():
+            collapsed = ' isExpanded="false"' if nodes[i]["kind"] in ("sub", "watch") else ""
             out.append(
-                f'<bpmndi:BPMNShape id="{i}_di" bpmnElement="{i}"><dc:Bounds x="{x:.0f}" '
-                f'y="{y:.0f}" width="{w}" height="{h}" /></bpmndi:BPMNShape>'
+                f'<bpmndi:BPMNShape id="{i}_di" bpmnElement="{i}"{collapsed}><dc:Bounds '
+                f'x="{x:.0f}" y="{y:.0f}" width="{w}" height="{h}" /></bpmndi:BPMNShape>'
             )
         loops = 0
-        for f in self.flows:
+        for f in flows:
             sx, sy, sw, sh = box[f["src"]]
             tx, ty, tw, th = box[f["tgt"]]
             scx, scy, tcx, tcy = sx + sw / 2, sy + sh / 2, tx + tw / 2, ty + th / 2

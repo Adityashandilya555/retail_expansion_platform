@@ -8,7 +8,7 @@ with reasons, `app.submissions.reason`.
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -16,7 +16,7 @@ from uuid import UUID
 from zm_api.errors import FieldError, FormInvalid
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import stage_steps, tasks_in
 
 SEND_BACK = "send_back"
 SEND_BACK_TO = "send_back__"
@@ -27,7 +27,7 @@ def _tasks(workflow: Mapping[str, Any]) -> Iterable[tuple[dict[str, Any], list[d
     """Each task with the tasks of its stage."""
     for flow in workflow.get("flows", []):
         for stage in flat_stages(workflow, flow):
-            found = list(tasks_in(stage["tasks"]))
+            found = list(tasks_in(stage_steps(stage)))
             for t in found:
                 yield t, found
 
@@ -44,6 +44,8 @@ class Step:
     task: dict[str, Any]
     stage_tasks: list[dict[str, Any]]
     ids: list[str]
+    rules: dict[str, str] = field(default_factory=dict)
+    """Each rule table's name by key (#228), for a rule approver's name."""
 
     @property
     def approval(self) -> dict[str, Any]:
@@ -71,7 +73,8 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
     for t, stage_tasks in _tasks(workflow):
         if t["id"] == base and t.get("approval"):
             ids = step_ids(t)
-            return Step(t, stage_tasks, ids) if task_def_key in ids else None
+            rules = {k: r["name"] for k, r in (workflow.get("rules") or {}).items()}
+            return Step(t, stage_tasks, ids, rules) if task_def_key in ids else None
     return None
 
 
@@ -116,7 +119,10 @@ def status_of(outcome: str | None) -> Status:
 
 
 def approver_name(
-    link: Mapping[str, Any], names: Mapping[str, str], fields: Mapping[str, str]
+    link: Mapping[str, Any],
+    names: Mapping[str, str],
+    fields: Mapping[str, str],
+    rules: Mapping[str, str] | None = None,
 ) -> str:
     a = policy.approver(link)
     if "department" in a:
@@ -124,7 +130,37 @@ def approver_name(
     if "relative" in a:
         up = int(a["up"])
         return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"
+    if "rule" in a:  # issue 228: the group a rule table gave
+        return f"Chosen by {(rules or {}).get(a['rule'], a['rule'])}"
     return fields.get(a["from_field"], a["from_field"])
+
+
+def this_round(step: Step, decisions: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The decisions after the approved task's last submission: a send back, and the task
+    again, starts a new round."""
+    seen = list(decisions)
+    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
+    return seen[starts[-1] + 1 :] if starts else seen
+
+
+def ends_step(
+    step: Step, key: str, decisions: Iterable[Mapping[str, Any]], submission_id: Any
+) -> bool:
+    """Issue 218: whether approval `submission_id` on step `key` ends it: always for mode one;
+    for an N-of-M step only the round's k-th approval (the engine then closes the others). An
+    approval still `pending` (the engine hasn't taken it, and may refuse it) doesn't count
+    before this one."""
+    link = step.approval["chain"][step.ids.index(key)]
+    if policy.mode(link) == "one":
+        return True
+    approves = [
+        d["id"]
+        for d in this_round(step, decisions)
+        if d["task_def_key"] == key
+        and d["outcome"] == "approve"
+        and (d["id"] == submission_id or d.get("status") != "pending")
+    ]
+    return submission_id in approves and approves.index(submission_id) == policy.needed(link) - 1
 
 
 def chain(
@@ -135,15 +171,25 @@ def chain(
     current_step: str | None = None,
 ) -> list[Link]:
     """Each approver's state in the current round: the decisions after the approved task's last
-    submission (a send back, and the task again, starts a new round). `decisions`: the case's
+    submission (a send back, and the task again, starts a new round). An N-of-M step (issue 218)
+    is pending until its k-th approval or its first other decision. `decisions`: the case's
     submissions the engine took or may have taken (not failed), oldest first, with
     `task_def_key`, `outcome`, `submitted_by`, `name`, `created_at`. `current_step`: the open
     step, so the conditional steps before it that were never decided show as skipped."""
-    seen = list(decisions)
-    starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
-    current = seen[starts[-1] + 1 :] if starts else seen
-    latest = {d["task_def_key"]: d for d in current if d["task_def_key"] in step.ids}
     links = step.approval["chain"]
+    current = this_round(step, decisions)
+    latest: dict[str, Mapping[str, Any]] = {}
+    for aid, link in zip(step.ids, links, strict=True):
+        mine = [d for d in current if d["task_def_key"] == aid]
+        if mine and policy.mode(link) == "one":
+            latest[aid] = mine[-1]
+            continue
+        approves = [d for d in mine if d["outcome"] == "approve"]
+        ending = next((d for d in mine if d["outcome"] != "approve"), None)
+        if ending is None and len(approves) >= policy.needed(link):
+            ending = approves[policy.needed(link) - 1]  # issue 218: decided at the k-th approve
+        if ending is not None:
+            latest[aid] = ending
     reached = step.ids.index(current_step) if current_step in step.ids else 0
     out = []
     for i, (aid, link) in enumerate(zip(step.ids, links, strict=True)):
@@ -159,7 +205,7 @@ def chain(
             status = "skipped"
         out.append(
             Link(
-                name=approver_name(link, names or {}, fields or {}),
+                name=approver_name(link, names or {}, fields or {}, step.rules),
                 department=fixed["department"] if fixed else None,
                 department_name=(names or {}).get(fixed["department"]) if fixed else None,
                 level=fixed["level"] if fixed else None,

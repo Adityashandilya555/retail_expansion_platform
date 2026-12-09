@@ -401,6 +401,20 @@ def test_a_delete_racing_the_job_executor_is_retried(op: OperatonClient) -> None
 
 
 @respx.mock
+def test_a_lost_lock_on_complete_is_known_by_its_code(op: OperatonClient) -> None:
+    """Issue 218: task complete wraps the lock in a RestException; only `code` 1 says so."""
+    wrapped = {"type": "RestException", "message": "updated by another transaction", "code": 1}
+    respx.post(f"{BASE}/task/t-1/complete").respond(500, json=wrapped)
+    with pytest.raises(OperatonError) as err:
+        run(op.complete("t-1", {}))
+    assert err.value.upstream_type == "RestException" and err.value.locked
+    respx.post(f"{BASE}/task/t-2/complete").respond(500, json={"type": "RestException", "code": 0})
+    with pytest.raises(OperatonError) as other:
+        run(op.complete("t-2", {}))
+    assert not other.value.locked
+
+
+@respx.mock
 def test_modify_and_restart_send_the_instructions(op: OperatonClient) -> None:
     modify = respx.post(f"{BASE}/process-instance/pi-1/modification").respond(204)
     restart = respx.post(f"{BASE}/process-definition/def-1/restart").respond(204)

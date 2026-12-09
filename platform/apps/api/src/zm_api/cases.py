@@ -30,7 +30,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
 from zm_schema import group_id
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import stage_steps, tasks_in
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -204,7 +204,8 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         link = step.approval["chain"][step.ids.index(task_def_key)]
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         fields = tasks.field_labels(workflow, workflow.get("fields", {}))
-        return f"{step.task['name']}: {approvals.approver_name(link, names, fields)} approval"
+        who = approvals.approver_name(link, names, fields, step.rules)
+        return f"{step.task['name']}: {who} approval"
     for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
             if t["id"] == task_def_key:
@@ -499,7 +500,7 @@ async def _reached(
                 for st in fl["stages"]:
                     before = st["key"] not in dept and _after(fl["stages"], st["key"]) & dept
                     if not before:
-                        for t in tasks_in(st["tasks"]):
+                        for t in tasks_in(stage_steps(st)):
                             # with its approval steps: one by a field has no group (#217)
                             keys |= {t["id"], *approvals.step_ids(t)}
             for d in wf["org"]["departments"]:
@@ -846,6 +847,8 @@ class OpenTask:
     assignee: str | None
     can_act: bool
     can_reassign: bool = False
+    item: str | None = None
+    """Inside a for-each block, the item it is for (issue 218)."""
 
 
 @dataclass
@@ -1376,6 +1379,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels, me.roles
             )
             and _assigned_from(flow_def, t) not in hidden,
+            t.item,
         )
         for t in seen.values()
     ]

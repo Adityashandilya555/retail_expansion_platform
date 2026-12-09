@@ -45,8 +45,8 @@ from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
 from zm_schema.errors import join
-from zm_schema.models import Decision, FieldType, Parallel
-from zm_schema.semantics import Place, stage_items, stage_tasks
+from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
+from zm_schema.semantics import Place, stage_items, stage_tasks, watch_warnings
 from zm_schema.versioning import upgrade
 
 Patch = list[dict[str, Any]]
@@ -108,11 +108,14 @@ class DraftDiff(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     stages: KeyChanges
-    """By `<flow>.<stage>`: its name, department, `after` and the order of its tasks."""
+    """By `<flow>.<stage>`: its name, department, `after`, the order of its tasks and its rule
+    steps."""
     tasks: KeyChanges
     """By task id, across every flow; moving a task to another stage changes it."""
     fields: KeyChanges
     """By field key."""
+    rules: KeyChanges
+    """By rule table key (issue 228)."""
     blocks: list[str]
     """Keys of pages whose blocks changed, added and removed pages included."""
     theme: ValueChange | None
@@ -247,6 +250,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             "stages": {},
             "tasks": {},
             "fields": {},
+            "rules": {},
             "blocks": {},
             "theme": None,
             "accent": None,
@@ -262,12 +266,22 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             # block (#215) by what it says itself (its steps are tasks here)
             stages[where] = stage.model_dump(exclude={"tasks"})
             stages[where]["tasks"] = {t.id: path for t, path, _ in placed}
+            stages[where]["rule_steps"] = {
+                x.id: [path, x.rule]
+                for x, path, _ in stage_items(stage.tasks, "", Place(()))
+                if isinstance(x, RuleStep)
+            }
             stages[where]["blocks"] = {
                 b.key: b.model_dump(
-                    exclude={"lanes": True, "otherwise": True, "branches": {"__all__": {"steps"}}}
+                    exclude={
+                        "lanes": True,
+                        "otherwise": True,
+                        "branches": {"__all__": {"steps"}},
+                        "steps": True,
+                    }
                 )
                 for b, _, _ in stage_items(stage.tasks, "", Place(()))
-                if isinstance(b, Parallel | Decision)
+                if isinstance(b, Parallel | Decision | ForEachBlock)
             }
             for t, _, _ in placed:
                 tasks[t.id] = {**t.model_dump(), "stage": where}
@@ -279,6 +293,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             k: f.model_dump(exclude={"since", "required_from_version"})
             for k, f in wf.fields.items()
         },
+        "rules": {k: t.model_dump() for k, t in wf.rules.items()},
         "blocks": {p.key: p.model_dump()["regions"] for p in wf.apps.pages},
         "theme": wf.apps.theme,
         "accent": wf.apps.accent,
@@ -305,6 +320,7 @@ def diff(live: dict[str, Any] | None, draft: dict[str, Any]) -> DraftDiff:
         stages=_by_key(old["stages"], new["stages"]),
         tasks=_by_key(old["tasks"], new["tasks"]),
         fields=_by_key(old["fields"], new["fields"]),
+        rules=_by_key(old["rules"], new["rules"]),
         blocks=sorted(blocks.added + blocks.removed + blocks.changed),
         theme=_changed(old["theme"], new["theme"]),
         accent=_changed(old["accent"], new["accent"]),
@@ -469,6 +485,18 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
     if isinstance(doc, dict):
         found += versioning.pending(published, doc, decided)
     return _errors(found)
+
+
+async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
+    """Advice Publish doesn't refuse (issue 249: a watch no stage can set off); none for a
+    draft that isn't valid."""
+    async with ctx.db.connect() as conn:
+        doc = await _draft(conn)
+    try:
+        wf = WorkflowV1.model_validate(upgrade(doc))
+    except (SchemaVersionError, ValueError):
+        return []
+    return _errors(watch_warnings(wf))
 
 
 async def diff_vs_live(ctx: ClientContext) -> DraftDiff:

@@ -29,7 +29,8 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import Release
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import steps_in, tasks_in
+from zm_schema.blocks import stage_steps, steps_in, tasks_in
+from zm_schema.conditions import engine_value
 
 _log = logging.getLogger(__name__)
 SOURCE = "zm-sandbox"
@@ -214,7 +215,7 @@ def _first_outcome(workflow: Mapping[str, Any], task_def_key: str) -> str | None
         return "approve"
     for flow in tasks.flat_flows(workflow):
         for st in flow["stages"]:
-            for t in tasks_in(st["tasks"]):
+            for t in tasks_in(stage_steps(st)):
                 if t["id"] == task_def_key:
                     outcomes = t.get("outcomes") or []
                     return outcomes[0]["id"] if outcomes else None
@@ -277,7 +278,10 @@ class _Case:
             sent[f"{key}_outcome"] = outcome
         names = self.release.routing_vars.get(key, [])
         engine_values = tasks.routing_values(
-            [*names, f"{key}_outcome"], sent, encode=tasks.encodes_lists(self.workflow)
+            [*names, f"{key}_outcome"],
+            sent,
+            encode=tasks.encodes_lists(self.workflow),
+            counts=tasks.count_names(self.workflow),
         )
         self.done.append(await self.traced(task, outcome))
         await self.engine.complete(task["id"], engine_values)
@@ -320,6 +324,7 @@ async def simulate(
                 release.routing_vars.get(start_key, []),
                 script.start,
                 encode=tasks.encodes_lists(workflow),
+                counts=tasks.count_names(workflow),
             ),
             "initiator": INITIATOR,
             "initiator_groups": tasks.initiator_groups(groups),
@@ -400,10 +405,38 @@ async def _path(engine: OperatonClient, key: str) -> list[str]:
     """Every activity of the case and its stages, by start time, named."""
     acts: list[Json] = []
     for inst in await engine.history_instances(key):
-        for kind in ("userTask", "exclusiveGateway", "parallelGateway", "callActivity"):
+        for kind in (
+            "userTask",
+            "businessRuleTask",
+            "exclusiveGateway",
+            "parallelGateway",
+            "callActivity",
+        ):
             acts += await engine.history_activities(inst["id"], kind)
     acts.sort(key=lambda a: (a.get("startTime") or "", a.get("id") or ""))
     return [a.get("activityName") or a["activityId"] for a in acts]
+
+
+# --- rule tables (issue 228) ---------------------------------------------------------------------
+
+
+async def test_rule(
+    engine: OperatonClient, slug: str, release: Release, rule: str, values: Mapping[str, Any]
+) -> Json:
+    """Rule table `rule` of `release`, deployed to the sandbox and evaluated over REST on
+    `values` (its inputs by field key, as forms hold them): `{row, outputs}`, `row` counting from 1
+    and null when no row matched (`outputs` is then empty)."""
+    from zm_compiler.dmn import ROW, decision_key  # only this call needs the compiler's names
+
+    plain = {k: engine_value(v) for k, v in values.items()}
+    async with deployed(engine, slug, release) as deployment:
+        found = await engine.evaluate_decision(
+            await engine.decision_id(deployment["id"], decision_key(slug, rule)), plain
+        )
+    if not found:
+        return {"row": None, "outputs": {}}
+    outputs = {k: v.get("value") for k, v in found[0].items()}
+    return {"row": outputs.pop(ROW, None), "outputs": outputs}
 
 
 # --- explain -------------------------------------------------------------------------------------
@@ -462,6 +495,8 @@ def rule_words(
         return f"the initiator is at least {dept} L{at['level']}"
     if "initiator_in" in rule:
         return f"the initiator is in {rule['initiator_in']}"
+    if "rule" in rule:  # issue 228: an output of a rule table
+        return f"rule table {rule['rule']} gave {rule['output']} {rule['is']}"
     if "legacy" in rule:
         return f"`{rule['legacy']}`"
     op = rule.get("op", "")
@@ -494,6 +529,8 @@ def _approver(link: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping
     a = policy.approver(link)
     if "relative" in a:
         return f"{a['up']} level{'s' if a['up'] > 1 else ''} above the initiator"
+    if "rule" in a:
+        return f"the {a['output']} rule table {a['rule']} gives"
     return _who(a, fields, names)
 
 
@@ -525,6 +562,13 @@ def _items(
             out += _items(other, fields, names, pad + "    ", steps, version)
         elif "parallel" in item:
             out.append(f"{pad}- At once: " + ", ".join(t["name"] for t in item["parallel"]))
+        elif "rule" in item:  # issue 228: the engine looks the case up in a rule table
+            out.append(f"{pad}- {item['name']}: looks the case up in rule table {item['rule']}")
+        elif "for_each" in item:  # issue 218: every item at once, then wait for all
+            key = item["for_each"]
+            label = (fields.get(key) or {}).get("label") or key
+            out.append(f"{pad}- For each item of {label}, at once, then wait for all:")
+            out += _items(item["steps"], fields, names, pad + "  ", steps, version)
         elif "wait" in item:  # issue 220: a timer
             w = item["wait"]
             if "until" in w:
@@ -566,6 +610,15 @@ def _task(
         approvers = []
         for link in approval["chain"]:
             words = _approver(link, fields, names)
+            mode = link.get("mode", "one")
+            # issue 218; a draft isn't checked here, so a count may be missing
+            of, k = link.get("of", "?"), link.get("k", "?")
+            if mode == "all":
+                words += f" (all {of} of them, each a different person)"
+            elif mode == "at_least":
+                words += f" ({k} of {of}, each a different person)"
+            if mode in ("all", "at_least") and (of == "?" or (mode == "at_least" and k == "?")):
+                words += " (its count is missing)"
             if link.get("when"):
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
@@ -589,7 +642,7 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
     version = workflow.get("schema_version") or policy.ALLOW_SELF_FROM
     stages = flat_stages(workflow, flow)
-    steps = {t["id"]: t["name"] for st in stages for t in steps_in(st["tasks"])}
+    steps = {t["id"]: t["name"] for st in stages for t in steps_in(stage_steps(st))}
     starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
     for kind, verb in (("withdraw", "withdrawn"), ("hold", "put on hold and resumed")):
@@ -608,4 +661,32 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
         lines.append(head + ":")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
+        for w in st.get("watch") or []:
+            lines += _watch(w, fields, names, "  ", steps, version)
+    for w in flow.get("watch") or []:
+        lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _watch(
+    w: Json,
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    pad: str,
+    steps: Mapping[str, str],
+    version: int,
+) -> list[str]:
+    """A watch rule (issue 249) in words: when it fires, and what it does."""
+    how = "each time" if w.get("repeat") else "the first time"
+    head = f"{pad}- Watch {w['key']}: {how} {rule_words(w['when'], fields, names)} mid-stage"
+    then = w["then"]
+    if then.get("add_step"):  # `add_step: null` is none
+        return [
+            f"{head}, opens at once:",
+            *_task(then["add_step"], fields, names, pad + "  ", steps, version),
+        ]
+    who = [
+        "the initiator" if n["to"] == "initiator" else _who(n["to"], fields, names)
+        for n in then.get("notify") or []
+    ]
+    return [f"{head}, notifies {', '.join(who)}"]

@@ -12,7 +12,7 @@ from zm_api.agent import fragments
 from zm_compiler import compile as compile_release
 from zm_schema import migrate
 
-from .test_tools import FakeSources, call, held, qsr, stage  # noqa: F401
+from .test_tools import WATCH, FakeSources, call, held, qsr, stage  # noqa: F401
 
 Doc = dict[str, Any]
 
@@ -304,3 +304,187 @@ def test_a_reused_department_missing_a_needed_level_is_refused(held: SimpleNames
     )
     assert result["ok"] is False
     assert result["summary"] == "Department legal here has no level 2; add it first"
+
+
+def _capex() -> Doc:
+    import json
+    from pathlib import Path
+
+    here = Path(__file__).resolve().parents[4] / "packages/schema/tests/valid/rule_tables.json"
+    return json.loads(here.read_text())
+
+
+def test_a_flow_comes_with_the_rule_tables_it_reads_and_their_inputs() -> None:
+    """#228: the rule step, approver and branch name `approver_matrix`: it comes along, with
+    its input fields."""
+    src = _capex()
+    doc = {"org": copy.deepcopy(src["org"]), "flows": []}
+    pick = SimpleNamespace(flow="capex", stage=None)
+    out = fragments.plan(doc, src, pick, SimpleNamespace(flow="capex", after=[]), None)
+    for what in ("rule table approver_matrix", "field region", "field category", "field amount"):
+        assert what in out.added
+    assert {"op": "add", "path": "/rules", "value": src["rules"]} in out.patch
+
+
+def test_a_rule_table_the_draft_has_otherwise_is_renamed_with_its_readers() -> None:
+    import jsonpatch
+
+    from zm_schema import validate
+
+    src = _capex()
+    doc = copy.deepcopy(src)
+    doc["rules"]["approver_matrix"]["rows"][2]["then"]["level"] = "finance__L1"
+    pick = SimpleNamespace(flow="capex", stage=None)
+    into = SimpleNamespace(flow="capex2", after=[])
+    with pytest.raises(Exception, match="approver_matrix"):
+        fragments.plan(doc, src, pick, into, None)
+    out = fragments.plan(doc, src, pick, into, "p")
+    assert out.remaps["approver_matrix"] == "p_approver_matrix"
+    merged = jsonpatch.apply_patch(doc, out.patch)
+    assert merged["rules"]["p_approver_matrix"] == src["rules"]["approver_matrix"]
+    pick_step, confirm, decision = merged["flows"][1]["stages"][0]["tasks"]
+    assert pick_step["rule"] == "p_approver_matrix"
+    assert confirm["approval"]["chain"][0]["approver"]["rule"] == "p_approver_matrix"
+    assert decision["branches"][0]["when"]["rule"] == "p_approver_matrix"
+    assert validate(merged) == []
+
+
+def test_a_copied_watchs_typed_rule_reads_the_renamed_fields() -> None:
+    """Review of issue 249: a watch's `when` is a typed rule, so a watched field the import
+    renames is renamed in it too (nested, and as a `{field}` value), as in a notice's
+    `from_field`, a route's typed `when` and the fields the copy brings."""
+    d = {"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}
+    when = {
+        "all": [
+            {"field": "amt", "op": "gt", "value": 1},
+            {"not": {"field": "amt", "op": "gt", "value": {"field": "lim"}}},
+        ]
+    }
+    src = {
+        "org": {"departments": [d]},
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {
+                        "key": "s",
+                        "department": "d",
+                        "tasks": [
+                            {
+                                "id": "a",
+                                "performer": {"initiator": True},
+                                "form": "frm",
+                                "route": [{"when": {"field": "amt", "op": "is_set"}, "to": "a"}],
+                            }
+                        ],
+                        "watch": [
+                            {
+                                "key": "w",
+                                "when": when,
+                                "then": {
+                                    "notify": [{"to": {"from_field": "who"}, "channel": "email"}]
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "fields": {
+            "amt": {"type": "number"},
+            "lim": {"type": "number"},
+            "who": {"type": "user"},
+        },
+        "forms": {"frm": {"sections": [{"rows": [[{"field": "amt"}]]}]}},
+    }
+    doc = {
+        "org": {"departments": [d]},
+        "flows": [{"key": "g", "stages": []}],
+        "fields": {"amt": {"type": "currency"}, "who": {"type": "text"}},
+    }
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    out = fragments.plan(doc, src, pick, SimpleNamespace(flow="g", after=[]), "b")
+    new = out.patch[-1]["value"]
+    watch = new["watch"][0]
+    assert watch["when"] == {
+        "all": [
+            {"field": "b_amt", "op": "gt", "value": 1},
+            {"not": {"field": "b_amt", "op": "gt", "value": {"field": "lim"}}},
+        ]
+    }
+    assert watch["then"]["notify"][0]["to"] == {"from_field": "b_who"}
+    assert new["tasks"][0]["route"][0]["when"] == {"field": "b_amt", "op": "is_set"}
+    added = {p["path"] for p in out.patch}
+    assert {"/fields/b_amt", "/fields/lim", "/fields/b_who"} <= added
+    assert src["flows"][0]["stages"][0]["watch"][0]["when"] == when  # the source is untouched
+
+
+def test_a_copied_watch_gets_the_prefix_and_brings_whom_it_notifies(held: SimpleNamespace) -> None:  # noqa: F811
+    """Issue 249: watch keys are unique in the document, so a copy's are renamed with its step;
+    the roles, levels and fields a watch reads or notifies come with it."""
+    stage(held.doc, "pe_budget")["watch"] = [copy.deepcopy(WATCH)]
+    done = call(
+        held,
+        "import_fragment",
+        args(
+            {"draft": True},
+            {"stage": {"flow": "store_launch", "key": "pe_budget"}},
+            {"flow": "store_launch", "after": []},
+            "b",
+        ),
+    )
+    assert done["ok"], done
+    copied = held.doc["flows"][0]["stages"][-1]["watch"][0]
+    assert (copied["key"], copied["then"]["add_step"]["id"]) == ("b_civil_high", "b_cfo_ok")
+    needs = fragments._Needs(held.doc)
+    needs.watch(
+        {
+            "key": "k",
+            "when": {"all": [{"field": "bud_civil", "op": "gt", "value": 1}]},
+            "then": {"notify": [{"to": {"department": "legal", "level": 2}, "channel": "email"}]},
+        }
+    )
+    assert needs.fields == ["bud_civil"] and needs.levels == [("legal", 2)]
+
+
+def test_a_for_each_brings_its_list_field_and_follows_its_rename() -> None:
+    """Issue 218: the block's field is needed, and renamed with it on a collision."""
+    task = {"id": "a", "performer": {"initiator": True}}
+    each = {
+        "key": "e",
+        "for_each": "stores",
+        "steps": [{"id": "b", "performer": {"initiator": True}}],
+    }
+    src = {
+        "org": {"departments": [{"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}]},
+        "flows": [{"key": "f", "stages": [{"key": "s", "department": "d", "tasks": [task, each]}]}],
+        "fields": {"stores": {"type": "multi_select", "options": [{"id": "x", "label": "X"}]}},
+        "forms": {},
+    }
+    doc = copy.deepcopy(src)
+    doc["fields"]["stores"] = {"type": "text"}  # another field of the same key
+    doc["flows"][0]["stages"] = []
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    into = SimpleNamespace(flow="f", after=[])
+    out = fragments.plan(doc, src, pick, into, "p")
+    assert out.remaps["stores"] == "p_stores"
+    assert out.patch[-1]["value"]["tasks"][1]["for_each"] == "p_stores"
+
+
+def test_a_copied_wait_steps_id_is_renamed_on_a_collision() -> None:
+    """Issues 220 and 228 together: a wait's id is a step id like a rule step's, so a copy whose
+    wait id the draft has already gets the prefix."""
+    wait = {"id": "w", "name": "Wait", "wait": {"after": "P1D"}}
+    task = {"id": "a", "performer": {"initiator": True}}
+    src = {
+        "org": {"departments": [{"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}]},
+        "flows": [{"key": "f", "stages": [{"key": "s", "department": "d", "tasks": [wait, task]}]}],
+        "fields": {},
+        "forms": {},
+    }
+    doc = copy.deepcopy(src)
+    doc["flows"][0]["stages"][0]["key"] = "other"
+    doc["flows"][0]["stages"][0]["tasks"] = [copy.deepcopy(wait)]
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    out = fragments.plan(doc, src, pick, SimpleNamespace(flow="f", after=[]), "p")
+    assert [t["id"] for t in out.patch[-1]["value"]["tasks"]] == ["p_w", "a"]

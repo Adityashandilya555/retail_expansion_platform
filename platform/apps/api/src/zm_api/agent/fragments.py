@@ -5,10 +5,11 @@ makes it undoable), so an invalid import changes nothing.
 
 Copied with the pick: every task's form and the fields of those forms; the fields rules
 (`route`, `skip_if`) and performers read; the departments and roles it names, only when the
-draft lacks them (an existing key is reused, never remapped); a sub-flow a pick uses. An id
-(stage, task, field, form, sub-flow) the draft has already with a *different* definition is
-renamed `<prefix>_<id>` everywhere the copy refers to it; a field, form or sub-flow with the same
-definition is reused.
+draft lacks them (an existing key is reused, never remapped); a sub-flow a pick uses; the rule
+tables (#228) its rule steps, approvers and conditions name, with their input fields and the
+groups they give. An id (stage, task, field, form, sub-flow, rule table) the draft has already
+with a *different* definition is renamed `<prefix>_<id>` everywhere the copy refers to it; a
+field, form, sub-flow or rule table with the same definition is reused.
 """
 
 import copy
@@ -20,7 +21,7 @@ from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_compiler.compile import IDENT
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import blocks_in, is_block, sequences, tasks_in
+from zm_schema.blocks import blocks_in, is_block, sequences, stage_steps, steps_in, tasks_in
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -45,11 +46,13 @@ class _Maps:
     subflows: dict[str, str]
     stages: dict[str, str]
     tasks: dict[str, str]
+    rules: dict[str, str]
+    watches: dict[str, str]
 
 
 def _tasks(stage: Doc) -> list[Doc]:
     """Every task of a stage, those in blocks (#215) included."""
-    return list(tasks_in(stage["tasks"]))
+    return list(tasks_in(stage_steps(stage)))
 
 
 _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\b[a-z][a-z0-9_]*\b""")
@@ -57,16 +60,61 @@ _TOKEN = re.compile(r"""'[^']*'|"[^"]*"|\b[a-z][a-z0-9_]*\b""")
 
 
 def _idents(rule: Any) -> list[str]:
-    """The identifiers of a rule, never those inside a string literal."""
+    """The identifiers of a JUEL rule, never those inside a string literal."""
     if not isinstance(rule, str):
         return []
     return [m for m in _TOKEN.findall(rule) if IDENT.fullmatch(m)]
 
 
+def _rule_fields(rule: Any) -> list[str]:
+    """The fields a rule reads: the identifiers of a JUEL one (a formula, a v1 rule), or of a
+    typed `Condition` its `{field}` leaves, a `{field}` value and a `legacy` rule's, nested in
+    all/any/not."""
+    if isinstance(rule, str):
+        return _idents(rule)
+    if not isinstance(rule, dict):
+        return []
+    out = [rule["field"]] if isinstance(rule.get("field"), str) else []
+    for c in [*(rule.get("all") or []), *(rule.get("any") or []), rule.get("not")]:
+        out += _rule_fields(c)
+    if isinstance(rule.get("value"), dict):
+        out += _rule_fields(rule["value"])
+    return out + _idents(rule.get("legacy"))
+
+
 def _sub(rule: Any, fields: dict[str, str]) -> Any:
-    if not isinstance(rule, str) or not fields:
+    """`rule` with the fields of `fields` renamed, wherever `_rule_fields` finds them."""
+    if not fields:
         return rule
-    return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
+    if isinstance(rule, str):
+        return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
+    if not isinstance(rule, dict):
+        return rule
+    out = dict(rule)
+    if isinstance(out.get("field"), str):
+        out["field"] = fields.get(out["field"], out["field"])
+    for key in ("all", "any"):
+        if isinstance(out.get(key), list):
+            out[key] = [_sub(c, fields) for c in out[key]]
+    for key, kind in (("not", dict), ("value", dict), ("legacy", str)):
+        if isinstance(out.get(key), kind):
+            out[key] = _sub(out[key], fields)
+    return out
+
+
+def _rule_refs(node: Any) -> list[Doc]:
+    """Every rule step, rule approver and rule-output condition (#228) in `node`: the dicts
+    naming a rule table under `rule`."""
+    out, stack = [], [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, list):
+            stack += x
+        elif isinstance(x, dict):
+            if isinstance(x.get("rule"), str):
+                out.append(x)
+            stack += x.values()
+    return out
 
 
 def _performers(value: Any) -> list[Doc]:
@@ -84,6 +132,7 @@ class _Needs:
         self.roles: list[str] = []
         self.levels: list[tuple[str, int]] = []
         """(department, level) pairs the pick names."""
+        self.rules: list[str] = []
         self._depts = {d["key"] for d in src["org"]["departments"]}
         self._roles = {r["key"]: r for r in src["org"].get("roles", [])}
 
@@ -116,10 +165,29 @@ class _Needs:
             self.department(str(a).split(":")[0])
 
     def rule(self, rule: Any) -> None:
-        for name in _idents(rule):
+        for name in _rule_fields(rule):
             self.field(name)
-        if isinstance(rule, dict):
-            self.level(rule.get("initiator_at_least", {}))
+        stack = [rule]
+        while stack:  # an `initiator_at_least` level, nested in all/any/not too
+            c = stack.pop()
+            if isinstance(c, dict):
+                self.level(c.get("initiator_at_least") or {})
+                stack += [*(c.get("all") or []), *(c.get("any") or []), c.get("not")]
+
+    def rule_table(self, key: str) -> None:
+        table = self.src.get("rules", {}).get(key)
+        if table is None or key in self.rules:
+            return
+        self.rules.append(key)
+        for name in table["inputs"]:
+            self.field(name)
+        groups = {o["key"] for o in table["outputs"] if o["type"] == "group"}
+        for row in table["rows"]:
+            for g in (str(row["then"].get(o, "")) for o in groups):
+                if g.startswith("role__"):
+                    self.role(g.removeprefix("role__"))
+                elif (d := g.rpartition("__L"))[1] and d[2].isdigit():
+                    self.level({"department": d[0], "level": int(d[2])})
 
     def form(self, key: Any) -> None:
         form = self.src.get("forms", {}).get(key)
@@ -151,6 +219,18 @@ class _Needs:
         for b in blocks_in(stage["tasks"]):  # a decision's branch rules (#215)
             for br in b.get("branches", []):
                 self.rule(br.get("when"))
+            self.field(b.get("for_each"))  # issue 218: the list it runs over
+        for ref in _rule_refs(stage):
+            self.rule_table(ref["rule"])
+        for w in stage.get("watch", []):
+            self.watch(w)
+
+    def watch(self, w: Doc) -> None:
+        """A watch's rule and whom it notifies (issue 249); its step is one of `_tasks`."""
+        self.rule(w.get("when"))
+        for n in (w.get("then") or {}).get("notify") or []:
+            if isinstance(n.get("to"), dict):
+                self.performer(n["to"])
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -158,6 +238,8 @@ class _Needs:
         by = (flow.get("reassign") or {}).get("by")
         for p in _performers(by):
             self.performer(p)
+        for w in flow.get("watch", []):
+            self.watch(w)
 
     def close_fields(self) -> None:
         """Fields a copied field reads (`seed_from`, a computed `formula`)."""
@@ -179,7 +261,35 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
         out["after"] = [m.stages.get(k, k) for k in out.get("after", [])]
     for t in _tasks(out) if "tasks" in out else []:
         _rename_task(t, m)
+    for step in steps_in(out.get("tasks")):
+        if "start_case" in step or "rule" in step or "wait" in step:  # steps, not tasks
+            step["id"] = m.tasks.get(step["id"], step["id"])
+    for ref in _rule_refs(out):
+        ref["rule"] = m.rules.get(ref["rule"], ref["rule"])
+    for w in out.get("watch", []):
+        _rename_watch(w, m)
+    for b in blocks_in(out["tasks"]) if "tasks" in out else []:
+        if "for_each" in b:  # issue 218
+            b["for_each"] = m.fields.get(b["for_each"], b["for_each"])
     return out
+
+
+def _rename_watch(w: Doc, m: _Maps) -> None:
+    """Its key, the fields its typed rule reads, a notice's `from_field` (its step is a task)."""
+    w["key"] = m.watches.get(w["key"], w["key"])
+    w["when"] = _sub(w["when"], m.fields)
+    for n in (w.get("then") or {}).get("notify") or []:
+        _rename_performer(n.get("to"), m)
+
+
+def _watch_keys(doc: Doc) -> set[str]:
+    """Every watch key of a draft: they are unique in the whole document."""
+    units = [*doc["flows"], *(doc.get("subflows") or {}).values()]
+    return {
+        w["key"]
+        for u in units
+        for w in [*u.get("watch", []), *(w for s in u["stages"] for w in s.get("watch", []))]
+    }
 
 
 def _rename_task(t: Doc, m: _Maps) -> None:
@@ -283,6 +393,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
         for item in items:
             if is_block(item):
                 ends = [walk(seq, before) for seq in sequences(item)]
+                if "for_each" in item:  # issue 218: with no items, none of it ran
+                    continue
                 before = set.intersection(*ends) if "branches" in item else before.union(*ends)
             elif "start_case" not in item and "wait" not in item:
                 keep = [k for k in item.get("show", []) if k in before]
@@ -375,7 +487,8 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     collided: list[str] = []
     have_fields, have_forms = doc.get("fields", {}), doc.get("forms", {})
     have_subs = doc.get("subflows") or {}
-    maps = _Maps({}, {}, {}, {}, {})
+    have_rules = doc.get("rules") or {}
+    maps = _Maps({}, {}, {}, {}, {}, {}, {})
 
     def taken(kind: dict[str, str], old: str) -> None:
         collided.append(old)
@@ -388,6 +501,9 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         form = _rename_form(src["forms"][key], maps.fields)
         if key in have_forms and have_forms[key] != form:
             taken(maps.forms, key)
+    for key in needs.rules:
+        if key in have_rules and have_rules[key] != _rename_table(src["rules"][key], maps):
+            taken(maps.rules, key)
     reused: set[str] = set()
     for key, sub in used.items():
         renamed = {**sub, "stages": [_rename_stage(s, maps, after=False) for s in sub["stages"]]}
@@ -396,14 +512,22 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         elif key in have_subs:
             taken(maps.subflows, key)
     stage_keys = {k for f in doc["flows"] for k in _keys(doc, f)}
-    task_ids = {t["id"] for f in doc["flows"] for s in flat_stages(doc, f) for t in _tasks(s)}
+    # a rule, wait or start-case step's id is a task id too (#228), and so is a watch's step's
+    task_ids = {
+        t["id"] for f in doc["flows"] for s in flat_stages(doc, f) for t in steps_in(stage_steps(s))
+    }
     fresh = list(entries) + [s for k, sub in used.items() if k not in reused for s in sub["stages"]]
     for s in fresh:
         if s["key"] in stage_keys:
             taken(maps.stages, s["key"])
-        for t in _tasks(s) if "tasks" in s else []:
+        for t in steps_in(stage_steps(s)):
             if t["id"] in task_ids:
                 taken(maps.tasks, t["id"])
+    watch_keys = _watch_keys(doc)
+    picked = flow.get("watch", []) if pick.flow is not None else []
+    for w in [*picked, *(w for s in fresh for w in s.get("watch", []))]:
+        if w["key"] in watch_keys:
+            taken(maps.watches, w["key"])
     if collided and not prefix:
         raise Conflict(f"These ids exist already: {', '.join(collided)}. Pass a prefix")
     # a generated name must be free too: an `add` would replace what is there
@@ -411,8 +535,10 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         (maps.fields, have_fields),
         (maps.forms, have_forms),
         (maps.subflows, have_subs),
+        (maps.rules, have_rules),
         (maps.stages, stage_keys),
         (maps.tasks, task_ids),
+        (maps.watches, watch_keys),
     )
     clash = [new for kind, have in existing for new in kind.values() if new in have]
     if clash:
@@ -437,6 +563,11 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         for k, sub in used.items()
         if k not in reused
     }
+    rules = {
+        maps.rules.get(k, k): _rename_table(src["rules"][k], maps)
+        for k in needs.rules
+        if k not in have_rules or k in maps.rules
+    }
     new_entries = [_rename_stage(e, maps, after=pick.flow is not None) for e in entries]
     depts = [d for d in src["org"]["departments"] if d["key"] in needs.departments]
     have_depts = {d["key"] for d in doc["org"]["departments"]}
@@ -455,6 +586,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         ("fields", fields, doc.get("fields")),
         ("forms", forms, doc.get("forms")),
         ("subflows", subflows, doc.get("subflows")),
+        ("rules", rules, doc.get("rules")),
     ):
         if values and have is None:
             patch.append({"op": "add", "path": f"/{section}", "value": values})
@@ -466,6 +598,8 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         new_flow["key"] = into.flow
         new_flow["start"] = _rename_start(start, maps)  # type: ignore[arg-type]
         new_flow["stages"] = new_entries
+        for w in new_flow.get("watch", []):
+            _rename_watch(w, maps)
         patch.append({"op": "add", "path": "/flows/-", "value": new_flow})
     else:
         for e in new_entries:
@@ -480,8 +614,17 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         + [f"department {d['key']}" for d in new_depts]
         + [f"role {r['key']}" for r in new_roles]
         + [f"subflow {k}" for k in subflows]
+        + [f"rule table {k}" for k in rules]
     )
-    remaps = {**maps.fields, **maps.forms, **maps.subflows, **maps.stages, **maps.tasks}
+    remaps = {
+        **maps.fields,
+        **maps.forms,
+        **maps.subflows,
+        **maps.rules,
+        **maps.stages,
+        **maps.tasks,
+        **maps.watches,
+    }
     return Imported(patch, added, {k: v for k, v in remaps.items() if k != v}, dropped)
 
 
@@ -498,6 +641,12 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
         out["seed_from"] = m.fields.get(out["seed_from"], out["seed_from"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
+    return out
+
+
+def _rename_table(table: Doc, m: _Maps) -> Doc:
+    out = copy.deepcopy(table)
+    out["inputs"] = [m.fields.get(k, k) for k in out["inputs"]]
     return out
 
 

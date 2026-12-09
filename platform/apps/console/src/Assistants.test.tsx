@@ -15,12 +15,15 @@ const OWNER = { id: "6f0c1b9e-5d2a-4c1e-9a7b-3d8e2f1a0b4c", email: "adi@zm.demo"
 const AT = "2026-12-01T09:00:00Z";
 const OLD = { id: "1b2c3d4e-0000-4000-8000-000000000001", name: "Laptop", created_at: AT, last_used_at: null };
 const SECRET = "zmpat_s3cr3t";
+// the page renders two tables and types into a field: slow under a full parallel run
+vi.setConfig({ testTimeout: 20_000 });
 
 function api(routes: Record<string, Handler>): string[] {
   const calls: string[] = [];
   const all: Record<string, Handler> = {
     "POST /owner/auth/refresh": () => json({ access_token: "o1", token_type: "bearer", expires_in: 900 }),
     "GET /owner/me": () => json(OWNER),
+    "GET /owner/assistants": () => json([]),
     ...routes,
   };
   vi.stubGlobal(

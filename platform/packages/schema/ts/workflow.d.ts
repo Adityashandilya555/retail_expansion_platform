@@ -27,6 +27,12 @@ export interface WorkflowV1 {
    */
   kpi_scope?: ("viewer" | "client" | "switchable") | null;
   date_rules?: DateRule[];
+  /**
+   * Rule tables (#228): matrices such as region × category × amount → approver level.
+   */
+  rules?: {
+    [k: string]: RuleTable;
+  };
 }
 export interface Org {
   /**
@@ -114,6 +120,11 @@ export interface Flow {
    * `[]`: nobody.
    */
   notify?: NotifyRule[] | null;
+  /**
+   * Watch rules over the whole flow (issue 249): each runs in the stages that can change a
+   * field it reads. Notify only: a step needs a stage's watch.
+   */
+  watch?: Watch[];
 }
 export interface CaseCode {
   /**
@@ -175,8 +186,8 @@ export interface Stage {
    * @minItems 1
    */
   tasks: [
-    Task | Parallel | Decision | StartCaseStep | WaitStep,
-    ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
   ];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
@@ -196,10 +207,15 @@ export interface Stage {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
   sets_status?: StageStatuses | null;
+  /**
+   * Watch rules while this stage runs (issue 249).
+   */
+  watch?: Watch[];
 }
 export interface Task {
   id: string;
@@ -222,6 +238,7 @@ export interface Task {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
@@ -290,7 +307,7 @@ export interface Approval {
   sets_status?: ApprovalStatuses | null;
 }
 export interface ApprovalStep {
-  approver: DeptLevel | RelativeApprover | FieldApprover;
+  approver: DeptLevel | RelativeApprover | FieldApprover | RuleApprover;
   /**
    * The step runs only when this holds (#217); null: always.
    */
@@ -304,9 +321,24 @@ export interface ApprovalStep {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
+  /**
+   * Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+   * group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+   * is a different person; a reject or a send-back by any one of them ends the step.
+   */
+  mode?: "one" | "all" | "at_least";
+  /**
+   * `all` and `at_least`: how many people decide.
+   */
+  of?: number | null;
+  /**
+   * `at_least`: how many approvals are enough, at most `of`.
+   */
+  k?: number | null;
 }
 export interface DeptLevel {
   department: string;
@@ -324,6 +356,16 @@ export interface FieldApprover {
    * A `user`-type field filled by the approved task or earlier.
    */
   from_field: string;
+}
+export interface RuleApprover {
+  /**
+   * A `rules` table whose `rule` step runs before the approval (#228).
+   */
+  rule: string;
+  /**
+   * Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to.
+   */
+  output: string;
 }
 export interface FieldCondition {
   field: string;
@@ -375,6 +417,7 @@ export interface AllOf {
       | InitiatorInRule
       | OutcomeRule
       | StageRule
+      | RuleOutputRule
       | LegacyRule
     ),
     ...(
@@ -386,6 +429,7 @@ export interface AllOf {
       | InitiatorInRule
       | OutcomeRule
       | StageRule
+      | RuleOutputRule
       | LegacyRule
     )[]
   ];
@@ -404,6 +448,7 @@ export interface AnyOf {
       | InitiatorInRule
       | OutcomeRule
       | StageRule
+      | RuleOutputRule
       | LegacyRule
     ),
     ...(
@@ -415,6 +460,7 @@ export interface AnyOf {
       | InitiatorInRule
       | OutcomeRule
       | StageRule
+      | RuleOutputRule
       | LegacyRule
     )[]
   ];
@@ -429,6 +475,7 @@ export interface NotOf {
     | InitiatorInRule
     | OutcomeRule
     | StageRule
+    | RuleOutputRule
     | LegacyRule;
 }
 export interface InitiatorAtLeastRule {
@@ -458,6 +505,17 @@ export interface OutcomeRef {
 export interface StageRule {
   stage: string;
   is: "completed" | "rejected" | "skipped";
+}
+/**
+ * An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.
+ */
+export interface RuleOutputRule {
+  /**
+   * The key of a `rules` table; a `rule` step for it runs before this point.
+   */
+  rule: string;
+  output: string;
+  is: boolean | number | string;
 }
 export interface LegacyRule {
   /**
@@ -536,6 +594,7 @@ export interface Route {
     | InitiatorInRule
     | OutcomeRule
     | StageRule
+    | RuleOutputRule
     | LegacyRule;
   to: string;
   label: string;
@@ -550,6 +609,7 @@ export interface PriorityRule {
     | InitiatorInRule
     | OutcomeRule
     | StageRule
+    | RuleOutputRule
     | LegacyRule;
   then: "low" | "normal" | "high" | "urgent";
   otherwise?: "low" | "normal" | "high" | "urgent";
@@ -566,16 +626,16 @@ export interface Parallel {
    */
   lanes: [
     [
-      Task | Parallel | Decision | StartCaseStep | WaitStep,
-      ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
     ],
     [
-      Task | Parallel | Decision | StartCaseStep | WaitStep,
-      ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
     ],
     ...[
-      Task | Parallel | Decision | StartCaseStep | WaitStep,
-      ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+      Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+      ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
     ][]
   ];
 }
@@ -592,7 +652,7 @@ export interface Decision {
    * @minItems 1
    */
   branches: [Branch, ...Branch[]];
-  otherwise?: (Task | Parallel | Decision | StartCaseStep | WaitStep)[];
+  otherwise?: (Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[];
 }
 export interface Branch {
   label: string;
@@ -605,13 +665,14 @@ export interface Branch {
     | InitiatorInRule
     | OutcomeRule
     | StageRule
+    | RuleOutputRule
     | LegacyRule;
   /**
    * @minItems 1
    */
   steps: [
-    Task | Parallel | Decision | StartCaseStep | WaitStep,
-    ...(Task | Parallel | Decision | StartCaseStep | WaitStep)[]
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
   ];
 }
 /**
@@ -639,6 +700,25 @@ export interface StartCase {
   wait?: boolean;
 }
 /**
+ * The steps once per item of a list, every item at once (issue 218); the stage goes on once
+ * each item's steps are done. Its steps can't jump out of the block.
+ */
+export interface ForEachBlock {
+  key: string;
+  /**
+   * A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+   * field filled before the block.
+   */
+  for_each: string;
+  /**
+   * @minItems 1
+   */
+  steps: [
+    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
+  ];
+}
+/**
  * A step with no performer: the stage waits until a date, or for a while (issue 220).
  */
 export interface WaitStep {
@@ -657,11 +737,65 @@ export interface WaitFor {
   after?: string | null;
 }
 /**
+ * A step with no performer: the engine looks the case up in a rule table (#228).
+ */
+export interface RuleStep {
+  id: string;
+  name: string;
+  /**
+   * The key of a `rules` table.
+   */
+  rule: string;
+}
+/**
  * Each a key of the flow's `statuses` (#231).
  */
 export interface StageStatuses {
   start?: string | null;
   end?: string | null;
+}
+/**
+ * React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage
+ * runs, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's
+ * process (a flow's watch: of each stage whose forms fill a field it reads).
+ */
+export interface Watch {
+  key: string;
+  /**
+   * Fields only: no outcome, stage or initiator rule.
+   */
+  when:
+    | FieldCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | RuleOutputRule
+    | LegacyRule;
+  then: WatchThen;
+  /**
+   * Fire each time a write leaves the rule holding, not once per case; needs a `when` that
+   * reads one field.
+   */
+  repeat?: boolean;
+}
+/**
+ * What a watch does when its rule starts to hold: exactly one of these.
+ */
+export interface WatchThen {
+  /**
+   * A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+   * watch only; its outcomes and routes stay within it (no `to` a task, no `@end`).
+   */
+  add_step?: Task | null;
+  notify?: [WatchNotice, ...WatchNotice[]] | null;
+}
+export interface WatchNotice {
+  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  channel: "email" | "in_app";
 }
 export interface SubflowUse {
   /**
@@ -837,6 +971,7 @@ export interface FieldDef {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
@@ -853,6 +988,7 @@ export interface FieldDef {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
@@ -958,6 +1094,7 @@ export interface Section {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
@@ -974,6 +1111,7 @@ export interface Section {
         | InitiatorInRule
         | OutcomeRule
         | StageRule
+        | RuleOutputRule
         | LegacyRule
       )
     | null;
@@ -1187,4 +1325,66 @@ export interface DateRule {
    * Show the new case as started from the source case.
    */
   link?: boolean;
+}
+/**
+ * A decision table (#228): compiled to DMN and deployed with the release; a `rule` step
+ * looks a case up in it and sets `<key>__<output>` for each output.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z][A-Za-z0-9_]{0,63}$".
+ */
+export interface RuleTable {
+  name: string;
+  /**
+   * Field keys, filled before every `rule` step of the table.
+   *
+   * @minItems 1
+   */
+  inputs: [string, ...string[]];
+  /**
+   * @minItems 1
+   */
+  outputs: [RuleOutput, ...RuleOutput[]];
+  /**
+   * `first`: the first row that matches wins. `unique`: rows may not overlap.
+   */
+  hit?: "first" | "unique";
+  /**
+   * @minItems 1
+   */
+  rows: [RuleRow, ...RuleRow[]];
+}
+export interface RuleOutput {
+  key: string;
+  /**
+   * `group`: an Operaton candidate group (`<dept>__L<n>` or `role__<key>`), for an approver.
+   */
+  type: "text" | "number" | "yes_no" | "select" | "group";
+  /**
+   * select: the values a row may give.
+   */
+  options?: Option[] | null;
+}
+export interface RuleRow {
+  /**
+   * One cell per input, in the table's input order.
+   */
+  when: RuleCell[];
+  /**
+   * Every output's value.
+   */
+  then: {
+    [k: string]: boolean | number | string;
+  };
+}
+/**
+ * A test of one input: a #214 op (which ones suit which field type:
+ * `zm_schema.rules.CELL_OPS`) or `any`; never free FEEL.
+ */
+export interface RuleCell {
+  op?: "any" | "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between" | "in" | "not_in" | "is_true" | "is_false";
+  /**
+   * As a condition's: absent for `any` and the `is_*` ops.
+   */
+  value?: number | number | string | (number | number)[] | string[] | null;
 }

@@ -1,7 +1,9 @@
 """`/mcp` (S3-05, #179): the agent's draft tools for an outside assistant (Claude, ChatGPT).
 
 MCP Streamable HTTP, stateless, answering JSON. A platform owner signs in with a personal access
-token (`zm_api.owner_tokens`); anything else is 401 before any tool runs. The tools are
+token (`zm_api.owner_tokens`) or, from a claude.ai or ChatGPT connector, an OAuth access token
+(`zm_api.mcp_oauth`, S3-06); anything else is 401 before any tool runs, and its WWW-Authenticate
+names the protected-resource metadata that starts the OAuth sign-in. The tools are
 `list_clients`, every tool in `agent.tools` with one more argument, `client_id`, and
 `preview_link`. A call goes through `agent.tools.call` as the dock's do, with the same validation,
 change log (its `tool` is `mcp:<tool>`, its author the owner) and undo. There is no publish tool:
@@ -25,7 +27,7 @@ from sqlalchemy import text
 from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 
-from zm_api import drafts, owner_tokens, settings, templates
+from zm_api import drafts, mcp_oauth, owner_tokens, settings, templates
 from zm_api.agent import tools
 from zm_api.auth import RateLimit
 from zm_api.context import ClientContext
@@ -265,19 +267,27 @@ class Endpoint:
         request = Request(scope)
         scheme, _, raw = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not raw:
-            raise Unauthorized("Send an owner token: Authorization: Bearer zmpat_…")
+            raise _unauthorized("Sign in, or send an owner token: Authorization: Bearer zmpat_…")
         if not self.ip_limit.allow(request.client.host if request.client else "-"):
             raise TooManyRequests(retry_after=60)
         owner = await owner_for_token(request, raw.strip())
         if owner is None:
-            raise Unauthorized("This token isn't valid, or was revoked")
+            raise _unauthorized("This token isn't valid, or was revoked", "invalid_token")
         if not self.limit.allow(str(owner.token_id)):
             raise TooManyRequests(retry_after=60)
         scope.setdefault("state", {})[_OWNER] = owner
         await self.manager.handle_request(scope, receive, send)
 
 
+def _unauthorized(detail: str, error: str | None = None) -> Unauthorized:
+    found = Unauthorized(detail)
+    found.headers = {"WWW-Authenticate": mcp_oauth.challenge(error)}
+    return found
+
+
 async def owner_for_token(request: Request, raw: str) -> TokenOwner | None:
+    if raw.startswith(mcp_oauth.ACCESS_PREFIX):
+        return await mcp_oauth.verify(request, raw)
     if not raw.startswith(owner_tokens.PREFIX):  # never a token: no connection for it
         return None
     async with request.app.state.platform.engine().begin() as conn:

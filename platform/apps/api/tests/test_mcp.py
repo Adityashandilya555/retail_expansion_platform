@@ -318,7 +318,7 @@ async def test_a_fire_noc_slot_over_mcp_is_the_docks_change_and_undoes_in_the_co
         assert bad.is_error and _found(bad)["errors"]  # the dock's problems, nothing written
         assert vault_sql("pilot", "select workflow from app.drafts") == before
         added = _found(await client.call_tool("add_document_slot", {**sha, **slot}))
-        chain = [{"department": "legal", "level": 2}]
+        chain = [{"department": "legal", "level": 2, "mode": "one", "of": 1, "k": 1}]
         approve = {"task_id": "legal_licensing", "chain": chain, "send_back_to": []}  # #52
         sha["draft_sha256"] = added["draft_sha256"]
         approved = await client.call_tool(

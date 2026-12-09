@@ -24,6 +24,7 @@ from zm_schema.models import (
     LegacyRule,
     NotOf,
     OutcomeRule,
+    RuleOutputRule,
     StageRule,
 )
 
@@ -87,6 +88,11 @@ def juel(
     if isinstance(cond, StageRule):  # unset after a repair skip or a migration: read null-safe
         var = literal(_name(cond.stage + "_result"))
         return f"(execution.getVariable({var}) == {literal(cond.is_)})"
+    if isinstance(cond, RuleOutputRule):  # unset when no `rule` step ran on this path (#228)
+        var = literal(_name(f"{cond.rule}__{cond.output}"))
+        x = cond.is_
+        value = ("true" if x else "false") if isinstance(x, bool) else literal(x)
+        return f"(execution.getVariable({var}) == {value})"
     if isinstance(cond, LegacyRule):
         return f"({cond.legacy})"  # a v1 rule of a live release, emitted as it always was
     assert isinstance(cond, FieldCondition)

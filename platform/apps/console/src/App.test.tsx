@@ -33,7 +33,7 @@ function api(routes: Record<string, Handler>): string[] {
 }
 
 const NO_CHANGES = { added: [], removed: [], changed: [] };
-const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, blocks: [], theme: null, accent: null };
+const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, blocks: [], theme: null, accent: null };
 
 /** An owner signed in with the refresh cookie, a quartz draft for the client (valid, unchanged vs
  * live), plus `routes`. */

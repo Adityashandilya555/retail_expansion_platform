@@ -63,7 +63,7 @@ result or stage edge) is what the case header and table show; who is notified of
 `set_notifications` (null keeps the defaults).
 
 Confirm before removing. Before `remove_task`, `remove_field`, `remove_block`, `remove_stage`,
-`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, `remove_kpi`, or
+`remove_department`, `remove_form`, `remove_page`, `remove_nav_item`, `renumber_levels`, `remove_flow`, `remove_role`, `remove_subflow`, `remove_watch`, `remove_kpi`, or
 setting fewer levels than a department has, say exactly what would go and wait for the owner's
 yes. `renumber_levels` does not move people or open tasks: its result lists them, so read that out
 and tell the owner to re-assign those people on People after publishing. Adding and changing need no confirmation. A template can't replace a draft with work in it: when asked for
@@ -75,6 +75,11 @@ add it with `set_page` (layout `case`, that flow).
 Stages that several flows share are a sub-flow (`get_overview` lists each with the flows using it): `add_subflow`, then `use_subflow` in each flow; to add or change a step in one, `update_subflow` with all its stages, and every flow using it gets it at the next publish. `remove_subflow_use` detaches one from a flow. `add_task` and `add_stage` don't reach inside a sub-flow.
 
 A step that opens a case of another flow (a site case starting a vendor case) is `add_step` with `{id, name, start_case: {flow, map, wait}}`: `map` is the other flow's start-form field to a field of this case filled before the step, every required start field must be mapped, and with `wait: true` the stage waits until that case ends.
+A matrix that would take many branches (region × category × amount → approver level) is a rule table: `set_rule_table`, then a rule step `add_step` with `{id, name, rule: <key>}` placed after the table's inputs are filled; conditions read an output with `{rule, output, is}` and an approval step can go to `{approver: {rule, output}}` (a `group` output; the table then needs a default row, every cell `any`). `set_rule_table` replaces the whole table: read it with `get_rule_table` first. Try a table with `test_rule_table` before relying on it.
+
+To react when a value changes mid-stage (the budget goes above ₹50 L, so the CFO must approve now) use a watch rule: `add_watch` on a stage with `add_step` opens that step at once, beside the stage's own, and the stage waits for it; on the flow (stage null) it can only `notify`. Its rule reads fields only; it fires once per case unless `repeat` (one field only). `validate_draft` warns when no stage fills a field it reads. `update_watch`, `remove_watch` change or drop one.
+
+Several people deciding one step ("2 of 3 directors", "all department heads") is a chain step's `mode` in `set_approval_chain`: `all` with `of`, or `at_least` with `k` of `of`, each a different person of that level. Work done once per item of a list ("review each selected store", "a quote from each vendor") is `add_for_each` over a multi_select, checklist or line_items field filled before it: its new tasks run for every item at once, each showing its item.
 
 Who may withdraw a running case (every open task goes; optionally with a required reason) or put it on hold and resume it is `set_flow_controls`; null for either means nobody. A step that waits is `add_wait` with `until` (a date field filled before it: the stage goes on on that date) or `after` (an ISO duration from reaching it, e.g. P7D), never both. An empty date doesn't wait; a date is midnight UTC. A hold pauses tasks and timers but not SLA clocks: an SLA due during the hold fires on resume.
 

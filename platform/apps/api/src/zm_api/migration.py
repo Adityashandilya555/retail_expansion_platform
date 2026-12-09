@@ -51,6 +51,7 @@ from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
+from zm_schema.rules import var as rule_var
 
 _PARALLEL = 8
 """Operaton calls in flight at once while reading the cases' activity trees."""
@@ -201,6 +202,9 @@ class Running:
     """Process instance id → its process key: the main process first, then each running stage."""
     ups: dict[str, str] = field(default_factory=dict)
     """`initiator_up_<n>` the new release's relative approvers need (#217), set on the move."""
+    counts: dict[str, int] = field(default_factory=dict)
+    """`<field>_count` of each for-each of the new release (issue 218), set on the move: only a
+    form filling the field sends it, and the case's form may be behind it."""
 
     @property
     def moves(self) -> bool:
@@ -261,6 +265,29 @@ def _required_notes(
     return out
 
 
+def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[str, str]]:
+    """#228: each variable a rule approver of `flow` reads, with its table's name and default
+    row's group: what the approval falls back to when the variable is unset."""
+    out: dict[str, tuple[str, str]] = {}
+    tables = workflow.get("rules") or {}
+    stack = [flow]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+        elif isinstance(node, dict):
+            stack += node.values()
+            table = tables.get(node.get("rule"))
+            if table and "output" in node and "is" not in node:
+                rows = table.get("rows", [])
+                row = next(
+                    (r for r in rows if all(c.get("op", "any") == "any" for c in r["when"])), {}
+                )
+                group = (row.get("then") or {}).get(node["output"], "")
+                out[rule_var(node["rule"], node["output"])] = (table.get("name", ""), group)
+    return out
+
+
 async def _assess(
     operaton: OperatonClient,
     plans: Plans,
@@ -270,6 +297,7 @@ async def _assess(
     instance: Json,
     has: set[str],
     gate: asyncio.Semaphore,
+    counts: dict[str, int] | None = None,
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
     from `old` to `new`."""
@@ -349,6 +377,12 @@ async def _assess(
     out.notes = _required_notes(
         old.workflow.get("fields", {}), new.workflow.get("fields", {}), case.started_version, has
     )
+    out.counts = dict(counts or {})
+    fields = new.workflow.get("fields", {})
+    for name in sorted(set(out.counts) - tasks.count_names(old.workflow)):
+        key = name.removesuffix("_count")
+        label = fields.get(key, {}).get("label", key)
+        out.notes.append(f"A new for-each runs once per item of {label}: {out.counts[name]} now")
     # a relative approver (#217) of the new release: its group, from the initiator's levels then
     new_flow = tasks._flow(new.workflow, case.flow)
     if new_flow is not None and policy.relative_ups(new.workflow, new_flow):
@@ -359,6 +393,16 @@ async def _assess(
             )
         except UnprocessableContent as e:
             out.problems.append(e.detail or str(e))
+    # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
+    # step, its approvals go to the table's default row. A rule step sets its variable in its
+    # stage's own process, which hands it to the case's only when the stage ends
+    holders = [case.process_instance_id, *(c["id"] for c in children)]
+    for name, (table, group) in _rule_approvers(new.workflow, new_flow).items():
+        if all([await operaton.variable(i, name) is None for i in holders]):
+            out.notes.append(
+                f"No step looked up {table} for it: approvals it picks go to {group}, the "
+                "default row, unless a step ahead looks it up"
+            )
     return out
 
 
@@ -411,6 +455,7 @@ async def impact(
     async with ctx.db.connect() as conn:
         olds = {v: await _release(conn, v) for v in sorted({c.release_version for c in found})}
         valued = await _valued(conn, [c.id for c in found])
+        counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
@@ -427,6 +472,7 @@ async def impact(
                     instances[c.process_instance_id],
                     valued.get(c.id, set()),
                     gate,
+                    counts.get(c.id),
                 )
                 for c in mine
             )
@@ -521,8 +567,8 @@ async def start(ctx: ClientContext, from_version: int, codes: list[str], by: UUI
             for instance, key in r.instances.items():
                 by_key.setdefault(key, []).append(instance)
         for r in running.values():  # before the move: the steps it reaches resolve them
-            for instance in r.instances if r.ups else ():
-                await ctx.operaton.set_variables(instance, r.ups)
+            for instance in r.instances if r.ups or r.counts else ():
+                await ctx.operaton.set_variables(instance, {**r.ups, **r.counts})
         batches = []
         error: Exception | None = None
         try:
