@@ -318,7 +318,7 @@ test("issue 244: Mark received sends the event's values by their field types", a
   await user.click(await screen.findByRole("menuitem", { name: "Vendor signed" }));
   const dialog = await screen.findByRole("dialog", { name: "Vendor signed: MX-0001" });
   await user.type(within(dialog).getByLabelText("Signed on"), "2026-12-01");
-  await user.type(within(dialog).getByRole("textbox", { name: "Copies" }), "2");
+  await user.type(within(dialog).getByRole("spinbutton", { name: "Copies" }), "2");
   await user.click(within(dialog).getByRole("button", { name: "Mark received" }));
   await vi.waitFor(() => expect(sent).toHaveLength(1));
   const post = calls.find((c) => c.method === "POST");

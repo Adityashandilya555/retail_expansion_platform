@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Checkbox, Code, Group, Menu, Modal, NumberInput, Select, Stack, Text, Textarea, TextInput, Title } from "@mantine/core";
+import { Anchor, Badge, Button, Checkbox, Code, Group, Menu, Modal, Select, Stack, Text, Textarea, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
@@ -184,7 +184,15 @@ function EventInput({ f, value, set }: { f: Receivable["fields"][number]; value:
   if (f.type === "yes_no") return <Checkbox label={f.label} checked={value === true} onChange={(e) => set(e.currentTarget.checked)} />;
   if (f.type === "select") return <Select label={f.label} data={f.options} value={(value as string) ?? null} onChange={(v) => set(v ?? undefined)} clearable />;
   if (NUMERIC.has(f.type))
-    return <NumberInput label={f.label} value={(value as number) ?? ""} onChange={(v) => set(typeof v === "number" ? v : undefined)} />;
+    // a plain number input: Mantine's NumberInput would pull its chunk into the initial bundle
+    return (
+      <TextInput
+        label={f.label}
+        type="number"
+        value={typeof value === "number" ? String(value) : ""}
+        onChange={(e) => set(e.currentTarget.value === "" ? undefined : Number(e.currentTarget.value))}
+      />
+    );
   const type = f.type === "date" ? "date" : "text";
   return <TextInput label={f.label} type={type} value={(value as string) ?? ""} onChange={(e) => set(e.currentTarget.value || undefined)} />;
 }
