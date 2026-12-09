@@ -799,7 +799,7 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
   const again = within(await screen.findByRole("dialog", { name: "Invite client admin" }));
   expect(again.getByLabelText<HTMLInputElement>(/^Email/).value).toBe("");
   expect(again.queryByRole("textbox", { name: "Invite link" })).toBeNull();
-}, 15000); // a long walk through the client page (its Events section too): 4 s on main, near the default 5 s
+});
 
 test("a VITE_WEB_URL ending in / doesn't double the slash in links to the client app", async () => {
   vi.stubEnv("VITE_WEB_URL", "https://web.zm.test/");

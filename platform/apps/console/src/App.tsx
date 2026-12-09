@@ -2,15 +2,20 @@ import { Center, Loader, Menu } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
 import { useState } from "react";
-import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from "react-router";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { AssistantsPage } from "./Assistants";
+import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { currentOwner, signIn, signOut } from "./session";
 
-/** `/login`: platform owners only (#22). */
+/** Where sign-in returns to: a path in the console only, never another site. */
+const inside = (next: string | null) => (next?.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/");
+
+/** `/login`: platform owners only (#22); back to `next` after (an assistant's sign-in, S3-06). */
 function Login() {
   const navigate = useNavigate();
+  const [search] = useSearchParams();
   const queries = useQueryClient();
   const [pending, setPending] = useState(false);
   return (
@@ -23,7 +28,7 @@ function Login() {
           setPending(false);
           if (error) return notifyError(error);
           queries.clear(); // e.g. a "signed out" answer cached by an earlier visit
-          navigate("/");
+          navigate(inside(search.get("next")));
         }}
       />
     </AuthCard>
@@ -37,12 +42,12 @@ const NAV = [
   { key: "assistants", label: "AI assistants", to: "/assistants" },
 ];
 
-function SignedIn() {
+function SignedIn({ framed = true }: { framed?: boolean }) {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const queries = useQueryClient();
   const owner = useQuery({ queryKey: ["owner"], queryFn: currentOwner });
-  if (owner.data === null) return <Navigate to="/login" replace />;
+  if (owner.data === null) return <Navigate to={pathname === "/" ? "/login" : `/login?next=${encodeURIComponent(pathname + search)}`} replace />;
   if (!owner.data) {
     return (
       <Center mih="100vh">
@@ -50,6 +55,7 @@ function SignedIn() {
       </Center>
     );
   }
+  if (!framed) return <Outlet />;
   return (
     <AppFrame
       clientName="Z-Matrix owner console"
@@ -82,6 +88,9 @@ export function ConsoleApp() {
       <ZmProvider>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route element={<SignedIn framed={false} />}>
+            <Route path="/assistants/authorize" element={<AuthorizeAssistant />} />
+          </Route>
           <Route element={<SignedIn />}>
             <Route path="/" element={<ClientsList />} />
             <Route path="/clients/new" element={<NewClient />} />
