@@ -52,6 +52,7 @@ from zm_schema.models import (
     InitiatorPerformer,
     LegacyRule,
     LevelPerformer,
+    ListSource,
     NotOf,
     OutcomeRule,
     Parallel,
@@ -529,7 +530,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
             err(p, "'sum' is reserved: formulas use it")
-        if f.type in {"select", "multi_select", "checklist"} and not f.options:
+        if (
+            f.type in {"select", "multi_select", "checklist"}
+            and not f.options
+            and (f.options_from is None or f.type == "checklist")
+        ):
             err(join(p, "options"), f"a {f.type} field needs options")
         ids = [o.id for o in f.options or []]
         dupes = sorted({x for x in ids if ids.count(x) > 1})
@@ -1858,7 +1863,126 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
         check_audience(k.visible_to, join(kp, "visible_to"))
 
+    # ── data lists and lookups (S3-56) ──
+    lists_by_key: dict[str, Any] = {}
+    for li, dl in enumerate(doc.lists):
+        lp = join("lists", li)
+        if dl.key in lists_by_key:
+            err(join(lp, "key"), f"duplicate list key '{dl.key}'")
+        lists_by_key[dl.key] = dl
+        cols = [c.key for c in dl.columns]
+        if dupe := next((c for c in cols if cols.count(c) > 1), None):
+            err(join(lp, "columns"), f"duplicate column key '{dupe}'")
+    for key, f in doc.fields.items():
+        p = join("fields", key)
+        lookup_only = {"source": f.source, "show": f.show, "fills": f.fills}
+        if f.type != "lookup":
+            for name, value in lookup_only.items():
+                if value:
+                    err(join(p, name), f"only a lookup field has {name}")
+            if f.allow_self:
+                err(join(p, "allow_self"), "only a lookup field has allow_self")
+        if f.options_from is not None:
+            if f.type not in {"select", "multi_select"}:
+                err(join(p, "options_from"), "only a select or multi_select has options_from")
+            elif f.options:
+                err(join(p, "options"), "options_from replaces options: give one of them")
+            src_list = lists_by_key.get(f.options_from.list)
+            if src_list is None:
+                err(join(p, "options_from.list"), f"unknown list '{f.options_from.list}'")
+            elif f.options_from.label not in {c.key for c in src_list.columns}:
+                err(
+                    join(p, "options_from.label"),
+                    f"list '{src_list.key}' has no column '{f.options_from.label}'",
+                )
+        if f.type != "lookup":
+            continue
+        if f.source is None:
+            err(join(p, "source"), "a lookup field needs a source: a list or a flow")
+            continue
+        types: dict[str, str] | None = None  # the source's columns → their field type
+        if isinstance(f.source, ListSource):
+            src_list = lists_by_key.get(f.source.list)
+            if src_list is None:
+                err(join(p, "source.list"), f"unknown list '{f.source.list}'")
+            else:
+                types = {c.key: c.type for c in src_list.columns}
+        else:
+            src_flow = flows_by_key.get(f.source.flow)
+            if src_flow is None:
+                err(join(p, "source.flow"), f"unknown flow '{f.source.flow}'")
+            else:
+                types = {k: doc.fields[k].type for k in flow_fields(src_flow) if k in doc.fields}
+                types["code"] = "text"
+                if f.source.where is not None:
+                    for name in sorted(_condition_fields(f.source.where) - set(types)):
+                        err(join(p, "source.where"), f"flow '{src_flow.key}' has no field '{name}'")
+                users = [
+                    fl.key for fl in doc.flows if key in flow_fields(fl) and fl.key == src_flow.key
+                ]
+                if users and not f.allow_self:
+                    err(
+                        join(p, "source.flow"),
+                        "a lookup to its own flow needs allow_self: true",
+                    )
+        if not f.show:
+            err(join(p, "show"), "a lookup shows at least one column")
+        if types is None:
+            continue
+        for si, col in enumerate(f.show):
+            if col not in types:
+                err(join(p, "show", si), f"the source has no column or field '{col}'")
+        forms_with = [fid for fid, used in form_fields.items() if key in used]
+        for fi, fill in enumerate(f.fills):
+            fp = join(p, "fills", fi)
+            if fill.from_ not in types:
+                err(join(fp, "from"), f"the source has no column or field '{fill.from_}'")
+                continue
+            target = doc.fields.get(fill.to)
+            if target is None or fill.to == key:
+                err(join(fp, "to"), f"'{fill.to}' is not another field")
+                continue
+            for fid in forms_with:
+                if fill.to not in form_fields[fid]:
+                    err(join(fp, "to"), f"form '{fid}' places '{key}' but not '{fill.to}'")
+            if not fill_fits(types[fill.from_], target.type):
+                err(
+                    join(fp, "to"),
+                    f"a {types[fill.from_]} value can't fill the {target.type} field '{fill.to}'",
+                )
+
     return errs
+
+
+FILL_TARGETS: dict[str, set[str]] = {
+    "text": {"text", "textarea"},
+    "textarea": {"textarea"},
+    "number": {"number", "currency", "percent"},
+    "currency": {"currency", "number"},
+    "percent": {"percent", "number"},
+    "date": {"date", "text"},
+    "select": {"select", "text"},
+    "yes_no": {"yes_no"},
+    "user": {"user"},
+}
+"""What a lookup's source value (a list column's type or a flow field's) may fill (S3-56)."""
+
+
+def _condition_fields(cond: Condition) -> set[str]:
+    """The fields a condition reads: its leaves' and those they compare with."""
+    out: set[str] = set()
+    for leaf in leaves(cond):
+        if isinstance(leaf, FieldCondition):
+            out.add(leaf.field)
+            if isinstance(leaf.value, FieldRef):
+                out.add(leaf.value.field)
+    return out
+
+
+def fill_fits(source: str, target: str) -> bool:
+    """Whether a value of type `source` may fill a field of type `target`: the same type, a
+    number type into another, or a plain value into text."""
+    return target == source or target in FILL_TARGETS.get(source, set())
 
 
 def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:

@@ -536,6 +536,35 @@
       "title": "Cell",
       "type": "object"
     },
+    "DataList": {
+      "additionalProperties": false,
+      "description": "Master data the client keeps (S3-56): its columns are config here, its rows are data in\n`app.list_rows`, edited by the client admin on the Lists page, so a new row needs no publish.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/ListColumn"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "columns"
+      ],
+      "title": "DataList",
+      "type": "object"
+    },
     "DateRule": {
       "additionalProperties": false,
       "description": "When a case's date field falls due, start a case of another flow (issue 246).",
@@ -932,7 +961,8 @@
             "line_items",
             "computed",
             "document",
-            "info"
+            "info",
+            "lookup"
           ],
           "type": "string"
         },
@@ -1164,6 +1194,54 @@
           ],
           "default": null,
           "description": "Guidance shown under the field's input; an `info` field's body (S3-55). Light formatting:\nparagraphs (a blank line), `**bold**`, `[links](https://...)` and `- ` bullets."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListSource"
+            },
+            {
+              "$ref": "#/$defs/FlowSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "lookup: where the pick comes from, a list's rows or a flow's cases (S3-56)."
+        },
+        "show": {
+          "default": [],
+          "description": "lookup: the picker's columns (list columns or flow fields, `code` for the case code); the\nfirst is the pick's label.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fills": {
+          "default": [],
+          "description": "lookup: values copied from the picked record into this form's fields at submit: a\nsnapshot, so the case keeps what it was decided with.",
+          "items": {
+            "$ref": "#/$defs/Fill"
+          },
+          "type": "array"
+        },
+        "allow_self": {
+          "default": false,
+          "description": "lookup: may pick a case of the flow the field is used in.",
+          "type": "boolean"
+        },
+        "options_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionsFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "select, multi_select: options from a list's active rows instead of `options` (S3-56)."
         }
       },
       "required": [
@@ -1322,6 +1400,25 @@
         }
       },
       "title": "FieldValidate",
+      "type": "object"
+    },
+    "Fill": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "A column of the list, or a field of the flow (`code` for the case code).",
+          "type": "string"
+        },
+        "to": {
+          "description": "A field of this form: the picked record's value is copied into it at submit.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "Fill",
       "type": "object"
     },
     "Flow": {
@@ -1508,6 +1605,79 @@
         }
       },
       "title": "FlowControls",
+      "type": "object"
+    },
+    "FlowSource": {
+      "additionalProperties": false,
+      "properties": {
+        "flow": {
+          "description": "A flow key: the pick is one of its cases.",
+          "type": "string"
+        },
+        "status": {
+          "default": [
+            "open",
+            "completed"
+          ],
+          "items": {
+            "enum": [
+              "open",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "where": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only cases whose values pass this (the source flow's fields)."
+        }
+      },
+      "required": [
+        "flow"
+      ],
+      "title": "FlowSource",
       "type": "object"
     },
     "ForEach": {
@@ -1876,6 +2046,53 @@
       "title": "LevelPerformer",
       "type": "object"
     },
+    "ListColumn": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "default": "text",
+          "enum": [
+            "text",
+            "number",
+            "currency",
+            "date",
+            "select",
+            "yes_no",
+            "user"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "title": "ListColumn",
+      "type": "object"
+    },
+    "ListSource": {
+      "additionalProperties": false,
+      "properties": {
+        "list": {
+          "description": "A `lists` key: the pick is one of its active rows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "list"
+      ],
+      "title": "ListSource",
+      "type": "object"
+    },
     "NavItem": {
       "additionalProperties": false,
       "properties": {
@@ -2010,6 +2227,25 @@
         "label"
       ],
       "title": "Option",
+      "type": "object"
+    },
+    "OptionsFrom": {
+      "additionalProperties": false,
+      "description": "A `select` or `multi_select` whose options are a list's active rows (S3-56): they change\nwith the list, with no publish.",
+      "properties": {
+        "list": {
+          "type": "string"
+        },
+        "label": {
+          "description": "The column shown as each option's label; the option's id is the row's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "list",
+        "label"
+      ],
+      "title": "OptionsFrom",
       "type": "object"
     },
     "Org": {
@@ -3854,6 +4090,14 @@
       "default": [],
       "items": {
         "$ref": "#/$defs/DateRule"
+      },
+      "type": "array"
+    },
+    "lists": {
+      "default": [],
+      "description": "Master data lists (S3-56): their columns; their rows are the client's data.",
+      "items": {
+        "$ref": "#/$defs/DataList"
       },
       "type": "array"
     },

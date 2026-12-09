@@ -28,6 +28,10 @@ export interface WorkflowV1 {
   kpi_scope?: ("viewer" | "client" | "switchable") | null;
   date_rules?: DateRule[];
   /**
+   * Master data lists (S3-56): their columns; their rows are the client's data.
+   */
+  lists?: DataList[];
+  /**
    * Rule tables (#228): matrices such as region × category × amount → approver level.
    */
   rules?: {
@@ -924,7 +928,8 @@ export interface FieldDef {
     | "line_items"
     | "computed"
     | "document"
-    | "info";
+    | "info"
+    | "lookup";
   label: string;
   required?: boolean;
   options?: Option[] | null;
@@ -1005,6 +1010,28 @@ export interface FieldDef {
    * paragraphs (a blank line), `**bold**`, `[links](https://...)` and `- ` bullets.
    */
   help?: string | null;
+  /**
+   * lookup: where the pick comes from, a list's rows or a flow's cases (S3-56).
+   */
+  source?: ListSource | FlowSource | null;
+  /**
+   * lookup: the picker's columns (list columns or flow fields, `code` for the case code); the
+   * first is the pick's label.
+   */
+  show?: string[];
+  /**
+   * lookup: values copied from the picked record into this form's fields at submit: a
+   * snapshot, so the case keeps what it was decided with.
+   */
+  fills?: Fill[];
+  /**
+   * lookup: may pick a case of the flow the field is used in.
+   */
+  allow_self?: boolean;
+  /**
+   * select, multi_select: options from a list's active rows instead of `options` (S3-56).
+   */
+  options_from?: OptionsFrom | null;
 }
 export interface DocumentRule {
   /**
@@ -1061,6 +1088,60 @@ export interface PickFrom {
   department: string;
   level?: number;
   or_above?: boolean;
+}
+export interface ListSource {
+  /**
+   * A `lists` key: the pick is one of its active rows.
+   */
+  list: string;
+}
+export interface FlowSource {
+  /**
+   * A flow key: the pick is one of its cases.
+   */
+  flow: string;
+  /**
+   * @minItems 1
+   */
+  status?: ["open" | "completed" | "closed", ...("open" | "completed" | "closed")[]];
+  /**
+   * Only cases whose values pass this (the source flow's fields).
+   */
+  where?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+}
+export interface Fill {
+  /**
+   * A column of the list, or a field of the flow (`code` for the case code).
+   */
+  from: string;
+  /**
+   * A field of this form: the picked record's value is copied into it at submit.
+   */
+  to: string;
+}
+/**
+ * A `select` or `multi_select` whose options are a list's active rows (S3-56): they change
+ * with the list, with no publish.
+ */
+export interface OptionsFrom {
+  list: string;
+  /**
+   * The column shown as each option's label; the option's id is the row's id.
+   */
+  label: string;
 }
 export interface Form {
   /**
@@ -1233,6 +1314,23 @@ export interface DateRule {
    * Show the new case as started from the source case.
    */
   link?: boolean;
+}
+/**
+ * Master data the client keeps (S3-56): its columns are config here, its rows are data in
+ * `app.list_rows`, edited by the client admin on the Lists page, so a new row needs no publish.
+ */
+export interface DataList {
+  key: string;
+  label: string;
+  /**
+   * @minItems 1
+   */
+  columns: [ListColumn, ...ListColumn[]];
+}
+export interface ListColumn {
+  key: string;
+  label: string;
+  type?: "text" | "number" | "currency" | "date" | "select" | "yes_no" | "user";
 }
 /**
  * A decision table (#228): compiled to DMN and deployed with the release; a `rule` step
