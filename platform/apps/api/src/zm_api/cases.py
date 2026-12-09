@@ -846,6 +846,8 @@ class OpenTask:
     assignee: str | None
     can_act: bool
     can_reassign: bool = False
+    item: str | None = None
+    """Inside a for-each block, the item it is for (issue 218)."""
 
 
 @dataclass
@@ -1376,6 +1378,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels, me.roles
             )
             and _assigned_from(flow_def, t) not in hidden,
+            t.item,
         )
         for t in seen.values()
     ]

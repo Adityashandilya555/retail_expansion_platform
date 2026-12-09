@@ -166,7 +166,15 @@ PREP: dict[str, Callable[[Doc], None]] = {
     "remove_page": lambda d: d["apps"]["pages"].append(
         {"key": "scratch", "layout": "standard", "regions": {}}
     ),
+    # issue 218: a list field the start form fills, for a for-each to run over
+    "add_for_each": lambda d: (
+        d["fields"].update(stores={"type": "multi_select", "label": "Stores", "options": STORES}),
+        d["forms"][d["flows"][0]["start"]["form"]]["sections"][0]["rows"].append(
+            [{"field": "stores"}]
+        ),
+    ),
 }
+STORES = [{"id": "s1", "label": "Pune"}, {"id": "s2", "label": "Goa"}]
 
 # (tool, arguments as Claude sends them, where to look in the draft after it, what is there)
 EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
@@ -481,6 +489,22 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [["nso_a"], ["nso_b"]],
     ),
     (
+        "add_for_each",
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "before": "nso_launch_ready",
+            "key": "per_store",
+            "field": "stores",
+            "steps": [new("nso_store")],
+        },
+        lambda d: (
+            blk(d, "per_store")["for_each"],
+            [t["id"] for t in blk(d, "per_store")["steps"]],
+        ),
+        ("stores", ["nso_store"]),
+    ),
+    (
         "remove_step_block",  # the block goes, its tasks stay in its place
         {
             "flow": "store_launch",
@@ -517,7 +541,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_approval_chain",
         {
             "task_id": "fc_send",
-            "chain": [{"department": "management", "level": 1}],
+            "chain": [
+                {"department": "management", "level": 1, "mode": "at_least", "of": 3, "k": 2}
+            ],
             "send_back_to": [],
             "allow_reject": False,
             "reject_reasons": [],
@@ -525,7 +551,14 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: task(d, "fc_send")["approval"],
         {
-            "chain": [{"approver": {"department": "management", "level": 1}}],
+            "chain": [
+                {
+                    "approver": {"department": "management", "level": 1},
+                    "mode": "at_least",
+                    "of": 3,
+                    "k": 2,
+                }
+            ],
             "allow_reject": False,
             "allow_self": False,
         },
@@ -971,7 +1004,7 @@ BAD: Doc = {
         },
         "set_approval_chain": {
             **ARGS["set_approval_chain"],
-            "chain": [{"department": "nope", "level": 1}],
+            "chain": [{"department": "nope", "level": 1, "mode": "one", "of": 1, "k": 1}],
         },
         "add_document_slot": {**ARGS["add_document_slot"], "task_id": "bd_review_draft"},
         "add_field": {**ARGS["add_field"], "key": "site_name"},  # taken
@@ -1632,7 +1665,7 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
     args = {
         "draft_sha256": "x",
         "task_id": "fc_send",
-        "chain": [{"department": "management", "level": 1}],
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "allow_reject": True,
         "reject_reasons": [{"id": "budget", "label": "Over budget"}],
         "on_reject": "close_case",
@@ -1655,7 +1688,7 @@ def test_set_approval_chain_says_what_a_reject_does() -> None:
     args = {
         "draft_sha256": "x",
         "task_id": "fc_send",
-        "chain": [{"department": "management", "level": 1}],
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
@@ -1694,7 +1727,7 @@ def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
         "on_reject": "close_case",
         "draft_sha256": "x",
         "task_id": "fc_send",
-        "chain": [{"department": "management", "level": 1}],
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [{"id": "", "label": "No id"}],
@@ -1812,7 +1845,7 @@ def test_renaming_a_level_lists_every_task_and_chain_step_using_it(
 ) -> None:
     chain = {
         "task_id": "nso_comms",
-        "chain": [{"department": "legal", "level": 1}],
+        "chain": [{"department": "legal", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
@@ -1881,7 +1914,10 @@ def test_inserting_a_level_below_is_refused_and_points_to_renumber_levels(
 def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNamespace) -> None:
     chain = {
         "task_id": "nso_comms",
-        "chain": [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}],
+        "chain": [
+            {"department": "legal", "level": 1, "mode": "one", "of": 1, "k": 1},
+            {"department": "bd", "level": 1, "mode": "one", "of": 1, "k": 1},
+        ],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
@@ -3335,3 +3371,21 @@ def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNames
     result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
     assert result["ok"], result
     assert held.doc["apps"]["accent"] == "slate"
+
+
+def test_the_only_step_of_a_for_each_is_not_taken_out(held: SimpleNamespace) -> None:
+    """Issue 218: removing it would leave the block empty; the answer names the block."""
+    PREP["add_for_each"](held.doc)
+    each = {"key": "per_store", "for_each": "stores", "steps": [new("nso_store")]}
+    _nso(held.doc).insert(3, each)
+    result = call(held, "remove_task", sent("remove_task", {"task_id": "nso_store"}))
+    assert not result["ok"] and "for-each 'per_store'" in str(result), result
+    # inside a lane too: its sequence is the for-each's steps, not the lane
+    lane = blk(held.doc, SIGNOFF)["lanes"][0]
+    lane.append(_nso(held.doc).pop(3))
+    result = call(held, "remove_task", sent("remove_task", {"task_id": "nso_store"}))
+    assert not result["ok"] and "for-each 'per_store'" in str(result), result
+    # update_decision names a for-each as one
+    changes = {**ARGS["update_decision"], "key": "per_store"}
+    result = call(held, "update_decision", sent("update_decision", changes))
+    assert not result["ok"] and "is a for-each, not a decision" in str(result), result

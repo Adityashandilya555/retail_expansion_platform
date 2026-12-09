@@ -3584,6 +3584,11 @@ export interface components {
             can_reassign: boolean;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /** Stage */
@@ -4323,6 +4328,11 @@ export interface components {
             form_key: string | null;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /**
@@ -4377,6 +4387,11 @@ export interface components {
             form_key: string | null;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /**

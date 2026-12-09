@@ -482,11 +482,14 @@ async def _seed(ctx: ClientContext, case: tasks.Case, root: str) -> None:
     if flow is None:
         return
     seeds = tasks.flow_routing_names(routing, flow)
+    async with ctx.db.connect() as conn:  # issue 218: a for-each's count, from its field
+        counts = (await tasks.case_counts(conn, [case.id], workflow))[case.id]
     running = await ctx.operaton.find_instances({"businessKey": case.code})
     for instance in {root, *(i["id"] for i in running)}:
-        missing = seeds - await ctx.operaton.variable_names(instance)
+        missing = (seeds | set(counts)) - await ctx.operaton.variable_names(instance)
         if missing:
-            await ctx.operaton.set_variables(instance, dict.fromkeys(missing))
+            seeded = dict.fromkeys(missing) | {k: v for k, v in counts.items() if k in missing}
+            await ctx.operaton.set_variables(instance, seeded)
 
 
 async def _record(

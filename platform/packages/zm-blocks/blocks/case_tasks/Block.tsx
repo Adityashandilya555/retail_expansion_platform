@@ -361,7 +361,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                     <Accordion.Item key={t.id} value={t.id}>
                       <Accordion.Control>
                         <Group gap="sm">
-                          <Text>{t.name}</Text>
+                          <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
                           {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
@@ -388,7 +388,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                 {movable.map((t) => (
                   <Group key={t.id} gap="sm" justify="space-between">
                     <Group gap="sm">
-                      <Text>{t.name}</Text>
+                      <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
                       {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                     </Group>
                     <Reassign task={t} />

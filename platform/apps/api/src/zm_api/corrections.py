@@ -304,7 +304,9 @@ async def correct(
         )
     computed = _recomputed(found, name, body.value)
     written = {name: body.value, **computed}
-    sent = tasks.routing_values(_routing_names(found), written)
+    sent = tasks.routing_values(
+        _routing_names(found), written, counts=tasks.count_names(found.workflow)
+    )
     done = _Done()
     try:
         if sent:

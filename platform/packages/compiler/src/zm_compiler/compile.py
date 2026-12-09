@@ -13,6 +13,7 @@ from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.approvals import step_ids, up_var
+from zm_schema.blocks import count_var
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     PRIORITY_VALUES,
@@ -23,6 +24,7 @@ from zm_schema.models import (
     FieldApprover,
     FieldPerformer,
     Flow,
+    ForEachBlock,
     InitiatorPerformer,
     LegacyRule,
     LevelPerformer,
@@ -120,6 +122,28 @@ class _Compiler:
         draft compiles byte-identically to the compiler before it."""
         self.stage_key = ""
         """The stage being compiled, whose result an `end_stage` reject sets."""
+        self.for_each_fields = {
+            item.for_each
+            for st in every
+            for item, _, _ in stage_items(st.tasks, "", Place(()))
+            if isinstance(item, ForEachBlock)
+        }
+        """Issue 218: fields a for-each runs over; a form filling one sends `<field>_count`."""
+        self.each_filled: dict[str, set[str]] = {}
+        """Issue 218: of each task inside a for-each, the fields its block's tasks fill. Every
+        item writes them to the one case, so the case's latest value may be another item's."""
+        for st in every:
+            for item, _, _ in stage_items(st.tasks, "", Place(())):
+                if isinstance(item, ForEachBlock):
+                    inside = [x for x, _, _ in stage_items(item.steps, "", Place(()))]
+                    tasks = [x for x in inside if isinstance(x, Task)]
+                    filled = {f for x in tasks for f in _filled(wf, x)}
+                    for x in tasks:
+                        self.each_filled.setdefault(x.id, set()).update(filled)
+
+    def counts(self, form_id: str | None) -> list[str]:
+        """The item counts a form's for-each fields send (issue 218)."""
+        return [count_var(f) for f in self.form_fields(form_id) if f in self.for_each_fields]
 
     # ── helpers ──
 
@@ -318,9 +342,11 @@ class _Compiler:
         start_form = self.wf.forms.get(flow.start.form)
         self.forms[f"start:{flow.key}"] = build_form(self.wf, start_form)
         rule_fields = self.rule_fields(flow)
-        self.routing[f"start:{flow.key}"] = ["initiator", "initiator_groups"] + [
-            f for f in self.form_fields(flow.start.form) if f in rule_fields
-        ]
+        self.routing[f"start:{flow.key}"] = (
+            ["initiator", "initiator_groups"]
+            + [f for f in self.form_fields(flow.start.form) if f in rule_fields]
+            + self.counts(flow.start.form)
+        )
         return p
 
     def wire(
@@ -462,9 +488,9 @@ class _Compiler:
         return p
 
     @staticmethod
-    def entry(item: Task | Parallel | Decision | StartCaseStep | WaitStep) -> str:
+    def entry(item: Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep) -> str:
         """Where the flow enters a step or block (#215)."""
-        if isinstance(item, Parallel | Decision):
+        if isinstance(item, Parallel | Decision | ForEachBlock):
             return item.key
         if isinstance(item, StartCaseStep | WaitStep):
             return item.id
@@ -473,7 +499,7 @@ class _Compiler:
     def seq(
         self,
         p: Proc,
-        items: Sequence[Task | Parallel | Decision | StartCaseStep | WaitStep],
+        items: Sequence[Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep],
         nxt: str,
         rule_fields: list[str],
         skips: set[str],
@@ -488,6 +514,8 @@ class _Compiler:
                 self.decision(p, item, after, rule_fields, skips)
             elif isinstance(item, StartCaseStep):
                 self.start_case(p, item, after)
+            elif isinstance(item, ForEachBlock):
+                self.for_each(p, item, after, rule_fields, skips)
             elif isinstance(item, WaitStep):
                 self.wait(p, item, after)
             else:
@@ -550,6 +578,27 @@ class _Compiler:
             p.flow(gw, end, name="Not needed", default=True)
             p.flow(end, f"{k}__join")
         p.flow(f"{k}__join", nxt)
+
+    def for_each(
+        self, p: Proc, b: ForEachBlock, nxt: str, rule_fields: list[str], skips: set[str]
+    ) -> None:
+        """Issue 218: an embedded sub-process, parallel multi-instance, one instance per item. The
+        cardinality is `<field>_count`, which the API sends with the form that fills the field
+        (a collection would have to be a `java.util.Collection`,
+        MultiInstanceActivityBehavior.java:110-131 at v2.2.2); null (never filled) runs none.
+        Each instance has its `loopCounter`, by which the API names the item on its tasks."""
+        if not FIELD_KEY.fullmatch(b.for_each):
+            raise CompileError(f"{b.for_each!r} of {b.key} is not a field key")
+        n = count_var(b.for_each)
+        label = self.wf.fields[b.for_each].label
+        p.node(b.key, "sub", f"For each: {label}", mi=(f"${{{n} == null ? 0 : {n}}}", None))
+        outer, p.scope = p.scope, b.key
+        p.node(f"{b.key}__fe_start", "start", "Item")
+        end = p.node(f"{b.key}__fe_end", "end", "Item done")
+        p.flow(f"{b.key}__fe_start", self.entry(b.steps[0]))
+        self.seq(p, b.steps, end, rule_fields, skips)
+        p.scope = outer
+        p.flow(b.key, nxt)
 
     def start_case(self, p: Proc, step: StartCaseStep, nxt: str) -> None:
         """A step the worker runs: it opens a case of another flow (#223), and with `wait` the
@@ -644,7 +693,7 @@ class _Compiler:
         self.forms[tid] = build_form(
             self.wf, form, outcome_var=outcome_var, outcomes=list(t.outcomes), show=list(t.show)
         )
-        routing = [f for f in self.form_fields(t.form) if f in rule_fields]
+        routing = [f for f in self.form_fields(t.form) if f in rule_fields] + self.counts(t.form)
         if t.outcomes:
             routing += [f"{tid}_outcome", f"{tid}_comment"]
         self.routing[tid] = routing
@@ -713,8 +762,12 @@ class _Compiler:
 
     def judged(self, t: Task) -> list[str]:
         """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
-        answers and documents), so the approver sees, and can open, what they approve."""
-        return list(dict.fromkeys([*t.show, *_filled(self.wf, t)]))
+        answers and documents), so the approver sees, and can open, what they approve. Inside a
+        for-each (issue 218) it leaves out what the block fills: the panel reads the case's
+        latest value, which may be another item's, so the approver sees the item's name (the
+        task's label) and what was filled before the block, never another item's answers."""
+        each = self.each_filled.get(t.id, set())
+        return [f for f in dict.fromkeys([*t.show, *_filled(self.wf, t)]) if f not in each]
 
     def stage_tasks(self, t: Task) -> list[Task]:
         """Every task of the stage that holds `t` (send-back targets are among them)."""
@@ -746,6 +799,7 @@ class _Compiler:
         # a send-back goes straight to the task, past its skip rule: the approver asked for it
         # to be done again, so it must not be skipped (routes and outcomes use `target()`)
         backs = None if isinstance(back, str) else list(back)
+        counted: dict[str, tuple[str, str]] = {}
         for i, (aid, step) in enumerate(zip(ids, chain, strict=True)):
             approve_to = self.approval_entry(t, ids, i + 1) if i + 1 < len(ids) else nxt
             if step.when is not None:  # a conditional step (#217): skipped when it doesn't hold
@@ -754,6 +808,32 @@ class _Compiler:
                 p.flow(aid + "_when", aid, f"${{{c}}}")
                 p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
             name, who = self.approver(t, step.approver)
+            many: dict[str, object] = {}
+            if step.mode != "one":  # issue 218: N of M, each a different person (the API's check)
+                assert step.of is not None
+                k = step.of if step.mode == "all" else step.k
+                name += f" (all {step.of})" if step.mode == "all" else f" ({k} of {step.of})"
+                ap, rj, out = f"{aid}_ap", f"{aid}_rj", f"{aid}_outcome"
+                many = {
+                    # checked on the instance that just ended
+                    # (ParallelMultiInstanceActivityBehavior.java:101 at v2.2.2): enough
+                    # approvals, or any other answer, ends the step, and the gateway reads that
+                    # last answer
+                    "mi": (str(step.of), f"${{{ap} >= {k} || {rj} >= 1}}"),
+                    "task_listeners": [
+                        (
+                            "complete",
+                            f"${{execution.setVariable('{ap}', {ap} + "
+                            f"({out} == 'approve' ? 1 : 0))}}",
+                        ),
+                        (
+                            "complete",
+                            f"${{execution.setVariable('{rj}', {rj} + "
+                            f"({out} == 'approve' ? 0 : 1))}}",
+                        ),
+                    ],
+                }
+                counted[aid] = (ap, rj)
             sla, next_group, own = t.approval.sla, None, []
             if isinstance(step.approver, DeptLevel):
                 dept_level = step.approver
@@ -770,6 +850,7 @@ class _Compiler:
                 form=form_key(aid),
                 **who,
                 **self.sla_args(sla, aid, next_group, own),
+                **many,
             )
             gw = aid + "_gw"
             p.node(gw, "xor")
@@ -831,6 +912,12 @@ class _Compiler:
                 self.wf, None, outcome_var=f"{aid}_outcome", outcomes=outcomes, show=self.judged(t)
             )
             self.routing[aid] = [f"{aid}_outcome", f"{aid}_comment"]
+        # an N-of-M step's counters start at 0 on each way in (a send-back's rework comes again)
+        for f in p.flows:
+            if f["tgt"] in counted:
+                f["listeners"] += [
+                    ("take", f"${{execution.setVariable('{v}', 0)}}") for v in counted[f["tgt"]]
+                ]
 
 
 def _sla_fields(sla: Sla | None) -> list[str]:

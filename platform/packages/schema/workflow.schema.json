@@ -282,6 +282,44 @@
           ],
           "default": null,
           "description": "The step runs only when this holds (#217); null: always."
+        },
+        "mode": {
+          "default": "one",
+          "description": "Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the\ngroup each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each\nis a different person; a reject or a send-back by any one of them ends the step.",
+          "enum": [
+            "one",
+            "all",
+            "at_least"
+          ],
+          "type": "string"
+        },
+        "of": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`all` and `at_least`: how many people decide."
+        },
+        "k": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`at_least`: how many approvals are enough, at most `of`."
         }
       },
       "required": [
@@ -400,6 +438,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
               },
               {
                 "$ref": "#/$defs/WaitStep"
@@ -567,6 +608,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
               },
               {
                 "$ref": "#/$defs/WaitStep"
@@ -1455,6 +1499,53 @@
       "title": "ForEach",
       "type": "object"
     },
+    "ForEachBlock": {
+      "additionalProperties": false,
+      "description": "The steps once per item of a list, every item at once (issue 218); the stage goes on once\neach item's steps are done. Its steps can't jump out of the block.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "for_each": {
+          "description": "A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)\nfield filled before the block.",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Parallel"
+              },
+              {
+                "$ref": "#/$defs/Decision"
+              },
+              {
+                "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "for_each",
+        "steps"
+      ],
+      "title": "ForEachBlock",
+      "type": "object"
+    },
     "Form": {
       "additionalProperties": false,
       "properties": {
@@ -2078,6 +2169,9 @@
                   "$ref": "#/$defs/StartCaseStep"
                 },
                 {
+                  "$ref": "#/$defs/ForEachBlock"
+                },
+                {
                   "$ref": "#/$defs/WaitStep"
                 }
               ]
@@ -2636,6 +2730,9 @@
               },
               {
                 "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
               },
               {
                 "$ref": "#/$defs/WaitStep"

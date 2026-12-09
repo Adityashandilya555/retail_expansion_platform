@@ -525,6 +525,14 @@ class ApprovalStep(_Model):
     approver: Approver
     when: Condition | None = None
     """The step runs only when this holds (#217); null: always."""
+    mode: Literal["one", "all", "at_least"] = "one"
+    """Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+    group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+    is a different person; a reject or a send-back by any one of them ends the step."""
+    of: Annotated[int, Field(ge=2, le=20)] | None = None
+    """`all` and `at_least`: how many people decide."""
+    k: Annotated[int, Field(ge=1, le=20)] | None = None
+    """`at_least`: how many approvals are enough, at most `of`."""
 
 
 class RejectTo(_Model):
@@ -643,12 +651,25 @@ class StartCaseStep(_Model):
     start_case: StartCase
 
 
+class ForEachBlock(_Model):
+    """The steps once per item of a list, every item at once (issue 218); the stage goes on once
+    each item's steps are done. Its steps can't jump out of the block."""
+
+    key: Id
+    for_each: str
+    """A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+    field filled before the block."""
+    steps: list["StageItem"] = Field(min_length=1)
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
         if "lanes" in v:
             return "Parallel"
         if "branches" in v:
             return "Decision"
+        if "for_each" in v:
+            return "ForEachBlock"
         if "wait" in v:
             return "WaitStep"
         return "StartCaseStep" if "start_case" in v else "Task"
@@ -660,10 +681,11 @@ StageItem = Annotated[
     | Annotated[Parallel, Tag("Parallel")]
     | Annotated[Decision, Tag("Decision")]
     | Annotated[StartCaseStep, Tag("StartCaseStep")]
+    | Annotated[ForEachBlock, Tag("ForEachBlock")]
     | Annotated[WaitStep, Tag("WaitStep")],
     Discriminator(_stage_item_tag),
 ]
-for _m in (Parallel, Branch, Decision):
+for _m in (Parallel, Branch, Decision, ForEachBlock):
     _m.model_rebuild()
 
 

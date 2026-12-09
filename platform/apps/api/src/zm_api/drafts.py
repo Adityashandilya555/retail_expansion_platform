@@ -45,7 +45,7 @@ from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
 from zm_schema.errors import join
-from zm_schema.models import Decision, FieldType, Parallel
+from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel
 from zm_schema.semantics import Place, stage_items, stage_tasks
 from zm_schema.versioning import upgrade
 
@@ -264,10 +264,15 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             stages[where]["tasks"] = {t.id: path for t, path, _ in placed}
             stages[where]["blocks"] = {
                 b.key: b.model_dump(
-                    exclude={"lanes": True, "otherwise": True, "branches": {"__all__": {"steps"}}}
+                    exclude={
+                        "lanes": True,
+                        "otherwise": True,
+                        "branches": {"__all__": {"steps"}},
+                        "steps": True,
+                    }
                 )
                 for b, _, _ in stage_items(stage.tasks, "", Place(()))
-                if isinstance(b, Parallel | Decision)
+                if isinstance(b, Parallel | Decision | ForEachBlock)
             }
             for t, _, _ in placed:
                 tasks[t.id] = {**t.model_dump(), "stage": where}

@@ -151,6 +151,7 @@ class _Needs:
         for b in blocks_in(stage["tasks"]):  # a decision's branch rules (#215)
             for br in b.get("branches", []):
                 self.rule(br.get("when"))
+            self.field(b.get("for_each"))  # issue 218: the list it runs over
 
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
@@ -179,6 +180,9 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
         out["after"] = [m.stages.get(k, k) for k in out.get("after", [])]
     for t in _tasks(out) if "tasks" in out else []:
         _rename_task(t, m)
+    for b in blocks_in(out["tasks"]) if "tasks" in out else []:
+        if "for_each" in b:  # issue 218
+            b["for_each"] = m.fields.get(b["for_each"], b["for_each"])
     return out
 
 
@@ -283,6 +287,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
         for item in items:
             if is_block(item):
                 ends = [walk(seq, before) for seq in sequences(item)]
+                if "for_each" in item:  # issue 218: with no items, none of it ran
+                    continue
                 before = set.intersection(*ends) if "branches" in item else before.union(*ends)
             elif "start_case" not in item and "wait" not in item:
                 keep = [k for k in item.get("show", []) if k in before]
