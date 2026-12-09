@@ -939,7 +939,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if rules and comma:
             msg = f"option '{comma}' of '{c.field}' has a comma: a rule can't test this field"
             err(join(path, "field"), msg)
-        if problem := value_problem(c, f.type, options):
+        # a list-backed select's options are the list's rows, data: any text may be one
+        listed = None if f.options_from is not None else options
+        if problem := value_problem(c, f.type, listed):
             err(join(path, "value"), problem)
         elif isinstance(c.value, FieldRef):
             other = doc.fields.get(c.value.field)

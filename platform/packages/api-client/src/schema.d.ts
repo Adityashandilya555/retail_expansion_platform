@@ -714,7 +714,8 @@ export interface paths {
         };
         /**
          * Get Current
-         * @description A picked record as it is now, beside the case's snapshot.
+         * @description A picked record as it is now, beside the snapshot of the case `case` (its code), which
+         *     must hold this pick and be one the user may see.
          */
         get: operations["get_current_app_lookups__field__current__record_id__get"];
         put?: never;
@@ -735,6 +736,8 @@ export interface paths {
         /**
          * Get Picks
          * @description What a lookup (or a list-backed select) on the form may pick: its `show` columns only.
+         *     A start form (`start:<flow>`) of a flow the user may start, or the form of the open task
+         *     `task_id` they may submit; 404 for any other form, and for a field hidden from them.
          */
         get: operations["get_picks_app_lookups__form_key___field__get"];
         put?: never;
@@ -6746,7 +6749,9 @@ export interface operations {
     };
     get_current_app_lookups__field__current__record_id__get: {
         parameters: {
-            query?: never;
+            query: {
+                case: string;
+            };
             header?: never;
             path: {
                 field: string;
@@ -6781,6 +6786,7 @@ export interface operations {
             query?: {
                 q?: string;
                 cursor?: string | null;
+                task_id?: string | null;
             };
             header?: never;
             path: {

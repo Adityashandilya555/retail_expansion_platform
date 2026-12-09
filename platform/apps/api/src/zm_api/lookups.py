@@ -2,8 +2,12 @@
 lists or a case of another flow, and copies some of its values into the form.
 
 - The picker searches on the server (`GET /app/lookups/{form_key}/{field}?q=&cursor=`) and pages
-  its results. It answers with the field's `show` columns only, whoever asks: a BD user picks a
-  vendor without seeing its bank account, even one whose case they may not open.
+  its results. It answers with the field's `show` columns only, whoever asks, and `q` matches
+  those columns only: a BD user picks a vendor without seeing its bank account, even one whose
+  case they may not open, and can't find vendors by it either (S3-56 review).
+- Only a form the asker may fill answers (S3-56 review): a start form of a flow they may start,
+  on the active release, or the form of an open task they may submit (`task_id`), on that task's
+  own release; and only a field that form shows them (#56). Anything else is 404.
 - At submit the API checks the pick against its source (an active row, or a case of the flow in
   one of the field's states that passes its `where`), sets the pick's `label` itself, and copies
   each `fills` value into its target field when the sender's form shows that field (#56). The
@@ -15,7 +19,7 @@ lists or a case of another flow, and copies some of its values into the form.
 
 import base64
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -26,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
-from zm_api.errors import FieldError, FormInvalid, NotFound
+from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound
 from zm_schema.conditions import evaluate
 from zm_schema.models import Condition
 
@@ -34,7 +38,27 @@ PICK = 20
 """Results per picker page."""
 OPTIONS = 500
 """The most rows a list-backed select offers (a longer list wants a lookup field)."""
-STATES = {"open", "completed", "closed"}
+SCAN = 2000
+"""The most cases one picker page reads while a lookup's `where` filters them (it is checked over
+each case's values, here): past that the page ends short, and a narrower `q` finds the rest."""
+STATE_SQL = """case
+  when cs.v = 'completed' then 'completed'
+  when cs.v in ('withdrawn', 'closing') then 'withdrawn'
+  when starts_with(cs.v, 'clos') then 'closed'
+  else 'open'
+end"""
+"""A case's state for a lookup's `status` (S3-56 review), from the `case_status` variable of its
+main process as `cases.case_status` reads it: `completed`; `withdrawn` (its own state, as on the
+cases list; `closing` alone is a withdraw's cleanup still running); `closed:<stage>` and
+`closing:<stage>` (a close, its cleanup running) are `closed`; anything else, running, `open`.
+Not the history's `state_`: a case closed or withdrawn ends at an end event, which Operaton
+records as `COMPLETED` too."""
+CASE_STATUS_SQL = (
+    "left join lateral (select v.text_ as v from operaton.act_hi_varinst v"
+    " where v.proc_inst_id_ = c.process_instance_id and v.name_ = 'case_status'"
+    " order by (v.execution_id_ = v.proc_inst_id_) desc, v.create_time_ desc limit 1) cs on true"
+)
+"""The case's `case_status`, as `cs.v` (null before the engine has set one: open)."""
 _condition = TypeAdapter(Condition)
 
 
@@ -127,17 +151,26 @@ async def list_rows(
     limit: int = PICK,
     ids: Iterable[str] | None = None,
     active: bool | None = True,
+    search: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Rows of list `key` in label order: those matching `q` (anywhere in the row's text) after
-    the `after` cursor, or the `ids` asked for."""
+    """Rows of list `key` in label order: those matching `q` after the `after` cursor, or the
+    `ids` asked for. `q` matches anywhere in the `search` columns' values, or anywhere in the
+    row's text when None: a lookup searches only what it shows (S3-56 review)."""
     where = ["list_key = :k"]
     params: dict[str, Any] = {"k": key, "n": limit}
     if active is not None:
         where.append("active = :a")
         params["a"] = active
     if q.strip():
-        where.append("lower(label) like :p")
         params["p"] = f"%{_like(q.strip().lower())}%"
+        if search is None:
+            where.append("lower(label) like :p")
+        else:
+            cols = [
+                f"lower(coalesce(\"values\" ->> :s{i}, '')) like :p" for i in range(len(search))
+            ]
+            where.append(f"({' or '.join(cols) or 'false'})")
+            params |= {f"s{i}": c for i, c in enumerate(search)}
     if after is not None:
         where.append("(lower(label), id::text) > (:al, :ai)")
         params |= {"al": after[0], "ai": after[1]}
@@ -203,13 +236,15 @@ async def flow_cases(
     codes: Iterable[str] | None = None,
 ) -> list[Found]:
     """Cases of `src`'s flow in one of its states that pass its `where`, in label order: those
-    matching `q` (their code or label) after the cursor, or the `codes` asked for."""
+    matching `q` (their code or label) after the cursor, or the `codes` asked for. One query over
+    `app.cases (flow_key, code)` with the state, the codes and the cursor in SQL (S3-56 review);
+    only `where` is checked here, a page at a time, at most `SCAN` cases."""
     label = src.show[0] if src.show else "code"
     params: dict[str, Any] = {"f": src.key, "s": list(src.status), "lf": label}
-    where = ["s.state = any(:s)"]
+    where = ["c.flow_key = :f", f"({STATE_SQL}) = any(:s)"]
     if codes is not None:
         where.append("c.code = any(:codes)")
-        params["codes"] = list(codes)
+        params["codes"] = sorted(set(codes))
     if q.strip():
         where.append("(lower(c.code) like :p or lower(coalesce(l.value #>> '{}', '')) like :p)")
         params["p"] = f"%{_like(q.strip().lower())}%"
@@ -218,20 +253,19 @@ async def flow_cases(
         where.append(f"({sort}, c.code) > (:al, :ai)")
         params |= {"al": after[0], "ai": after[1]}
     found: list[Found] = []
-    # `where` is checked here, over each case's values: read a page at a time until one fills
+    page = limit if src.where is None else max(limit * 2, 100)
     offset = 0
-    while len(found) < limit:
+    while len(found) < limit and offset < SCAN:
         rows = (
             await conn.execute(
                 text(
-                    f"select c.id, c.code, {sort} as sort from app.case_states(:f) s"
-                    " join app.cases c on c.id = s.case_id"
+                    f"select c.id, c.code, {sort} as sort from app.cases c {CASE_STATUS_SQL}"
                     " left join lateral (select value from app.case_values v where v.case_id = c.id"
                     " and v.field = :lf order by v.at desc, v.id desc limit 1) l on true"
                     f" where {' and '.join(where)} order by {sort}, c.code"
                     " limit :n offset :o"
                 ),
-                params | {"n": limit * 2, "o": offset},
+                params | {"n": page, "o": offset},
             )
         ).all()
         if not rows:
@@ -243,6 +277,8 @@ async def flow_cases(
                 found.append(_found(r.code, values, src.show, r.sort))
                 if len(found) == limit:
                     break
+        if len(rows) < page:
+            break
         offset += len(rows)
     return found
 
@@ -259,34 +295,64 @@ class Picks(BaseModel):
     next_cursor: str | None
 
 
-def _form_props(release: Any, form_key: str) -> dict[str, Any]:
+async def _fillable(
+    ctx: ClientContext, user_id: UUID, form_key: str, task_id: str | None
+) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    """The workflow and the form's fields as the user may fill them (S3-56 review): the start
+    form of a flow they may start, on the active release, or the form of an open task they may
+    submit, on that task's own release (a v3 case still at a step offers v3's source). 404 for
+    any other form: a flow they may not start, a task they may only read or may not see, or a
+    task whose form isn't `form_key`."""
+    if task_id is not None:
+        view = await tasks.open_task(ctx, user_id, task_id)
+        if not view.editable or view.form_key != form_key:
+            raise NotFound("No such field on this form")
+        return view.release.workflow, view.form["schema"].get("properties", {})
+    if not form_key.startswith("start:"):
+        raise NotFound("No such field on this form")  # a task's form is asked with its task
+    async with ctx.db.connect() as conn:
+        me = await tasks.person(conn, user_id)
+        release = await tasks._active(conn)
+    try:
+        tasks.startable_flow(release, form_key.removeprefix("start:"), me.groups)
+    except Forbidden as e:
+        raise NotFound("No such field on this form") from e
     form = release.forms.get(form_key)
     if form is None:
-        raise NotFound("No such form")
-    return form["schema"].get("properties", {})
+        raise NotFound("No such field on this form")
+    return release.workflow, tasks.visible_form(form, me.levels)["schema"].get("properties", {})
 
 
 async def search(
-    ctx: ClientContext, form_key: str, field: str, q: str = "", cursor: str | None = None
+    ctx: ClientContext,
+    user_id: UUID,
+    form_key: str,
+    field: str,
+    q: str = "",
+    cursor: str | None = None,
+    task_id: str | None = None,
 ) -> Picks:
-    """A page of what the field may pick (`q` searches; `cursor` is the last page's)."""
+    """A page of what the field may pick (`q` searches its `show` columns; `cursor` is the last
+    page's), on a form the user may fill (`_fillable`) that shows them the field."""
+    workflow, props = await _fillable(ctx, user_id, form_key, task_id)
+    if field not in props:
+        raise NotFound("No such field on this form")
+    src = source_of(workflow, field)
+    if src is None:
+        raise NotFound("This field picks from nothing")
     async with ctx.db.connect() as conn:
-        release = await tasks._active(conn)
-        if field not in _form_props(release, form_key):
-            raise NotFound("No such field on this form")
-        src = source_of(release.workflow, field)
-        if src is None:
-            raise NotFound("This field picks from nothing")
         after = _after(cursor)
-        limit = OPTIONS if src.kind == "list" and _is_select(release.workflow, field) else PICK
-        if src.kind == "list" and limit == OPTIONS:  # a select's options: its label is its value
-            rows = await list_rows(conn, src.key, q=q, after=after, limit=limit + 1)
-            items = [_option(r, src) for r in rows]
-        elif src.kind == "list":
-            rows = await list_rows(conn, src.key, q=q, after=after, limit=limit + 1)
-            items = [_found(r["id"], r["values"], src.show, r["label"].lower()) for r in rows]
+        limit = OPTIONS if src.kind == "list" and _is_select(workflow, field) else PICK
+        if src.kind == "list":
+            rows = await list_rows(
+                conn, src.key, q=q, after=after, limit=limit + 1, search=src.show
+            )
+            if limit == OPTIONS:  # a select's options: its label is its value
+                items = [_option(r, src) for r in rows]
+            else:
+                items = [_found(r["id"], r["values"], src.show, r["label"].lower()) for r in rows]
         else:
-            items = await flow_cases(conn, src, release.workflow, q=q, after=after, limit=limit + 1)
+            items = await flow_cases(conn, src, workflow, q=q, after=after, limit=limit + 1)
     more = len(items) > limit
     items = items[:limit]
     return Picks(
@@ -302,10 +368,19 @@ def _option(row: Mapping[str, Any], src: Source) -> Found:
 
 
 async def _options(conn: AsyncConnection, src: Source, wanted: list[str]) -> set[str]:
-    """Which of `wanted` a list-backed select offers now: its active rows' labels."""
-    rows = await list_rows(conn, src.key, limit=OPTIONS)
-    offered = {_option(r, src).id for r in rows}
-    return {w for w in wanted if w in offered}
+    """Which of `wanted` a list-backed select offers now: an active row's label column holds it.
+    Asked of the database, so a list longer than the picker's `OPTIONS` checks every row (S3-56
+    review)."""
+    if not wanted or not src.show:
+        return set()
+    rows = await conn.execute(
+        text(
+            'select distinct "values" ->> :c as v from app.list_rows'
+            ' where list_key = :k and active and "values" ->> :c = any(:w)'
+        ),
+        {"k": src.key, "c": src.show[0], "w": sorted(set(wanted))},
+    )
+    return set(rows.scalars())
 
 
 def _is_select(workflow: Mapping[str, Any], field: str) -> bool:
@@ -392,14 +467,38 @@ class Current(BaseModel):
     """A case the viewer may open (its code is the pick's id); false for a list row."""
 
 
-async def current(ctx: ClientContext, user_id: UUID, field: str, id_: str) -> Current:
+async def current(
+    ctx: ClientContext, user_id: UUID, field: str, id_: str, case_code: str
+) -> Current:
     """The record a case picked, as it is now: its `show` columns, and whether the viewer may
-    open it (a case)."""
+    open it (a case). Only for a pick the case `case_code` holds, a case the viewer may see with
+    the field not hidden from them (#56), read from the pick's own source by that case's release
+    (S3-56 review): 404 otherwise, so codes can't be guessed through it."""
     async with ctx.db.connect() as conn:
-        release = await tasks._active(conn)
-        src = source_of(release.workflow, field)
-        if src is None or _is_select(release.workflow, field):
-            raise NotFound("This field picks from nothing")
+        me = await tasks.person(conn, user_id)
+        holder = (await tasks._cases_by_code(conn, [case_code])).get(case_code)
+        if holder is None:
+            raise NotFound("No such case")
+        workflow = (await tasks._workflows(conn, [holder.release_version])).get(
+            holder.release_version, {}
+        )
+        hidden = await tasks.hidden_now(conn, workflow, me.levels)
+        held = (await _latest(conn, [holder.id]))[holder.id].get(field)
+    from zm_api import cases  # cases imports tasks, which imports this module
+
+    src = source_of(workflow, field)
+    if (
+        src is None
+        or _is_select(workflow, field)
+        or field in hidden
+        or _ids(held, False) != [id_]
+        or not await cases.visible(ctx, user_id, holder, me.levels)
+    ):
+        raise NotFound("No such pick")
+    kind, _, key = str(held.get("source") or src.name).partition(":")
+    if kind in ("list", "flow") and key:  # the source the pick came from, should a release move it
+        src = Source(kind, key, src.show)  # type: ignore[arg-type]
+    async with ctx.db.connect() as conn:
         if src.kind == "list":
             rows = await list_rows(conn, src.key, ids=[id_], limit=1, active=None)
             if not rows:
@@ -409,9 +508,6 @@ async def current(ctx: ClientContext, user_id: UUID, field: str, id_: str) -> Cu
         if case is None or case.flow != src.key:
             return Current(columns={}, may_open=False)
         values = {**(await _latest(conn, [case.id]))[case.id], "code": case.code}
-        me = await tasks.person(conn, user_id)
-    from zm_api import cases  # cases imports tasks, which imports this module
-
     may_open = await cases.visible(ctx, user_id, case, me.levels)
     return Current(columns=_found(id_, values, src.show).columns, may_open=may_open)
 
@@ -421,13 +517,24 @@ routes = client_router()
 
 @routes.get("/lookups/{form_key}/{field}")
 async def get_picks(
-    form_key: str, field: str, ctx: ClientCtx, q: str = "", cursor: str | None = None
+    form_key: str,
+    field: str,
+    ctx: ClientCtx,
+    uid: UserId,
+    q: str = "",
+    cursor: str | None = None,
+    task_id: str | None = None,
 ) -> Picks:
-    """What a lookup (or a list-backed select) on the form may pick: its `show` columns only."""
-    return await search(ctx, form_key, field, q[:100], cursor)
+    """What a lookup (or a list-backed select) on the form may pick: its `show` columns only.
+    A start form (`start:<flow>`) of a flow the user may start, or the form of the open task
+    `task_id` they may submit; 404 for any other form, and for a field hidden from them."""
+    return await search(ctx, uid, form_key, field, q[:100], cursor, task_id)
 
 
 @routes.get("/lookups/{field}/current/{record_id}")
-async def get_current(field: str, record_id: str, ctx: ClientCtx, uid: UserId) -> Current:
-    """A picked record as it is now, beside the case's snapshot."""
-    return await current(ctx, uid, field, record_id)
+async def get_current(
+    field: str, record_id: str, ctx: ClientCtx, uid: UserId, case: str
+) -> Current:
+    """A picked record as it is now, beside the snapshot of the case `case` (its code), which
+    must hold this pick and be one the user may see."""
+    return await current(ctx, uid, field, record_id, case)

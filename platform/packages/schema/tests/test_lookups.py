@@ -188,3 +188,29 @@ def test_a_select_needs_options_unless_they_come_from_a_list(doc: dict[str, Any]
 )
 def test_what_a_value_may_fill(source: str, target: str, fits: bool) -> None:
     assert fill_fits(source, target) is fits
+
+
+def test_a_rule_may_test_a_list_backed_select(doc: dict[str, Any]) -> None:
+    """S3-56 review: a list's rows are data, so a rule's value for a list-backed select is any
+    text, not one of fixed options; a select with fixed options still checks them."""
+    doc["fields"]["vendor_gstin"]["visible_if"] = {"field": "city", "op": "eq", "value": "Mysuru"}
+    doc["fields"]["cc_owner"]["visible_if"] = {
+        "field": "city",
+        "op": "in",
+        "value": ["Mysuru", "Hubli"],
+    }
+    assert errors(doc) == []
+    doc["fields"]["city"] = {
+        "type": "select",
+        "label": "City",
+        "options": [{"id": "blr", "label": "Bengaluru"}],
+    }
+    assert any("'Mysuru' is not an option of this field" in e for e in errors(doc)), errors(doc)
+
+
+def test_a_lookup_may_ask_for_withdrawn_cases(doc: dict[str, Any]) -> None:
+    """S3-56 review: `withdrawn` is a case state of its own, as on the cases list."""
+    doc["fields"]["vendor"]["source"]["status"] = ["closed", "withdrawn"]
+    assert errors(doc) == []
+    doc["fields"]["vendor"]["source"]["status"] = ["rejected"]
+    assert errors(doc)

@@ -908,10 +908,10 @@ class NewField(_Edit):
     """Required when this rule holds over fields of the same form; null = as `required` says."""
     lookup: dict[str, Any] | None
     """lookup (S3-56): `{"source": {"list": <list>} | {"flow": <flow>, "status": ["open",
-    "completed", "closed"], "where": <rule over its fields> | null}, "show": [<columns or fields,
-    "code" for the case code; the first is the label>], "fills": [{"from": <column or field>,
-    "to": <field on the same form>}], "allow_self": false}`; null for any other type. The client
-    admin keeps the list's rows; you never read or edit them."""
+    "completed", "closed", "withdrawn"], "where": <rule over its fields> | null}, "show":
+    [<columns or fields, "code" for the case code; the first is the label>], "fills": [{"from":
+    <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for any
+    other type. The client admin keeps the list's rows; you never read or edit them."""
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
@@ -966,10 +966,10 @@ class FieldChanges(_Edit):
     """Required when this rule holds over fields of the same form; null = as `required` says."""
     lookup: dict[str, Any] | None
     """lookup (S3-56): `{"source": {"list": <list>} | {"flow": <flow>, "status": ["open",
-    "completed", "closed"], "where": <rule over its fields> | null}, "show": [<columns or fields,
-    "code" for the case code; the first is the label>], "fills": [{"from": <column or field>,
-    "to": <field on the same form>}], "allow_self": false}`; null for any other type. The client
-    admin keeps the list's rows; you never read or edit them."""
+    "completed", "closed", "withdrawn"], "where": <rule over its fields> | null}, "show":
+    [<columns or fields, "code" for the case code; the first is the label>], "fills": [{"from":
+    <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for any
+    other type. The client admin keeps the list's rows; you never read or edit them."""
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""

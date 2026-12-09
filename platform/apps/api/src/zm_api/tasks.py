@@ -556,6 +556,26 @@ def _shown(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]
     return form_rules.visible_values(form["schema"], values)
 
 
+async def filled(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    form: Mapping[str, Any],
+    values: Mapping[str, Any],
+    case_id: UUID | None = None,
+) -> dict[str, Any]:
+    """`values` with each lookup's pick checked and its fills copied (`lookups.apply`, S3-56),
+    before the form's visible_if rules run over them (S3-56 review). A pick that a rule then
+    hides fills nothing: it is dropped and the rest filled again."""
+    props = form["schema"].get("properties", {})
+    out = await lookups.apply(ctx, workflow, props, values, case_id)
+    shown = _shown(form, out)
+    dropped = {k for k in values if k in out and k not in shown and lookups.source_of(workflow, k)}
+    if dropped:
+        rest = {k: v for k, v in values.items() if k not in dropped}
+        out = await lookups.apply(ctx, workflow, props, rest, case_id)
+    return out
+
+
 def _files(value: Any) -> list[Any]:
     """A document field's value as its files: a list (a slot with file counts), or one."""
     return value if isinstance(value, list) else [] if value is None else [value]
@@ -884,11 +904,9 @@ async def _start_case(
     key = f"start:{flow_key}"
     form = visible_form(release.forms[key], me.levels)
     values = without_computed(release.forms[key], values)
-    values = _shown(form, values)  # a field its rule hides is cleared (issue 221)
-    # a lookup's pick is checked and its fills copied before validation, which sees them (S3-56)
-    values = await lookups.apply(
-        ctx, release.workflow, form["schema"].get("properties", {}), values
-    )
+    # a lookup's pick is checked and its fills copied first, so the visible_if rules and the
+    # validation see the filled values (S3-56 review); a field its rule hides is then cleared
+    values = _shown(form, await filled(ctx, release.workflow, form, values))
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -1914,15 +1932,11 @@ async def check(
     if comment is not None:
         merged[f"{key}_comment"] = comment
     flow = _flow(view.release.workflow, view.case.flow)
+    # the fills first (S3-56 review): a rule over a filled field, and a filled field a rule
+    # shows, read the filled value; a field its rule hides is then cleared (issue 221)
+    merged = await filled(ctx, view.release.workflow, view.form, merged, view.case.id)
     hidden = form_rules.hidden_fields(view.form["schema"], merged)
-    merged = _shown(view.form, merged)  # a field its rule hides is cleared (issue 221)
-    merged = await lookups.apply(
-        ctx,
-        view.release.workflow,
-        view.form["schema"].get("properties", {}),
-        merged,
-        view.case.id,
-    )
+    merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
     documents = await _documents(
         ctx,

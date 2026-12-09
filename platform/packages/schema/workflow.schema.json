@@ -1769,11 +1769,13 @@
             "open",
             "completed"
           ],
+          "description": "The states a picked case may be in (`CaseState`); open and completed by default.",
           "items": {
             "enum": [
               "open",
               "completed",
-              "closed"
+              "closed",
+              "withdrawn"
             ],
             "type": "string"
           },

@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, corrections, field_history, tasks
-from zm_api.errors import Forbidden, NotFound, UnprocessableContent
+from zm_api import cases, corrections, field_history, lookups, tasks
+from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
 
 CASE = tasks.Case(
     id=uuid.uuid4(),
@@ -79,6 +79,13 @@ def workflow(correct_by: Any = None) -> dict[str, Any]:
             "photo": {"type": "document", "label": "Photo"},
             "name": {"type": "text", "label": "Name"},
             "owner": {"type": "user", "label": "Owner"},
+            "vendor": {
+                "type": "lookup",
+                "label": "Vendor",
+                "source": {"list": "vendors"},
+                "show": ["name"],
+                "fills": [{"from": "gstin", "to": "name"}],
+            },
         },
     }
 
@@ -96,6 +103,12 @@ FORMS = {
             "rent": {"type": "number", "x-zm-type": "number", "minimum": 0},
             "owner": {"type": "string", "x-zm-type": "user"},
             "double": {"type": "number", "x-zm-type": "computed", "x-zm-formula": "rent * 2"},
+            "vendor": {
+                "type": "object",
+                "x-zm-type": "lookup",
+                "properties": {"source": {}, "id": {"type": "string"}, "label": {}},
+                "required": ["id"],
+            },
         },
         ["rent"],
     ),
@@ -669,3 +682,31 @@ def test_a_corrected_date_moves_the_wait_timers_that_read_it() -> None:
     assert queries[0] == {"processInstanceId": "pi-1", "activityId": "w1", "timers": "true"}
     asyncio.run(corrections._move_waits(ctx, {"flows": flows}, "rent", "MX-1"))
     assert moved == ["job-w1", "job-w3"]  # no wait reads rent
+
+
+def test_a_corrected_pick_is_checked_against_its_source_as_at_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S3-56 review: a correction runs `lookups.apply` like a submit: a pick the source doesn't
+    offer is 422 at `value`, a forged label is replaced by the source's, and no fills are copied
+    (a correction changes one field)."""
+    calls: list[tuple[Any, ...]] = []
+
+    async def apply(ctx: Any, wf: Any, props: Any, values: Any, case_id: Any = None) -> Any:
+        calls.append((set(props), values, case_id))
+        if values["vendor"]["id"] != "v1":
+            raise FormInvalid([FieldError(path="/vendor", message="Pick one from the list")])
+        return {"vendor": {"source": "list:vendors", "id": "v1", "label": "Acme"}}
+
+    monkeypatch.setattr(lookups, "apply", apply)
+    ctx = world(monkeypatch)
+    with pytest.raises(UnprocessableContent) as refused:
+        run(ctx, "vendor", {"id": "v9", "label": "anything"})
+    assert [(e.path, e.message) for e in refused.value.errors] == [
+        ("/value", "Pick one from the list")
+    ]
+    assert ctx.db.writes == []
+    out = run(ctx, "vendor", {"id": "v1", "label": "forged"})
+    assert out.new == {"source": "list:vendors", "id": "v1", "label": "Acme"}
+    assert calls[-1] == ({"vendor"}, {"vendor": {"id": "v1", "label": "forged"}}, CASE.id)
+    assert {p["f"] for k, p in ctx.db.writes[1:]} == {"vendor"}  # `name`, its fill, untouched

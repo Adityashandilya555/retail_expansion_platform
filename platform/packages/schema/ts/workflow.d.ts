@@ -1201,9 +1201,11 @@ export interface FlowSource {
    */
   flow: string;
   /**
+   * The states a picked case may be in (`CaseState`); open and completed by default.
+   *
    * @minItems 1
    */
-  status?: ["open" | "completed" | "closed", ...("open" | "completed" | "closed")[]];
+  status?: ["open" | "completed" | "closed" | "withdrawn", ...("open" | "completed" | "closed" | "withdrawn")[]];
   /**
    * Only cases whose values pass this (the source flow's fields).
    */

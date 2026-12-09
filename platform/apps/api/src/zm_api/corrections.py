@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, field_history, tasks
+from zm_api import cases, field_history, lookups, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -187,12 +187,18 @@ def _schema_of(found: _Load, name: str) -> dict[str, Any]:
     raise NotFound("No such field")
 
 
-async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) -> None:
+async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) -> Any:
     """The submit path's validation on a one-field value map (a `user` field is checked against
-    the people it may pick, as a submit does); a failure is 422 at `value`."""
+    the people it may pick, as a submit does); a failure is 422 at `value`. A lookup's pick, or a
+    list-backed select's value, is checked against its source as at submit (S3-56 review): the
+    value returned is the one to store, a pick's label set by the server. A correction changes
+    one field, so it copies no fills."""
     form = {"schema": _schema_of(found, name)}
     flow = tasks._flow(found.workflow, found.case.flow) or {}
     try:
+        value = (
+            await lookups.apply(ctx, found.workflow, {name: {}}, {name: value}, found.case.id)
+        )[name]
         tasks._validate(
             form,
             tasks.without_computed(form, {name: value}),
@@ -204,6 +210,7 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
             "The value is not valid",
             errors=[FieldError(path="/value", message=x.message) for x in e.errors],
         ) from e
+    return value
 
 
 def _recomputed(found: _Load, name: str, value: Any) -> dict[str, Any]:
@@ -296,14 +303,14 @@ async def correct(
     error at `value`) and for one equal to the current. An engine or write failure changes
     nothing (the variables are put back)."""
     found = await _load(ctx, actor, kind, code, name)
-    await _validated(ctx, found, name, body.value)
+    value = await _validated(ctx, found, name, body.value)
     old = found.current.get(name)
-    if name in found.current and old == body.value:
+    if name in found.current and old == value:
         raise UnprocessableContent(
             "No change", errors=[FieldError(path="/value", message="No change")]
         )
-    computed = _recomputed(found, name, body.value)
-    written = {name: body.value, **computed}
+    computed = _recomputed(found, name, value)
+    written = {name: value, **computed}
     sent = tasks.routing_values(
         _routing_names(found), written, counts=tasks.count_names(found.workflow)
     )
@@ -342,7 +349,7 @@ async def correct(
                         "c": found.case.id,
                         "f": name,
                         "o": old,
-                        "n": body.value,
+                        "n": value,
                         "r": body.reason,
                         "u": actor,
                         "k": kind,
@@ -367,7 +374,7 @@ async def correct(
         await _undo(ctx, done)
         raise
     await _move_waits(ctx, found.workflow, name, code)
-    return CorrectionOut(id=row, field=name, old=old, new=body.value)
+    return CorrectionOut(id=row, field=name, old=old, new=value)
 
 
 def waits_on(node: Any, name: str) -> set[str]:

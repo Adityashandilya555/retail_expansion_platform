@@ -25,7 +25,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import tasks
+from zm_api import lookups, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -196,6 +196,80 @@ def workflow() -> dict[str, Any]:
                                 {"id": "pass", "label": "Pass"},
                                 {"id": "fail", "label": "Fail"},
                             ],
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    # S3-56 review: a lookup that fills a required field, and a field a rule over that filled
+    # value shows (also filled), on the start form and on a task's; a lookup in a section hidden
+    # below BD L2
+    doc["fields"]["supply_cc"] = {
+        "type": "lookup",
+        "label": "Cost centre",
+        "source": {"list": "cost_centres"},
+        "show": ["name"],
+        "fills": [
+            {"from": "owner", "to": "supply_owner"},
+            {"from": "name", "to": "supply_cc_name"},
+        ],
+    }
+    doc["fields"]["supply_owner"] = {"type": "text", "label": "Budget owner", "required": True}
+    doc["fields"]["supply_cc_name"] = {
+        "type": "text",
+        "label": "Cost centre name",
+        "visible_if": {"field": "supply_owner", "op": "is_set"},
+    }
+    doc["fields"]["supply_secret"] = {
+        "type": "lookup",
+        "label": "Cost centre (with owner)",
+        "source": {"list": "cost_centres"},
+        "show": ["name", "owner"],
+    }
+    doc["fields"]["supply_notes"] = {"type": "textarea", "label": "Notes"}
+    supply_rows = [
+        [{"field": "supply_cc"}],
+        [{"field": "supply_owner"}],
+        [{"field": "supply_cc_name"}],
+    ]
+    doc["forms"]["supply_start"] = {
+        "sections": [
+            {"key": "supply", "title": "Supply", "rows": supply_rows},
+            {
+                "key": "finance",
+                "title": "Finance",
+                "rows": [[{"field": "supply_secret"}]],
+                "hidden_below_level": {"department": "bd", "level": 2},
+            },
+        ]
+    }
+    doc["forms"]["supply_work"] = {
+        "sections": [
+            {"key": "work", "title": "Work", "rows": [*supply_rows, [{"field": "supply_notes"}]]}
+        ]
+    }
+    doc["flows"].append(
+        {
+            "key": "supply",
+            "name": "Supply",
+            "case_label": "Supply",
+            "case_code": {"pattern": "SU-{seq:3}"},
+            "start": {
+                "performers": [{"department": "bd", "level": 1, "or_above": True}],
+                "form": "supply_start",
+            },
+            "stages": [
+                {
+                    "key": "supply_order",
+                    "name": "Order",
+                    "department": "bd",
+                    "tasks": [
+                        {
+                            "id": "supply_work",
+                            "name": "Order it",
+                            "performer": {"department": "bd", "level": 1},
+                            "form": "supply_work",
                         }
                     ],
                 }
@@ -1504,6 +1578,8 @@ def test_lookups_pick_a_list_row_or_a_case_and_copy_its_values(world: World, mx1
         "next_cursor": None,
     }
     assert get("/app/lookups/start:audit/audit_cc", q="closed").json()["items"] == []
+    # S3-56 review: `q` matches the shown columns only, never the owner the lookup doesn't show
+    assert get("/app/lookups/start:audit/audit_cc", q="priya").json()["items"] == []
     assert [i["label"] for i in get("/app/lookups/start:audit/audit_city").json()["items"]] == [
         "Mysuru"
     ]
@@ -1554,11 +1630,25 @@ def test_lookups_pick_a_list_row_or_a_case_and_copy_its_values(world: World, mx1
         json.dumps({"name": "CC-104 Mysuru Ops", "owner": "Anu"}),
         ops,
     )
-    now = get(f"/app/lookups/audit_cc/current/{ops}").json()
+    now = get(f"/app/lookups/audit_cc/current/{ops}", case=code).json()
     assert now == {"columns": {"name": "CC-104 Mysuru Ops"}, "may_open": False}
-    site = get(f"/app/lookups/audit_site/current/{mx1['code']}").json()
+    site = get(f"/app/lookups/audit_site/current/{mx1['code']}", case=code).json()
     assert site["may_open"] is True and site["columns"]["code"] == mx1["code"]
-    assert get("/app/lookups/audit_cc/current/nope").json() == {"columns": {}, "may_open": False}
+    # S3-56 review: only a pick the named case holds; no guessing of other records or cases
+    assert get("/app/lookups/audit_cc/current/nope", case=code).status_code == 404
+    assert get(f"/app/lookups/audit_cc/current/{old}", case=code).status_code == 404
+    assert get(f"/app/lookups/audit_cc/current/{ops}", case=mx1["code"]).status_code == 404
+    assert get(f"/app/lookups/audit_cc/current/{ops}").status_code == 422  # no case named
+
+    # S3-56 review: a list-backed select checks the value in the database, past 500 rows
+    vault_sql(
+        "pilot",
+        'insert into app.list_rows (list_key, "values", label)'
+        " select 'cities', jsonb_build_object('name', 'Hamlet ' || lpad(i::text, 3, '0')),"
+        " 'Hamlet ' || lpad(i::text, 3, '0') from generate_series(1, 520) i",
+    )
+    late = world.start("bd1", "audit", {"audit_store": "x", "audit_city": "Hamlet 519"})
+    assert late.status_code == 201, late.text
 
 
 def test_the_client_admin_keeps_a_lists_rows(world: World) -> None:
@@ -1605,3 +1695,106 @@ def test_the_client_admin_keeps_a_lists_rows(world: World) -> None:
         assert world.http.get("/app/admin/lists", headers=world.auth("bd1")).status_code == 403
     finally:
         vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
+
+
+def _latest_values(code: str) -> dict[str, Any]:
+    return dict(
+        vault_sql(
+            "pilot",
+            "select distinct on (v.field) v.field, v.value from app.case_values v"
+            " join app.cases c on c.id = v.case_id where c.code = %s"
+            " order by v.field, v.at desc, v.id desc",
+            code,
+        )
+    )
+
+
+def test_lookup_fills_reach_required_fields_and_the_rules_over_them(world: World) -> None:
+    """S3-56 review: a required fill target needs nothing typed, a field a rule over a filled
+    value shows is filled too (the fills run before the rules), at start and at a task's submit;
+    the picker answers only on a form the user may fill; "Current values" only for a held pick."""
+    meera = _row("cost_centres", {"name": "CC-201 Supply", "owner": "Meera"})
+    kiran = _row("cost_centres", {"name": "CC-202 Stores", "owner": "Kiran"})
+    get = lambda user, path, **q: world.http.get(path, params=q, headers=world.auth(user))  # noqa: E731
+
+    assert get("bd1", "/app/lookups/start:supply/supply_cc").status_code == 200
+    assert get("legal1", "/app/lookups/start:supply/supply_cc").status_code == 404  # no starter
+    # the section holding it is hidden below BD L2 (#56)
+    assert get("bd1", "/app/lookups/start:supply/supply_secret").status_code == 404
+    assert get("bd2", "/app/lookups/start:supply/supply_secret").status_code == 200
+
+    started = world.start("bd1", "supply", {"supply_cc": {"id": meera}})
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    values = _latest_values(code)
+    assert values["supply_owner"] == "Meera" and values["supply_cc_name"] == "CC-201 Supply"
+
+    task = world.task("bd1", "zm:supply_work", code)
+    assert get("bd1", "/app/lookups/supply_work/supply_cc").status_code == 404  # no task named
+    mine = get("bd1", "/app/lookups/supply_work/supply_cc", task_id=task["id"])
+    assert mine.status_code == 200 and {i["id"] for i in mine.json()["items"]} >= {meera, kiran}
+    # a task the user has no part in, and a task asked for another form
+    assert (
+        get("legal1", "/app/lookups/supply_work/supply_cc", task_id=task["id"]).status_code == 404
+    )
+    other = get("bd1", "/app/lookups/audit_check/supply_cc", task_id=task["id"])
+    assert other.status_code == 404
+
+    world.do("bd1", "supply_work", code, values={"supply_cc": {"id": kiran}, "supply_notes": "ok"})
+    values = _latest_values(code)
+    assert values["supply_owner"] == "Kiran" and values["supply_cc_name"] == "CC-202 Stores"
+    assert values["supply_cc"]["label"] == "CC-202 Stores"
+
+    held = get("bd1", f"/app/lookups/supply_cc/current/{kiran}", case=code)
+    assert held.json() == {"columns": {"name": "CC-202 Stores"}, "may_open": False}
+    assert get("bd1", f"/app/lookups/supply_cc/current/{meera}", case=code).status_code == 404
+
+
+def test_a_lookup_reads_a_cases_state_from_its_case_status(world: World) -> None:
+    """S3-56 review: a closed case (`closed:<stage>`, or `closing:<stage>` while its cleanup
+    runs) is `closed` and a withdrawn one (`withdrawn`, or `closing` while a withdraw's cleanup
+    runs) is `withdrawn`, as the cases list reads them, though Operaton records every instance
+    that reached an end event as COMPLETED."""
+    status = {
+        "Open": None,
+        "Closed": "closed:bd",
+        "Closing": "closing:bd",
+        "Withdrawn": "withdrawn",
+        "Withdrawing": "closing",
+        "Done": "completed",
+    }
+    codes: dict[str, str] = {}
+    for name, value in status.items():
+        started = world.start("bd1", "store_launch", {**START, "site_name": f"State {name}"})
+        assert started.status_code == 201, started.text
+        codes[name] = started.json()["code"]
+        if value is not None:
+            with op("pilot") as client:
+                instance = started.json()["process_instance_id"]
+                put = client.put(
+                    f"process-instance/{instance}/variables/case_status",
+                    json={"value": value, "type": "String"},
+                )
+                assert put.status_code == 204, put.text
+
+    async def states() -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {}
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            async with ctx.db.connect() as conn:
+                for state in ("open", "completed", "closed", "withdrawn"):
+                    src = lookups.Source("flow", "store_launch", ("code",), status=(state,))
+                    found = await lookups.flow_cases(
+                        conn, src, {}, codes=codes.values(), limit=len(codes)
+                    )
+                    out[state] = {f.id for f in found}
+        return out
+
+    by_code = {v: k for k, v in codes.items()}
+    got = {state: {by_code[c] for c in found} for state, found in asyncio.run(states()).items()}
+    assert got == {
+        "open": {"Open"},
+        "completed": {"Done"},
+        "closed": {"Closed", "Closing"},
+        "withdrawn": {"Withdrawn", "Withdrawing"},
+    }

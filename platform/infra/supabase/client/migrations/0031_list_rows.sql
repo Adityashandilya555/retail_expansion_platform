@@ -1,4 +1,4 @@
--- 0030: data lists and lookups (S3-56). A list's columns are config in the release
+-- 0031: data lists and lookups (S3-56). A list's columns are config in the release
 -- (`workflow.json` `lists`); its rows are data, edited by the client admin, so a new cost centre
 -- needs no publish. Rows are deactivated, never deleted: a case that picked one keeps showing it.
 create table app.list_rows (
@@ -10,30 +10,11 @@ create table app.list_rows (
   updated_by uuid,
   updated_at timestamptz not null default now()
 );
--- the picker and the Lists page: one list's active rows, in label order, searched by prefix
+-- the picker and the Lists page: one list's active rows, in label order (a search for text inside
+-- the values is a contains match, which this index narrows to the list's active rows only)
 create index list_rows_pick on app.list_rows (list_key, active, lower(label), id);
 
--- Which cases of a flow are open, completed or closed (S3-56: a lookup's `status`), read from
--- Operaton's history as `wh_v1_cases` reads it (0017): a function, not a view, because Operaton
--- makes its tables after this migration runs.
-create function app.case_states(flow text)
-returns table (case_id uuid, code text, state text)
-language plpgsql stable set search_path = '' as $$
-#variable_conflict use_column
-begin
-  return query
-  select
-    c.id,
-    c.code,
-    case
-      when p.state_ = 'COMPLETED' then 'completed'
-      when p.state_ in ('EXTERNALLY_TERMINATED', 'INTERNALLY_TERMINATED') then 'closed'
-      else 'open'
-    end
-  from app.cases c
-  join operaton.act_hi_procinst p on p.id_ = c.process_instance_id
-  where c.flow_key = flow;
-end $$;
-
-revoke all on function app.case_states(text) from public;
-grant execute on function app.case_states(text) to zm_api;
+-- A lookup to a flow's cases (S3-56) reads them by flow, its codes and their order: the API reads
+-- each case's state from Operaton's history of its `case_status` variable in the same query
+-- (`zm_api.lookups.flow_cases`), no function, so the flow, codes and limit reach the planner.
+create index cases_flow_code on app.cases (flow_key, code);

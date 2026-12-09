@@ -10000,7 +10000,7 @@
     },
     "/app/lookups/{field}/current/{record_id}": {
       "get": {
-        "description": "A picked record as it is now, beside the case's snapshot.",
+        "description": "A picked record as it is now, beside the snapshot of the case `case` (its code), which\nmust hold this pick and be one the user may see.",
         "operationId": "get_current_app_lookups__field__current__record_id__get",
         "parameters": [
           {
@@ -10018,6 +10018,15 @@
             "required": true,
             "schema": {
               "title": "Record Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "case",
+            "required": true,
+            "schema": {
+              "title": "Case",
               "type": "string"
             }
           }
@@ -10052,7 +10061,7 @@
     },
     "/app/lookups/{form_key}/{field}": {
       "get": {
-        "description": "What a lookup (or a list-backed select) on the form may pick: its `show` columns only.",
+        "description": "What a lookup (or a list-backed select) on the form may pick: its `show` columns only.\nA start form (`start:<flow>`) of a flow the user may start, or the form of the open task\n`task_id` they may submit; 404 for any other form, and for a field hidden from them.",
         "operationId": "get_picks_app_lookups__form_key___field__get",
         "parameters": [
           {
@@ -10097,6 +10106,22 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
             }
           }
         ],

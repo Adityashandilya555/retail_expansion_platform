@@ -1117,13 +1117,18 @@ class ListSource(_Model):
     """A `lists` key: the pick is one of its active rows."""
 
 
-CaseState = Literal["open", "completed", "closed"]
+CaseState = Literal["open", "completed", "closed", "withdrawn"]
+"""A case's state as its `case_status` says, as the cases list reads it (S3-56 review): `open`
+while it runs (on hold too), `completed` once its last stage is done, `closed` when a stage or an
+approval closed it (`@close`, a rejection), `withdrawn` when its initiator withdrew it (its own
+state, as on the cases list: a lookup to onboarded vendors asks for `completed` only)."""
 
 
 class FlowSource(_Model):
     flow: str
     """A flow key: the pick is one of its cases."""
     status: list[CaseState] = Field(default=["open", "completed"], min_length=1)
+    """The states a picked case may be in (`CaseState`); open and completed by default."""
     where: Condition | None = None
     """Only cases whose values pass this (the source flow's fields)."""
 
