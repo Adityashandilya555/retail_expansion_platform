@@ -86,6 +86,20 @@ def test_a_withdrawn_case_closes_the_stages_it_never_reached() -> None:
     assert cases.case_status(variables) == "withdrawn"
 
 
+def test_a_closing_case_reads_as_closed_while_its_cleanup_runs() -> None:
+    """Issue 247: `closing:<stage>` while the finished stages' cleanup runs; `closing` after a
+    withdraw."""
+    variables = {"case_status": "closing:legal", "m_bd_qualification": "done", "m_legal": "done"}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_qualification"] == "done" and found["legal"] == "closed"
+    assert found["design"] == "queued"
+    assert cases.case_status(variables) == "closing"
+    variables = {"case_status": "closing", "m_bd_qualification": "done"}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_qualification"] == "done" and found["closure"] == "closed"
+    assert cases.case_status(variables) == "closing"
+
+
 def test_a_skipped_and_a_rejected_stage_from_variables() -> None:
     """Issue 216: a stage whose run_if didn't hold reads skipped (its gateway's marker); one an
     approval ended with `on_reject: end_stage` reads rejected, and the case stays open."""
@@ -217,6 +231,26 @@ def test_events_lead_with_created_then_stage_runs_and_submissions_by_time() -> N
     ]
     assert found[2] is sent and found[3].at == datetime.fromisoformat(t(3))
     assert cases.events(created, [], []) == [created]
+
+
+def test_a_cleanup_run_is_its_own_event_and_no_stage() -> None:
+    """Issue 247: the compensation handler `cleanup-<stage>` is a call activity of the main
+    process too: it reads as the stage's cleanup, never as a stage run."""
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    t, u = "2026-10-26T10:00:00.000+0000", "2026-10-26T11:00:00.000+0000"
+    runs = [
+        call("bd_loi", t, t),
+        {"activityId": "cleanup-bd_loi", "startTime": u, "endTime": u, "canceled": False},
+    ]
+    found = cases.events(created, runs, [])
+    assert [(e.kind, e.stage) for e in found][1:] == [
+        ("stage_started", "bd_loi"),
+        ("stage_done", "bd_loi"),
+        ("cleanup_started", "bd_loi"),
+        ("cleanup_done", "bd_loi"),
+    ]
+    variables = {"case_status": "closed:legal", "m_bd_loi": "done"}
+    assert states(cases.stage_states(STAGES, variables, runs))["bd_loi"] == "done"
 
 
 def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:

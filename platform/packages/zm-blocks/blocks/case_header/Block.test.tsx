@@ -182,6 +182,12 @@ test("a closed case offers Reopen, and a refused repair keeps the dialog open wi
   expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
 });
 
+test("issue 247: a closing case shows Closing (cleanup) and offers no repair while its cleanup runs", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true, status: "closing" }) } });
+  expect(await screen.findByText("Closing (cleanup)")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Repair" })).toBeNull(); // until the cleanup is done
+});
+
 test("a preview the API refuses is shown in the dialog, and Skip lists only running stages", async () => {
   const user = userEvent.setup();
   drawPage(header(), {

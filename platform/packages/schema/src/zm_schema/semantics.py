@@ -202,12 +202,25 @@ def duration_seconds(s: str) -> int:
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
     """(task, path, place) for every task of a stage, in order, those in blocks included, then
-    the steps its watches add (issue 249)."""
+    the steps its watches add (issue 249), then its cleanup steps (issue 247)."""
     root = join(base, "tasks")
     for item, path, place in stage_items(stage.tasks, root, Place((root,))):
         if isinstance(item, Task):
             yield item, path, place
     yield from watch_steps(stage, base)
+    yield from cleanup_steps(stage, base)
+
+
+def cleanup_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
+    """A stage's cleanup steps (issue 247): one sequence of their own, in their own process."""
+    root = join(base, "cleanup")
+    for i, t in enumerate(stage.cleanup):
+        yield t, join(root, i), Place((root,))
+
+
+def is_cleanup(path: str) -> bool:
+    """True for the path of a cleanup step (issue 247)."""
+    return ".cleanup[" in path
 
 
 def watch_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
@@ -1217,7 +1230,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         )
                     else:
                         task_seen[item.id] = join(ip, "id")
-            for t, tp, _ in watch_steps(stage, sp):
+            if stage.cleanup and not isinstance(flow, Flow):
+                err(
+                    join(sp, "cleanup"),
+                    "a sub-flow's stage can't have cleanup: the engine can't undo work through "
+                    "the sub-flow's call. Add it to the flow's own stages",
+                )
+            for t, tp, _ in [*watch_steps(stage, sp), *cleanup_steps(stage, sp)]:
                 if WATCH_PREFIX in t.id:
                     err(join(tp, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
                 if t.id in task_seen:
@@ -1253,7 +1272,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_status(getattr(t.approval.sets_status, name), status_keys, at)
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
-                if not tp.endswith("then.add_step"):  # a watch's step may never run (issue 249)
+                # a watch's step may never run (issue 249), nor a cleanup step (issue 247)
+                if not tp.endswith("then.add_step") and not is_cleanup(tp):
                     filled_by_stage.setdefault(stage.key, set()).update(filled)
                     tasks_by_stage.setdefault(stage.key, set()).add(t.id)
 
@@ -1304,6 +1324,18 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if tp.endswith("then.add_step"):
                     if any(to == "@end" for to, _ in targets) or on_reject == "end_stage":
                         err(tp, "A watch's step can't end the stage: it runs beside it")
+                breach = [t.sla.on_breach if t.sla else None]
+                breach.append(t.approval.sla.on_breach if t.approval and t.approval.sla else None)
+                if is_cleanup(tp) and (
+                    any(to in TERMINALS for to, _ in targets)
+                    or (t.approval is not None and t.approval.allow_reject)
+                    or any(b is not None and b.do == "close_case" for b in breach)
+                ):
+                    err(
+                        tp,
+                        "A cleanup step can't close the case or end a stage: it runs as the "
+                        "case closes",
+                    )
                 for to, path in targets:
                     if to == "@end" and "outcomes" in path and place.lane > 0:
                         err(
@@ -1478,7 +1510,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if stage.run_if is not None:  # #216: at the gateway before the stage's call
                 runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
                 check_rule(stage.run_if, join(sp, "run_if"), before, decided, runs_after)
-            walk(stage.tasks, join(sp, "tasks"), before, decided)
+            done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
+            # issue 247: cleanup runs once the stage finished: it sees what the stage did
+            walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
             for wi, w in enumerate(stage.watch):
                 wp = join(sp, "watch", wi)
                 read = check_watch(w, wp)

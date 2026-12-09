@@ -58,6 +58,7 @@ class Proc:
         "sub": (120, 80),
         "timer": (36, 36),
         "withdraw": (120, 80),
+        "compensate": (36, 36),
     }
 
     def __init__(
@@ -302,9 +303,17 @@ class Proc:
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":
             wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""
+            # issue 247: a stage's cleanup, started only by a compensation throw
+            undo = ' isForCompensation="true"' if n.get("for_compensation") else ""
             return (
-                f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
+                f'<bpmn:callActivity id="{id_}"{name}{undo} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
+            )
+        if k == "compensate":  # issue 247: undo every finished stage, latest first, and wait
+            return (
+                f'<bpmn:intermediateThrowEvent id="{id_}"{name}>{ext}'
+                '<bpmn:compensateEventDefinition waitForCompletion="true" />'
+                "</bpmn:intermediateThrowEvent>"
             )
         if k == "external":
             return (
@@ -336,20 +345,35 @@ class Proc:
                 "</bpmn:intermediateCatchEvent>"
             )
         if k == "withdraw":  # issue 220: an interrupting event subprocess, started by a message
-            marks = "".join(
-                '<operaton:executionListener event="start" '
-                f"expression={quoteattr(set_var(var, value))} />"
-                for var, value in n["sets"]
+            marks = self._ext(
+                {"kind": "end", "listeners": [("start", set_var(*x)) for x in n["sets"]]}
+            )
+            # issue 247: with cleanup, the start marks the case closing, and the end withdrawn
+            ends = n.get("cleanup")
+            done = (
+                self._ext({"kind": "end", "listeners": [("start", set_var(*x)) for x in ends]})
+                if ends
+                else ""
+            )
+            to = f"{id_}_cleanup" if ends else f"{id_}_end"
+            undo = (
+                f'<bpmn:intermediateThrowEvent id="{id_}_cleanup" name="Clean up">'
+                '<bpmn:compensateEventDefinition waitForCompletion="true" />'
+                "</bpmn:intermediateThrowEvent>"
+                f'<bpmn:sequenceFlow id="{id_}_flow2" sourceRef="{id_}_cleanup" '
+                f'targetRef="{id_}_end" />'
+                if ends
+                else ""
             )
             return (
                 f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">'
                 # isInterrupting is read as TRUE.equalsIgnoreCase: always written out
                 f'<bpmn:startEvent id="{id_}_start" name="Withdraw" isInterrupting="true">'
-                f"<bpmn:extensionElements>{marks}</bpmn:extensionElements>"
+                f"{marks}"
                 f'<bpmn:messageEventDefinition messageRef="Msg_{id_}" /></bpmn:startEvent>'
-                f'<bpmn:sequenceFlow id="{id_}_flow" sourceRef="{id_}_start" '
-                f'targetRef="{id_}_end" />'
-                f'<bpmn:endEvent id="{id_}_end" name="Withdrawn" />'
+                f'<bpmn:sequenceFlow id="{id_}_flow" sourceRef="{id_}_start" targetRef="{to}" />'
+                f"{undo}"
+                f'<bpmn:endEvent id="{id_}_end" name="Withdrawn">{done}</bpmn:endEvent>'
                 "</bpmn:subProcess>"
             )
         if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
@@ -359,6 +383,13 @@ class Proc:
                 f'<bpmn:timerEventDefinition id="{id_}_timer">'
                 f"<bpmn:timeDuration>{n['timer']}</bpmn:timeDuration>"
                 "</bpmn:timerEventDefinition></bpmn:boundaryEvent>"
+            )
+        if k == "boundary" and n.get("handler"):  # issue 247: a finished stage's cleanup
+            return (
+                f'<bpmn:boundaryEvent id="{id_}"{name} attachedToRef="{n["host"]}">'
+                "<bpmn:compensateEventDefinition /></bpmn:boundaryEvent>"
+                f'<bpmn:association id="{id_}_assoc" associationDirection="One" '
+                f'sourceRef="{id_}" targetRef="{n["handler"]}" />'
             )
         if k == "boundary":
             return (

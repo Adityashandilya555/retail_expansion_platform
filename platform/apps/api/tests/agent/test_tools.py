@@ -141,6 +141,13 @@ def _nso(d: Doc) -> list[Doc]:
 
 CIVIL_HIGH = {"field": "bud_civil", "op": "gt", "value": 5000000}
 CFO_STEP = {"id": "cfo_ok", "name": "CFO approval", "performer": MANAGER, "form": None, "show": []}
+REFUND_STEP = {
+    "id": "refund_deposit",
+    "name": "Refund deposit",
+    "performer": MANAGER,
+    "form": None,
+    "show": [],
+}
 WATCH = {
     "key": "civil_high",
     "when": CIVIL_HIGH,
@@ -830,6 +837,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: d["flows"][0]["controls"],
         {"withdraw": {"who": [{"initiator": True}], "reason_required": True}},
+    ),
+    (
+        "set_cleanup",  # issue 247
+        {"flow": "store_launch", "stage": "bd_loi", "steps": [REFUND_STEP]},
+        lambda d: stage(d, "bd_loi")["cleanup"],
+        [{k: v for k, v in REFUND_STEP.items() if v is not None}],
     ),
     (
         "add_wait",
@@ -3694,3 +3707,14 @@ def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
     removed = call(held, "remove_task", sent("remove_task", {"task_id": "cool_off"}))
     assert removed["ok"], removed
     assert "cool_off" not in ids(held.doc, "bd_loi")
+
+
+def test_set_cleanup_with_no_steps_removes_it() -> None:
+    """Issue 247: empty steps drop the stage's cleanup; none there, nothing to do."""
+    doc = matrix_retail()
+    args = {"flow": "store_launch", "stage": "bd_loi", "draft_sha256": READ}
+    patch = tools.set_cleanup(doc, tools.CleanupIn(**args, steps=[]))
+    assert patch == []
+    stage(doc, "bd_loi")["cleanup"] = [{"id": "x"}]
+    patch = tools.set_cleanup(doc, tools.CleanupIn(**args, steps=[]))
+    assert [p["op"] for p in patch] == ["remove"] and patch[0]["path"].endswith("/cleanup")

@@ -1045,6 +1045,17 @@ class WatchRef(_Edit):
     key: str
 
 
+class CleanupIn(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+    """A stage of the flow itself (a sub-flow's stages can't have cleanup)."""
+    steps: list[NewTask]
+    """The steps that undo the stage's work (refund a deposit, cancel a PO) if the case closes
+    or is withdrawn after the stage finished, in order; they replace any it had. Empty removes
+    them."""
+
+
 class StageRef(_Edit):
     flow: str
     """Flow key, from get_overview."""
@@ -2294,6 +2305,15 @@ def update_watch(doc: Doc, a: WatchChanges) -> Patch:
         new.pop("repeat", None)
         new |= {"repeat": True} if a.repeat else {}
     return [{"op": "replace", "path": at, "value": new}]
+
+
+def set_cleanup(doc: Doc, a: CleanupIn) -> Patch:
+    """Issue 247: the stage's `cleanup`, replaced; no steps removes it."""
+    at = _stage(doc, a.flow, a.stage)
+    if a.steps:
+        return [{"op": "add", "path": f"{at}/cleanup", "value": _new(a.steps)}]
+    stage = JsonPointer(at).resolve(doc)
+    return [{"op": "remove", "path": f"{at}/cleanup"}] if "cleanup" in stage else []
 
 
 def remove_watch(doc: Doc, a: WatchRef) -> Patch:
@@ -3554,6 +3574,15 @@ TOOLS: dict[str, Tool] = {
         WatchRef,
         edit=remove_watch,
         summary=lambda a: f"Removed watch: {a.key}",
+        strict=False,
+    ),
+    "set_cleanup": Tool(
+        "Set the steps that clean up after a stage (issue 247) if the case closes or is"
+        " withdrawn after the stage finished, e.g. refund the deposit; empty steps removes them."
+        " A stage still running at the close gets none. Each step can't close the case.",
+        CleanupIn,
+        edit=set_cleanup,
+        summary=lambda a: f"Set cleanup: {a.stage}" if a.steps else f"Removed cleanup: {a.stage}",
         strict=False,
     ),
     "remove_stage": Tool(

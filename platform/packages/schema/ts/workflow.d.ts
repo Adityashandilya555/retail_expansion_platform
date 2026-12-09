@@ -216,6 +216,13 @@ export interface Stage {
    * Watch rules while this stage runs (issue 249).
    */
   watch?: Watch[];
+  /**
+   * Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
+   * finished, e.g. refund a deposit (issue 247). They run in order, latest stage first, before
+   * the case ends; a stage still running at the close gets none. A flow's own stages only, and
+   * a cleanup step can't close the case or end a stage.
+   */
+  cleanup?: Task[];
 }
 export interface Task {
   id: string;

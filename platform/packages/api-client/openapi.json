@@ -673,6 +673,7 @@
           "status": {
             "enum": [
               "open",
+              "closing",
               "completed",
               "closed",
               "withdrawn"
@@ -852,6 +853,7 @@
           "status": {
             "enum": [
               "open",
+              "closing",
               "completed",
               "closed",
               "withdrawn"
@@ -2442,6 +2444,8 @@
               "stage_started",
               "stage_done",
               "stage_closed",
+              "cleanup_started",
+              "cleanup_done",
               "submitted",
               "reassigned",
               "repaired",
@@ -7418,6 +7422,7 @@
                 {
                   "enum": [
                     "open",
+                    "closing",
                     "completed",
                     "closed",
                     "withdrawn"
