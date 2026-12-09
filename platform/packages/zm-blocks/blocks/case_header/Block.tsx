@@ -176,6 +176,13 @@ function Controls({ c }: { c: CaseDetail }) {
   );
 }
 
+/** Issue 261: a stage waiting to start, or (a rule step's job) a stage continuing; stuck once its
+ * job failed every retry. */
+function startingText(s: CaseDetail["starting"][number]): string {
+  if (s.step) return s.stuck ? `${s.step} couldn't run: waiting for the owner` : `Continuing ${s.name}…`;
+  return s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`;
+}
+
 const RESULT = { completed: "completed", rejected: "rejected", withdrawn: "withdrawn" } as const;
 
 /** the cases a case opened and the one that opened it (issue 223), each a link to its page */
@@ -263,8 +270,8 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             )}
             <Linked c={c} />
             {c.starting.map((s) => (
-              <Text key={s.stage} size="sm" c={s.stuck ? TONE_COLORS.warning : "dimmed"} role="status">
-                {s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`}
+              <Text key={`${s.stage}:${s.step ?? ""}`} size="sm" c={s.stuck ? TONE_COLORS.warning : "dimmed"} role="status">
+                {startingText(s)}
               </Text>
             ))}
             {c.stages.some((s) => s.via_name) ? (

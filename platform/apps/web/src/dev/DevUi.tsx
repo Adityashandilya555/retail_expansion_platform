@@ -4,6 +4,7 @@
 import {
   Alert,
   Badge,
+  Box,
   Button,
   Checkbox,
   Code,
@@ -26,7 +27,10 @@ import { ZmForm } from "@zm/forms";
 import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleFitOut, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
 import {
   AppFrame,
+  BrandImage,
   DataTable,
+  FILLER_SEEDS,
+  Monogram,
   InviteLink,
   Notice,
   notifyError,
@@ -193,6 +197,17 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
                 Dashboard → zm-matrix-retail → Integrations → Data API → off
               </Notice>
             </Stack>
+          </Section>
+
+          <Section title="Brand fillers (S3-39): the generated mark's six patterns, and a missing photo">
+            <Group gap="sm">
+              {Array.from({ length: FILLER_SEEDS }, (_, n) => (
+                <Monogram key={n} name="Matrix Retail" seed="matrix-retail" fillerSeed={n} size={48} label={`Pattern ${n + 1}`} />
+              ))}
+            </Group>
+            <Box mt="md" maw={420}>
+              <BrandImage src={null} alt="" height={120} />
+            </Box>
           </Section>
 
           <Section title="Invite link (after an invite, in the console and on People)">

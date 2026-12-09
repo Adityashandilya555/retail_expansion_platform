@@ -3,6 +3,7 @@ import { useLocalStorage } from "@mantine/hooks";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { BrandMark, type BrandLook } from "./Monogram";
 import { useViewTransition } from "./motion";
 
 export type NavItem = { key: string; label: string; icon?: LucideIcon; badge?: number };
@@ -12,6 +13,7 @@ const initial = (name: string) => name.trim().charAt(0).toUpperCase() || "?";
 /** The shell frame: 64 px top bar and a 232/72 px collapsible sidebar built from the release's nav. */
 export function AppFrame({
   clientName,
+  brand,
   nav,
   activeKey,
   onNavigate,
@@ -21,6 +23,8 @@ export function AppFrame({
   children,
 }: {
   clientName: string;
+  /** The client's logo and mark (S3-39); without them, its generated mark. */
+  brand?: BrandLook;
   nav: NavItem[];
   activeKey?: string;
   onNavigate?: (key: string) => void;
@@ -56,12 +60,17 @@ export function AppFrame({
             >
               {collapsed ? <PanelLeftOpen size={18} strokeWidth={1.5} aria-hidden /> : <PanelLeftClose size={18} strokeWidth={1.5} aria-hidden />}
             </ActionIcon>
-            <Avatar variant="filled" radius="sm" size="sm" aria-hidden>
-              {initial(clientName)}
-            </Avatar>
-            <Text fw={650} truncate>
-              {clientName}
-            </Text>
+            {/* expanded, a logo stands for the name; collapsed (or without one), the square mark and the name */}
+            {!collapsed && brand?.logoUrl ? (
+              <BrandMark name={clientName} brand={brand} variant="logo" size={28} />
+            ) : (
+              <>
+                <BrandMark name={clientName} brand={brand ?? { seed: clientName }} size={28} decorative />
+                <Text fw={650} truncate>
+                  {clientName}
+                </Text>
+              </>
+            )}
           </Group>
           <Group gap="xs" wrap="nowrap">
             <AppearanceMenu />

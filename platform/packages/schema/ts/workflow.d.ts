@@ -177,6 +177,49 @@ export interface RolePerformer {
 export interface Stage {
   key: string;
   name: string;
+  /**
+   * A short name for tight places (S3-40), e.g. "LOI", "CA CODE"; null: the name.
+   */
+  short?: string | null;
+  /**
+   * The stage's icon (S3-40), a Lucide name; null: a generic one.
+   */
+  icon?:
+    | (
+        | "badge-check"
+        | "banknote"
+        | "building-2"
+        | "calendar"
+        | "camera"
+        | "clipboard-check"
+        | "file-check"
+        | "file-signature"
+        | "file-text"
+        | "flag"
+        | "gavel"
+        | "hammer"
+        | "handshake"
+        | "hard-hat"
+        | "key"
+        | "landmark"
+        | "mail"
+        | "map-pin"
+        | "package"
+        | "paint-roller"
+        | "palette"
+        | "pen-tool"
+        | "phone"
+        | "rocket"
+        | "ruler"
+        | "scale"
+        | "search"
+        | "shield-check"
+        | "store"
+        | "truck"
+        | "users"
+        | "wrench"
+      )
+    | null;
   department: string;
   /**
    * Stage keys of the same flow that must finish first; several = parallel join.
@@ -709,8 +752,8 @@ export interface StartCase {
   wait?: boolean;
 }
 /**
- * The steps once per item of a list, every item at once (issue 218); the stage goes on once
- * each item's steps are done. Its steps can't jump out of the block.
+ * The steps once per item of a list (issue 218); the stage goes on once each item's steps
+ * are done, or once `until` holds. Its steps can't jump out of the block.
  */
 export interface ForEachBlock {
   key: string;
@@ -726,6 +769,30 @@ export interface ForEachBlock {
     Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
     ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
   ];
+  /**
+   * `parallel`: every item at once. `sequential` (issue 262): one item at a time, in the
+   * order `blocks.for_each_items` lists them, the next once the one before is done.
+   */
+  order?: "parallel" | "sequential";
+  /**
+   * Issue 262, sequential only: checked after each item is done, over what the block's steps
+   * fill or decide; once it holds, no further item starts and the stage goes on. Each item
+   * starts the fields it reads that the block fills as empty.
+   */
+  until?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
 }
 /**
  * A step with no performer: the stage waits until a date, or for a while (issue 220).
@@ -1137,6 +1204,7 @@ export interface Apps {
   accent?: string | null;
   nav?: NavItem[];
   pages?: Page[];
+  brand?: Brand;
 }
 export interface NavItem {
   page: string;
@@ -1169,6 +1237,97 @@ export interface BlockRef {
   props?: {
     [k: string]: unknown;
   };
+}
+/**
+ * The client's logo, square mark and photos (S3-39), each a key in its bucket.
+ */
+export interface Brand {
+  /**
+   * Absent: the generated mark (the client's initials on a pattern seeded by its slug).
+   */
+  logo?: string | null;
+  /**
+   * The square mark for the collapsed sidebar and the favicon; absent: the generated one.
+   */
+  mark?: string | null;
+  /**
+   * @maxItems 12
+   */
+  images?:
+    | []
+    | [BrandImage]
+    | [BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage, BrandImage]
+    | [
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage
+      ]
+    | [
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage
+      ]
+    | [
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage,
+        BrandImage
+      ];
+  /**
+   * Which of the generated mark's patterns the owner kept.
+   */
+  filler_seed?: number;
+}
+export interface BrandImage {
+  /**
+   * What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.
+   */
+  key: string;
+  /**
+   * Required: what a screen reader says for the image.
+   */
+  alt: string;
+  /**
+   * Absent: the centre.
+   */
+  focal?: Focal | null;
+}
+/**
+ * The point a crop keeps in view, as fractions of the width and height from the top left.
+ */
+export interface Focal {
+  x: number;
+  y: number;
 }
 /**
  * A number the client app shows (blueprint §12), computed in the client's database from

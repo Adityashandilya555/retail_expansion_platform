@@ -4,7 +4,7 @@
 // checklist moves MX-0001 on (its tasks, history and activity), as the API would.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, type UiPage } from "@zm/blocks";
-import { fixtureApi, sampleCase, sampleCases, sampleTask, sampleUi } from "@zm/blocks/test";
+import { fixtureApi, sampleCase, sampleCases, sampleMe, sampleTask, sampleUi } from "@zm/blocks/test";
 import { AppFrame, PageHeader, ZmProvider, type ZmClientLook } from "@zm/ui";
 import { useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -22,6 +22,26 @@ const sites: UiPage = {
     aside: [{ block: "task_inbox", props: { scope: "mine" } }],
   },
 };
+// the presentation blocks (S3-40): a Home page with the greeting, a trend and the sites as cards
+const home: UiPage = {
+  key: "home",
+  layout: "standard",
+  regions: {
+    hero: [{ block: "welcome_hero", props: { image: "hero", tiles: [{ kind: "open_cases" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }] } }],
+    main: [
+      { block: "trend_chart", props: { measure: { started: true } } },
+      { block: "case_table", props: { view: "cards", subtitle_fields: ["city"] } },
+    ],
+    aside: [{ block: "task_inbox", props: { scope: "mine" } }],
+  },
+};
+// the demo flow's stages with short names and icons, as the case cards' strip shows them
+const SHORT: Record<string, { short: string; icon: string }> = {
+  bd_qualification: { short: "BD", icon: "handshake" },
+  legal: { short: "LEGAL", icon: "scale" },
+  design: { short: "DESIGN", icon: "palette" },
+};
+const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => ({ ...s, ...SHORT[s.key] })) })) };
 const site: UiPage = {
   key: "site",
   layout: "case",
@@ -37,7 +57,7 @@ const site: UiPage = {
 const SAMPLE_FILES = [
   { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z" },
 ];
-const VIEWS = { sites: "/app/sites", site: "/app/cases/MX-0001?tab=tasks&task=t-dd" };
+const VIEWS = { sites: "/app/sites", home: "/app/home", site: "/app/cases/MX-0001?tab=tasks&task=t-dd" };
 
 /** The fixture API; a submitted DD checklist leaves MX-0001's tasks and joins its history. */
 function demoApi() {
@@ -47,6 +67,7 @@ function demoApi() {
   );
   return fixtureApi({
     "GET /app/cases": () => sampleCases,
+    "GET /app/me": () => sampleMe,
     "GET /app/tasks": () => (mx1.tasks.length > 0 ? [sampleTask.task] : []),
     "GET /app/cases/MX-0001": () => mx1,
     // the signed LOI, for document_checklist (the DD report is still missing); a file slot asks
@@ -85,20 +106,22 @@ export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLoo
             clientName="Matrix Retail (preview)"
             nav={[
               { key: "sites", label: "Sites" },
+              { key: "home", label: "Home" },
               { key: "site", label: "MX-0001" },
             ]}
             activeKey={view}
-            onNavigate={(key) => setView(key === "site" ? "site" : "sites")}
+            onNavigate={(key) => setView(key in VIEWS ? (key as keyof typeof VIEWS) : "sites")}
             user={{ name: "Legal Executive", email: "legal.l1@matrix-retail.demo" }}
           >
             <PageHeader
               title="/dev/layouts"
-              description="Each layout with each block it takes: the Sites list with its counts above and My work beside it, and MX-0001's case page, drawn by the real blocks from fixtures (no API). Switch scheme and accent in the top bar."
+              description="Each layout with each block it takes: the Sites list with its counts above and My work beside it, Home with its greeting, trend and site cards, and MX-0001's case page, drawn by the real blocks from fixtures (no API). Switch scheme and accent in the top bar."
             />
             <MemoryRouter key={view} initialEntries={[VIEWS[view]]}>
               <Routes>
-                <Route path="/app/cases/:code" element={<PageRenderer page={site} ui={sampleUi} />} />
-                <Route path="*" element={<PageRenderer page={sites} ui={sampleUi} />} />
+                <Route path="/app/cases/:code" element={<PageRenderer page={site} ui={ui} />} />
+                <Route path="/app/home" element={<PageRenderer page={home} ui={ui} />} />
+                <Route path="*" element={<PageRenderer page={sites} ui={ui} />} />
               </Routes>
             </MemoryRouter>
           </AppFrame>

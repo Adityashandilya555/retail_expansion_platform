@@ -5,13 +5,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
 import { Bell, FilePen, LogOut, UsersRound, Users } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
 import { Team } from "./Team";
 import { applyPreferences, savePreferences } from "./preferences";
-import { api, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
+import { api, brandLook, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const PEOPLE = "admin/people";
@@ -146,6 +146,18 @@ function Screen({ label }: { label: string }) {
   );
 }
 
+/** The client's square mark as the tab's icon (S3-39), while the shell is open. */
+function useFavicon(href: string | null | undefined) {
+  useEffect(() => {
+    if (!href) return;
+    const link = document.createElement("link");
+    link.rel = "icon";
+    link.href = href;
+    document.head.append(link);
+    return () => link.remove();
+  }, [href]);
+}
+
 export function Shell({ workspace }: { workspace: Workspace | null }) {
   const navigate = useNavigate();
   const queries = useQueryClient();
@@ -155,6 +167,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const mine = useQuery({ ...tasksQuery(api, "mine"), enabled: Boolean(ui.data) });
   const path = useParams()["*"] ?? "";
   const section = path.split("/")[0] || undefined;
+  const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);
+  useFavicon(brand?.markUrl);
 
   if (me.data === null) return <Navigate to="/" replace />;
   // a preview (#42) is nobody: it keeps no appearance of its own and saves none
@@ -188,6 +202,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     body = (
       <AppFrame
         clientName={release?.client.name ?? me.data.client.name}
+        brand={brand ?? { seed: me.data.client.slug }}
         nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(admin ? ADMIN_NAV : [])]}
         activeKey={path === PEOPLE || path === CHANGES || path === TEAM ? path : (section ?? home)}
         onNavigate={(key) => navigate(`/app/${key}`)}

@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from zm_api import preview, releases, tasks
+from zm_api.brand import SESSION_TTL, BrandOut, brand_out
 from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
@@ -34,6 +35,8 @@ class UiClient(BaseModel):
     """Theme preset key (D19), e.g. `quartz`."""
     accent: str | None
     """The client's default accent; null = the preset's own. A user's own choice wins."""
+    brand: BrandOut | None = None
+    """Its logo, mark and images behind links signed for the session (S3-39)."""
 
 
 class UiRelease(BaseModel):
@@ -52,6 +55,10 @@ class UiStage(BaseModel):
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
     """That sub-flow's name: the group label over its stages."""
+    short: str | None = None
+    """A short name for tight places (S3-40); null: the name."""
+    icon: str | None = None
+    """A Lucide icon name (S3-40); null: a generic icon."""
 
 
 class UiField(BaseModel):
@@ -163,6 +170,8 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
                 after=resolved,
                 via=s["via"],
                 via_name=s["via_name"],
+                short=s.get("short"),
+                icon=s.get("icon"),
             )
         )
     return out
@@ -173,6 +182,7 @@ def visible_ui(
     release: ReleaseRow,
     levels: Mapping[str, int],
     groups: set[str] | None = None,
+    slug: str | None = None,
 ) -> AppUi:
     """`levels`: department → the user's level in it (`tasks.person`); `groups`: all their
     candidate groups, role groups included (default: their levels' groups)."""
@@ -200,7 +210,12 @@ def visible_ui(
         for f in wf.flows
     ]
     return AppUi(
-        client=UiClient(name=client_name, theme=apps.theme, accent=apps.accent),
+        client=UiClient(
+            name=client_name,
+            theme=apps.theme,
+            accent=apps.accent,
+            brand=None if slug is None else brand_out(slug, release.ui, SESSION_TTL),
+        ),
         release=UiRelease(version=release.version),
         nav=nav,
         pages=[p for p in apps.pages if p.key in opens and (p.key in shown or p.key not in linked)],
@@ -218,10 +233,11 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
     publishing it now would make them, for the role. 401 once the user is deactivated."""
     if isinstance(uid, Preview):
         draft = await preview.draft_release(ctx)
-        return visible_ui(ctx.client.name, draft, {uid.department: uid.level})
+        levels = {uid.department: uid.level}
+        return visible_ui(ctx.client.name, draft, levels, slug=ctx.client.slug)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
         release = await releases.active_release(conn)
     if release is None:
         raise NotFound("Nothing has been published yet")
-    return visible_ui(ctx.client.name, release, me.levels, me.groups)
+    return visible_ui(ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug)

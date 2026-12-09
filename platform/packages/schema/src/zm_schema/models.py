@@ -731,14 +731,21 @@ class RuleStep(_Model):
 
 
 class ForEachBlock(_Model):
-    """The steps once per item of a list, every item at once (issue 218); the stage goes on once
-    each item's steps are done. Its steps can't jump out of the block."""
+    """The steps once per item of a list (issue 218); the stage goes on once each item's steps
+    are done, or once `until` holds. Its steps can't jump out of the block."""
 
     key: Id
     for_each: str
     """A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
     field filled before the block."""
     steps: list["StageItem"] = Field(min_length=1)
+    order: Literal["parallel", "sequential"] = "parallel"
+    """`parallel`: every item at once. `sequential` (issue 262): one item at a time, in the
+    order `blocks.for_each_items` lists them, the next once the one before is done."""
+    until: Condition | None = None
+    """Issue 262, sequential only: checked after each item is done, over what the block's steps
+    fill or decide; once it holds, no further item starts and the stage goes on. Each item
+    starts the fields it reads that the block fills as empty."""
 
 
 def _stage_item_tag(v: Any) -> str:
@@ -848,9 +855,50 @@ class StageStatuses(_Model):
     end: Id | None = None
 
 
+StageIcon = Literal[
+    "badge-check",
+    "banknote",
+    "building-2",
+    "calendar",
+    "camera",
+    "clipboard-check",
+    "file-check",
+    "file-signature",
+    "file-text",
+    "flag",
+    "gavel",
+    "hammer",
+    "handshake",
+    "hard-hat",
+    "key",
+    "landmark",
+    "mail",
+    "map-pin",
+    "package",
+    "paint-roller",
+    "palette",
+    "pen-tool",
+    "phone",
+    "rocket",
+    "ruler",
+    "scale",
+    "search",
+    "shield-check",
+    "store",
+    "truck",
+    "users",
+    "wrench",
+]
+"""The Lucide icons a stage may show (S3-40): the case cards' stage strip draws them."""
+
+
 class Stage(_Model):
     key: Id
     name: Text
+    short: Annotated[str, StringConstraints(min_length=1, max_length=12)] | None = None
+    """A short name for tight places (S3-40), e.g. "LOI", "CA CODE"; null: the name."""
+    icon: StageIcon | None = None
+    """The stage's icon (S3-40), a Lucide name; null: a generic one."""
     department: str
     after: list[str] = []
     """Stage keys of the same flow that must finish first; several = parallel join."""
@@ -1113,12 +1161,49 @@ class Page(_Model):
     regions: dict[str, list[BlockRef]] = {}
 
 
+AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
+"""A brand asset's name in the client's bucket, under `brand/` (S3-39): never a URL."""
+ImageKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+
+BRAND_IMAGES = 12
+FILLER_SEEDS = 6
+
+
+class Focal(_Model):
+    """The point a crop keeps in view, as fractions of the width and height from the top left."""
+
+    x: Annotated[float, Field(ge=0, le=1)]
+    y: Annotated[float, Field(ge=0, le=1)]
+
+
+class BrandImage(_Model):
+    key: ImageKey
+    """What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`."""
+    alt: Text
+    """Required: what a screen reader says for the image."""
+    focal: Focal | None = None
+    """Absent: the centre."""
+
+
+class Brand(_Model):
+    """The client's logo, square mark and photos (S3-39), each a key in its bucket."""
+
+    logo: AssetKey | None = None
+    """Absent: the generated mark (the client's initials on a pattern seeded by its slug)."""
+    mark: AssetKey | None = None
+    """The square mark for the collapsed sidebar and the favicon; absent: the generated one."""
+    images: list[BrandImage] = Field(default=[], max_length=BRAND_IMAGES)
+    filler_seed: Annotated[int, Field(ge=0, lt=FILLER_SEEDS)] = 0
+    """Which of the generated mark's patterns the owner kept."""
+
+
 class Apps(_Model):
     theme: Annotated[str, StringConstraints(min_length=1)] = "quartz"
     """Theme preset key (D19)."""
     accent: str | None = None
     nav: list[NavItem] = []
     pages: list[Page] = []
+    brand: Brand = Brand()
 
 
 KpiScope = Literal["viewer", "client"]

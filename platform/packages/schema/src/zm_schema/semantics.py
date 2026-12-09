@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -282,11 +282,12 @@ def _case_block_stages(
 ) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each stage a kpi_strip tile or a case_table (its `stages`
     and, from v2, its `tabs`, S3-36) names that isn't a stage of the block's flow: the shell would
-    show an empty tile, tab or table without telling why (#94). The flow is the shell's
+    show an empty tile, tab or table without telling why (#94); likewise welcome_hero's tiles and
+    trend_chart's `measure.stage_done` (S3-40). The flow is the shell's
     (cases.tsx `flowOf`): `flow`, else the first; a
     `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
     show another flow's cases)."""
-    if block not in ("kpi_strip", "case_table") or not flow_stages:
+    if block not in ("kpi_strip", "welcome_hero", "trend_chart", "case_table") or not flow_stages:
         return
     flow = props.get("flow")
     if flow is None:
@@ -294,8 +295,11 @@ def _case_block_stages(
     elif flow not in flow_stages:
         yield "flow", f"'{flow}' is not a flow"
         return
-    if block == "kpi_strip":
-        named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(props["tiles"])]
+    if block in ("kpi_strip", "welcome_hero"):
+        tiles = props.get("tiles", [])
+        named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(tiles)]
+    elif block == "trend_chart":
+        named = [(join("measure", "stage_done"), props["measure"].get("stage_done"))]
     else:
         named = [(join("stages", i), k) for i, k in enumerate(props.get("stages", []))]
         named += [
@@ -306,14 +310,35 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
-def _kpi_tiles(block: str, props: dict[str, Any], kpis: set[str]) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each `kpi` tile of a kpi_strip naming no KPI of the
-    document (S3-41)."""
-    if block != "kpi_strip":
+def _kpi_tiles(
+    block: str, props: dict[str, Any], kpis: Mapping[str, Any]
+) -> Iterator[tuple[str, str]]:
+    """(path under `props`, message) for each `kpi` tile of a kpi_strip or welcome_hero, and a
+    trend_chart's `measure.kpi`, naming no KPI of the document (S3-41, S3-40). `kpis`: the
+    document's KPIs by key. A trend charts a monthly count: adding up a series of snapshots
+    (`open`, `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI
+    without `per: month` has no monthly points."""
+    if block == "trend_chart" and "kpi" in props["measure"]:
+        key = props["measure"]["kpi"]
+        kpi = kpis.get(key)
+        if kpi is None:
+            yield join("measure", "kpi"), f"'{key}' is not a KPI"
+        elif kpi.type != "count" or kpi.per != "month":
+            yield join("measure", "kpi"), f"'{key}' is not a count per month: a trend adds it up"
+        return
+    if block not in ("kpi_strip", "welcome_hero"):
         return
     for i, t in enumerate(props.get("tiles", [])):
         if t.get("kind") == "kpi" and t.get("kpi") not in kpis:
             yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
+
+
+def _brand_image(props: dict[str, Any], images: set[str]) -> Iterator[tuple[str, str]]:
+    """A block's `image` names one of the brand's images (S3-39): the shell draws the look's
+    pattern for one that is missing, so a removed image is caught here, not on the page."""
+    key = props.get("image")
+    if isinstance(key, str) and key not in images:
+        yield "image", f"no brand image '{key}'"
 
 
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -1442,6 +1467,31 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
             return mine
 
+        def check_until(b: ForEachBlock, path: str, after_item: tuple[set[str], set[str]]) -> None:
+            """Issue 262: an early stop only one item at a time (at once it would close the other
+            items' open tasks), reading what the block fills or decides: else it never changes
+            between items."""
+            assert b.until is not None
+            check_rule(b.until, path, *after_item)
+            if b.order != "sequential":
+                err(path, "only a sequential for-each stops early: set order to sequential")
+            inside = [t for t, _, _ in stage_items(b.steps, path, Place(()))]
+            mine = {t.id for t in inside if isinstance(t, Task | StartCaseStep)}
+            mine |= {f for t in inside if isinstance(t, Task) for f in form_fields.get(t.form, ())}
+            reads = [
+                x
+                for leaf in leaves(b.until)
+                if isinstance(leaf, FieldCondition | OutcomeRule)
+                for x in (
+                    [leaf.outcome.task]
+                    if isinstance(leaf, OutcomeRule)
+                    else [leaf.field, getattr(leaf.value, "field", None)]
+                )
+            ]
+            if rules and not any(x in mine for x in reads):
+                msg = "it reads nothing the block's steps fill or decide, so it never changes"
+                err(path, msg)
+
         def walk(
             items: Iterable[object],
             base: str,
@@ -1481,8 +1531,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         if isinstance(t, Task) and t.form
                         for f in form_fields.get(t.form, set())
                     )
-                    walk(item.steps, join(ip, "steps"), before, decided)
+                    after_item = walk(item.steps, join(ip, "steps"), before, decided)
                     each_filled.clear()  # a for-each holds no for-each
+                    if item.until is not None:  # issue 262: read once an item is done
+                        check_until(item, join(ip, "until"), after_item)
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
@@ -1773,6 +1825,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         err("apps.theme", f"unknown theme preset '{doc.apps.theme}'")
     if doc.apps.accent is not None and doc.apps.accent not in ui["accents"]:
         err("apps.accent", f"unknown accent '{doc.apps.accent}'")
+    image_keys: set[str] = set()
+    for ii, image in enumerate(doc.apps.brand.images):
+        if image.key in image_keys:
+            err(join("apps.brand.images", ii, "key"), f"duplicate brand image key '{image.key}'")
+        image_keys.add(image.key)
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
     page_keys: set[str] = set()
@@ -1837,7 +1894,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
                         )
-                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}):
+                    for at, msg in [
+                        *_kpi_tiles(ref.block, ref.props, {k.key: k for k in doc.kpis}),
+                        *_brand_image(ref.props, image_keys),
+                    ]:
                         err(
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",

@@ -124,6 +124,23 @@ def test_explain_reads_decisions_lanes_and_approvals() -> None:
     )
 
 
+def test_explain_reads_a_for_each_its_order_and_its_early_stop() -> None:
+    """Issues 218 and 262."""
+    fields = {"stores": {"label": "Stores"}, "site_ok": {"label": "Site OK"}}
+    step = {"id": "t", "name": "Visit", "performer": {"department": "bd", "level": 1}}
+    each = {"key": "e", "for_each": "stores", "steps": [step]}
+    in_order = {**each, "order": "sequential", "until": {"field": "site_ok", "op": "is_true"}}
+    at_once = {**each, "until": in_order["until"]}  # refused by semantics, still read plainly
+    assert sandbox._items([each, in_order, at_once], fields, {}, "") == [
+        "- For each item of Stores, at once, then wait for all:",
+        "  - Visit: bd L1",
+        "- For each item of Stores, one at a time, in order, stopping once Site OK is ticked:",
+        "  - Visit: bd L1",
+        "- For each item of Stores, at once, until Site OK is ticked (the items still open end):",
+        "  - Visit: bd L1",
+    ]
+
+
 def test_explain_reads_run_if_and_on_reject() -> None:
     """Issue 216: a stage's run_if on its heading; what a reject does, after its approvers."""
     who = {"department": "bd", "level": 1}

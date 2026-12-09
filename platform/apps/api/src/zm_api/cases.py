@@ -964,6 +964,9 @@ class Starting:
     stage: str
     name: str
     stuck: bool = False
+    step: str | None = None
+    """Set (261b) when the stage has started and a step inside it waits for its job (a rule
+    step): the step's name. The stage is continuing, not moving."""
 
 
 @dataclass(frozen=True)
@@ -1100,25 +1103,59 @@ class CaseDetail:
 async def starting(
     ctx: ClientContext, instance_id: str, stages: list[Mapping[str, Any]]
 ) -> list[Starting]:
-    """The stages a running case is moving to: the main process's asynchronous continuations
-    before `call_<stage>` (transition instances, not yet started), and whether one is stuck."""
+    """What a running case waits on the job executor for: the stages it is moving to (transition
+    instances before `call_<stage>`) and, inside a running stage, a step whose job hasn't run yet
+    (261b: a rule step); each stuck once an incident holds it."""
+    names = {s["key"]: s["name"] for s in stages}
     try:
         tree = await ctx.operaton.activity_instances(instance_id)
+        return await _waiting_jobs(ctx, instance_id, tree, names, None)
     except NotFound:  # ended (or was deleted) between reading its status and now
         return []
-    names = {s["key"]: s["name"] for s in stages}
-    waiting = [
-        a
-        for t in tree.get("childTransitionInstances") or []
-        if (a := str(t.get("activityId", ""))).startswith("call_") and a[5:] in names
-    ]
-    if not waiting:  # the usual case: no stage start pending, so no incident to look for
-        return []
-    try:
-        failed = {i.get("activityId") for i in await ctx.operaton.incidents(instance_id)}
-    except NotFound:
-        return []
-    return [Starting(a[5:], names[a[5:]], a in failed) for a in waiting]
+
+
+def _transitions(node: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    out = list(node.get("childTransitionInstances") or [])
+    for child in node.get("childActivityInstances") or []:
+        out += _transitions(child)
+    return out
+
+
+async def _waiting_jobs(
+    ctx: ClientContext,
+    instance_id: str,
+    tree: Mapping[str, Any],
+    names: Mapping[str, str],
+    stage: str | None,
+) -> list[Starting]:
+    """One process instance and its activity tree: the main one or a sub-flow's (`stage` None,
+    whose `call_<stage>` continuations are stage starts), or a stage's (any continuation is a
+    step waiting for its job)."""
+    waiting = {
+        a: str(t.get("activityName") or a)  # a for-each's items wait at one step: one line
+        for t in _transitions(tree)
+        if (a := str(t.get("activityId", ""))) and (stage or a[5:] in names and a[:5] == "call_")
+    }
+    failed = (
+        {i.get("activityId") for i in await ctx.operaton.incidents(instance_id)}
+        if waiting
+        else set()
+    )
+    if stage:
+        return [Starting(stage, names[stage], a in failed, step) for a, step in waiting.items()]
+    out = [Starting(a[5:], names[a[5:]], a in failed) for a in waiting]
+    if not any(
+        str(c.get("activityId", "")).startswith("call_")
+        for c in tree.get("childActivityInstances") or []
+    ):
+        return out  # the usual case for a waiting stage start: nothing running to look inside
+    for child in await ctx.operaton.find_instances({"superProcessInstance": instance_id}):
+        inner = await ctx.operaton.activity_instances(child["id"])
+        # the root's activityId is the definition id, `<key>:<version>:<id>`; a stage's key ends
+        # in `__<stage>`, a sub-flow's names no stage (its own stages are one level down)
+        key = str(inner.get("activityId", "")).split(":")[0].rsplit("__", 1)[-1]
+        out += await _waiting_jobs(ctx, child["id"], inner, names, key if key in names else None)
+    return out
 
 
 async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
