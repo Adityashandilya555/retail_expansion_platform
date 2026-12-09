@@ -29,7 +29,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, releases
+from zm_api import approvals, lookups, releases
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -875,6 +875,10 @@ async def _start_case(
     form = visible_form(release.forms[key], me.levels)
     values = without_computed(release.forms[key], values)
     values = _shown(form, values)  # a field its rule hides is cleared (issue 221)
+    # a lookup's pick is checked and its fills copied before validation, which sees them (S3-56)
+    values = await lookups.apply(
+        ctx, release.workflow, form["schema"].get("properties", {}), values
+    )
     uploads = _document_keys(form, values)
     documents = await _documents(
         ctx,
@@ -1894,6 +1898,13 @@ async def check(
     flow = _flow(view.release.workflow, view.case.flow)
     hidden = form_rules.hidden_fields(view.form["schema"], merged)
     merged = _shown(view.form, merged)  # a field its rule hides is cleared (issue 221)
+    merged = await lookups.apply(
+        ctx,
+        view.release.workflow,
+        view.form["schema"].get("properties", {}),
+        merged,
+        view.case.id,
+    )
     uploads = _document_keys(view.form, merged)
     documents = await _documents(
         ctx,

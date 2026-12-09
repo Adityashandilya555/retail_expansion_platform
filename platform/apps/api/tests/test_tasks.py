@@ -69,7 +69,7 @@ USERS = {
 NAMES = {"design1": "Asha Rao"}  # everyone else is named after their key ("Design2")
 PICKS = {"design_exec": "design1", "pe_exec": "pe1", "project_exec": "project1"}
 DEMO = Path(__file__).parents[3] / "scripts" / "demo_s1.py"
-TABLES = ("app.cases", "app.case_counters", "app.releases", "app.drafts")
+TABLES = ("app.cases", "app.case_counters", "app.releases", "app.drafts", "app.list_rows")
 
 
 def env_vars() -> dict[str, str]:
@@ -135,6 +135,42 @@ def workflow() -> dict[str, Any]:
             }
         ]
     }
+    # S3-56: a cost centre from a list (its owner filled in), a site from the site flow's open
+    # cases (its name filled in as the store), and a city from a list, with no publish
+    doc["lists"] = [
+        {
+            "key": "cost_centres",
+            "label": "Cost centres",
+            "columns": [{"key": "name", "label": "Name"}, {"key": "owner", "label": "Owner"}],
+        },
+        {"key": "cities", "label": "Cities", "columns": [{"key": "name", "label": "Name"}]},
+    ]
+    doc["fields"]["audit_cc"] = {
+        "type": "lookup",
+        "label": "Cost centre",
+        "source": {"list": "cost_centres"},
+        "show": ["name"],
+        "fills": [{"from": "owner", "to": "audit_cc_owner"}],
+    }
+    doc["fields"]["audit_cc_owner"] = {"type": "text", "label": "Budget owner"}
+    doc["fields"]["audit_site"] = {
+        "type": "lookup",
+        "label": "Site",
+        "source": {"flow": doc["flows"][0]["key"], "status": ["open"]},
+        "show": ["site_name", "code"],
+        "fills": [{"from": "site_name", "to": "audit_store"}],
+    }
+    doc["fields"]["audit_city"] = {
+        "type": "select",
+        "label": "City",
+        "options_from": {"list": "cities", "label": "name"},
+    }
+    doc["forms"]["audit_start"]["sections"][0]["rows"] += [
+        [{"field": "audit_cc"}],
+        [{"field": "audit_cc_owner"}],
+        [{"field": "audit_site"}],
+        [{"field": "audit_city"}],
+    ]
     doc["flows"].append(
         {
             "key": "audit",
@@ -1433,3 +1469,139 @@ def test_a_start_form_picker_and_names_in_the_cases_api(world: World, design3_le
     assert owner() == [{"id": leaver, "name": "Leaver"}] * 3
     vault_sql("pilot", "delete from app.users where id = %s", world.users["leaver"])
     assert owner() == [{"id": leaver, "name": "Unknown person"}] * 3
+
+
+def _row(list_key: str, values: dict[str, Any], active: bool = True) -> str:
+    label = " ".join(str(v) for v in values.values())
+    return vault_sql(
+        "pilot",
+        'insert into app.list_rows (list_key, "values", label, active)'
+        " values (%s, %s::jsonb, %s, %s) returning id::text",
+        list_key,
+        json.dumps(values),
+        label,
+        active,
+    )[0][0]
+
+
+def test_lookups_pick_a_list_row_or_a_case_and_copy_its_values(world: World, mx1: dict) -> None:
+    """S3-56: the picker answers the `show` columns only, a deactivated row isn't offered, the
+    fills are copied at start as a snapshot, and "Current values" shows the row as it is now."""
+    ops = _row("cost_centres", {"name": "CC-104 Bengaluru Ops", "owner": "Priya"})
+    old = _row("cost_centres", {"name": "CC-090 Closed", "owner": "Ravi"}, active=False)
+    mysuru = _row("cities", {"name": "Mysuru"})
+    get = lambda path, **q: world.http.get(path, params=q, headers=world.auth("bd1"))  # noqa: E731
+
+    picks = get("/app/lookups/start:audit/audit_cc").json()
+    assert picks == {
+        "items": [
+            {
+                "id": ops,
+                "label": "CC-104 Bengaluru Ops",
+                "columns": {"name": "CC-104 Bengaluru Ops"},
+            }
+        ],
+        "next_cursor": None,
+    }
+    assert get("/app/lookups/start:audit/audit_cc", q="closed").json()["items"] == []
+    assert [i["label"] for i in get("/app/lookups/start:audit/audit_city").json()["items"]] == [
+        "Mysuru"
+    ]
+    sites = get("/app/lookups/start:audit/audit_site", q=mx1["code"]).json()["items"]
+    assert [(s["id"], set(s["columns"])) for s in sites] == [(mx1["code"], {"site_name", "code"})]
+    assert get("/app/lookups/start:audit/audit_store").status_code == 404  # picks from nothing
+    assert get("/app/lookups/start:nope/audit_cc").status_code == 404
+
+    values = {
+        "audit_store": "typed over",
+        "audit_cc": {"id": ops, "label": "forged"},
+        "audit_site": {"id": mx1["code"]},
+        "audit_city": mysuru,
+    }
+    started = world.start("bd1", "audit", values)
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    stored = dict(
+        vault_sql(
+            "pilot",
+            "select v.field, v.value from app.case_values v join app.cases c on c.id = v.case_id"
+            " where c.code = %s",
+            code,
+        )
+    )
+    assert stored["audit_cc"] == {
+        "source": "list:cost_centres",
+        "id": ops,
+        "label": "CC-104 Bengaluru Ops",
+    }
+    assert stored["audit_cc_owner"] == "Priya"
+    assert stored["audit_store"] == START["site_name"]  # the site's name, not what was typed
+    assert stored["audit_site"]["label"] == START["site_name"] and stored["audit_city"] == mysuru
+
+    for wrong in (
+        {"audit_cc": {"id": old}},
+        {"audit_city": str(uuid.uuid4())},
+        {"audit_site": {"id": "MX-9999"}},
+    ):
+        bad = world.start("bd1", "audit", {"audit_store": "x", **wrong})
+        assert bad.status_code == 422, wrong
+        assert [e["path"] for e in bad.json()["errors"]] == [f"/{next(iter(wrong))}"]
+
+    # the row changes: the case keeps its snapshot, "Current values" shows the new name
+    vault_sql(
+        "pilot",
+        'update app.list_rows set "values" = %s::jsonb where id = %s',
+        json.dumps({"name": "CC-104 Mysuru Ops", "owner": "Anu"}),
+        ops,
+    )
+    now = get(f"/app/lookups/audit_cc/current/{ops}").json()
+    assert now == {"columns": {"name": "CC-104 Mysuru Ops"}, "may_open": False}
+    site = get(f"/app/lookups/audit_site/current/{mx1['code']}").json()
+    assert site["may_open"] is True and site["columns"]["code"] == mx1["code"]
+    assert get("/app/lookups/audit_cc/current/nope").json() == {"columns": {}, "may_open": False}
+
+
+def test_the_client_admin_keeps_a_lists_rows(world: World) -> None:
+    """S3-56: 50 rows a page, values checked against the columns, rows deactivated together."""
+    admin = world.users["bd2"]
+    vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", admin)
+    try:
+        headers = world.auth("bd2")
+        base = "/app/admin/lists/cities"
+        lists = world.http.get("/app/admin/lists", headers=headers).json()
+        assert {x["key"] for x in lists} == {"cost_centres", "cities"}
+        made = [
+            world.http.post(
+                f"{base}/rows", json={"values": {"name": f"Town {i:03}"}}, headers=headers
+            )
+            for i in range(53)
+        ]
+        assert {m.status_code for m in made} == {201}
+        first = world.http.get(f"{base}/rows", params={"q": "town"}, headers=headers).json()
+        assert (len(first["rows"]), first["total"], first["per_page"]) == (50, 53, 50)
+        second = world.http.get(
+            f"{base}/rows", params={"q": "town", "page": 2}, headers=headers
+        ).json()
+        assert [r["values"]["name"] for r in second["rows"]] == ["Town 050", "Town 051", "Town 052"]
+        picked = [m.json()["id"] for m in made[:3]]
+        done = world.http.post(f"{base}/deactivate", json={"ids": picked}, headers=headers).json()
+        assert done == {"count": 3}
+        gone = world.http.get(
+            f"{base}/rows", params={"inactive": True, "q": "town"}, headers=headers
+        ).json()
+        assert sorted(r["id"] for r in gone["rows"]) == sorted(picked)
+        bad = world.http.post(
+            f"{base}/rows", json={"values": {"name": 5, "zip": "x"}}, headers=headers
+        )
+        assert bad.status_code == 422
+        assert {e["path"] for e in bad.json()["errors"]} == {"/values/name", "/values/zip"}
+        edited = world.http.patch(
+            f"{base}/rows/{picked[0]}",
+            json={"values": {"name": "Hubli"}, "active": True},
+            headers=headers,
+        )
+        assert edited.status_code == 200 and edited.json()["active"] is True
+        assert world.http.get("/app/admin/lists/nope/rows", headers=headers).status_code == 404
+        assert world.http.get("/app/admin/lists", headers=world.auth("bd1")).status_code == 403
+    finally:
+        vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
