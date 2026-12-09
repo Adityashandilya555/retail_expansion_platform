@@ -85,6 +85,8 @@ When a case that closes (a reject that closes it, or a withdraw) leaves work to 
 
 Who may withdraw a running case (every open task goes; optionally with a required reason) or put it on hold and resume it is `set_flow_controls`; null for either means nobody. A step that waits is `add_wait` with `until` (a date field filled before it: the stage goes on on that date) or `after` (an ISO duration from reaching it, e.g. P7D), never both. An empty date doesn't wait; a date is midnight UTC. A hold pauses tasks and timers but not SLA clocks: an SLA due during the hold fires on resume.
 
+When a step finishes in another system (an e-sign, a bank deposit, a vendor portal), add an event with `add_event` (`case_code_from`: where the case code is in the payload; `sets`: payload paths into plain fields) and wait for it with `add_wait` `event`; with `timeout` and `on_timeout` (`remind`, `close_case` or `{to: <task>}`) whichever comes first wins. The owner sets the webhook's secret in the console: never ask for it. Staff of the waiting stage's department can also "Mark received" by hand. `remove_event` is refused while a wait uses it.
+
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
 brought in; report the ones that were there before. `check_publish` then asks the process
 engine itself (on a sandbox, nothing reaches the client); `simulate_case` walks a made-up case

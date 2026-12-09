@@ -684,3 +684,22 @@ def test_explain_reads_waits_and_case_controls() -> None:
     assert "- Cooling off: waits for P2D" in text
     assert "A case may be withdrawn by " in text and " with a reason." in text
     assert "A case may be put on hold and resumed by BD L1." in text
+
+
+def test_explain_reads_a_wait_for_an_event() -> None:
+    """Issue 244: a wait for an event, plain or whichever comes first with its timeout."""
+    plain = {"id": "s", "name": "Vendor signs", "wait": {"event": "vendor_signed"}}
+    raced = {
+        "id": "s2",
+        "name": "Deposit lands",
+        "wait": {"event": "deposit", "timeout": "P14D", "on_timeout": {"to": "k"}},
+    }
+    remind = {**raced, "wait": {**raced["wait"], "on_timeout": "remind"}}
+    lines = sandbox._items([plain, raced, remind], {}, {}, "", {"k": "Check"})
+    assert lines == [
+        "- Vendor signs: waits for the event vendor_signed from outside",
+        "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
+        " P14D, then goes to Check",
+        "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
+        " P14D, then a follow-up task each time, while it still waits for the event",
+    ]

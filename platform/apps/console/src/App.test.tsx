@@ -47,6 +47,8 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/decisions`]: () => json([]),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
+    [`GET /owner/clients/${ID}/events`]: () => json([]),
+    [`GET /owner/clients/${ID}/events/deliveries`]: () => json([]),
     ...routes,
   });
 

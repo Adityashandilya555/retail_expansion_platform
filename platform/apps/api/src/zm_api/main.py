@@ -17,6 +17,7 @@ from zm_api import (
     drafts,
     errors,
     files,
+    hooks,
     kpis_routes,
     logs,
     mcp_endpoint,
@@ -53,6 +54,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.workspace_limit = auth.RateLimit(10, 60.0)  # POST /auth/workspace: 10/min/IP
     # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
+    app.state.hook_limit = auth.RateLimit(*hooks.RATE)  # POST /hooks/{client}/…, per client and IP
     app.state.oauth = mcp_oauth.SqlStore(app.state.platform)  # MCP sign-in (S3-06)
     app.state.oauth_limit = mcp_oauth.limit()
     errors.install(app)
@@ -73,6 +75,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         notifications_routes.routes,
         cases_routes.routes,
         files.routes,
+        hooks.hook_routes,
+        hooks.owner_routes,
         ui.routes,
         kpis_routes.routes,
         people.routes,

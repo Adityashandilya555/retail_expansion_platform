@@ -963,6 +963,15 @@
             "title": "Open Tasks",
             "type": "integer"
           },
+          "receivable": {
+            "default": [],
+            "description": "Events the user may mark received (issue 244): `POST /app/cases/{code}/events/{key}`. Offered\nwhile the case is open; 409 there when nothing of it waits for the event now.",
+            "items": {
+              "$ref": "#/components/schemas/ReceivableOut"
+            },
+            "title": "Receivable",
+            "type": "array"
+          },
           "release_version": {
             "description": "The release the case started on, which its start values were captured on.",
             "title": "Release Version",
@@ -2400,6 +2409,73 @@
         "title": "DelegationOut",
         "type": "object"
       },
+      "DeliveryOut": {
+        "properties": {
+          "case_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Code"
+          },
+          "delivery_id": {
+            "title": "Delivery Id",
+            "type": "string"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "received",
+              "matched",
+              "unmatched"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "delivery_id",
+          "case_code",
+          "status",
+          "reason",
+          "received_at",
+          "payload"
+        ],
+        "title": "DeliveryOut",
+        "type": "object"
+      },
       "Department": {
         "additionalProperties": false,
         "properties": {
@@ -3561,6 +3637,24 @@
           }
         },
         "title": "HoldIn",
+        "type": "object"
+      },
+      "HookOut": {
+        "properties": {
+          "status": {
+            "enum": [
+              "matched",
+              "unmatched",
+              "duplicate"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HookOut",
         "type": "object"
       },
       "ImpactOut": {
@@ -5161,6 +5255,99 @@
         "title": "ReassignOut",
         "type": "object"
       },
+      "ReceivableField": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "options": {
+            "default": [],
+            "description": "select: the values it may take.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "type": {
+            "description": "The field's type: what input to show and what value to send.",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type"
+        ],
+        "title": "ReceivableField",
+        "type": "object"
+      },
+      "ReceivableOut": {
+        "properties": {
+          "fields": {
+            "description": "The values the event fills, all optional.",
+            "items": {
+              "$ref": "#/components/schemas/ReceivableField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "fields"
+        ],
+        "title": "ReceivableOut",
+        "type": "object"
+      },
+      "ReceivedIn": {
+        "additionalProperties": false,
+        "properties": {
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "default": {},
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "title": "ReceivedIn",
+        "type": "object"
+      },
+      "ReceivedOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "event"
+        ],
+        "title": "ReceivedOut",
+        "type": "object"
+      },
       "Refused": {
         "properties": {
           "category": {
@@ -5745,6 +5932,31 @@
           "text"
         ],
         "title": "Said",
+        "type": "object"
+      },
+      "SecretIn": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "hmac",
+              "bearer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "secret": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "secret"
+        ],
+        "title": "SecretIn",
         "type": "object"
       },
       "SectionOut": {
@@ -7273,6 +7485,58 @@
         "title": "ValueChange",
         "type": "object"
       },
+      "WebhookOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "secret_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hmac",
+                  "bearer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Kind"
+          },
+          "secret_set_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Set At"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "path",
+          "secret_kind",
+          "secret_set_at"
+        ],
+        "title": "WebhookOut",
+        "type": "object"
+      },
       "WithdrawIn": {
         "properties": {
           "reason": {
@@ -8262,6 +8526,68 @@
           }
         },
         "summary": "Edit Comment",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/events/{key}": {
+      "post": {
+        "description": "Mark an event from outside received by hand (issue 244): save the values as the user's\nsubmission and move on whatever of the case waits for it. 403 unless the user is in the\ndepartment of a stage that waits for it, 422 for a value its field refuses, 409 when nothing\nwaits for it now.",
+        "operationId": "post_received_app_cases__code__events__key__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceivedIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceivedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Received",
         "tags": [
           "app"
         ]
@@ -10332,6 +10658,68 @@
         "summary": "Healthz"
       }
     },
+    "/hooks/{client}/{event}": {
+      "post": {
+        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, send it again.",
+        "operationId": "receive_hooks__client___event__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "title": "Client",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event",
+            "required": true,
+            "schema": {
+              "title": "Event",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "The same delivery again: ignored"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Receive",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
     "/owner/assistants": {
       "get": {
         "description": "The assistants the calling owner approved and hasn't revoked, newest first.",
@@ -12285,6 +12673,237 @@
           }
         },
         "summary": "Get Validation",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events": {
+      "get": {
+        "description": "The active release's events, each with its webhook path and whether its secret is set.",
+        "operationId": "list_events_owner_clients__client_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookOut"
+                  },
+                  "title": "Response List Events Owner Clients  Client Id  Events Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Events",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events/deliveries": {
+      "get": {
+        "description": "The newest deliveries, newest first: unmatched ones (to review), or all of them.",
+        "operationId": "list_deliveries_owner_clients__client_id__events_deliveries_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "unmatched",
+              "enum": [
+                "unmatched",
+                "all"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeliveryOut"
+                  },
+                  "title": "Response List Deliveries Owner Clients  Client Id  Events Deliveries Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Deliveries",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events/deliveries/{delivery}/deliver": {
+      "post": {
+        "description": "Deliver an unmatched delivery again, from its stored payload: once its case resumed, or\nreached the wait (a sender that came early). 404: no such delivery, or its event is no\nlonger in the live release; 409: it isn't unmatched (or is being delivered now).",
+        "operationId": "deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "delivery",
+            "required": true,
+            "schema": {
+              "title": "Delivery",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Deliver Again",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events/{key}/secret": {
+      "put": {
+        "description": "Set (or replace) the event's secret; the sender must use the new one from now on. An\nevent's secret is kept by its key: a later release's event of the same key takes it too.",
+        "operationId": "put_secret_owner_clients__client_id__events__key__secret_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Put Secret",
         "tags": [
           "owner"
         ]

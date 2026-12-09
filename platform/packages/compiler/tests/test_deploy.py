@@ -1375,9 +1375,108 @@ def test_withdraw_ends_the_case_and_every_open_task(rest, deploy) -> None:
     assert rest.post("/message", json=body).status_code == 400  # already ended
 
 
+def _event_case(rest: httpx.Client, release: Release) -> str:
+    """A case of `test_events.waiting`'s flow, at Legal's wait for the vendor's signature."""
+    business_key = f"E-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key
+
+
+def _signed(rest: httpx.Client, business_key: str) -> list[Any]:
+    """The API's correlation (issue 244): by the case code, to whatever waits; [] when nothing
+    does (never a 400)."""
+    from zm_compiler import event_message
+
+    sent = rest.post(
+        "/message",
+        json={
+            "messageName": event_message("vendor_signed"),
+            "businessKey": business_key,
+            "all": True,
+            "resultEnabled": True,
+            "processVariables": {"vendor_signed_on": {"value": "2026-12-01", "type": "String"}},
+        },
+    )
+    assert sent.status_code == 200, sent.text
+    return sent.json()
+
+
+def _legal(rest: httpx.Client, release: Release, business_key: str) -> str:
+    key = f"{release.process_keys['store_launch']}__legal"
+    found = rest.get(
+        "/process-instance", params={"businessKey": business_key, "processDefinitionKey": key}
+    ).json()
+    return found[0]["id"]
+
+
 def _open_keys(rest: httpx.Client, business_key: str) -> list[str]:
     found = rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
     return sorted(t["taskDefinitionKey"] for t in found)
+
+
+def test_an_event_before_its_timeout_moves_the_case_on(rest, deploy) -> None:
+    """Issue 244: nothing waits before Legal starts (the delivery is unmatched); once Legal waits
+    on its event-based gateway, the message wins, the timer goes, and the review opens with the
+    value on the stage."""
+    from .test_events import waiting
+
+    release = compile(doc(waiting(timeout="P14D", on_timeout="remind")), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "event-test")
+    business_key = _event_case(rest, release)
+    eventually(lambda: _open_keys(rest, business_key))
+    assert _signed(rest, business_key) == []  # BD's step is still open: unmatched
+    complete(rest, business_key, "bd_task")
+    assert len(eventually(lambda: _signed(rest, business_key))) == 1
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["legal_review"]
+    legal = _legal(rest, release, business_key)
+    timers = rest.get("/job", params={"timers": "true", "processInstanceId": legal}).json()
+    assert timers == []  # the timer went with the gateway's other branch
+    values = rest.get(
+        "/history/variable-instance",
+        params={"variableName": "vendor_signed_on", "processInstanceId": legal},
+    ).json()
+    assert [v["value"] for v in values] == ["2026-12-01"]
+
+
+def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
+    """Issue 244: the timer fires first (executed early here), so the follow-up task opens; done,
+    another timeout starts. The event stays armed throughout: one that comes while a follow-up is
+    open moves the case on and cancels the follow-up."""
+    from .test_events import waiting
+
+    release = compile(doc(waiting(timeout="P14D", on_timeout="remind")), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "event-timeout-test")
+    business_key = _event_case(rest, release)
+    complete(rest, business_key, "bd_task")
+    key = f"{release.process_keys['store_launch']}__legal"
+
+    def timers() -> list[dict[str, Any]]:
+        legal = rest.get(
+            "/process-instance", params={"businessKey": business_key, "processDefinitionKey": key}
+        ).json()
+        if not legal:
+            return []
+        return rest.get(
+            "/job", params={"processInstanceId": legal[0]["id"], "timers": "true"}
+        ).json()
+
+    (job,) = eventually(timers, lambda jobs: len(jobs) == 1)
+    assert rest.post(f"/job/{job['id']}/execute").status_code == 204
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["signed__remind"]
+    complete(rest, business_key, "signed__remind")
+    (job,) = eventually(timers, lambda jobs: len(jobs) == 1)  # another timeout
+    assert rest.post(f"/job/{job['id']}/execute").status_code == 204
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["signed__remind"]
+    assert len(_signed(rest, business_key)) == 1  # the follow-up is open, the event still waits
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["legal_review"]
+    assert timers() == []
 
 
 def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[str, str]:

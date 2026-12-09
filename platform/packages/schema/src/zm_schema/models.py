@@ -647,21 +647,38 @@ class StartCase(_Model):
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
 
 
+class TimeoutTo(_Model):
+    to: str
+    """A step of the same stage the case goes to instead."""
+
+
 class WaitFor(_SlaModel):
     until: str | None = None
     """A `date` field filled before the step: the stage goes on on that date."""
     after: Duration | None = None
     """How long the stage waits, from when it reaches the step."""
+    event: Id | None = None
+    """A key of `events` (issue 244): the stage waits until that event arrives for the case."""
+    timeout: Duration | None = None
+    """With `event`: how long to wait for it, from reaching the step; then `on_timeout`."""
+    on_timeout: Literal["remind", "close_case"] | TimeoutTo | None = None
+    """With `timeout`: `remind` opens a follow-up task for the stage's department, then waits
+    again; `close_case` closes the case; `{to}` goes to that step."""
 
     @model_validator(mode="after")
     def _exactly_one(self) -> "WaitFor":
-        if (self.until is None) == (self.after is None):
-            raise ValueError("a wait needs exactly one of `until` and `after`")
+        if sum(x is not None for x in (self.until, self.after, self.event)) != 1:
+            raise ValueError("a wait needs exactly one of `until`, `after` and `event`")
+        if self.event is None and (self.timeout is not None or self.on_timeout is not None):
+            raise ValueError("`timeout` and `on_timeout` go with `event` only")
+        if (self.timeout is None) != (self.on_timeout is None):
+            raise ValueError("`timeout` and `on_timeout` go together")
         return self
 
 
 class WaitStep(_Model):
-    """A step with no performer: the stage waits until a date, or for a while (issue 220)."""
+    """A step with no performer: the stage waits until a date, for a while (issue 220), or for an
+    event from outside (issue 244)."""
 
     id: Id
     name: Text
@@ -1264,6 +1281,34 @@ class DateRule(_Model):
     """Show the new case as started from the source case."""
 
 
+EventPath = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", max_length=200)
+]
+"""A dot path into a JSON payload, e.g. `data.signed_on`; a number picks a list item."""
+
+
+class EventSet(_Model):
+    from_: EventPath = Field(alias="from")
+    """Where the value is in the payload."""
+    field: str
+    """The field it fills, checked against the field's type."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+
+class EventDef(_Model):
+    """Something another system tells the platform about a case (issue 244), by webhook
+    (`POST /hooks/{client}/{key}`) or by hand ("Mark received"); a wait step can wait for it."""
+
+    key: Id
+    label: Text
+    """What people see, e.g. "Vendor signed"."""
+    case_code_from: EventPath
+    """Where the case code is in the payload."""
+    sets: list[EventSet] = []
+    """Values it fills, saved as a submission by the system user."""
+
+
 # ── document ────────────────────────────────────────────────────────────────
 
 
@@ -1286,6 +1331,8 @@ class WorkflowV1(_Model):
     date_rules: list[DateRule] = []
     rules: dict[Id, RuleTable] = {}
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
+    events: list[EventDef] = []
+    """Events from outside (issue 244): webhooks a wait step can wait for."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

@@ -316,3 +316,41 @@ test("issue 220: a withdrawn case reads Withdrawn, with no Case menu", async () 
   expect(await screen.findByText("Withdrawn")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Case" })).toBeNull();
 });
+
+test("issue 244: Mark received sends the event's values by their field types", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  const event = {
+    key: "vendor_signed",
+    label: "Vendor signed",
+    fields: [
+      { key: "vendor_signed_on", label: "Signed on", type: "date", options: [] },
+      { key: "copies", label: "Copies", type: "number", options: [] },
+    ],
+  };
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ receivable: [event] }),
+      "POST /app/cases/MX-0001/events/vendor_signed": (req) => {
+        sent.push(req);
+        return { code: "MX-0001", event: "vendor_signed" };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Mark received" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Vendor signed" }));
+  const dialog = await screen.findByRole("dialog", { name: "Vendor signed: MX-0001" });
+  await user.type(within(dialog).getByLabelText("Signed on"), "2026-12-01");
+  await user.type(within(dialog).getByRole("spinbutton", { name: "Copies" }), "2");
+  await user.click(within(dialog).getByRole("button", { name: "Mark received" }));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ values: { vendor_signed_on: "2026-12-01", copies: 2 } });
+});
+
+test("issue 244: no receivable event, no Mark received", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  expect(await screen.findByText("Open")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Mark received" })).toBeNull();
+});

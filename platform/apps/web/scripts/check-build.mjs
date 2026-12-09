@@ -1,16 +1,17 @@
 // #20 acceptance, run after `pnpm --filter @zm/web build` (CI `web` job): the production build
-// leaves out /dev/ui, loads no Google Fonts, keeps the initial JS within 300 kB gzip and all of its
+// leaves out /dev/ui, loads no Google Fonts, keeps the initial JS within 310 kB gzip and all of its
 // JS, lazy chunks included, within 600 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
 // Sentry 30 (#60); about 50 kB to spare, as when the budget was set). S3-40 raised the total from 420 kB for
 // trend_chart's @mantine/charts + recharts 3 (about 130 kB, the issue's chosen chart library): lazy, so only a
-// page that places a chart loads it; the initial budget is unchanged.
+// page that places a chart loads it. S3-46 then raised the initial budget from 300 kB
+// (Adi, 2026-12-09): S3-39/S3-40 left 1.4 kB, and the case header's Mark received took 300.8 kB.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
-const BUDGET_GZIP = 300 * 1024;
+const BUDGET_GZIP = 310 * 1024;
 const TOTAL_BUDGET_GZIP = 600 * 1024;
 const kB = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
 
@@ -53,7 +54,7 @@ if (initial.size === 0) problems.push("index.html loads no JS: can't measure the
 // change would otherwise leave them all unmatched)
 for (const file of initial) if (!files.includes(file)) problems.push(`index.html loads ${relative(dist, file)}, which isn't in the build`);
 if (initial.size > 0 && jsGzip === 0) problems.push("the initial JS measured 0 bytes");
-if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${kB(jsGzip)} gzip (budget 300 kB)`);
+if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${kB(jsGzip)} gzip (budget 310 kB)`);
 const totalGzip = jsGzip + lazyGzip;
 if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget 600 kB)`);
 

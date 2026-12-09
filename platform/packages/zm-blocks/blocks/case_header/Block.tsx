@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Code, Group, Menu, Modal, Stack, Text, Textarea, Title } from "@mantine/core";
+import { Anchor, Badge, Button, Checkbox, Code, Group, Menu, Modal, Select, Stack, Text, Textarea, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useState } from "react";
@@ -176,6 +176,101 @@ function Controls({ c }: { c: CaseDetail }) {
   );
 }
 
+type Receivable = CaseDetail["receivable"][number];
+const NUMERIC = new Set(["number", "currency", "percent", "rating"]);
+
+/** one input per field of an event, by the field's type: what "Mark received" sends */
+function EventInput({ f, value, set }: { f: Receivable["fields"][number]; value: unknown; set: (v: unknown) => void }) {
+  if (f.type === "yes_no") return <Checkbox label={f.label} checked={value === true} onChange={(e) => set(e.currentTarget.checked)} />;
+  if (f.type === "select") return <Select label={f.label} data={f.options} value={(value as string) ?? null} onChange={(v) => set(v ?? undefined)} clearable />;
+  if (NUMERIC.has(f.type))
+    // a plain number input: Mantine's NumberInput would pull its chunk into the initial bundle
+    return (
+      <TextInput
+        label={f.label}
+        type="number"
+        value={typeof value === "number" ? String(value) : ""}
+        onChange={(e) => set(e.currentTarget.value === "" ? undefined : Number(e.currentTarget.value))}
+      />
+    );
+  const type = f.type === "date" ? "date" : "text";
+  return <TextInput label={f.label} type={type} value={(value as string) ?? ""} onChange={(e) => set(e.currentTarget.value || undefined)} />;
+}
+
+/** mark an event from outside received by hand (issue 244): the fallback when the other system's
+ * webhook doesn't come; offered for the events the API lists in `receivable`. */
+function Received({ c }: { c: CaseDetail }) {
+  const api = useBlocksApi();
+  const queries = useQueryClient();
+  const [event, setEvent] = useState<Receivable | null>(null);
+  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string | undefined>();
+  if (c.status !== "open" || c.receivable.length === 0) return null;
+  const close = () => {
+    setEvent(null);
+    setValues({});
+    setRefused(undefined);
+  };
+  const send = async () => {
+    if (!event || sending) return;
+    setSending(true);
+    setRefused(undefined);
+    try {
+      const body = { values: Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined)) } as { values: Record<string, never> };
+      const { data, error } = await api.POST("/app/cases/{code}/events/{key}", { params: { path: { code: c.code, key: event.key } }, body });
+      if (!data) {
+        const message = error?.detail ?? "Couldn't mark this received.";
+        setRefused(message);
+        notifyError(message);
+        return;
+      }
+      notifyInfo("Marked received", `${c.code}: ${event.label}`);
+      close();
+      await Promise.all(["case", "tasks", "cases"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <>
+      <Menu position="bottom-end">
+        <Menu.Target>
+          <Button variant="default" size="compact-sm">
+            Mark received
+          </Button>
+        </Menu.Target>
+        <Menu.Dropdown>
+          {c.receivable.map((e) => (
+            <Menu.Item key={e.key} onClick={() => setEvent(e)}>
+              {e.label}
+            </Menu.Item>
+          ))}
+        </Menu.Dropdown>
+      </Menu>
+      <Modal opened={event !== null} onClose={close} title={event ? `${event.label}: ${c.code}` : ""}>
+        <Stack gap="sm">
+          <Text size="sm">Records it as received now, as you, and moves on the step waiting for it.</Text>
+          {event?.fields.map((f) => <EventInput key={f.key} f={f} value={values[f.key]} set={(v) => setValues((was) => ({ ...was, [f.key]: v }))} />)}
+          {refused && (
+            <Text size="sm" c="red">
+              {refused}
+            </Text>
+          )}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={close}>
+              Cancel
+            </Button>
+            <Button loading={sending} onClick={() => void send()}>
+              Mark received
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
+  );
+}
+
 /** Issue 261: a stage waiting to start, or (a rule step's job) a stage continuing; stuck once its
  * job failed every retry. */
 function startingText(s: CaseDetail["starting"][number]): string {
@@ -240,6 +335,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 </Badge>
               )}
               {c.can_repair && c.status !== "closing" && <Repair c={c} />}
+              <Received c={c} />
               <Controls c={c} />
             </Group>
             <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>

@@ -23,6 +23,7 @@ import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
+import { Events } from "./Events";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RunningSites } from "./RunningSites";
@@ -550,6 +551,9 @@ export function ClientPage() {
 
             {/* an older release can have running sites to move (#66) */}
             {c.status === "ready" && c.releases.length > 1 && <RunningSites clientId={id} />}
+
+            {/* webhooks of the live release's events (issue 244): the owner sets their secrets */}
+            {c.status === "ready" && c.releases.length > 0 && <Events clientId={id} />}
 
             {c.status === "ready" && <ClientAdmin clientId={id} />}
           </Stack>

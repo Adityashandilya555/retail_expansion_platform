@@ -7,7 +7,16 @@ from uuid import UUID
 from fastapi import Query, Response
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from zm_api import case_controls, cases, comments, corrections, field_history, preview, repair
+from zm_api import (
+    case_controls,
+    cases,
+    comments,
+    corrections,
+    field_history,
+    hooks,
+    preview,
+    repair,
+)
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
 routes = client_router()
@@ -31,6 +40,22 @@ class StageOut(_Model):
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
     """That sub-flow's name: shown as a group label over its stages."""
+
+
+class ReceivableField(_Model):
+    key: str
+    label: str
+    type: str
+    """The field's type: what input to show and what value to send."""
+    options: list[str] = []
+    """select: the values it may take."""
+
+
+class ReceivableOut(_Model):
+    key: str
+    label: str
+    fields: list[ReceivableField]
+    """The values the event fills, all optional."""
 
 
 class CaseRow(_Model):
@@ -176,6 +201,9 @@ class CaseDetail(CaseRow):
     can_hold: bool = False
     """The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`
     and `/resume`."""
+    receivable: list[ReceivableOut] = []
+    """Events the user may mark received (issue 244): `POST /app/cases/{code}/events/{key}`. Offered
+    while the case is open; 409 there when nothing of it waits for the event now."""
     sections: list[SectionOut]
     """The start form of the newer of the active release and the case's own, as the user sees
     it, filled with the case's values; a removed field shows while the case has a value for it.
@@ -240,6 +268,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         can_withdraw=detail.can_withdraw,
         withdraw_reason_required=detail.withdraw_reason_required,
         can_hold=detail.can_hold,
+        receivable=detail.receivable,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         history=[d.__dict__ for d in detail.history],
@@ -298,6 +327,17 @@ async def post_resume(
 ) -> case_controls.ControlOut:
     """Go on with a held case. 403 as hold, 409 when it isn't on hold."""
     return await case_controls.resume(ctx, uid, code, body)
+
+
+@routes.post("/cases/{code}/events/{key}")
+async def post_received(
+    code: str, key: str, body: hooks.ReceivedIn, ctx: ClientCtx, uid: UserId
+) -> hooks.ReceivedOut:
+    """Mark an event from outside received by hand (issue 244): save the values as the user's
+    submission and move on whatever of the case waits for it. 403 unless the user is in the
+    department of a stage that waits for it, 422 for a value its field refuses, 409 when nothing
+    waits for it now."""
+    return await hooks.mark_received(ctx, uid, code, key, body)
 
 
 @routes.get("/cases/{code}/fields/{field}/correct/preview")

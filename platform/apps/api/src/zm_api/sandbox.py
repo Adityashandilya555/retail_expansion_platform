@@ -581,6 +581,18 @@ def _items(
             w = item["wait"]
             if "until" in w:
                 when = f"until {(fields.get(w['until']) or {}).get('label') or w['until']}"
+            elif "event" in w:  # issue 244: a webhook or "Mark received"
+                when = f"for the event {w['event']} from outside"
+                if w.get("timeout"):
+                    on = w["on_timeout"]
+                    then = (
+                        "a follow-up task each time, while it still waits for the event"
+                        if on == "remind"
+                        else "the case closes"
+                        if on == "close_case"
+                        else f"goes to {steps.get(on['to'], on['to'])}"
+                    )
+                    when += f", whichever comes first: it or {w['timeout']}, then {then}"
             else:
                 when = f"for {w['after']}"
             out.append(f"{pad}- {item['name']}: waits {when}")

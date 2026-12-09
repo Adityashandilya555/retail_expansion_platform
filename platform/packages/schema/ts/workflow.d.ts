@@ -33,6 +33,10 @@ export interface WorkflowV1 {
   rules?: {
     [k: string]: RuleTable;
   };
+  /**
+   * Events from outside (issue 244): webhooks a wait step can wait for.
+   */
+  events?: EventDef[];
 }
 export interface Org {
   /**
@@ -795,7 +799,8 @@ export interface ForEachBlock {
     | null;
 }
 /**
- * A step with no performer: the stage waits until a date, or for a while (issue 220).
+ * A step with no performer: the stage waits until a date, for a while (issue 220), or for an
+ * event from outside (issue 244).
  */
 export interface WaitStep {
   id: string;
@@ -811,6 +816,25 @@ export interface WaitFor {
    * How long the stage waits, from when it reaches the step.
    */
   after?: string | null;
+  /**
+   * A key of `events` (issue 244): the stage waits until that event arrives for the case.
+   */
+  event?: string | null;
+  /**
+   * With `event`: how long to wait for it, from reaching the step; then `on_timeout`.
+   */
+  timeout?: string | null;
+  /**
+   * With `timeout`: `remind` opens a follow-up task for the stage's department, then waits
+   * again; `close_case` closes the case; `{to}` goes to that step.
+   */
+  on_timeout?: ("remind" | "close_case") | TimeoutTo | null;
+}
+export interface TimeoutTo {
+  /**
+   * A step of the same stage the case goes to instead.
+   */
+  to: string;
 }
 /**
  * A step with no performer: the engine looks the case up in a rule table (#228).
@@ -1463,4 +1487,33 @@ export interface RuleCell {
    * As a condition's: absent for `any` and the `is_*` ops.
    */
   value?: number | number | string | (number | number)[] | string[] | null;
+}
+/**
+ * Something another system tells the platform about a case (issue 244), by webhook
+ * (`POST /hooks/{client}/{key}`) or by hand ("Mark received"); a wait step can wait for it.
+ */
+export interface EventDef {
+  key: string;
+  /**
+   * What people see, e.g. "Vendor signed".
+   */
+  label: string;
+  /**
+   * Where the case code is in the payload.
+   */
+  case_code_from: string;
+  /**
+   * Values it fills, saved as a submission by the system user.
+   */
+  sets?: EventSet[];
+}
+export interface EventSet {
+  /**
+   * Where the value is in the payload.
+   */
+  from: string;
+  /**
+   * The field it fills, checked against the field's type.
+   */
+  field: string;
 }
