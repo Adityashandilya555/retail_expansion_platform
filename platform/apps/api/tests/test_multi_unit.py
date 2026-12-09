@@ -178,6 +178,62 @@ def test_a_task_inside_a_for_each_is_named_with_its_item() -> None:
     assert out[0][0].item == "Item 2 of 2: Pune"
 
 
+def test_only_a_sequential_blocks_tasks_are_labelled_with_their_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 262, through `_items`: a sequential block's task goes to `in_order`, a parallel
+    block's doesn't."""
+    wf, tid, _ = _step([{"approver": {"department": "bd", "level": 2}}])
+    stage = wf["flows"][0]["stages"][0]
+    first = stage["tasks"][0]
+    second = {**first, "id": "other"}
+    stage["tasks"] = [
+        {"key": "a", "for_each": "stores", "steps": [first], "order": "sequential"},
+        {"key": "b", "for_each": "stores", "steps": [second]},
+    ]
+    case = SimpleNamespace(
+        id=uuid.uuid4(), code="C-1", flow=wf["flows"][0]["key"], release_version=7
+    )
+    seen: list[Any] = []
+
+    async def cases_by_code(*_: Any) -> dict[str, Any]:
+        return {"C-1": case}
+
+    async def workflows(*_: Any) -> dict[int, Any]:
+        return {7: wf}
+
+    async def names(*_: Any) -> dict[str, str]:
+        return {}
+
+    async def labelled(_ctx: Any, found: Any, _wfs: Any, keys: Any, in_order: Any) -> Any:
+        seen.append((dict(keys), set(in_order)))
+        return found
+
+    class Engine:
+        async def process_instances(self, _ids: Any) -> list[dict[str, Any]]:
+            return [{"id": "pi", "businessKey": "C-1"}]
+
+    class Conn:
+        async def __aenter__(self) -> "Conn":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+    monkeypatch.setattr(tasks, "_cases_by_code", cases_by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(tasks, "names_of", names)
+    monkeypatch.setattr(tasks, "_for_each_items", labelled)
+    ctx = SimpleNamespace(operaton=Engine(), db=SimpleNamespace(connect=lambda: Conn()))
+    now = "2026-12-09T10:00:00.000+0000"
+    found = [
+        {"id": i, "taskDefinitionKey": k, "processInstanceId": "pi", "created": now}
+        for i, k in (("t1", tid), ("t2", "other"))
+    ]
+    asyncio.run(tasks._items(ctx, found, None))  # type: ignore[arg-type]
+    assert seen == [({"t1": "stores", "t2": "stores"}, {"t1"})]
+
+
 def test_a_parallel_completion_is_tried_again_after_an_optimistic_lock() -> None:
     calls: list[str] = []
 

@@ -130,10 +130,13 @@ def test_explain_reads_a_for_each_its_order_and_its_early_stop() -> None:
     step = {"id": "t", "name": "Visit", "performer": {"department": "bd", "level": 1}}
     each = {"key": "e", "for_each": "stores", "steps": [step]}
     in_order = {**each, "order": "sequential", "until": {"field": "site_ok", "op": "is_true"}}
-    assert sandbox._items([each, in_order], fields, {}, "") == [
+    at_once = {**each, "until": in_order["until"]}  # refused by semantics, still read plainly
+    assert sandbox._items([each, in_order, at_once], fields, {}, "") == [
         "- For each item of Stores, at once, then wait for all:",
         "  - Visit: bd L1",
         "- For each item of Stores, one at a time, in order, stopping once Site OK is ticked:",
+        "  - Visit: bd L1",
+        "- For each item of Stores, at once, until Site OK is ticked (the items still open end):",
         "  - Visit: bd L1",
     ]
 

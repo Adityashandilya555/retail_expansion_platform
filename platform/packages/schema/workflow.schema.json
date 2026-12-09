@@ -1625,7 +1625,7 @@
             }
           ],
           "default": null,
-          "description": "Issue 262: checked after each item is done; once it holds, no further item starts and the\nstage goes on (in parallel, the items still open end)."
+          "description": "Issue 262, sequential only: checked after each item is done, over what the block's steps\nfill or decide; once it holds, no further item starts and the stage goes on. Each item\nstarts the fields it reads that the block fills as empty."
         }
       },
       "required": [

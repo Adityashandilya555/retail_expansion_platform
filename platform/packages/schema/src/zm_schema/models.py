@@ -743,8 +743,9 @@ class ForEachBlock(_Model):
     """`parallel`: every item at once. `sequential` (issue 262): one item at a time, in the
     order `blocks.for_each_items` lists them, the next once the one before is done."""
     until: Condition | None = None
-    """Issue 262: checked after each item is done; once it holds, no further item starts and the
-    stage goes on (in parallel, the items still open end)."""
+    """Issue 262, sequential only: checked after each item is done, over what the block's steps
+    fill or decide; once it holds, no further item starts and the stage goes on. Each item
+    starts the fields it reads that the block fills as empty."""
 
 
 def _stage_item_tag(v: Any) -> str:

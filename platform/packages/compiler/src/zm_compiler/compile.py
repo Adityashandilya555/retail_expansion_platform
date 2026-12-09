@@ -677,7 +677,13 @@ class _Compiler:
         seq = {"sequential": True} if b.order == "sequential" else {}
         p.node(b.key, "sub", f"For each: {label}", mi=(f"${{{n} == null ? 0 : {n}}}", until), **seq)
         outer, p.scope = p.scope, b.key
-        p.node(f"{b.key}__fe_start", "start", "Item")
+        # issue 262: what `until` reads of the block starts null on each item, so a field an
+        # item leaves blank can't stop the loop with an earlier item's (or an earlier run's) value
+        inside = [x for x, _, _ in stage_items(b.steps, "", Place(())) if isinstance(x, Task)]
+        filled = {f for x in inside for f in _filled(self.wf, x)}
+        reset = [f for f in fields_read(b.until) if f in filled] if b.until is not None else []
+        listeners = [("start", f"${{execution.setVariable('{f}', null)}}") for f in reset]
+        p.node(f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if reset else {}))
         end = p.node(f"{b.key}__fe_end", "end", "Item done")
         p.flow(f"{b.key}__fe_start", self.entry(b.steps[0]))
         self.seq(p, b.steps, end, rule_fields, skips)

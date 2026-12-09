@@ -42,6 +42,11 @@ def test_a_sequential_for_each_runs_one_item_at_a_time_until_its_rule_holds() ->
     assert cond is not None and cond.text == "${(site_ok == true)}"
     # the review's form sends what the rule reads
     assert "site_ok" in compile(doc(in_order()), "t").routing_vars["fit_out"]
+    # and each item starts it empty: a blank answer can't stop the loop with an older value
+    xml = compile(doc(in_order()), "t").bpmn[LEGAL].decode()
+    start = xml.split('id="each_store__fe_start"', 1)[1].split("</bpmn:startEvent>", 1)[0]
+    assert "execution.setVariable('site_ok', null)" in start
+    assert "setVariable('site_ok'" not in compile(doc(in_order(None)), "t").bpmn[LEGAL].decode()
 
 
 def test_without_until_it_runs_every_item_and_without_order_in_parallel() -> None:
@@ -65,3 +70,21 @@ def test_until_reads_only_what_is_filled_by_the_time_an_item_is_done() -> None:
     step = outcome["flows"][0]["stages"][1]["tasks"][0]["steps"][0]
     step["outcomes"] = [{"id": "good", "label": "Good"}, {"id": "poor", "label": "Poor"}]
     assert [e.path for e in validate(outcome) if "until" in e.path] == []
+
+
+def test_only_a_sequential_for_each_stops_early() -> None:
+    """Review of issue 262: at once, an early stop would close the other items' open tasks."""
+    data = in_order()
+    del data["flows"][0]["stages"][1]["tasks"][0]["order"]
+    errors = [e for e in validate(data) if e.path == f"{EACH}.until"]
+    assert errors and "sequential" in errors[0].message
+
+
+def test_until_must_read_something_the_block_fills_or_decides() -> None:
+    """Review of issue 262: a rule over what was filled before the block never changes between
+    items: it stops after the first, or never."""
+    data = in_order({"field": "stores", "op": "contains", "value": "s1"})
+    errors = [e for e in validate(data) if e.path == f"{EACH}.until"]
+    assert errors and "never changes" in errors[0].message
+    mixed = in_order({"all": [{"field": "stores", "op": "contains", "value": "s1"}, SITE_OK]})
+    assert [e for e in validate(mixed) if "until" in e.path] == []

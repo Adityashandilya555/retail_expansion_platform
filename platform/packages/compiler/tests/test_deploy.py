@@ -1159,6 +1159,23 @@ def test_a_sequential_for_each_stops_once_its_until_holds(rest, deploy) -> None:
     _open(rest, business_key, "fit_out", 0)
 
 
+def test_a_blank_answer_cant_stop_a_sequential_for_each_with_an_older_value(rest, deploy) -> None:
+    """Review of issue 262: `site_ok` is already yes when the loop starts (a run before, a
+    correction); an item that leaves it blank doesn't stop the loop, as each item starts it
+    empty."""
+    from .test_sequential import in_order
+
+    release = compile(doc(in_order()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-reset-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,", stores_count=2, site_ok=True)
+    complete(rest, business_key, "bd_task")
+    [first] = _open(rest, business_key, "fit_out", 1)
+    done = rest.post(f"/task/{first['id']}/complete", json={"variables": {}})
+    assert done.status_code == 204, done.text
+    [second] = _open(rest, business_key, "fit_out", 1)
+    assert second["id"] != first["id"]
+
+
 def _controlled_case(
     rest: httpx.Client, release: Release, contract_start: str | None
 ) -> tuple[str, str]:

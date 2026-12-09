@@ -571,9 +571,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "before": "nso_launch_ready",
             "key": "per_store",
             "field": "stores",
-            "steps": [new("nso_store")],
+            "steps": [{**new("nso_store"), "form": "nso_readiness"}],
             "order": "sequential",
-            "until": {"field": "stores", "op": "contains", "value": "s1"},
+            "until": {"field": "pos_ready", "op": "is_true"},
         },
         lambda d: (
             blk(d, "per_store")["for_each"],
@@ -585,7 +585,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "stores",
             ["nso_store"],
             "sequential",
-            {"field": "stores", "op": "contains", "value": "s1"},
+            {"field": "pos_ready", "op": "is_true"},
         ),
     ),
     (

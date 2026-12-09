@@ -700,9 +700,10 @@ class ForEachIn(_Edit):
     """`parallel`: every item at once. `sequential`: one item at a time, in the list's order,
     the next once the one before is done."""
     until: dict[str, Any] | None
-    """Stop early: a rule as a task's skip_if, checked once each item is done, over fields the
-    block's tasks fill (or filled before it), e.g. `{"field": "site_ok", "op": "is_true"}`; once
-    it holds no further item starts and the stage goes on. Null: every item runs."""
+    """Stop early (sequential only): a rule as a task's skip_if, checked once each item is done,
+    reading at least one field or outcome the block's tasks fill or decide, e.g. `{"field":
+    "site_ok", "op": "is_true"}`; once it holds no further item starts and the stage goes on.
+    Null: every item runs."""
 
 
 class LaneIn(_Edit):
@@ -3823,9 +3824,9 @@ TOOLS: dict[str, Tool] = {
         "Add a for-each block to a stage: new tasks that run once per item of a list field"
         " (a multi_select's picked options, a checklist's ticked items, a line_items field's"
         " rows) filled before it, every item at once or (order sequential) one at a time; each"
-        " task shows its item, and the stage goes on once every item is done, or once `until`"
-        " holds. Its tasks can't jump out of the block or end the stage, and an approval inside"
-        " has one approver per step.",
+        " task shows its item, and the stage goes on once every item is done, or (sequential)"
+        " once `until` holds. Its tasks can't jump out of the block or end the stage, and an"
+        " approval inside has one approver per step.",
         ForEachIn,
         edit=add_for_each,
         summary=lambda a: f"Added a for-each over {a.field}: {a.key}",

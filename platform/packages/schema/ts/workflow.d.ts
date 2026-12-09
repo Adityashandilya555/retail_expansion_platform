@@ -723,8 +723,9 @@ export interface ForEachBlock {
    */
   order?: "parallel" | "sequential";
   /**
-   * Issue 262: checked after each item is done; once it holds, no further item starts and the
-   * stage goes on (in parallel, the items still open end).
+   * Issue 262, sequential only: checked after each item is done, over what the block's steps
+   * fill or decide; once it holds, no further item starts and the stage goes on. Each item
+   * starts the fields it reads that the block fills as empty.
    */
   until?:
     | (

@@ -475,6 +475,12 @@ def test_a_for_each_brings_its_list_field_and_follows_its_rename() -> None:
     doc["fields"]["ok"] = {"type": "text"}
     out = fragments.plan(doc, src, pick, into, "p")
     assert out.patch[-1]["value"]["tasks"][1]["until"] == {"field": "p_ok", "op": "is_true"}
+    # and an outcome it reads follows its task's rename
+    each["until"] = {"any": [each["until"], {"outcome": {"task": "b", "is": "good"}}]}
+    doc["flows"][0]["stages"] = [{"key": "o", "department": "d", "tasks": [{"id": "b"}]}]
+    out = fragments.plan(doc, src, pick, into, "p")
+    until = out.patch[-1]["value"]["tasks"][1]["until"]
+    assert until["any"][1] == {"outcome": {"task": "p_b", "is": "good"}}
 
 
 def test_a_copied_wait_steps_id_is_renamed_on_a_collision() -> None:

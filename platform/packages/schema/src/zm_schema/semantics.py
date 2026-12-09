@@ -1410,6 +1410,31 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
             return mine
 
+        def check_until(b: ForEachBlock, path: str, after_item: tuple[set[str], set[str]]) -> None:
+            """Issue 262: an early stop only one item at a time (at once it would close the other
+            items' open tasks), reading what the block fills or decides: else it never changes
+            between items."""
+            assert b.until is not None
+            check_rule(b.until, path, *after_item)
+            if b.order != "sequential":
+                err(path, "only a sequential for-each stops early: set order to sequential")
+            inside = [t for t, _, _ in stage_items(b.steps, path, Place(()))]
+            mine = {t.id for t in inside if isinstance(t, Task | StartCaseStep)}
+            mine |= {f for t in inside if isinstance(t, Task) for f in form_fields.get(t.form, ())}
+            reads = [
+                x
+                for leaf in leaves(b.until)
+                if isinstance(leaf, FieldCondition | OutcomeRule)
+                for x in (
+                    [leaf.outcome.task]
+                    if isinstance(leaf, OutcomeRule)
+                    else [leaf.field, getattr(leaf.value, "field", None)]
+                )
+            ]
+            if rules and not any(x in mine for x in reads):
+                msg = "it reads nothing the block's steps fill or decide, so it never changes"
+                err(path, msg)
+
         def walk(
             items: Iterable[object],
             base: str,
@@ -1452,7 +1477,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     after_item = walk(item.steps, join(ip, "steps"), before, decided)
                     each_filled.clear()  # a for-each holds no for-each
                     if item.until is not None:  # issue 262: read once an item is done
-                        check_rule(item.until, join(ip, "until"), *after_item)
+                        check_until(item, join(ip, "until"), after_item)
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
