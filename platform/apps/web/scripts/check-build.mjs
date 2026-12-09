@@ -1,7 +1,8 @@
 // #20 acceptance, run after `pnpm --filter @zm/web build` (CI `web` job): the production build
 // leaves out /dev/ui, loads no Google Fonts, keeps the initial JS within 300 kB gzip and all of its
-// JS, lazy chunks included, within 420 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
-// Sentry 30 (#60); about 50 kB to spare, as when the budget was set).
+// JS, lazy chunks included, within 440 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
+// Sentry 30 (#60); raised from 420 for S3-56's lookups, when main stood at 416, to leave room for the
+// rest of Track C; the initial budget, what a person waits for, is unchanged).
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,7 @@ import { gzipSync } from "node:zlib";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 const BUDGET_GZIP = 300 * 1024;
-const TOTAL_BUDGET_GZIP = 420 * 1024;
+const TOTAL_BUDGET_GZIP = 440 * 1024;
 const kB = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
 
 const walk = (dir) =>
@@ -51,7 +52,7 @@ for (const file of initial) if (!files.includes(file)) problems.push(`index.html
 if (initial.size > 0 && jsGzip === 0) problems.push("the initial JS measured 0 bytes");
 if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${kB(jsGzip)} gzip (budget 300 kB)`);
 const totalGzip = jsGzip + lazyGzip;
-if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget 420 kB)`);
+if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget ${kB(TOTAL_BUDGET_GZIP)})`);
 
 if (problems.length) {
   for (const p of problems) console.error(`check-build: ${p}`);
