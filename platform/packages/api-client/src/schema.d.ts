@@ -4833,10 +4833,14 @@ export interface components {
             after: string[];
             /** Department */
             department: string;
+            /** Icon */
+            icon?: string | null;
             /** Key */
             key: string;
             /** Name */
             name: string;
+            /** Short */
+            short?: string | null;
             /** Sla Days */
             sla_days?: number | null;
             /** Via */

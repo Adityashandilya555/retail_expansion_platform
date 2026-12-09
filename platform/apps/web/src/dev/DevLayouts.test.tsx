@@ -30,3 +30,14 @@ test("/dev/layouts draws each layout with each block it takes, from fixtures", a
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Tasks", "Activity", "Documents"]);
 }, 20_000); // the whole preview page draws: slower than one component under a full parallel run
+
+test("S3-40: /dev/layouts draws Home: the greeting, the trend, and the sites as cards", async () => {
+  render(<DevLayouts />);
+  const [nav] = screen.getAllByRole("button", { name: "Home" });
+  if (!nav) throw new Error("no Home nav item");
+  await userEvent.setup().click(nav);
+  expect(await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening), Asha$/ })).toBeDefined();
+  expect(await screen.findByRole("heading", { name: "Sites opened" })).toBeDefined();
+  expect(await screen.findByRole("article", { name: /^MX-0001 / })).toBeDefined();
+  expect(screen.getByRole("list", { name: "MX-0001 stages" }).textContent).toContain("LEGAL");
+}, 20_000);

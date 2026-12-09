@@ -6807,6 +6807,17 @@
             "title": "Department",
             "type": "string"
           },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -6814,6 +6825,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "short": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short"
           },
           "sla_days": {
             "anyOf": [

@@ -993,6 +993,12 @@ class StageChanges(_Edit):
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None
     """Days a case may spend in the stage; null keeps it."""
+    short: str | None
+    """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
+    null keeps it, "" removes it."""
+    icon: str | None
+    """A Lucide icon for the stage, one of the schema's stage icons (e.g. "scale", "rocket");
+    null keeps it, "" removes it."""
     run_if: dict[str, Any] | None
     """The stage runs only when this rule holds, else it is skipped and the stages after it go
     on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
@@ -1620,14 +1626,22 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
 
 
 def _kpi_tiles(doc: Doc, key: str) -> list[str]:
-    """The pages whose kpi_strip shows the KPI."""
+    """The blocks that show the KPI, by page: a kpi_strip or welcome_hero tile, or a
+    trend_chart's `measure` (S3-40)."""
+
+    def shows(b: Doc) -> bool:
+        props = b.get("props", {})
+        if b["block"] == "trend_chart":
+            return props.get("measure", {}).get("kpi") == key
+        tiles = props.get("tiles", []) if b["block"] in ("kpi_strip", "welcome_hero") else []
+        return any(t.get("kpi") == key for t in tiles)
+
     return [
-        f"kpi_strip block on page '{page['key']}'"
+        f"{b['block']} block on page '{page['key']}'"
         for page in doc.get("apps", {}).get("pages", [])
         for blocks in page.get("regions", {}).values()
         for b in blocks
-        if b["block"] == "kpi_strip"
-        and any(t.get("kpi") == key for t in b.get("props", {}).get("tiles", []))
+        if shows(b)
     ]
 
 
@@ -2246,13 +2260,17 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     if a.department is not None:
         _department(doc, a.department)
     values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
     patch: Patch = [
         {"op": "add", "path": f"{at}/{k}", "value": v} for k, v in values.items() if v is not None
     ]
-    if a.run_if == {} and "run_if" in JsonPointer(at).resolve(doc):
-        patch.append({"op": "remove", "path": f"{at}/run_if"})
+    stage = JsonPointer(at).resolve(doc)
+    cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    patch += [
+        {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
+    ]
     return patch
 
 
@@ -2351,9 +2369,11 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
                     continue
                 named = (
                     [t.get("stage") for t in props.get("tiles", [])]
-                    if b["block"] == "kpi_strip"
+                    if b["block"] in ("kpi_strip", "welcome_hero")
                     else props.get("stages", [])
                     if b["block"] == "case_table"
+                    else [props.get("measure", {}).get("stage_done")]
+                    if b["block"] == "trend_chart"
                     else []
                 )
                 if a.stage in named:
@@ -3481,7 +3501,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_kpi": Tool(
-        "Remove a KPI. Refused while a kpi_strip tile shows it; the refusal names the pages.",
+        "Remove a KPI. Refused while a block shows it (a kpi_strip or welcome_hero tile, a"
+        " trend_chart); the refusal names the blocks and pages.",
         KpiRef,
         edit=remove_kpi,
         summary=lambda a: f"Removed KPI: {a.key}",

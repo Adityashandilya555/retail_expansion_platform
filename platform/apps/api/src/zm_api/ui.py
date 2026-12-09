@@ -55,6 +55,10 @@ class UiStage(BaseModel):
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
     """That sub-flow's name: the group label over its stages."""
+    short: str | None = None
+    """A short name for tight places (S3-40); null: the name."""
+    icon: str | None = None
+    """A Lucide icon name (S3-40); null: a generic icon."""
 
 
 class UiField(BaseModel):
@@ -166,6 +170,8 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
                 after=resolved,
                 via=s["via"],
                 via_name=s["via_name"],
+                short=s.get("short"),
+                icon=s.get("icon"),
             )
         )
     return out

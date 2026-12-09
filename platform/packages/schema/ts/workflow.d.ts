@@ -177,6 +177,49 @@ export interface RolePerformer {
 export interface Stage {
   key: string;
   name: string;
+  /**
+   * A short name for tight places (S3-40), e.g. "LOI", "CA CODE"; null: the name.
+   */
+  short?: string | null;
+  /**
+   * The stage's icon (S3-40), a Lucide name; null: a generic one.
+   */
+  icon?:
+    | (
+        | "badge-check"
+        | "banknote"
+        | "building-2"
+        | "calendar"
+        | "camera"
+        | "clipboard-check"
+        | "file-check"
+        | "file-signature"
+        | "file-text"
+        | "flag"
+        | "gavel"
+        | "hammer"
+        | "handshake"
+        | "hard-hat"
+        | "key"
+        | "landmark"
+        | "mail"
+        | "map-pin"
+        | "package"
+        | "paint-roller"
+        | "palette"
+        | "pen-tool"
+        | "phone"
+        | "rocket"
+        | "ruler"
+        | "scale"
+        | "search"
+        | "shield-check"
+        | "store"
+        | "truck"
+        | "users"
+        | "wrench"
+      )
+    | null;
   department: string;
   /**
    * Stage keys of the same flow that must finish first; several = parallel join.

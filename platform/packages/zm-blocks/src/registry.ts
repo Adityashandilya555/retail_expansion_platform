@@ -13,6 +13,7 @@ import caseHeaderManifest from "../blocks/case_header/manifest.json";
 import { CaseTable } from "../blocks/case_table/Block";
 import caseTableManifest from "../blocks/case_table/manifest.json";
 import caseTableManifestV2 from "../blocks/case_table/manifest.v2.json";
+import caseTableManifestV3 from "../blocks/case_table/manifest.v3.json";
 import { CaseTasks } from "../blocks/case_tasks/Block";
 import caseTasksManifest from "../blocks/case_tasks/manifest.json";
 import { DocumentChecklist } from "../blocks/document_checklist/Block";
@@ -24,6 +25,10 @@ import kpiStripManifest from "../blocks/kpi_strip/manifest.json";
 import { StagePipeline } from "../blocks/stage_pipeline/Block";
 import stagePipelineManifest from "../blocks/stage_pipeline/manifest.json";
 import { TaskInbox } from "../blocks/task_inbox/Block";
+import { TrendChart } from "../blocks/trend_chart/lazy";
+import trendChartManifest from "../blocks/trend_chart/manifest.json";
+import { WelcomeHero } from "../blocks/welcome_hero/Block";
+import welcomeHeroManifest from "../blocks/welcome_hero/manifest.json";
 import taskInboxManifest from "../blocks/task_inbox/manifest.json";
 import { CaseLayout } from "../layouts/case/Layout";
 import caseManifest from "../layouts/case/manifest.json";
@@ -68,8 +73,13 @@ export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<Layo
 /** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94; batch 2, S2-12). */
 export const blocks: BlockRegistry = {
   task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox } },
-  // v2 adds `tabs` (S3-36); v1 stays for releases placed on it (D14), drawn by the same block
-  case_table: { 1: { manifest: caseTableManifest, Block: CaseTable }, 2: { manifest: caseTableManifestV2, Block: CaseTable } },
+  // v2 adds `tabs` (S3-36), v3 `view: cards` and `subtitle_fields` (S3-40); older versions stay for
+  // releases placed on them (D14), drawn by the same block
+  case_table: {
+    1: { manifest: caseTableManifest, Block: CaseTable },
+    2: { manifest: caseTableManifestV2, Block: CaseTable },
+    3: { manifest: caseTableManifestV3, Block: CaseTable },
+  },
   case_header: { 1: { manifest: caseHeaderManifest, Block: CaseHeader } },
   case_fields: { 1: { manifest: caseFieldsManifest, Block: CaseFields } },
   case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks } },
@@ -80,6 +90,9 @@ export const blocks: BlockRegistry = {
   stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
   flow_map: { 1: { manifest: flowMapManifest, Block: FlowMap } },
   document_checklist: { 1: { manifest: documentChecklistManifest, Block: DocumentChecklist } },
+  // presentation blocks (S3-40); trend_chart's chart library loads only on a page that places it
+  welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero } },
+  trend_chart: { 1: { manifest: trendChartManifest, Block: TrendChart } },
 };
 
 export const layouts: Record<string, LayoutEntry> = {

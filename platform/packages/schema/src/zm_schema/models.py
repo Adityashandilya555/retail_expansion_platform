@@ -848,9 +848,50 @@ class StageStatuses(_Model):
     end: Id | None = None
 
 
+StageIcon = Literal[
+    "badge-check",
+    "banknote",
+    "building-2",
+    "calendar",
+    "camera",
+    "clipboard-check",
+    "file-check",
+    "file-signature",
+    "file-text",
+    "flag",
+    "gavel",
+    "hammer",
+    "handshake",
+    "hard-hat",
+    "key",
+    "landmark",
+    "mail",
+    "map-pin",
+    "package",
+    "paint-roller",
+    "palette",
+    "pen-tool",
+    "phone",
+    "rocket",
+    "ruler",
+    "scale",
+    "search",
+    "shield-check",
+    "store",
+    "truck",
+    "users",
+    "wrench",
+]
+"""The Lucide icons a stage may show (S3-40): the case cards' stage strip draws them."""
+
+
 class Stage(_Model):
     key: Id
     name: Text
+    short: Annotated[str, StringConstraints(min_length=1, max_length=12)] | None = None
+    """A short name for tight places (S3-40), e.g. "LOI", "CA CODE"; null: the name."""
+    icon: StageIcon | None = None
+    """The stage's icon (S3-40), a Lucide name; null: a generic one."""
     department: str
     after: list[str] = []
     """Stage keys of the same flow that must finish first; several = parallel join."""

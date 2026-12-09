@@ -3148,6 +3148,66 @@
           "minLength": 1,
           "type": "string"
         },
+        "short": {
+          "anyOf": [
+            {
+              "maxLength": 12,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A short name for tight places (S3-40), e.g. \"LOI\", \"CA CODE\"; null: the name."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "badge-check",
+                "banknote",
+                "building-2",
+                "calendar",
+                "camera",
+                "clipboard-check",
+                "file-check",
+                "file-signature",
+                "file-text",
+                "flag",
+                "gavel",
+                "hammer",
+                "handshake",
+                "hard-hat",
+                "key",
+                "landmark",
+                "mail",
+                "map-pin",
+                "package",
+                "paint-roller",
+                "palette",
+                "pen-tool",
+                "phone",
+                "rocket",
+                "ruler",
+                "scale",
+                "search",
+                "shield-check",
+                "store",
+                "truck",
+                "users",
+                "wrench"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The stage's icon (S3-40), a Lucide name; null: a generic one."
+        },
         "department": {
           "type": "string"
         },
