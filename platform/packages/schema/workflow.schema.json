@@ -31,6 +31,9 @@
                 "$ref": "#/$defs/StageRule"
               },
               {
+                "$ref": "#/$defs/RuleOutputRule"
+              },
+              {
                 "$ref": "#/$defs/LegacyRule"
               }
             ]
@@ -74,6 +77,9 @@
               },
               {
                 "$ref": "#/$defs/StageRule"
+              },
+              {
+                "$ref": "#/$defs/RuleOutputRule"
               },
               {
                 "$ref": "#/$defs/LegacyRule"
@@ -240,6 +246,9 @@
             },
             {
               "$ref": "#/$defs/FieldApprover"
+            },
+            {
+              "$ref": "#/$defs/RuleApprover"
             }
           ]
         },
@@ -272,6 +281,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -282,6 +294,44 @@
           ],
           "default": null,
           "description": "The step runs only when this holds (#217); null: always."
+        },
+        "mode": {
+          "default": "one",
+          "description": "Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the\ngroup each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each\nis a different person; a reject or a send-back by any one of them ends the step.",
+          "enum": [
+            "one",
+            "all",
+            "at_least"
+          ],
+          "type": "string"
+        },
+        "of": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`all` and `at_least`: how many people decide."
+        },
+        "k": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`at_least`: how many approvals are enough, at most `of`."
         }
       },
       "required": [
@@ -323,6 +373,15 @@
             "$ref": "#/$defs/Page"
           },
           "type": "array"
+        },
+        "brand": {
+          "$ref": "#/$defs/Brand",
+          "default": {
+            "logo": null,
+            "mark": null,
+            "images": [],
+            "filler_seed": 0
+          }
         }
       },
       "title": "Apps",
@@ -382,6 +441,9 @@
               "$ref": "#/$defs/StageRule"
             },
             {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -402,7 +464,13 @@
                 "$ref": "#/$defs/StartCaseStep"
               },
               {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
                 "$ref": "#/$defs/WaitStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
               }
             ]
           },
@@ -416,6 +484,89 @@
         "steps"
       ],
       "title": "Branch",
+      "type": "object"
+    },
+    "Brand": {
+      "additionalProperties": false,
+      "description": "The client's logo, square mark and photos (S3-39), each a key in its bucket.",
+      "properties": {
+        "logo": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the generated mark (the client's initials on a pattern seeded by its slug)."
+        },
+        "mark": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The square mark for the collapsed sidebar and the favicon; absent: the generated one."
+        },
+        "images": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BrandImage"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "filler_seed": {
+          "default": 0,
+          "description": "Which of the generated mark's patterns the owner kept.",
+          "exclusiveMaximum": 6,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "title": "Brand",
+      "type": "object"
+    },
+    "BrandImage": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "alt": {
+          "description": "Required: what a screen reader says for the image.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "focal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Focal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the centre."
+        }
+      },
+      "required": [
+        "key",
+        "alt"
+      ],
+      "title": "BrandImage",
       "type": "object"
     },
     "Breach": {
@@ -569,7 +720,13 @@
                 "$ref": "#/$defs/StartCaseStep"
               },
               {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
                 "$ref": "#/$defs/WaitStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
               }
             ]
           },
@@ -1012,6 +1169,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -1050,6 +1210,9 @@
                 },
                 {
                   "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -1386,6 +1549,14 @@
           ],
           "default": null,
           "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app);\n`[]`: nobody."
+        },
+        "watch": {
+          "default": [],
+          "description": "Watch rules over the whole flow (issue 249): each runs in the stages that can change a\nfield it reads. Notify only: a step needs a stage's watch.",
+          "items": {
+            "$ref": "#/$defs/Watch"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1431,6 +1602,28 @@
       "title": "FlowControls",
       "type": "object"
     },
+    "Focal": {
+      "additionalProperties": false,
+      "description": "The point a crop keeps in view, as fractions of the width and height from the top left.",
+      "properties": {
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Focal",
+      "type": "object"
+    },
     "ForEach": {
       "additionalProperties": false,
       "properties": {
@@ -1453,6 +1646,56 @@
         "flow"
       ],
       "title": "ForEach",
+      "type": "object"
+    },
+    "ForEachBlock": {
+      "additionalProperties": false,
+      "description": "The steps once per item of a list, every item at once (issue 218); the stage goes on once\neach item's steps are done. Its steps can't jump out of the block.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "for_each": {
+          "description": "A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)\nfield filled before the block.",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Task"
+              },
+              {
+                "$ref": "#/$defs/Parallel"
+              },
+              {
+                "$ref": "#/$defs/Decision"
+              },
+              {
+                "$ref": "#/$defs/StartCaseStep"
+              },
+              {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
+                "$ref": "#/$defs/WaitStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "for_each",
+        "steps"
+      ],
+      "title": "ForEachBlock",
       "type": "object"
     },
     "Form": {
@@ -1805,6 +2048,9 @@
               "$ref": "#/$defs/StageRule"
             },
             {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -2078,7 +2324,13 @@
                   "$ref": "#/$defs/StartCaseStep"
                 },
                 {
+                  "$ref": "#/$defs/ForEachBlock"
+                },
+                {
                   "$ref": "#/$defs/WaitStep"
+                },
+                {
+                  "$ref": "#/$defs/RuleStep"
                 }
               ]
             },
@@ -2161,6 +2413,9 @@
             },
             {
               "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
             },
             {
               "$ref": "#/$defs/LegacyRule"
@@ -2342,6 +2597,9 @@
               "$ref": "#/$defs/StageRule"
             },
             {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
               "$ref": "#/$defs/LegacyRule"
             }
           ]
@@ -2361,6 +2619,279 @@
         "label"
       ],
       "title": "Route",
+      "type": "object"
+    },
+    "RuleApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "description": "A `rules` table whose `rule` step runs before the approval (#228).",
+          "type": "string"
+        },
+        "output": {
+          "description": "Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "output"
+      ],
+      "title": "RuleApprover",
+      "type": "object"
+    },
+    "RuleCell": {
+      "additionalProperties": false,
+      "description": "A test of one input: a #214 op (which ones suit which field type:\n`zm_schema.rules.CELL_OPS`) or `any`; never free FEEL.",
+      "properties": {
+        "op": {
+          "default": "any",
+          "enum": [
+            "any",
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "not_in",
+            "is_true",
+            "is_false"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a condition's: absent for `any` and the `is_*` ops."
+        }
+      },
+      "title": "RuleCell",
+      "type": "object"
+    },
+    "RuleOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "type": {
+          "description": "`group`: an Operaton candidate group (`<dept>__L<n>` or `role__<key>`), for an approver.",
+          "enum": [
+            "text",
+            "number",
+            "yes_no",
+            "select",
+            "group"
+          ],
+          "type": "string"
+        },
+        "options": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Option"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "select: the values a row may give."
+        }
+      },
+      "required": [
+        "key",
+        "type"
+      ],
+      "title": "RuleOutput",
+      "type": "object"
+    },
+    "RuleOutputRule": {
+      "additionalProperties": false,
+      "description": "An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.",
+      "properties": {
+        "rule": {
+          "description": "The key of a `rules` table; a `rule` step for it runs before this point.",
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "is": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "rule",
+        "output",
+        "is"
+      ],
+      "title": "RuleOutputRule",
+      "type": "object"
+    },
+    "RuleRow": {
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "description": "One cell per input, in the table's input order.",
+          "items": {
+            "$ref": "#/$defs/RuleCell"
+          },
+          "type": "array"
+        },
+        "then": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "description": "Every output's value.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "when",
+        "then"
+      ],
+      "title": "RuleRow",
+      "type": "object"
+    },
+    "RuleStep": {
+      "additionalProperties": false,
+      "description": "A step with no performer: the engine looks the case up in a rule table (#228).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "rule": {
+          "description": "The key of a `rules` table.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "rule"
+      ],
+      "title": "RuleStep",
+      "type": "object"
+    },
+    "RuleTable": {
+      "additionalProperties": false,
+      "description": "A decision table (#228): compiled to DMN and deployed with the release; a `rule` step\nlooks a case up in it and sets `<key>__<output>` for each output.",
+      "properties": {
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Field keys, filled before every `rule` step of the table.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/RuleOutput"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "hit": {
+          "default": "first",
+          "description": "`first`: the first row that matches wins. `unique`: rows may not overlap.",
+          "enum": [
+            "first",
+            "unique"
+          ],
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/RuleRow"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "inputs",
+        "outputs",
+        "rows"
+      ],
+      "title": "RuleTable",
       "type": "object"
     },
     "Schedule": {
@@ -2489,6 +3020,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -2527,6 +3061,9 @@
                 },
                 {
                   "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
                 },
                 {
                   "$ref": "#/$defs/LegacyRule"
@@ -2698,7 +3235,13 @@
                 "$ref": "#/$defs/StartCaseStep"
               },
               {
+                "$ref": "#/$defs/ForEachBlock"
+              },
+              {
                 "$ref": "#/$defs/WaitStep"
+              },
+              {
+                "$ref": "#/$defs/RuleStep"
               }
             ]
           },
@@ -2747,6 +3290,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -2768,6 +3314,14 @@
             }
           ],
           "default": null
+        },
+        "watch": {
+          "default": [],
+          "description": "Watch rules while this stage runs (issue 249).",
+          "items": {
+            "$ref": "#/$defs/Watch"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -3094,6 +3648,9 @@
                   "$ref": "#/$defs/StageRule"
                 },
                 {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
                   "$ref": "#/$defs/LegacyRule"
                 }
               ]
@@ -3228,6 +3785,140 @@
       "title": "WaitStep",
       "type": "object"
     },
+    "Watch": {
+      "additionalProperties": false,
+      "description": "React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage\nruns, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's\nprocess (a flow's watch: of each stage whose forms fill a field it reads).",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "when": {
+          "description": "Fields only: no outcome, stage or initiator rule.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        },
+        "then": {
+          "$ref": "#/$defs/WatchThen"
+        },
+        "repeat": {
+          "default": false,
+          "description": "Fire each time a write leaves the rule holding, not once per case; needs a `when` that\nreads one field.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "when",
+        "then"
+      ],
+      "title": "Watch",
+      "type": "object"
+    },
+    "WatchNotice": {
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "oneOf": [
+            {
+              "const": "performer",
+              "type": "string"
+            },
+            {
+              "const": "initiator",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
+            },
+            {
+              "$ref": "#/$defs/FieldPerformer"
+            }
+          ]
+        },
+        "channel": {
+          "enum": [
+            "email",
+            "in_app"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "channel"
+      ],
+      "title": "WatchNotice",
+      "type": "object"
+    },
+    "WatchThen": {
+      "additionalProperties": false,
+      "description": "What a watch does when its rule starts to hold: exactly one of these.",
+      "properties": {
+        "add_step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Task"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A step that opens at once beside the stage's own (its stage waits for it too). A stage's\nwatch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."
+        },
+        "notify": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/WatchNotice"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "WatchThen",
+      "type": "object"
+    },
     "WithdrawControl": {
       "additionalProperties": false,
       "properties": {
@@ -3306,7 +3997,13 @@
         "theme": "quartz",
         "accent": null,
         "nav": [],
-        "pages": []
+        "pages": [],
+        "brand": {
+          "filler_seed": 0,
+          "images": [],
+          "logo": null,
+          "mark": null
+        }
       }
     },
     "kpis": {
@@ -3339,6 +4036,16 @@
         "$ref": "#/$defs/DateRule"
       },
       "type": "array"
+    },
+    "rules": {
+      "default": {},
+      "description": "Rule tables (#228): matrices such as region \u00d7 category \u00d7 amount \u2192 approver level.",
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/RuleTable"
+        }
+      },
+      "type": "object"
     }
   },
   "required": [

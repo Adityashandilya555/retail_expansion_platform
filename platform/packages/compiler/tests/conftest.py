@@ -124,3 +124,29 @@ def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
         stage("site", {"id": "site_survey"}),
     ]
     return data
+
+
+def watched(**watch: Any) -> dict[str, Any]:
+    """Issue 249: BD fills the budget, then revises it; a watch on the BD stage opens a CFO
+    approval (legal L2 here) when the budget goes above ₹50 L."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 4
+    data["fields"]["bud_total"] = {"type": "currency", "label": "Budget"}
+    data["forms"]["budget"] = {
+        "sections": [{"key": "b", "title": "Budget", "rows": [[{"field": "bud_total"}]]}]
+    }
+    bd = data["flows"][0]["stages"][0]
+    bd["tasks"] = [
+        {"id": "bd_task", "name": "BD task", "performer": {"initiator": True}, "form": "budget"},
+        {"id": "bd_revise", "name": "Revise", "performer": {"initiator": True}, "form": "budget"},
+    ]
+    cfo = {"id": "cfo_ok", "name": "CFO approval", "performer": {"department": "legal", "level": 2}}
+    bd["watch"] = [
+        {
+            "key": "bud_high",
+            "when": {"field": "bud_total", "op": "gt", "value": 5000000},
+            "then": {"add_step": cfo},
+        }
+        | watch
+    ]
+    return data

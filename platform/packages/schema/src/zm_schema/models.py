@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -304,6 +305,17 @@ class StageRule(_Model):
     is_: StageResult = Field(alias="is")
 
 
+class RuleOutputRule(_Model):
+    """An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    rule: str
+    """The key of a `rules` table; a `rule` step for it runs before this point."""
+    output: str
+    is_: StrictBool | Number | StrictStr = Field(alias="is")
+
+
 class LegacyRule(_Model):
     legacy: Annotated[str, StringConstraints(min_length=1)]
     """A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
@@ -318,6 +330,7 @@ _CONDITION_TAGS = {
     "initiator_in": "InitiatorInRule",
     "outcome": "OutcomeRule",
     "stage": "StageRule",
+    "rule": "RuleOutputRule",
     "legacy": "LegacyRule",
     "field": "FieldCondition",
 }
@@ -340,14 +353,15 @@ Condition = Annotated[
     | Annotated[InitiatorInRule, Tag("InitiatorInRule")]
     | Annotated[OutcomeRule, Tag("OutcomeRule")]
     | Annotated[StageRule, Tag("StageRule")]
+    | Annotated[RuleOutputRule, Tag("RuleOutputRule")]
     | Annotated[LegacyRule, Tag("LegacyRule")],
     Discriminator(
         _condition_tag,
         custom_error_type="condition",
         custom_error_message=(
             "a rule is {field, op, value?}, {all: [...]}, {any: [...]}, {not: ...}, "
-            "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}} or "
-            "{stage, is}"
+            "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}}, "
+            "{stage, is} or {rule, output, is}"
         ),
     ),
 ]
@@ -490,6 +504,13 @@ class FieldApprover(_Model):
     """A `user`-type field filled by the approved task or earlier."""
 
 
+class RuleApprover(_Model):
+    rule: str
+    """A `rules` table whose `rule` step runs before the approval (#228)."""
+    output: str
+    """Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to."""
+
+
 def _approver_tag(v: Any) -> str | None:
     keys = (
         set(v)
@@ -502,6 +523,8 @@ def _approver_tag(v: Any) -> str | None:
         return "RelativeApprover"
     if "from_field" in keys:
         return "FieldApprover"
+    if "rule" in keys:
+        return "RuleApprover"
     if "department" in keys:
         return "DeptLevel"
     return None
@@ -510,12 +533,14 @@ def _approver_tag(v: Any) -> str | None:
 Approver = Annotated[
     Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RelativeApprover, Tag("RelativeApprover")]
-    | Annotated[FieldApprover, Tag("FieldApprover")],
+    | Annotated[FieldApprover, Tag("FieldApprover")]
+    | Annotated[RuleApprover, Tag("RuleApprover")],
     Discriminator(
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
-            "approver must be {department, level}, {relative: initiator, up} or {from_field}"
+            "approver must be {department, level}, {relative: initiator, up}, {from_field} or "
+            "{rule, output}"
         ),
     ),
 ]
@@ -525,6 +550,14 @@ class ApprovalStep(_Model):
     approver: Approver
     when: Condition | None = None
     """The step runs only when this holds (#217); null: always."""
+    mode: Literal["one", "all", "at_least"] = "one"
+    """Issue 218. `one`: one person of the approver's group decides. `all`: `of` people of the
+    group each decide, and all must approve; `at_least`: `k` approvals of `of` are enough. Each
+    is a different person; a reject or a send-back by any one of them ends the step."""
+    of: Annotated[int, Field(ge=2, le=20)] | None = None
+    """`all` and `at_least`: how many people decide."""
+    k: Annotated[int, Field(ge=1, le=20)] | None = None
+    """`at_least`: how many approvals are enough, at most `of`."""
 
 
 class RejectTo(_Model):
@@ -643,14 +676,83 @@ class StartCaseStep(_Model):
     start_case: StartCase
 
 
+# ── rule tables (#228) ──────────────────────────────────────────────────────
+
+RuleCellOp = Literal[
+    "any", "eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "not_in", "is_true", "is_false"
+]
+RuleValue = StrictBool | Number | StrictStr
+
+
+class RuleCell(_Model):
+    """A test of one input: a #214 op (which ones suit which field type:
+    `zm_schema.rules.CELL_OPS`) or `any`; never free FEEL."""
+
+    op: RuleCellOp = "any"
+    value: Number | StrictStr | list[Number] | list[StrictStr] | None = None
+    """As a condition's: absent for `any` and the `is_*` ops."""
+
+
+class RuleOutput(_Model):
+    key: Id
+    type: Literal["text", "number", "yes_no", "select", "group"]
+    """`group`: an Operaton candidate group (`<dept>__L<n>` or `role__<key>`), for an approver."""
+    options: list[Option] | None = None
+    """select: the values a row may give."""
+
+
+class RuleRow(_Model):
+    when: list[RuleCell]
+    """One cell per input, in the table's input order."""
+    then: dict[str, RuleValue]
+    """Every output's value."""
+
+
+class RuleTable(_Model):
+    """A decision table (#228): compiled to DMN and deployed with the release; a `rule` step
+    looks a case up in it and sets `<key>__<output>` for each output."""
+
+    name: Text
+    inputs: list[str] = Field(min_length=1)
+    """Field keys, filled before every `rule` step of the table."""
+    outputs: list[RuleOutput] = Field(min_length=1)
+    hit: Literal["first", "unique"] = "first"
+    """`first`: the first row that matches wins. `unique`: rows may not overlap."""
+    rows: list[RuleRow] = Field(min_length=1)
+
+
+class RuleStep(_Model):
+    """A step with no performer: the engine looks the case up in a rule table (#228)."""
+
+    id: Id
+    name: Text
+    rule: str
+    """The key of a `rules` table."""
+
+
+class ForEachBlock(_Model):
+    """The steps once per item of a list, every item at once (issue 218); the stage goes on once
+    each item's steps are done. Its steps can't jump out of the block."""
+
+    key: Id
+    for_each: str
+    """A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
+    field filled before the block."""
+    steps: list["StageItem"] = Field(min_length=1)
+
+
 def _stage_item_tag(v: Any) -> str:
     if isinstance(v, dict):
         if "lanes" in v:
             return "Parallel"
         if "branches" in v:
             return "Decision"
+        if "for_each" in v:
+            return "ForEachBlock"
         if "wait" in v:
             return "WaitStep"
+        if "rule" in v:
+            return "RuleStep"
         return "StartCaseStep" if "start_case" in v else "Task"
     return type(v).__name__
 
@@ -660,11 +762,83 @@ StageItem = Annotated[
     | Annotated[Parallel, Tag("Parallel")]
     | Annotated[Decision, Tag("Decision")]
     | Annotated[StartCaseStep, Tag("StartCaseStep")]
-    | Annotated[WaitStep, Tag("WaitStep")],
+    | Annotated[ForEachBlock, Tag("ForEachBlock")]
+    | Annotated[WaitStep, Tag("WaitStep")]
+    | Annotated[RuleStep, Tag("RuleStep")],
     Discriminator(_stage_item_tag),
 ]
-for _m in (Parallel, Branch, Decision):
+for _m in (Parallel, Branch, Decision, ForEachBlock):
     _m.model_rebuild()
+
+
+def _recipient_tag(v: Any) -> str | None:
+    if v in ("performer", "initiator"):
+        return v
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "role" in keys:
+        return "RolePerformer"
+    if "from_field" in keys:
+        return "FieldPerformer"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+Recipient = Annotated[
+    Annotated[Literal["performer"], Tag("performer")]
+    | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    Discriminator(
+        _recipient_tag,
+        custom_error_type="recipient",
+        custom_error_message=(
+            'notify "performer", "initiator", {department, level}, {role: <key>} '
+            "or {from_field: <user field>}"
+        ),
+    ),
+]
+
+
+class WatchNotice(_Model):
+    to: Recipient
+    channel: Literal["email", "in_app"]
+
+
+class WatchThen(_Model):
+    """What a watch does when its rule starts to hold: exactly one of these."""
+
+    add_step: Task | None = None
+    """A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+    watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
+    notify: list[WatchNotice] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one(self) -> "WatchThen":
+        if (self.add_step is None) == (self.notify is None):
+            raise ValueError("a watch does exactly one thing: add_step or notify")
+        return self
+
+
+class Watch(_Model):
+    """React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage
+    runs, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's
+    process (a flow's watch: of each stage whose forms fill a field it reads)."""
+
+    key: Id
+    when: Condition
+    """Fields only: no outcome, stage or initiator rule."""
+    then: WatchThen
+    repeat: bool = False
+    """Fire each time a write leaves the rule holding, not once per case; needs a `when` that
+    reads one field."""
 
 
 class StageStatuses(_Model):
@@ -728,6 +902,8 @@ class Stage(_Model):
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
     successors go on. Null: always."""
     sets_status: StageStatuses | None = None
+    watch: list[Watch] = []
+    """Watch rules while this stage runs (issue 249)."""
 
 
 class Subflow(_Model):
@@ -800,42 +976,6 @@ NotifyOn = str
 `case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
 
 
-def _recipient_tag(v: Any) -> str | None:
-    if v in ("performer", "initiator"):
-        return v
-    keys = (
-        set(v)
-        if isinstance(v, dict)
-        else set(type(v).model_fields)
-        if isinstance(v, BaseModel)
-        else set()
-    )
-    if "role" in keys:
-        return "RolePerformer"
-    if "from_field" in keys:
-        return "FieldPerformer"
-    if "department" in keys:
-        return "DeptLevel"
-    return None
-
-
-Recipient = Annotated[
-    Annotated[Literal["performer"], Tag("performer")]
-    | Annotated[Literal["initiator"], Tag("initiator")]
-    | Annotated[DeptLevel, Tag("DeptLevel")]
-    | Annotated[RolePerformer, Tag("RolePerformer")]
-    | Annotated[FieldPerformer, Tag("FieldPerformer")],
-    Discriminator(
-        _recipient_tag,
-        custom_error_type="recipient",
-        custom_error_message=(
-            'notify "performer", "initiator", {department, level}, {role: <key>} '
-            "or {from_field: <user field>}"
-        ),
-    ),
-]
-
-
 class NotifyRule(_Model):
     on: NotifyOn
     to: Recipient
@@ -868,6 +1008,9 @@ class Flow(_Model):
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);
     `[]`: nobody."""
+    watch: list[Watch] = []
+    """Watch rules over the whole flow (issue 249): each runs in the stages that can change a
+    field it reads. Notify only: a step needs a stage's watch."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
@@ -1004,12 +1147,49 @@ class Page(_Model):
     regions: dict[str, list[BlockRef]] = {}
 
 
+AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
+"""A brand asset's name in the client's bucket, under `brand/` (S3-39): never a URL."""
+ImageKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+
+BRAND_IMAGES = 12
+FILLER_SEEDS = 6
+
+
+class Focal(_Model):
+    """The point a crop keeps in view, as fractions of the width and height from the top left."""
+
+    x: Annotated[float, Field(ge=0, le=1)]
+    y: Annotated[float, Field(ge=0, le=1)]
+
+
+class BrandImage(_Model):
+    key: ImageKey
+    """What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`."""
+    alt: Text
+    """Required: what a screen reader says for the image."""
+    focal: Focal | None = None
+    """Absent: the centre."""
+
+
+class Brand(_Model):
+    """The client's logo, square mark and photos (S3-39), each a key in its bucket."""
+
+    logo: AssetKey | None = None
+    """Absent: the generated mark (the client's initials on a pattern seeded by its slug)."""
+    mark: AssetKey | None = None
+    """The square mark for the collapsed sidebar and the favicon; absent: the generated one."""
+    images: list[BrandImage] = Field(default=[], max_length=BRAND_IMAGES)
+    filler_seed: Annotated[int, Field(ge=0, lt=FILLER_SEEDS)] = 0
+    """Which of the generated mark's patterns the owner kept."""
+
+
 class Apps(_Model):
     theme: Annotated[str, StringConstraints(min_length=1)] = "quartz"
     """Theme preset key (D19)."""
     accent: str | None = None
     nav: list[NavItem] = []
     pages: list[Page] = []
+    brand: Brand = Brand()
 
 
 KpiScope = Literal["viewer", "client"]
@@ -1090,6 +1270,8 @@ class WorkflowV1(_Model):
     """Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
     `scope` wins."""
     date_rules: list[DateRule] = []
+    rules: dict[Id, RuleTable] = {}
+    """Rule tables (#228): matrices such as region × category × amount → approver level."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

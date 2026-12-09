@@ -7,7 +7,7 @@ is the approver itself, `{department, level}`. Each step is the user task
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
-from zm_schema.blocks import is_block, sequences
+from zm_schema.blocks import is_block, sequences, watch_steps
 from zm_schema.subflows import flat_stages
 
 ALLOW_SELF_FROM = 3
@@ -15,16 +15,28 @@ ALLOW_SELF_FROM = 3
 
 
 def approver(link: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The link's approver: `{department, level}`, `{relative: "initiator", up}` or
-    `{from_field}`."""
+    """The link's approver: `{department, level}`, `{relative: "initiator", up}`, `{from_field}`
+    or `{rule, output}` (#228)."""
     found = link.get("approver")
     return found if isinstance(found, Mapping) else link
 
 
 def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
-    """`{department, level}` of a fixed level approver; None for a relative or field one."""
+    """`{department, level}` of a fixed level approver; None for a relative, field or rule one."""
     a = approver(link)
     return {"department": a["department"], "level": a["level"]} if "department" in a else None
+
+
+def mode(link: Mapping[str, Any]) -> str:
+    """The link's mode (issue 218): `one`, `all` or `at_least`; a link from before it is `one`."""
+    return str(link.get("mode") or "one")
+
+
+def needed(link: Mapping[str, Any]) -> int:
+    """How many approvals end the link's step (issue 218): its `k`, every one of its `of`, or 1."""
+    if mode(link) == "at_least":
+        return int(link.get("k") or 1)
+    return int(link.get("of") or 1) if mode(link) == "all" else 1
 
 
 def up_var(n: int) -> str:
@@ -37,6 +49,8 @@ def _key(a: Mapping[str, Any]) -> str:
         return f"{a['department']}_L{a['level']}"
     if "relative" in a:
         return f"up{a['up']}"
+    if "rule" in a:
+        return f"rule_{a['rule']}_{a['output']}"
     return f"by_{a['from_field']}"
 
 
@@ -74,7 +88,7 @@ def _tasks_maybe(
         if not isinstance(item, dict):
             continue
         if is_block(item):
-            inner = maybe or "branches" in item
+            inner = maybe or "branches" in item or "for_each" in item  # none, or no items
             for seq in sequences(item):
                 yield from _tasks_maybe(seq, inner)
         else:
@@ -92,7 +106,8 @@ def relative_ups(
     inside a decision block's branch (#215), which may not run."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
-        found = list(_tasks_maybe(stage.get("tasks")))
+        # a watch's step (issue 249) runs only if its rule ever holds: maybe
+        found = [*_tasks_maybe(stage.get("tasks")), *((t, True) for t in watch_steps(stage))]
         where = {t["id"]: i for i, (t, _) in enumerate(found) if "id" in t}
         jumps = any(
             t.get("route")

@@ -135,3 +135,13 @@ def test_labels() -> None:
     assert approvals.outcome_label(wf, "qsr_licences", None) is None
     assert approvals.reason_label(wf, L2, "t") == "Title"
     assert approvals.reason_label(wf, L2, "gone") == "gone"  # a reason removed since: its id
+
+
+def test_a_rule_approver_is_named_by_its_tables_name() -> None:
+    """#228: as the compiler names the engine task, by the table's name, not its key."""
+    path = Path(__file__).parents[3] / "packages/schema/tests/valid/rule_tables.json"
+    wf = json.loads(path.read_text())
+    step = approvals.step_of(wf, "confirm__appr_rule_approver_matrix_level")
+    assert step is not None and step.rules == {"approver_matrix": "Capex approver matrix"}
+    [link] = approvals.chain(step, [])
+    assert link.name == "Chosen by Capex approver matrix"

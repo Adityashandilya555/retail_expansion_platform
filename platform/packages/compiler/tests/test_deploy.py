@@ -18,7 +18,7 @@ import pytest
 
 from zm_compiler import Release, compile
 
-from .conftest import TWO_STAGE, doc, template, two_tracks
+from .conftest import TWO_STAGE, doc, template, two_tracks, watched
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -802,6 +802,321 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
         ).json()
     )
     assert len(legal) == 1
+
+
+# --- issue 228: rule tables ----------------------------------------------------------------------
+
+RULES = Path(__file__).parents[2] / "schema" / "tests" / "valid" / "rule_tables.json"
+LAKH = 100_000
+
+
+@pytest.mark.parametrize(
+    ("region", "category", "amount", "row", "level"),
+    [
+        ("north", "it", 12 * LAKH, 1, "finance__L3"),
+        ("south", "it", 60 * LAKH, 2, "management__L2"),
+        ("north", "retail", 12 * LAKH, 3, "finance__L2"),
+        ("north", "it", 5 * LAKH, 3, "finance__L2"),
+    ],
+)
+def test_the_deployed_decision_table_decides_as_written(
+    rest, deploy, region, category, amount, row, level
+) -> None:
+    """The compiled DMN deploys with the release and, evaluated over REST, picks the first row
+    that matches, as `test_rule_table` reads it (`zm_row`)."""
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    body = deploy(compile(doc(json.loads(RULES.read_text())), slug), "rule-table-test")
+    found = rest.get(
+        "/decision-definition",
+        params={"deploymentId": body["id"], "key": f"zm_{slug}__rule__approver_matrix"},
+    ).json()
+    assert len(found) == 1, found
+    values = _engine_variables({"region": region, "category": category, "amount": amount})
+    result = rest.post(
+        f"/decision-definition/{found[0]['id']}/evaluate", json={"variables": values}
+    )
+    assert result.status_code == 200, result.text
+    [hit] = result.json()
+    assert (hit["zm_row"]["value"], hit["level"]["value"]) == (row, level)
+
+
+def test_a_blank_input_matches_no_ne_cell(rest, deploy) -> None:
+    """`ne` on a blank (null) input is false, as in a condition: the default row decides."""
+    wf = json.loads(RULES.read_text())
+    wf["rules"]["approver_matrix"]["rows"][0]["when"][0] = {"op": "ne", "value": "south"}
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    body = deploy(compile(doc(wf), slug), "rule-table-null-test")
+    [found] = rest.get(
+        "/decision-definition",
+        params={"deploymentId": body["id"], "key": f"zm_{slug}__rule__approver_matrix"},
+    ).json()
+    values = _engine_variables({"region": None, "category": "it", "amount": 12 * LAKH})
+    result = rest.post(f"/decision-definition/{found['id']}/evaluate", json={"variables": values})
+    assert result.status_code == 200, result.text
+    assert [h["level"]["value"] for h in result.json()] == ["finance__L2"]
+
+
+@pytest.mark.parametrize(
+    ("region", "amount", "group", "cleared"),
+    [
+        ("north", 12 * LAKH, "finance__L3", False),
+        ("south", 60 * LAKH, "management__L2", False),
+        # as for a skipped step or a case moved past it: the default row's group
+        ("north", 12 * LAKH, "finance__L2", True),
+    ],
+)
+def test_a_case_goes_to_the_level_the_rule_table_gives(
+    rest, deploy, region, amount, group, cleared
+) -> None:
+    """The rule step sets `approver_matrix__level` before the task; its approval step goes to
+    that group (the default row's when it is null); and a branch reading the output runs the
+    board pack only for management."""
+    release = compile(doc(json.loads(RULES.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "rule-table-case-test")
+    business_key = f"CX-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['capex']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables(
+                {
+                    "initiator_groups": ",bd__L1,",
+                    "region": region,
+                    "category": "it",
+                    "amount": amount,
+                }
+            ),
+        },
+    )
+    assert started.status_code == 200, started.text
+    if cleared:  # the rule step set it in the stage's own process, where confirm waits
+        [confirm] = eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "confirm"},
+            ).json()
+        )
+        var = f"/process-instance/{confirm['processInstanceId']}/variables/approver_matrix__level"
+        assert rest.put(var, json={"value": None, "type": "Null"}).status_code == 204
+    complete(rest, business_key, "confirm")
+    step = "confirm__appr_rule_approver_matrix_level"
+    found = eventually(
+        lambda: rest.get(
+            "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": step}
+        ).json()
+    )
+    assert len(found) == 1, found
+    links = rest.get(f"/task/{found[0]['id']}/identity-links").json()
+    assert {link["groupId"] for link in links if link["type"] == "candidate"} == {group}
+    complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
+    board = eventually(
+        lambda: rest.get(
+            "/task",
+            params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "board_pack"},
+        ).json(),
+        wait=20 if group == "management__L2" else 3,
+    )
+    assert len(board) == (1 if group == "management__L2" else 0)
+
+
+def test_a_watch_opens_the_cfo_step_once_when_the_budget_goes_above_50_l(rest, deploy) -> None:
+    """Issue 249: below ₹50 L nothing happens; a submission above it opens the CFO step at once,
+    mid-stage; a second raise opens no other; the stage waits for the step before Legal."""
+    release = compile(doc(watched()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "watch-test")
+
+    def start() -> str:
+        business_key = f"T-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={
+                "businessKey": business_key,
+                "variables": _engine_variables(
+                    {"initiator_groups": ",bd__L1,", "bud_total": None}  # as the API starts it
+                ),
+            },
+        )
+        assert started.status_code == 200, started.text
+        return business_key
+
+    def open_tasks(business_key: str, key: str, wait: float = 20) -> list[dict[str, Any]]:
+        return eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": key},
+            ).json(),
+            wait=wait,
+        )
+
+    def submit(business_key: str, key: str, budget: int | None = None) -> None:
+        (task,) = open_tasks(business_key, key)
+        values = {} if budget is None else {"bud_total": budget}
+        done = rest.post(
+            f"/task/{task['id']}/complete", json={"variables": _engine_variables(values)}
+        )
+        assert done.status_code == 204, done.text
+
+    # below the threshold, twice: no CFO step, and the case moves on to Legal
+    low = start()
+    submit(low, "bd_task", 3_000_000)
+    submit(low, "bd_revise", 4_000_000)
+    assert len(open_tasks(low, "legal_review")) == 1
+    assert open_tasks(low, "cfo_ok", wait=0) == []
+
+    # above it: the CFO step opens at once, beside the revision
+    high = start()
+    submit(high, "bd_task", 6_000_000)
+    assert len(open_tasks(high, "cfo_ok")) == 1
+    assert len(open_tasks(high, "bd_revise")) == 1
+    # a second raise opens no other
+    submit(high, "bd_revise", 7_000_000)
+    assert len(open_tasks(high, "cfo_ok", wait=2)) == 1
+    # BD's own steps are done, but its stage waits for the CFO step
+    assert open_tasks(high, "legal_review", wait=2) == []
+    submit(high, "cfo_ok")
+    assert len(open_tasks(high, "legal_review")) == 1
+
+
+def test_a_flow_watch_fires_once_across_stages_running_at_once(rest, deploy) -> None:
+    """Issue 249: BD and Legal run at once and both fill the budget; the flag is the case's
+    (its main instance's), so the second raise, in the other stage, fires nothing."""
+    data = watched()
+    bd, legal = data["flows"][0]["stages"]
+    del bd["watch"]
+    bd["tasks"] = bd["tasks"][:1]
+    legal["after"] = []
+    legal["tasks"][0]["form"] = "budget"
+    data["flows"][0]["watch"] = [
+        {
+            "key": "big",
+            "when": {"field": "bud_total", "op": "gt", "value": 5000000},
+            "then": {"notify": [{"to": "initiator", "channel": "in_app"}]},
+        }
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "flow-watch-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", "bud_total": None}),
+        },
+    )
+    assert started.status_code == 200, started.text
+
+    def submit(key: str, budget: int, **more: str) -> None:
+        (task,) = eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": key},
+            ).json()
+        )
+        values = _engine_variables({"bud_total": budget, **more})
+        done = rest.post(f"/task/{task['id']}/complete", json={"variables": values})
+        assert done.status_code == 204, done.text
+
+    def fired() -> int:
+        instances = rest.get(
+            "/history/process-instance", params={"processInstanceBusinessKey": business_key}
+        ).json()
+        return sum(
+            len(
+                rest.get(
+                    "/history/activity-instance",
+                    params={"processInstanceId": i["id"], "activityId": "watch__big-start"},
+                ).json()
+            )
+            for i in instances
+        )
+
+    submit("bd_task", 6_000_000)
+    assert eventually(fired) == 1
+    submit("legal_review", 7_000_000, legal_review_outcome="approve")
+    time.sleep(1)
+    assert fired() == 1
+
+
+def _start_multi(rest: httpx.Client, release: Release, **values: Any) -> tuple[str, str]:
+    business_key = f"M-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", **values}),
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key, started.json()["id"]
+
+
+def _open(rest: httpx.Client, business_key: str, key: str, n: int) -> list[dict[str, Any]]:
+    query = {"processInstanceBusinessKey": business_key, "taskDefinitionKey": key}
+    found = eventually(lambda: rest.get("/task", params=query).json(), lambda t: len(t) == n)
+    assert len(found) == n, (key, found)
+    return found
+
+
+def _decide(rest: httpx.Client, task: dict[str, Any], name: str, value: str) -> None:
+    body = {"variables": _engine_variables({name: value})}
+    done = rest.post(f"/task/{task['id']}/complete", json=body)
+    assert done.status_code == 204, done.text
+
+
+@pytest.mark.parametrize("answers", [["approve", "approve"], ["approve", "reject"]])
+def test_two_of_three_approve_and_the_third_task_closes(rest, deploy, answers) -> None:
+    """Issue 218: `at_least {k: 2, of: 3}` opens three Legal L2 tasks. Two approvals complete the
+    case and close the third task; one reject ends the step with the reject policy (close)."""
+    from .test_multi import STEP, n_of_m
+
+    release = compile(doc(n_of_m()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "n-of-m-test")
+    business_key, main_id = _start_multi(rest, release)
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "legal_review", legal_review_outcome="approve")
+    three = _open(rest, business_key, STEP, 3)
+    assert {t["name"] for t in three} == {"Legal review: Legal L2 approval (2 of 3)"}
+    for task, answer in zip(three, answers, strict=False):
+        _decide(rest, task, f"{STEP}_outcome", answer)
+    expected = "completed" if answers[-1] == "approve" else "closed:legal"
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda v: expected in v
+    )
+    assert expected in status
+    query = {"processInstanceBusinessKey": business_key}
+    assert rest.get("/task", params=query).json() == []  # the third one too
+
+
+def test_a_for_each_opens_one_task_per_item_then_goes_on(rest, deploy) -> None:
+    """Issue 218: three stores picked, three "Fit-out review" tasks open at once, each with its
+    `loopCounter`; Legal's review opens only once all three are done."""
+    from .test_multi import per_store
+
+    release = compile(doc(per_store()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,s3,", stores_count=3)
+    complete(rest, business_key, "bd_task")
+    reviews = _open(rest, business_key, "fit_out", 3)
+    counters = sorted(
+        rest.get(f"/task/{t['id']}/variables/loopCounter").json()["value"] for t in reviews
+    )
+    assert counters == [0, 1, 2]
+    for task in reviews[:2]:
+        _decide(rest, task, "note", "ok")
+    _open(rest, business_key, "fit_out", 1)
+    _decide(rest, reviews[2], "note", "ok")
+    _open(rest, business_key, "legal_review", 1)
+
+
+def test_a_for_each_over_nothing_goes_straight_on(rest, deploy) -> None:
+    """Issue 218: a list never filled (its count still null) runs no item."""
+    from .test_multi import per_store
+
+    release = compile(doc(per_store()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-none-test")
+    business_key, _ = _start_multi(rest, release, stores=None, stores_count=None)
+    complete(rest, business_key, "bd_task")
+    _open(rest, business_key, "legal_review", 1)
 
 
 def _controlled_case(

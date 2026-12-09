@@ -20,6 +20,7 @@ import {
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
+import { Brand } from "./Brand";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
 import { onWeb } from "./Preview";
@@ -512,6 +513,8 @@ export function ClientPage() {
             {c.status === "ready" && <EngineHistory clientName={c.name} reading={c.engine_history} />}
 
             {c.status === "ready" && <Look clientId={id} />}
+
+            {c.status === "ready" && <Brand clientId={id} clientName={c.name} slug={c.slug} />}
 
             {c.status === "ready" && <KpiScopes clientId={id} />}
 

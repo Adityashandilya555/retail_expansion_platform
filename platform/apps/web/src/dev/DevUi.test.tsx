@@ -33,6 +33,7 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
     "Presets (the owner console's picker)",
     "Status pills",
     "Notices",
+    "Brand fillers (S3-39): the generated mark's six patterns, and a missing photo",
     "Invite link (after an invite, in the console and on People)",
     "Stage tracker",
     "Data table",

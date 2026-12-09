@@ -97,7 +97,7 @@ def test_client_look_release_version_and_flows() -> None:
     wf = matrix_retail()
     wf["flows"][0]["stages"][2]["sla_days"] = 5  # legal (S2-29)
     out = ui.visible_ui("Matrix Retail", release(version=3, workflow=wf), {"legal": 1})
-    look = {"name": "Matrix Retail", "theme": "quartz", "accent": "slate"}
+    look = {"name": "Matrix Retail", "theme": "quartz", "accent": "slate", "brand": None}
     assert out.client.model_dump() == look
     assert out.release.version == 3
     (flow,) = out.flows
@@ -321,7 +321,9 @@ def test_app_ui_needs_a_client_token(api: TestClient) -> None:
 
 def test_app_ui_returns_the_filtered_release(api: TestClient, vault: dict[str, Any]) -> None:
     body = api.get("/app/ui", headers=bearer(token())).json()
+    brand = body["client"].pop("brand")
     assert body["client"] == {"name": "Pilot-Local", "theme": "quartz", "accent": "slate"}
+    assert brand["seed"] == "pilot-local" and brand["logo_url"] is None
     assert body["release"] == {"version": 1}
     assert [n["page"] for n in body["nav"]] == ["home", "sites", "legal"]
     assert body["flows"][0]["case_label"] == "Site"

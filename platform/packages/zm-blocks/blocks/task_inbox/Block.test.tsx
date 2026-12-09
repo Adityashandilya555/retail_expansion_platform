@@ -87,6 +87,15 @@ test("Legal L1's Home lists MX-0001 › DD checklist under MX-0001, and a click 
   expect(queries).toEqual(["scope=mine"]);
 });
 
+test("a for-each step's three tasks each show their store (issue 218)", async () => {
+  tasksApi(() =>
+    json(["Pune", "Goa", "Delhi"].map((item, i) => task({ id: `t${i}`, name: "Fit-out review", item }))),
+  );
+  draw({ scope: "mine" });
+  const site = await screen.findByRole("table", { name: /MX-0001/ });
+  expect(cells(site).map((row) => row[0])).toEqual(["Fit-out review · Pune", "Fit-out review · Goa", "Fit-out review · Delhi"]);
+});
+
 test("Legal L2's team queue shows the new approval task under its site", async () => {
   const queries = tasksApi(() =>
     json([task({ assignee: "legal-l1" }), task({ id: "t2", name: "Legal approval", case_code: "MX-0002" })]),

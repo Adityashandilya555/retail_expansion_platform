@@ -52,6 +52,7 @@ from zm_api.operaton import OperatonError
 from zm_api.registry import get_client
 from zm_compiler import CompileError, Release, compile, process_key
 from zm_schema import SchemaVersionError, migrate
+from zm_schema import rules as rule_tables
 from zm_schema.semantics import roles_used
 
 RELEASE_RESOURCE = "zm-release.json"
@@ -66,7 +67,8 @@ class PublishResult:
     """False when the draft was unchanged and the existing release came back."""
     sha256: str
     warnings: tuple[str, ...] = ()
-    """Roles a flow uses that no active user holds: the publish goes ahead."""
+    """Roles a flow uses that no active user holds, rule table rows no case reaches: the publish
+    goes ahead."""
 
 
 def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
@@ -77,6 +79,16 @@ def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
         " reach no one until a client admin assigns it on People"
         for key, uses in roles_used(wf).items()
         if key not in held and key in names
+    )
+
+
+def rule_warnings(wf: Any) -> tuple[str, ...]:
+    """Rows of a `first` rule table that no case reaches (issue 228): never blocking."""
+    return tuple(
+        f"Rule table {key}: {p.message}"
+        for key, table in wf.rules.items()
+        for p in rule_tables.table_problems(table, wf.fields, set())
+        if p.warning
     )
 
 
@@ -288,7 +300,7 @@ async def publish(
                     )
                 ).scalars()
             )
-            warnings = role_warnings(wf, held)
+            warnings = role_warnings(wf, held) + rule_warnings(wf)
 
         async with platform.begin() as conn:
             await conn.execute(
@@ -320,7 +332,8 @@ class PublishOut(BaseModel):
     """False when nothing changed since the last publish (no new version)."""
     sha256: str
     warnings: list[str] = []
-    """Roles a flow uses that nobody holds yet; shown after Publish, never blocking."""
+    """Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
+    Publish, never blocking."""
 
 
 routes = owner_router()

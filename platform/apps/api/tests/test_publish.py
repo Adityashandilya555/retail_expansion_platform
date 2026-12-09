@@ -458,6 +458,7 @@ def test_users_get_the_published_ui_for_their_departments(clients: Clients) -> N
         vault_sql("pilot", "delete from app.users where id = any(%s)", list(users.values()))
 
     assert legal["release"] == {"version": 1}
+    assert legal["client"].pop("brand")["logo_url"] is None  # S3-39
     assert legal["client"] == {"name": "Pilot", "theme": "quartz", "accent": "slate"}
     assert [n["page"] for n in legal["nav"]] == ["home", "sites", "legal"]
     page = next(p for p in legal["pages"] if p["key"] == "legal")
@@ -504,6 +505,7 @@ def test_a_published_warm_look_reaches_sign_in_and_every_screen(clients: Clients
     assert v2.json()["version"] == 2
     assert (sign_in["theme"], sign_in["accent"]) == ("warm", "slate")
     assert ui["release"] == {"version": 2}
+    assert ui["client"].pop("brand")["logo_url"] is None  # S3-39
     assert ui["client"] == {"name": "Pilot", "theme": "warm", "accent": "slate"}
 
 

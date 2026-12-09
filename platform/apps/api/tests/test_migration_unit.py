@@ -213,6 +213,7 @@ def assess(
     has: set[str] | None = None,
     runs: str = f"{MAIN}:1",
     old_doc: dict[str, Any] | None = None,
+    counts: dict[str, int] | None = None,
 ) -> migration.Running:
     """MX-1 assessed for a move from v1, its main instance p1 running definition `runs`."""
 
@@ -228,6 +229,7 @@ def assess(
             {"id": "p1", "definitionId": runs},
             has or set(),
             asyncio.Semaphore(2),
+            counts,
         )
 
     return asyncio.run(run())
@@ -467,3 +469,59 @@ def test_a_case_at_an_unmapped_join_is_told_to_wait_for_its_other_lane() -> None
     ]
     old_doc = v3_of(release(2).workflow)
     assert assess(AtJoin(), old_doc=old_doc).problems == []  # renamed: it moves
+
+
+def test_a_rule_approver_falls_back_to_its_tables_default_row() -> None:
+    """#228: what a moved case's approval goes to when no rule step looked the table up."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parents[3] / "packages/schema/tests/valid/rule_tables.json"
+    wf = json.loads(path.read_text())
+    assert migration._rule_approvers(wf, wf["flows"][0]) == {
+        "approver_matrix__level": ("Capex approver matrix", "finance__L2")
+    }
+    assert migration._rule_approvers(wf, None) == {}
+
+
+class RuleOperaton(FakeOperaton):
+    """The rule step's variable, held by stage instance s1 only (as the engine sets it)."""
+
+    def __init__(self, held_by: str | None) -> None:
+        super().__init__()
+        self.held_by = held_by
+
+    async def variable(self, instance: str, name: str) -> Any:
+        return "finance__L3" if instance == self.held_by and name == "rent__level" else None
+
+
+@pytest.mark.parametrize(("held_by", "noted"), [("s1", False), ("p1", False), (None, True)])
+def test_the_default_row_note_looks_in_the_stage_instances_too(
+    held_by: str | None, noted: bool
+) -> None:
+    doc = live(matrix_retail())
+    doc["rules"] = {
+        "rent": {
+            "name": "Rent approver",
+            "inputs": [],
+            "outputs": [{"key": "level", "type": "group"}],
+            "hit": "first",
+            "rows": [{"when": [], "then": {"level": "bd__L2"}}],
+        }
+    }
+    task = doc["flows"][0]["stages"][0]["tasks"][0]
+    task["approval"] = {"chain": [{"approver": {"rule": "rent", "output": "level"}}]}
+    found = assess(RuleOperaton(held_by), new=release(2, doc))
+    note = "No step looked up Rent approver for it: approvals it picks go to bd__L2"
+    assert any(n.startswith(note) for n in found.notes) is noted
+
+
+def test_a_new_for_each_gets_its_count_on_the_move_and_says_so() -> None:
+    """Issue 218: only a form filling the field sends `<field>_count`; a case past that form
+    gets it from its value on the move, or the block would run no item."""
+    doc = live(matrix_retail())
+    stage = next(st for st in doc["flows"][0]["stages"] if "tasks" in st)
+    stage["tasks"] = [{"key": "each", "for_each": "site_name", "steps": stage["tasks"][:1]}]
+    found = assess(FakeOperaton(), new=release(2, doc), counts={"site_name_count": 3})
+    assert found.counts == {"site_name_count": 3}
+    assert any("once per item" in n and "3 now" in n for n in found.notes), found.notes

@@ -25,7 +25,8 @@ class Release:
     """Everything one publish deploys or stores (#19). Pure data; deterministic for one input."""
 
     bpmn: dict[str, bytes]
-    """Resource name (`<process key>.bpmn`) → XML; all flows go into one Operaton deployment."""
+    """Resource name (`<process key>.bpmn`, or `<decision key>.dmn` for a rule table, #228) → XML;
+    all flows go into one Operaton deployment."""
     forms: dict[str, FormSpec]
     """Task id (or approval task id, or `start:<flow key>`) → form."""
     ui: dict[str, Any]

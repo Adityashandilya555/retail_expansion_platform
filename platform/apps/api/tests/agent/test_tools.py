@@ -19,7 +19,7 @@ from typing import Any, get_args
 import jsonpatch
 import pytest
 
-from zm_api import decisions, drafts, releases
+from zm_api import decisions, drafts, releases, sandbox
 from zm_api.agent import tools
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
@@ -139,7 +139,22 @@ def _nso(d: Doc) -> list[Doc]:
     return stage(d, "nso")["tasks"]
 
 
+CIVIL_HIGH = {"field": "bud_civil", "op": "gt", "value": 5000000}
+CFO_STEP = {"id": "cfo_ok", "name": "CFO approval", "performer": MANAGER, "form": None, "show": []}
+WATCH = {
+    "key": "civil_high",
+    "when": CIVIL_HIGH,
+    "then": {"add_step": {k: v for k, v in CFO_STEP.items() if v is not None}},
+}
+
+
+def _watching(d: Doc) -> None:
+    stage(d, "pe_budget")["watch"] = [copy.deepcopy(WATCH)]
+
+
 PREP: dict[str, Callable[[Doc], None]] = {
+    "update_watch": _watching,  # issue 249: a watch the template doesn't have
+    "remove_watch": _watching,
     # #215: blocks the template doesn't have
     "remove_lane": lambda d: blk(d, SIGNOFF)["lanes"].append([dict(PAIR["lanes"][0][0])]),
     "update_decision": lambda d: _nso(d).insert(3, copy.deepcopy(DECISION)),
@@ -166,6 +181,27 @@ PREP: dict[str, Callable[[Doc], None]] = {
     "remove_page": lambda d: d["apps"]["pages"].append(
         {"key": "scratch", "layout": "standard", "regions": {}}
     ),
+    # issue 218: a list field the start form fills, for a for-each to run over
+    "add_for_each": lambda d: (
+        d["fields"].update(stores={"type": "multi_select", "label": "Stores", "options": STORES}),
+        d["forms"][d["flows"][0]["start"]["form"]]["sections"][0]["rows"].append(
+            [{"field": "stores"}]
+        ),
+    ),
+}
+STORES = [{"id": "s1", "label": "Pune"}, {"id": "s2", "label": "Goa"}]
+
+# issue 228: a rule table on a Matrix Retail field, a kiosk going to management L1. No number
+# cell: a fraction is a valid number, so a malformed call could still pass
+RENT_TABLE: Doc = {
+    "name": "Rent approver",
+    "inputs": ["store_model"],
+    "outputs": [{"key": "level", "type": "group"}],
+    "hit": "first",
+    "rows": [
+        {"when": [{"op": "eq", "value": "kiosk"}], "then": {"level": "management__L1"}},
+        {"when": [{"op": "any"}], "then": {"level": "bd__L2"}},
+    ],
 }
 
 # (tool, arguments as Claude sends them, where to look in the draft after it, what is there)
@@ -181,6 +217,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"key": "cfo", "name": "CFO", "department": "bd"},
         lambda d: d["org"]["roles"],
         [{"key": "cfo", "name": "CFO", "department": "bd"}],
+    ),
+    (
+        "set_rule_table",
+        {"key": "rent_matrix", "table": RENT_TABLE},
+        lambda d: d["rules"],
+        {"rent_matrix": RENT_TABLE},
     ),
     (
         "update_department",
@@ -298,6 +340,47 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"flow": "store_launch", "stage": "launch", "after": ["nso", "project"]},
         lambda d: stage(d, "launch")["after"],
         ["nso", "project"],
+    ),
+    (
+        "add_watch",
+        {
+            "flow": "store_launch",
+            "stage": "pe_budget",
+            "key": "civil_high",
+            "when": CIVIL_HIGH,
+            "add_step": CFO_STEP,
+            "notify": None,
+            "repeat": False,
+        },
+        lambda d: stage(d, "pe_budget")["watch"],
+        [WATCH],
+    ),
+    (
+        "update_watch",  # null keeps a value
+        {
+            "flow": "store_launch",
+            "stage": "pe_budget",
+            "key": "civil_high",
+            "when": None,
+            "add_step": None,
+            "notify": [{"to": "initiator", "channel": "in_app"}],
+            "repeat": True,
+        },
+        lambda d: stage(d, "pe_budget")["watch"],
+        [
+            {
+                "key": "civil_high",
+                "when": CIVIL_HIGH,
+                "then": {"notify": [{"to": "initiator", "channel": "in_app"}]},
+                "repeat": True,
+            }
+        ],
+    ),
+    (
+        "remove_watch",
+        {"flow": "store_launch", "stage": "pe_budget", "key": "civil_high"},
+        lambda d: stage(d, "pe_budget")["watch"],
+        [],
     ),
     (
         "update_stage",  # null keeps a value
@@ -483,6 +566,22 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [["nso_a"], ["nso_b"]],
     ),
     (
+        "add_for_each",
+        {
+            "flow": "store_launch",
+            "stage": "nso",
+            "before": "nso_launch_ready",
+            "key": "per_store",
+            "field": "stores",
+            "steps": [new("nso_store")],
+        },
+        lambda d: (
+            blk(d, "per_store")["for_each"],
+            [t["id"] for t in blk(d, "per_store")["steps"]],
+        ),
+        ("stores", ["nso_store"]),
+    ),
+    (
         "remove_step_block",  # the block goes, its tasks stay in its place
         {
             "flow": "store_launch",
@@ -519,7 +618,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_approval_chain",
         {
             "task_id": "fc_send",
-            "chain": [{"department": "management", "level": 1}],
+            "chain": [
+                {"department": "management", "level": 1, "mode": "at_least", "of": 3, "k": 2}
+            ],
             "send_back_to": [],
             "allow_reject": False,
             "reject_reasons": [],
@@ -527,7 +628,14 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: task(d, "fc_send")["approval"],
         {
-            "chain": [{"approver": {"department": "management", "level": 1}}],
+            "chain": [
+                {
+                    "approver": {"department": "management", "level": 1},
+                    "mode": "at_least",
+                    "of": 3,
+                    "k": 2,
+                }
+            ],
             "allow_reject": False,
             "allow_self": False,
         },
@@ -807,6 +915,18 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ),
         True,
     ),
+    (  # no table in the template
+        "get_rule_table",
+        {"key": "rent_matrix"},
+        lambda r: (r["ok"], r["summary"]),
+        (False, "No rule table 'rent_matrix' in the draft"),
+    ),
+    (  # no table in the template: refused before the sandbox is asked
+        "test_rule_table",
+        {"key": "rent_matrix", "values": {}},
+        lambda r: (r["ok"], r["summary"]),
+        (False, "No rule table 'rent_matrix' in the draft"),
+    ),
     (
         "explain_flow",
         {"flow": "store_launch"},
@@ -831,6 +951,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"block": "task_inbox"},
         lambda r: (r["data"]["goes_in"], r["data"]["props"]["properties"]["scope"]["enum"]),
         ({"standard": ["main", "aside"]}, ["mine", "team"]),
+    ),
+    (
+        "list_brand_assets",  # S3-39: what a block's `image` can name; nothing uploaded yet
+        {},
+        lambda r: r["data"],
+        {"logo": False, "mark": False, "images": []},
     ),
     (
         "list_layouts",
@@ -973,7 +1099,7 @@ BAD: Doc = {
         },
         "set_approval_chain": {
             **ARGS["set_approval_chain"],
-            "chain": [{"department": "nope", "level": 1}],
+            "chain": [{"department": "nope", "level": 1, "mode": "one", "of": 1, "k": 1}],
         },
         "add_document_slot": {**ARGS["add_document_slot"], "task_id": "bd_review_draft"},
         "add_field": {**ARGS["add_field"], "key": "site_name"},  # taken
@@ -1050,8 +1176,8 @@ def malformed(rng: random.Random, args: Doc) -> Doc:
         objects = [args, *(c[k] for c, k in inside if isinstance(c[k], dict))]
         target, fault = rng.choice(objects), rng.choice(["drop", "add", "swap"])
         props = any(
-            target is c[k] for c, k in inside if k in ("props", "sla")
-        )  # free-form, all optional
+            target is c[k] for c, k in inside if k in ("props", "sla", "table")
+        )  # free-form, all optional (a rule table's `hit` too: the draft's validation checks it)
         if fault == "drop" and not props and (own := [k for k in target if not k.startswith("zz")]):
             del target[rng.choice(own)]  # never an added one: that would undo a fault
         elif fault == "swap" and inside:
@@ -1634,7 +1760,7 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
     args = {
         "draft_sha256": "x",
         "task_id": "fc_send",
-        "chain": [{"department": "management", "level": 1}],
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "allow_reject": True,
         "reject_reasons": [{"id": "budget", "label": "Over budget"}],
         "on_reject": "close_case",
@@ -1657,7 +1783,7 @@ def test_set_approval_chain_says_what_a_reject_does() -> None:
     args = {
         "draft_sha256": "x",
         "task_id": "fc_send",
-        "chain": [{"department": "management", "level": 1}],
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
@@ -1722,7 +1848,7 @@ def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
         "on_reject": "close_case",
         "draft_sha256": "x",
         "task_id": "fc_send",
-        "chain": [{"department": "management", "level": 1}],
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [{"id": "", "label": "No id"}],
@@ -1840,7 +1966,7 @@ def test_renaming_a_level_lists_every_task_and_chain_step_using_it(
 ) -> None:
     chain = {
         "task_id": "nso_comms",
-        "chain": [{"department": "legal", "level": 1}],
+        "chain": [{"department": "legal", "level": 1, "mode": "one", "of": 1, "k": 1}],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
@@ -1909,7 +2035,10 @@ def test_inserting_a_level_below_is_refused_and_points_to_renumber_levels(
 def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNamespace) -> None:
     chain = {
         "task_id": "nso_comms",
-        "chain": [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}],
+        "chain": [
+            {"department": "legal", "level": 1, "mode": "one", "of": 1, "k": 1},
+            {"department": "bd", "level": 1, "mode": "one", "of": 1, "k": 1},
+        ],
         "send_back_to": [],
         "allow_reject": True,
         "reject_reasons": [],
@@ -2437,6 +2566,15 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
     ops[17] = {"tool": "add_field", "args": {**ADD_FIELD, "key": "site_name"}}  # taken
     said = refused(held, "apply_batch", {"label": "x", "ops": ops})
     assert said.startswith("op 17 (add_field)")
+
+
+def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:
+    held.doc["apps"]["brand"] = {
+        "logo": "logo-0a1b2c3d4e5f.svg",
+        "images": [{"key": "store", "alt": "The store", "focal": {"x": 0.5, "y": 0.2}}],
+    }
+    found = call(held, "list_brand_assets", {})["data"]
+    assert found == {"logo": True, "mark": False, "images": [{"key": "store", "alt": "The store"}]}
 
 
 def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:
@@ -3389,3 +3527,239 @@ def test_a_reset_from_a_client_template_keeps_this_drafts_look(held: SimpleNames
     result = call(held, "reset_draft", {**reset_args(template="shop_v1"), "confirmed": True})
     assert result["ok"], result
     assert held.doc["apps"]["accent"] == "slate"
+
+
+# --- issue 228: rule tables -----------------------------------------------------------------------
+
+
+def test_a_rule_table_is_set_used_and_only_removed_once_unused(held: SimpleNamespace) -> None:
+    assert call(
+        held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": RENT_TABLE})
+    )["ok"]
+    step = {"id": "pick_rent_approver", "name": "Pick the rent approver", "rule": "rent"}
+    at = {"flow": "store_launch", "stage": "bd_loi", "before": None}
+    assert call(held, "add_step", sent("add_step", {**at, "step": step}))["ok"]
+    summary = refused(held, "set_rule_table", {"key": "rent", "table": None})
+    assert summary == "Rule table 'rent' is used at: /flows/0/stages/1/tasks/2"
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "pick_rent_approver"}))["ok"]
+    result = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": None}))
+    assert result["ok"] and "rules" not in held.doc  # none left: no `rules` key at all
+
+
+def test_a_rule_table_the_draft_refuses_changes_nothing(held: SimpleNamespace) -> None:
+    bad = {**RENT_TABLE, "inputs": ["nope"]}
+    summary = refused(held, "set_rule_table", {"key": "rent", "table": bad})
+    assert summary
+
+
+def test_a_shadowed_row_is_said_in_the_summary(held: SimpleNamespace) -> None:
+    rows = [RENT_TABLE["rows"][1], RENT_TABLE["rows"][0]]  # the catch-all first
+    args = sent("set_rule_table", {"key": "rent", "table": {**RENT_TABLE, "rows": rows}})
+    result = call(held, "set_rule_table", args)
+    assert result["ok"]
+    assert "row 2 is never reached: row 1 matches every case it does" in result["summary"]
+
+
+def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The draft's compiled release is deployed, its decision found by deployment and key, and
+    evaluated with the values as engine variables; the row comes from the `zm_row` output."""
+    seen: dict[str, Any] = {}
+
+    class Engine:
+        async def deployments_before(self, *_: Any) -> list[Doc]:
+            return []
+
+        async def deploy(self, name: str, files: dict[str, bytes], **_: Any) -> Doc:
+            seen["files"] = sorted(n for n in files if n.endswith(".dmn"))
+            return {"id": "dep-1"}
+
+        async def decision_id(self, deployment: str, key: str) -> str:
+            seen["decision"] = (deployment, key)
+            return "dec-1"
+
+        async def evaluate_decision(self, decision: str, values: Doc) -> list[Doc]:
+            seen["values"] = values
+            return [
+                {
+                    "level": {"value": "management__L1", "type": "String"},
+                    "zm_row": {"value": 1, "type": "Integer"},
+                }
+            ]
+
+        async def delete_deployment(self, deployment: str) -> None:
+            seen["deleted"] = deployment
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: Engine())
+    held.doc["rules"] = {"rent": RENT_TABLE}
+    values = {"store_model": "kiosk"}
+    result = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert result["ok"], result
+    assert result["summary"] == "Row 1 matched in rule table 'rent'"
+    assert result["data"] == {"row": 1, "outputs": {"level": "management__L1"}}
+    assert seen == {
+        "files": ["zm_held__rule__rent.dmn"],
+        "decision": ("dep-1", "zm_held__rule__rent"),
+        "values": values,
+        "deleted": "dep-1",
+    }
+
+
+def _rent_step(held: SimpleNamespace) -> None:
+    assert call(
+        held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": RENT_TABLE})
+    )["ok"]
+    step = {"id": "pick_rent_approver", "name": "Pick the rent approver", "rule": "rent"}
+    at = {"flow": "store_launch", "stage": "bd_loi", "before": None}
+    assert call(held, "add_step", sent("add_step", {**at, "step": step}))["ok"]
+
+
+def test_a_task_goes_before_a_rule_step_and_the_step_reads_and_moves(
+    held: SimpleNamespace,
+) -> None:
+    _rent_step(held)
+    args = {**ARGS["add_task"], "before": "pick_rent_approver"}
+    assert call(held, "add_task", args)["ok"]
+    assert ids(held.doc, "bd_loi")[-2:] == ["bd_check_loi", "pick_rent_approver"]
+    got = call(held, "get_task", {"task_id": "pick_rent_approver"})
+    assert got["data"] == {
+        "id": "pick_rent_approver",
+        "name": "Pick the rent approver",
+        "rule": "rent",
+    }
+    move = {
+        "task_id": "pick_rent_approver",
+        "flow": "store_launch",
+        "stage": "bd_loi",
+        "into": None,
+    }
+    moved = call(held, "move_task", sent("move_task", {**move, "before": "bd_check_loi"}))
+    assert moved["ok"], moved
+    assert ids(held.doc, "bd_loi")[-2:] == ["pick_rent_approver", "bd_check_loi"]
+
+
+def test_the_overview_lists_rule_tables_and_marks_rule_steps(held: SimpleNamespace) -> None:
+    _rent_step(held)
+    data = call(held, "get_overview", {})["data"]
+    assert data["rules"] == {
+        "rent": {
+            "name": "Rent approver",
+            "inputs": ["store_model"],
+            "outputs": ["level"],
+            "rows": 2,
+            "used_at": ["/flows/0/stages/1/tasks/2"],
+        }
+    }
+    [bd_loi] = [s for s in data["flows"][0]["stages"] if s["key"] == "bd_loi"]
+    assert bd_loi["tasks"][-1] == {
+        "id": "pick_rent_approver",
+        "name": "Pick the rent approver",
+        "rule": "rent",
+    }
+    got = call(held, "get_rule_table", {"key": "rent"})
+    assert (got["ok"], got["data"]) == (True, RENT_TABLE)
+
+
+def test_renumber_levels_rewrites_the_groups_a_rule_table_gives(held: SimpleNamespace) -> None:
+    table = copy.deepcopy(RENT_TABLE)
+    table["rows"][0]["then"]["level"] = "legal__L2"
+    assert call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))[
+        "ok"
+    ]
+    top = [{"name": "Legal Executive", "scope": None}, {"name": "Legal Supervisor", "scope": None}]
+    top.append({"name": "Legal Trainee", "scope": None})
+    assert call(held, "set_levels", sent("set_levels", {"department": "legal", "levels": top}))[
+        "ok"
+    ]
+    move = [{"from_n": 3, "to_n": 1}, {"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 3}]
+    result = call(
+        held, "renumber_levels", sent("renumber_levels", {"department": "legal", "mapping": move})
+    )
+    assert result["ok"], result
+    assert "rule table rent (row 1)" in result["summary"]
+    rows = held.doc["rules"]["rent"]["rows"]
+    assert [r["then"]["level"] for r in rows] == ["legal__L3", "bd__L2"]
+
+
+def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamespace) -> None:
+    """Issue 249: a watch on a field only the start form fills is valid, with a warning."""
+    assert "warnings" not in call(held, "validate_draft", {})
+    watch = {**WATCH, "when": {"field": "city", "op": "eq", "value": "Pune"}}
+    stage(held.doc, "pe_budget")["watch"] = [watch]
+    result = call(held, "validate_draft", {})
+    assert result["ok"], result
+    [warning] = result["warnings"]
+    assert "doesn't fill 'city'" in warning["message"]
+    assert warning["path"].endswith("watch[0].when")
+
+
+def test_remove_stage_takes_its_own_watch_step_along(held: SimpleNamespace) -> None:
+    """Issue 249: a stage's watch step is one of its tasks, not one elsewhere."""
+    _watching(held.doc)
+    stage(held.doc, "pe_budget")["watch"][0]["then"]["add_step"]["show"] = ["bud_civil"]
+    result = call(
+        held, "remove_stage", sent("remove_stage", {"flow": "store_launch", "stage": "pe_budget"})
+    )
+    assert "cfo_ok" not in result["summary"], result
+
+
+def test_a_null_add_step_is_no_step(held: SimpleNamespace) -> None:
+    """A notify watch stored with `add_step: null` crashes neither the tools nor explain."""
+    stage(held.doc, "pe_budget")["watch"] = [
+        {
+            "key": "k",
+            "when": CIVIL_HIGH,
+            "then": {"add_step": None, "notify": [{"to": "initiator", "channel": "email"}]},
+        }
+    ]
+    assert "cfo_ok" not in [t["id"] for _, t in tools._tasks(held.doc)]
+    from zm_api import sandbox
+
+    assert "notifies the initiator" in sandbox.explain(held.doc, "store_launch")
+
+
+def test_the_only_step_of_a_for_each_is_not_taken_out(held: SimpleNamespace) -> None:
+    """Issue 218: removing it would leave the block empty; the answer names the block."""
+    PREP["add_for_each"](held.doc)
+    each = {"key": "per_store", "for_each": "stores", "steps": [new("nso_store")]}
+    _nso(held.doc).insert(3, each)
+    result = call(held, "remove_task", sent("remove_task", {"task_id": "nso_store"}))
+    assert not result["ok"] and "for-each 'per_store'" in str(result), result
+    # inside a lane too: its sequence is the for-each's steps, not the lane
+    lane = blk(held.doc, SIGNOFF)["lanes"][0]
+    lane.append(_nso(held.doc).pop(3))
+    result = call(held, "remove_task", sent("remove_task", {"task_id": "nso_store"}))
+    assert not result["ok"] and "for-each 'per_store'" in str(result), result
+    # update_decision names a for-each as one
+    changes = {**ARGS["update_decision"], "key": "per_store"}
+    result = call(held, "update_decision", sent("update_decision", changes))
+    assert not result["ok"] and "is a for-each, not a decision" in str(result), result
+
+
+def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
+    """Issues 220 and 228 together: a wait is a step with no performer, so get_task, `before`
+    and remove_task find it as they find a rule or start-case step; it is never a task."""
+    wait = {
+        "flow": "store_launch",
+        "stage": "bd_loi",
+        "before": "bd_send_legal",
+        "into": None,
+        "id": "cool_off",
+        "name": "Cooling off",
+        "until": None,
+        "after": "P2D",
+    }
+    assert call(held, "add_wait", sent("add_wait", wait))["ok"]
+    assert "cool_off" not in [t["id"] for _, t in tools._tasks(held.doc)]
+    got = call(held, "get_task", {"task_id": "cool_off"})
+    assert got["data"] == {"id": "cool_off", "name": "Cooling off", "wait": {"after": "P2D"}}
+    added = call(held, "add_task", sent("add_task", {**ARGS["add_task"], "before": "cool_off"}))
+    assert added["ok"], added
+    assert ids(held.doc, "bd_loi")[1:3] == ["bd_check_loi", "cool_off"]
+    removed = call(held, "remove_task", sent("remove_task", {"task_id": "cool_off"}))
+    assert removed["ok"], removed
+    assert "cool_off" not in ids(held.doc, "bd_loi")

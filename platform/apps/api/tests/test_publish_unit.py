@@ -225,7 +225,7 @@ def test_sign_in_look_falls_back_when_the_vault_is_unreachable(rows: dict[str, C
         finally:
             await resolver.aclose()
 
-    assert asyncio.run(go()) == ("quartz", None)
+    assert asyncio.run(go()) == ("quartz", None, {})
 
 
 def test_sign_in_look_reads_the_active_release(
@@ -246,13 +246,17 @@ def test_sign_in_look_reads_the_active_release(
         return type("R", (), {"ui": {"theme": "quartz", "accent": "copper"}})()
 
     monkeypatch.setattr(releases, "active_release", active)
-    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == ("quartz", "copper")  # type: ignore[arg-type]
+    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == (
+        "quartz",
+        "copper",
+        {"theme": "quartz", "accent": "copper"},
+    )  # type: ignore[arg-type]
 
     async def none(_conn: Any) -> None:
         return None
 
     monkeypatch.setattr(releases, "active_release", none)
-    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == ("quartz", None)  # type: ignore[arg-type]
+    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == ("quartz", None, {})  # type: ignore[arg-type]
 
 
 BASE = "http://operaton.test/engine-rest"
@@ -453,3 +457,19 @@ def test_publish_warns_for_a_used_role_nobody_holds() -> None:
     assert f'"COO" (coo), used by task {task};' in warning
     assert publish.role_warnings(migrate(matrix_retail()), set()) == ()  # no roles, no warnings
     assert "warnings" in publish.PublishOut.model_fields
+
+
+def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
+    """Issue 228: a `first` table's row an earlier one covers never blocks Publish."""
+    from pathlib import Path
+
+    from zm_schema import migrate
+
+    path = Path(__file__).parents[3] / "packages/schema/tests/valid/rule_tables.json"
+    doc = json.loads(path.read_text())
+    assert publish.rule_warnings(migrate(doc)) == ()
+    rows = doc["rules"]["approver_matrix"]["rows"]
+    doc["rules"]["approver_matrix"]["rows"] = [rows[2], rows[0]]
+    assert publish.rule_warnings(migrate(doc)) == (
+        "Rule table approver_matrix: row 2 is never reached: row 1 matches every case it does",
+    )

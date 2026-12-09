@@ -18,6 +18,7 @@ an edit's `summary` is its change chip, and a done edit adds its `change_id` (th
 
 import copy
 import json
+import re
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
@@ -42,9 +43,10 @@ from zm_api.errors import (
 from zm_compiler import process_key
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
-from zm_schema.blocks import tasks_in
+from zm_schema import rules as rule_tables
+from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.errors import loc_to_path
-from zm_schema.models import Condition, FieldType, Id, NotifyRule, StatusDef
+from zm_schema.models import Condition, FieldDef, FieldType, Id, NotifyRule, RuleTable, StatusDef
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -290,6 +292,29 @@ class FlowSchedule(_Edit):
     """`{"every": "P1M", "starts": "2026-01-01" (optional), "for_each": {"flow": <flow>,
     "status": "completed"|"open"|"any"} (optional), "copy_fields": [<field>, ...] (optional)}`;
     null removes the schedule."""
+
+
+class RuleTableIn(_Edit):
+    key: str
+    """The table's key (a letter, then letters, digits or _), as rule steps, conditions and
+    approvers name it."""
+    table: dict[str, Any] | None
+    """{name, inputs: [field key…], outputs: [{key, type, options}], hit, rows: [{when, then}]}.
+    `type`: text, number, yes_no, select (with options) or group (a candidate group such as
+    `finance__L3`, for an approver). `hit`: `first` (the first matching row wins) or `unique`
+    (rows may not overlap). `when`: one cell per input, `{op: "any"}` or a condition op with its
+    value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
+    `is_true`, `is_false`); `then`: every output's value. null removes the table."""
+
+
+class RuleTableRef(_Args):
+    key: str
+
+
+class RuleTableTry(_Args):
+    key: str
+    values: dict[str, Any]
+    """The table's inputs by field key, as a form fills them."""
 
 
 class LevelIn(_Args):
@@ -580,7 +605,7 @@ class TaskChanges(_Edit):
 
 class Into(_Args):
     """A sequence inside a block (#215): one lane of a parallel block, one branch of a decision,
-    or its otherwise."""
+    or its otherwise; a for-each's steps (issue 218: lane and branch null)."""
 
     block: str
     """The block's key, from get_overview."""
@@ -659,6 +684,20 @@ class ParallelIn(_Edit):
     """At least two lanes, each its new tasks in order."""
 
 
+class ForEachIn(_Edit):
+    flow: str
+    stage: str
+    before: str | None
+    """Insert before this task or block; null = the stage's end."""
+    key: str
+    """Unique among the stage's tasks and blocks: a letter, then letters, digits or `_`."""
+    field: str
+    """A multi_select, checklist or line_items field filled before the block: its steps run once
+    per picked option, ticked item or row, all at once."""
+    steps: list[NewTask]
+    """New tasks each item goes through, in order: at least one."""
+
+
 class LaneIn(_Edit):
     flow: str
     stage: str
@@ -711,9 +750,22 @@ class ReasonIn(_Args):
     label: str
 
 
+class ChainStep(_Args):
+    department: str
+    level: int
+    mode: Literal["one", "all", "at_least"]
+    """one: one person of the level decides (usually). all: `of` people of the level each
+    decide, all must approve. at_least: `k` approvals of `of` people are enough. A reject or a
+    send-back by any one of them ends the step."""
+    of: int
+    """all and at_least: how many people decide, 2-20; 1 for one."""
+    k: int
+    """at_least: how many approvals are enough, at most `of`; else the same as `of`."""
+
+
 class ApprovalChain(_Edit):
     task_id: str
-    chain: list[DeptLevel]
+    chain: list[ChainStep]
     """Approvers in order, each one step after the task; empty removes the task's approval."""
     send_back_to: list[str]
     """Tasks of the same stage an approver can send it back to: [] = the task itself, one = that
@@ -954,6 +1006,51 @@ class StageChanges(_Edit):
     it; null keeps it."""
 
 
+class NewWatch(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str | None
+    """The stage whose watch it is (needed to add a step); null: the whole flow's (it runs in each
+    stage whose forms fill a field it reads)."""
+    key: str
+    """Unique in the draft: a letter, then letters, digits or `_`."""
+    when: dict[str, Any]
+    """The rule, over fields only, as a task's skip_if, e.g. `{"field": "bud_total", "op":
+    "gt", "value": 5000000}`. It fires when a submit or a correction leaves it holding."""
+    add_step: NewTask | None
+    """The step it opens at once, beside the stage's own steps (the stage waits for it too); null
+    when it notifies."""
+    notify: list[dict[str, Any]] | None
+    """Whom it tells, `[{"to": ..., "channel": "email" | "in_app"}]`, `to` as in a flow's notify
+    rules (not `performer`); null when it adds a step."""
+    repeat: bool
+    """False: once per case. True: each time a write leaves the rule holding (one field only)."""
+
+
+class WatchChanges(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str | None
+    """The stage whose watch it is; null: the flow's own."""
+    key: str
+    when: dict[str, Any] | None
+    """Null keeps the rule."""
+    add_step: NewTask | None
+    """Replaces what it does with this step; null keeps it."""
+    notify: list[dict[str, Any]] | None
+    """Replaces what it does with these notices; null keeps it."""
+    repeat: bool | None
+    """Null keeps it."""
+
+
+class WatchRef(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str | None
+    """The stage whose watch it is; null: the flow's own."""
+    key: str
+
+
 class StageRef(_Edit):
     flow: str
     """Flow key, from get_overview."""
@@ -1074,38 +1171,46 @@ def _stage_keys(doc: Doc, flow: Doc) -> set[str]:
     return {s["key"] for s in flat_stages(doc, flow)} | {e["key"] for e in flow["stages"]}
 
 
-def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
-    """(pointer, task) for every task of every flow, and of every sub-flow."""
+def _tasks(doc: Doc, *, steps: bool = False) -> Iterator[tuple[str, Doc]]:
+    """(pointer, task) for every task of every flow, and of every sub-flow; `steps`: start-case
+    and rule steps too."""
     holders = [(_ptr("subflows", k), sub) for k, sub in doc.get("subflows", {}).items()]
     holders += [(_ptr("flows", fi), flow) for fi, flow in enumerate(doc["flows"])]
     for base, holder in holders:
         for si, stage in enumerate(holder["stages"]):
             if "use" in stage:  # a use holds the sub-flow's tasks, listed once under it
                 continue
-            yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"])
+            yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"], steps)
+            for wi, w in enumerate(stage.get("watch", [])):  # the step a watch adds (issue 249)
+                if (w.get("then") or {}).get("add_step"):  # `add_step: null` is none
+                    yield f"{base}/stages/{si}/watch/{wi}/then/add_step", w["then"]["add_step"]
 
 
-def _seq_tasks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
+def _seq_tasks(at: str, items: list[Doc], steps: bool = False) -> Iterator[tuple[str, Doc]]:
     """(pointer, task) for every task of a sequence, those in its blocks included (#215)."""
     for i, item in enumerate(items):
         here = f"{at}/{i}"
         if "lanes" in item:
             for li, lane in enumerate(item["lanes"]):
-                yield from _seq_tasks(f"{here}/lanes/{li}", lane)
+                yield from _seq_tasks(f"{here}/lanes/{li}", lane, steps)
         elif "branches" in item:
             for bi, branch in enumerate(item["branches"]):
-                yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"])
-            yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []))
-        elif "start_case" in item or "wait" in item:  # no performer or form (#223, issue 220)
-            continue
+                yield from _seq_tasks(f"{here}/branches/{bi}/steps", branch["steps"], steps)
+            yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []), steps)
+        elif "for_each" in item:  # issue 218
+            yield from _seq_tasks(f"{here}/steps", item["steps"], steps)
+        elif "start_case" in item or "rule" in item or "wait" in item:
+            # a step: no performer or form (#223, #228, issue 220)
+            if steps:
+                yield here, item
         elif "parallel" in item:  # a draft from before #215
             yield from ((f"{here}/parallel/{j}", t) for j, t in enumerate(item["parallel"]))
         else:
             yield here, item
 
 
-def _task(doc: Doc, task_id: str) -> tuple[str, Doc]:
-    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == task_id), None)
+def _task(doc: Doc, task_id: str, *, steps: bool = False) -> tuple[str, Doc]:
+    found = next(((at, t) for at, t in _tasks(doc, steps=steps) if t["id"] == task_id), None)
     if found is None:
         raise NotFound(f"No task '{task_id}'")
     return found
@@ -1193,7 +1298,7 @@ def _insert_at(doc: Doc, flow: str, stage: str, before: str | None) -> str:
     at = _stage(doc, flow, stage)
     if before is None:
         return f"{at}/tasks/-"
-    path, _ = _task(doc, before)
+    path, _ = _task(doc, before, steps=True)
     if not path.startswith(f"{at}/tasks/"):
         raise NotFound(f"No task '{before}' in stage '{stage}'")
     return path
@@ -1209,9 +1314,9 @@ def _splice(at: str, items: list[Doc]) -> Patch:
 
 
 def _take(doc: Doc, task_id: str) -> Patch:
-    """Takes a task out of its stage. A lane it leaves empty goes; a block left with one lane
-    becomes that lane's steps (#215)."""
-    path, _ = _task(doc, task_id)
+    """Takes a task (or a start-case or rule step) out of its stage. A lane it leaves empty goes;
+    a block left with one lane becomes that lane's steps (#215)."""
+    path, _ = _task(doc, task_id, steps=True)
     group, _, j = path.rpartition("/parallel/")
     if group:  # a draft from before #215
         siblings = JsonPointer(group).resolve(doc)["parallel"]
@@ -1221,8 +1326,14 @@ def _take(doc: Doc, task_id: str) -> Patch:
     seq = path.rpartition("/")[0]
     if len(JsonPointer(seq).resolve(doc)) > 1:
         return [{"op": "remove", "path": path}]
-    block_at, _, lane = seq.rpartition("/lanes/")
-    if block_at:
+    if seq.endswith("/steps") and "for_each" in JsonPointer(seq[: -len("/steps")]).resolve(doc):
+        block = JsonPointer(seq[: -len("/steps")]).resolve(doc)["key"]
+        raise UnprocessableContent(
+            f"'{task_id}' is the only step of for-each '{block}': add another step to it first,"
+            " or remove the block with remove_step_block"
+        )
+    if in_lane := re.fullmatch(r"(.*)/lanes/(\d+)", seq):  # the lane's own sequence
+        block_at, lane = in_lane.groups()
         lanes = JsonPointer(block_at).resolve(doc)["lanes"]
         if len(lanes) > 2:
             return [{"op": "remove", "path": seq}]
@@ -1261,6 +1372,34 @@ def _set(at: str, current: Doc, values: Doc) -> Patch:
 
 def _hit(department: Any, level: Any, key: str, n: int | None) -> bool:
     return department == key and (n is None or level == n)
+
+
+def _rule_groups(doc: Doc) -> Iterator[tuple[Doc, str, str]]:
+    """(holder, key, phrase) for each department level group a rule table (#228) gives or a
+    rule-output condition compares to: `holder[key]` is a `<dept>__L<n>` string, maybe."""
+    tables = doc.get("rules", {})
+    groups = {
+        k: {o["key"] for o in t["outputs"] if o["type"] == "group"} for k, t in tables.items()
+    }
+    for k, t in tables.items():
+        for ri, row in enumerate(t["rows"]):
+            for o in groups[k] & row["then"].keys():
+                yield row["then"], o, f"rule table {k} (row {ri + 1})"
+    stack: list[Any] = [{x: v for x, v in doc.items() if x != "rules"}]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack += node
+        elif isinstance(node, dict):
+            stack += node.values()
+            if "is" in node and node.get("output") in groups.get(node.get("rule"), ()):
+                yield node, "is", f"a condition on rule table {node['rule']}"
+
+
+def _level_of(group: Any, key: str) -> int | None:
+    """n of a `<key>__L<n>` group, else None."""
+    n = group.removeprefix(f"{key}__L") if isinstance(group, str) else ""
+    return int(n) if n != group and n.isdigit() else None
 
 
 def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
@@ -1330,6 +1469,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     for item in doc.get("apps", {}).get("nav", []):
         if _audience_hit(item["visible_to"], key, n):
             uses.append(f"menu item '{item['page']}'")
+    for holder, at, phrase in _rule_groups(doc):
+        if (got := _level_of(holder[at], key)) is not None and n in (None, got):
+            if phrase not in uses:
+                uses.append(phrase)
     for kpi in doc.get("kpis", []):
         if _audience_hit(kpi.get("visible_to"), key, n):
             uses.append(f"KPI '{kpi['key']}' (audience)")
@@ -1431,6 +1574,33 @@ def update_date_rule(doc: Doc, a: DateRuleChanges) -> Patch:
 
 def remove_date_rule(doc: Doc, a: DateRuleRef) -> Patch:
     return [{"op": "remove", "path": _date_rule(doc, a.key)}]
+
+
+def set_rule_table(doc: Doc, a: RuleTableIn) -> Patch:
+    held = doc.get("rules", {})
+    if a.table is not None:
+        if not held:
+            return [{"op": "add", "path": "/rules", "value": {a.key: a.table}}]
+        return [{"op": "add", "path": _ptr("rules", a.key), "value": a.table}]
+    if a.key not in held:
+        raise NotFound(f"No rule table '{a.key}'")
+    if found := rule_tables.uses(doc, a.key):
+        raise Conflict(f"Rule table '{a.key}' is used at: {', '.join(found)}")
+    if len(held) == 1:  # no `rules` left: the draft compiles as one that never had any
+        return [{"op": "remove", "path": "/rules"}]
+    return [{"op": "remove", "path": _ptr("rules", a.key)}]
+
+
+def explain_rule_table(doc: Doc, a: RuleTableIn) -> str:
+    """Rows a `first` table never reaches: a warning, not an error (issue 228)."""
+    try:
+        table = RuleTable.model_validate(a.table)
+        fields = {k: FieldDef.model_validate(f) for k, f in doc.get("fields", {}).items()}
+    except (ValidationError, TypeError):
+        return ""  # the draft's validation says what is wrong
+    return "; ".join(
+        p.message for p in rule_tables.table_problems(table, fields, set()) if p.warning
+    )
 
 
 def add_kpi(doc: Doc, a: NewKpi) -> Patch:
@@ -1819,14 +1989,14 @@ def add_step(doc: Doc, a: StepIn) -> Patch:
 
 
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
-    at, task = _task(doc, a.task_id)
+    at, task = _task(doc, a.task_id, steps=True)
     return _set(at, task, a.model_dump(exclude={"task_id"}))
 
 
 def move_task(doc: Doc, a: TaskMove) -> Patch:
     if a.into is not None:
         return move_task_into(doc, a)
-    _, task = _task(doc, a.task_id)
+    _, task = _task(doc, a.task_id, steps=True)
     out = _take(doc, a.task_id)
     at = _insert_at(jsonpatch.apply_patch(doc, out), a.flow, a.stage, a.before)
     return [*out, {"op": "add", "path": at, "value": task}]
@@ -1849,6 +2019,9 @@ def _step_blocks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
             for bi, branch in enumerate(item["branches"]):
                 yield from _step_blocks(f"{here}/branches/{bi}/steps", branch["steps"])
             yield from _step_blocks(f"{here}/otherwise", item.get("otherwise", []))
+        elif "for_each" in item:  # issue 218
+            yield here, item
+            yield from _step_blocks(f"{here}/steps", item["steps"])
 
 
 def _step_block(doc: Doc, flow: str, stage: str, key: str) -> tuple[str, Doc]:
@@ -1870,6 +2043,8 @@ def _place(doc: Doc, flow: str, stage: str, before: str | None, into: Into | Non
             if into.lane is None or not 0 <= into.lane < len(block["lanes"]):
                 raise NotFound(f"No lane {into.lane} in block '{into.block}'")
             seq = f"{at}/lanes/{into.lane}"
+        elif "for_each" in block:  # issue 218: its one sequence
+            seq = f"{at}/steps"
         elif into.otherwise:
             seq = f"{at}/otherwise"
             if "otherwise" not in block:  # an empty one: made by the first step put there
@@ -1935,7 +2110,8 @@ def add_decision(doc: Doc, a: DecisionIn) -> Patch:
 def update_decision(doc: Doc, a: DecisionChanges) -> Patch:
     at, block = _step_block(doc, a.flow, a.stage, a.key)
     if "branches" not in block:
-        raise UnprocessableContent(f"'{a.key}' is a parallel block, not a decision")
+        kind = "for-each" if "for_each" in block else "parallel block"
+        raise UnprocessableContent(f"'{a.key}' is a {kind}, not a decision")
     old = block["branches"]
     if not a.branches:
         raise UnprocessableContent("A decision needs a branch: remove it with remove_step_block")
@@ -1975,8 +2151,18 @@ def add_parallel(doc: Doc, a: ParallelIn) -> Patch:
     return _insert(_place(doc, a.flow, a.stage, a.before), value)
 
 
+def add_for_each(doc: Doc, a: ForEachIn) -> Patch:
+    """Issue 218: a for-each block of new tasks over a list field."""
+    if not a.steps:
+        raise UnprocessableContent("A for-each needs a step")
+    value = {"key": a.key, "for_each": a.field, "steps": _new(a.steps)}
+    return _insert(_place(doc, a.flow, a.stage, a.before), value)
+
+
 def add_lane(doc: Doc, a: LaneIn) -> Patch:
     at, block = _step_block(doc, a.flow, a.stage, a.block)
+    if "for_each" in block:
+        raise UnprocessableContent(f"'{a.block}' is a for-each: it has no lanes")
     if "lanes" not in block:
         raise UnprocessableContent(f"'{a.block}' is a decision: add a branch with update_decision")
     if not a.steps:
@@ -2007,6 +2193,8 @@ def remove_step_block(doc: Doc, a: StepBlockRef) -> Patch:
         return [{"op": "remove", "path": at}]
     if "lanes" in block:
         steps = [x for lane in block["lanes"] for x in lane]
+    elif "for_each" in block:
+        steps = list(block["steps"])
     else:
         steps = [x for b in block["branches"] for x in b["steps"]]
         steps += block.get("otherwise", [])
@@ -2086,13 +2274,57 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     return patch
 
 
+def _watches(doc: Doc, flow: str, stage: str | None) -> str:
+    """The stage (or flow) holding the watches."""
+    return _stage(doc, flow, stage) if stage else _ptr("flows", _flow(doc, flow))
+
+
+def _watch(doc: Doc, a: WatchChanges | WatchRef) -> tuple[str, Doc]:
+    at = _watches(doc, a.flow, a.stage)
+    found = JsonPointer(at).resolve(doc).get("watch", [])
+    i = _index(found, a.key, "watch")
+    return f"{at}/watch/{i}", found[i]
+
+
+def _then(add_step: NewTask | None, notify: list[dict[str, Any]] | None) -> Doc:
+    if (add_step is None) == (notify is None):
+        raise UnprocessableContent("A watch does one thing: give add_step or notify")
+    return {"add_step": _new([add_step])[0]} if add_step else {"notify": notify}
+
+
+def add_watch(doc: Doc, a: NewWatch) -> Patch:
+    at = _watches(doc, a.flow, a.stage)
+    watch = {"key": a.key, "when": _rule(a.when), "then": _then(a.add_step, a.notify)}
+    watch |= {"repeat": True} if a.repeat else {}
+    if "watch" in JsonPointer(at).resolve(doc):
+        return [{"op": "add", "path": f"{at}/watch/-", "value": watch}]
+    return [{"op": "add", "path": f"{at}/watch", "value": [watch]}]
+
+
+def update_watch(doc: Doc, a: WatchChanges) -> Patch:
+    at, watch = _watch(doc, a)
+    new = dict(watch)
+    if a.when is not None:
+        new["when"] = _rule(a.when)
+    if a.add_step is not None or a.notify is not None:
+        new["then"] = _then(a.add_step, a.notify)
+    if a.repeat is not None:
+        new.pop("repeat", None)
+        new |= {"repeat": True} if a.repeat else {}
+    return [{"op": "replace", "path": at, "value": new}]
+
+
+def remove_watch(doc: Doc, a: WatchRef) -> Patch:
+    return [{"op": "remove", "path": _watch(doc, a)[0]}]
+
+
 def explain_stage(doc: Doc, a: StageChanges) -> str:
     stage = JsonPointer(_stage(doc, a.flow, a.stage)).resolve(doc)
     if a.department is None or a.department == stage["department"]:
         return ""
     others = [
         f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
-        for t in tasks_in(stage["tasks"])
+        for t in tasks_in(stage_steps(stage))
         if t["performer"].get("department", a.department) != a.department
     ]
     if not others:
@@ -2107,7 +2339,7 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
     blockers = [
         f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
     ]
-    mine = list(tasks_in(stage["tasks"]))
+    mine = list(tasks_in(stage_steps(stage)))
     here = {t["id"] for t in mine}
     held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
     held -= _form_fields(doc, flow["start"]["form"])
@@ -2263,6 +2495,9 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
             pg["visible_to"] = entries(pg["visible_to"])
     for item in doc.get("apps", {}).get("nav", []):
         item["visible_to"] = entries(item["visible_to"])
+    for holder, at, _ in list(_rule_groups(doc)):
+        if (n := _level_of(holder[at], key)) in move:
+            holder[at] = f"{key}__L{move[n]}"
 
 
 def explain_renumber(doc: Doc, a: Renumber) -> str:
@@ -2321,7 +2556,7 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
                 " it in the editor"
             )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
-        value["chain"] = [{"approver": c} for c in value["chain"]]
+        value["chain"] = [_chain_step(c) for c in a.chain]
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
         # become `allow_self: true` there (#217); only the owner turns separation of duties off
         value["allow_self"] = bool(old.get("allow_self", False))
@@ -2346,6 +2581,23 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["on_reject"] = {"to": a.on_reject}
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
+
+
+def _chain_step(c: ChainStep) -> Doc:
+    """A chain link as the schema has it; issue 218's `mode` only when it isn't `one`."""
+    step: Doc = {"approver": {"department": c.department, "level": c.level}}
+    if c.mode == "all":
+        step |= {"mode": "all", "of": c.of}
+    elif c.mode == "at_least":
+        step |= {"mode": "at_least", "of": c.of, "k": c.k}
+    return step
+
+
+def _chain_words(c: ChainStep) -> str:
+    who = f"{c.department} L{c.level}"
+    if c.mode == "all":
+        return f"{who} (all {c.of})"
+    return f"{who} ({c.k} of {c.of})" if c.mode == "at_least" else who
 
 
 def set_sla(doc: Doc, a: SlaIn) -> Patch:
@@ -2616,6 +2868,16 @@ def overview(doc: Doc) -> Doc:
             ]
             for k, form in sorted(doc.get("forms", {}).items())
         },
+        "rules": {
+            k: {
+                "name": t["name"],
+                "inputs": t["inputs"],
+                "outputs": [o["key"] for o in t["outputs"]],
+                "rows": len(t["rows"]),
+                "used_at": rule_tables.uses(doc, k),
+            }
+            for k, t in sorted(doc.get("rules", {}).items())
+        },
     }
 
 
@@ -2628,7 +2890,8 @@ def brief(t: Doc) -> Doc:
         "sla" if t.get("sla") or t.get("approval", {}).get("sla") else "",
     ]
     flags = ",".join(p for p in parts if p)
-    return {"id": t["id"], "name": t["name"], **({"flags": flags} if flags else {})}
+    more = {"rule": t["rule"]} if "rule" in t else {}  # a rule step (#228)
+    return {"id": t["id"], "name": t["name"], **more, **({"flags": flags} if flags else {})}
 
 
 def _stage_brief(s: Doc) -> Doc:
@@ -2647,6 +2910,10 @@ def _items_brief(items: list[Doc]) -> list[Doc]:
     for i in items:
         if "lanes" in i:
             out.append({"parallel": i["key"], "lanes": [_items_brief(x) for x in i["lanes"]]})
+        elif "for_each" in i:  # issue 218
+            out.append(
+                {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
+            )
         elif "branches" in i:
             out.append(
                 {
@@ -2678,7 +2945,15 @@ async def get_overview(ctx: ClientContext, _: NoArgs) -> Result:
 
 async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok(f"Task {a.task_id}", _task(doc, a.task_id)[1], draft_sha256=sha)
+    return _ok(f"Task {a.task_id}", _task(doc, a.task_id, steps=True)[1], draft_sha256=sha)
+
+
+async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
+    doc, sha = await _draft(ctx)
+    table = doc.get("rules", {}).get(a.key)
+    if table is None:
+        raise NotFound(f"No rule table '{a.key}' in the draft")
+    return _ok(f"Rule table {a.key}", table, draft_sha256=sha)
 
 
 async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
@@ -2848,6 +3123,17 @@ def _goes_in(block: str) -> Doc:
     }
 
 
+async def list_brand_assets(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    brand = (doc.get("apps") or {}).get("brand") or {}
+    found = {
+        "logo": brand.get("logo") is not None,
+        "mark": brand.get("mark") is not None,
+        "images": [{"key": i["key"], "alt": i["alt"]} for i in brand.get("images", [])],
+    }
+    return _ok("Brand assets", found, draft_sha256=sha)
+
+
 async def list_layouts(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Layouts", list(catalogue.load()["layouts"].values()))
 
@@ -2876,7 +3162,11 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
     if not errors:
-        return {"ok": True, "summary": "The draft is valid"}
+        out: Result = {"ok": True, "summary": "The draft is valid"}
+        # advice Publish doesn't refuse: a watch no stage can set off (issue 249)
+        if warnings := await drafts.draft_warnings(ctx):
+            out["warnings"] = [w.model_dump() for w in warnings]
+        return out
     found = [e.model_dump() for e in errors]
     return {"ok": False, "summary": f"{len(errors)} problems in the draft", "errors": found}
 
@@ -2931,6 +3221,21 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
     finally:
         await engine.aclose()
     return _ok(f"A case of '{a.flow}' walked on the sandbox", trace.model_dump())
+
+
+async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
+    if a.key not in (await _draft(ctx))[0].get("rules", {}):
+        raise NotFound(f"No rule table '{a.key}' in the draft")
+    _, release = await _compiled(ctx)
+    engine = sandbox.client()
+    if engine is None:
+        return {"ok": False, "summary": NO_SANDBOX}
+    try:
+        found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
+    finally:
+        await engine.aclose()
+    said = f"Row {found['row']} matched" if found["row"] else "No row matched"
+    return _ok(f"{said} in rule table '{a.key}'", found)
 
 
 async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
@@ -3053,7 +3358,15 @@ TOOLS: dict[str, Tool] = {
         NoArgs,
         read=get_overview,
     ),
-    "get_task": Tool("One task as the draft holds it.", TaskRef, read=get_task),
+    "get_task": Tool(
+        "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
+    ),
+    "get_rule_table": Tool(
+        "One rule table as the draft holds it, every row: read it before set_rule_table, which"
+        " replaces the whole table.",
+        RuleTableRef,
+        read=get_rule_table,
+    ),
     "get_flow": Tool(
         "One flow as the draft holds it: every stage and every task in full (performer, form,"
         " show, outcomes, approval, rules and route).",
@@ -3155,6 +3468,21 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Removed date rule: {a.key}",
         strict=False,
     ),
+    "set_rule_table": Tool(
+        "Set or remove (table null) a rule table: a matrix such as region × category × amount →"
+        " approver level, that would otherwise take many branches. A rule step"
+        " ({id, name, rule: <key>}, add_step) looks a case up in it; then a condition"
+        " {rule, output, is} reads an output, and an approval step can go to"
+        " {rule, output} (a group output). Its inputs must be filled before the rule step. Removing"
+        " a table a step, condition or approver uses is refused.",
+        RuleTableIn,
+        edit=set_rule_table,
+        summary=lambda a: (
+            f"Set rule table: {a.key}" if a.table is not None else f"Removed rule table: {a.key}"
+        ),
+        explain=explain_rule_table,
+        strict=False,  # the table is free-form; the draft's validation checks it
+    ),
     "add_kpi": Tool(
         "Add a KPI: a number the client app shows (a `kpi` tile of a kpi_strip, by its key)."
         " Pick its type and stage milestones; it is computed from the client's stage history,"
@@ -3236,6 +3564,28 @@ TOOLS: dict[str, Tool] = {
         edit=update_stage,
         summary=lambda a: f"Updated stage: {a.stage}",
         explain=explain_stage,
+        strict=False,
+    ),
+    "add_watch": Tool(
+        "Add a watch rule (issue 249): when a value changes mid-stage and the rule starts to hold,"
+        " open a step at once (a stage's watch) or notify people. Once per case unless repeat.",
+        NewWatch,
+        edit=add_watch,
+        summary=lambda a: f"Added watch: {a.key}",
+        strict=False,
+    ),
+    "update_watch": Tool(
+        "Change a watch rule's rule, what it does, or repeat; null keeps a value.",
+        WatchChanges,
+        edit=update_watch,
+        summary=lambda a: f"Updated watch: {a.key}",
+        strict=False,
+    ),
+    "remove_watch": Tool(
+        "Remove a watch rule (and the step it adds).",
+        WatchRef,
+        edit=remove_watch,
+        summary=lambda a: f"Removed watch: {a.key}",
         strict=False,
     ),
     "remove_stage": Tool(
@@ -3344,7 +3694,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"
-        " (`start_case`: flow, map, wait). With wait the stage waits until that case ends.",
+        " (`start_case`: flow, map, wait), or one that looks the case up in a rule table"
+        " ({id, name, rule: <key>}, set_rule_table). With wait the stage waits until that case"
+        " ends.",
         StepIn,
         edit=add_step,
         summary=lambda a: f"Added step: {a.step.get('name', a.step.get('id', ''))}",
@@ -3455,7 +3807,7 @@ TOOLS: dict[str, Tool] = {
         strict=False,  # `into` (#215) is past the strict tools' cap on nullable parameters
     ),
     "remove_task": Tool(
-        "Remove a task from its stage.",
+        "Remove a task, or a start-case or rule step, from its stage.",
         TaskToRemove,
         edit=remove_task,
         summary=lambda a: f"Removed task: {a.task_id}",
@@ -3489,6 +3841,17 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Added {len(a.lanes)} parallel lanes: {a.key}",
         strict=False,
     ),
+    "add_for_each": Tool(
+        "Add a for-each block to a stage: new tasks that run once per item of a list field"
+        " (a multi_select's picked options, a checklist's ticked items, a line_items field's"
+        " rows) filled before it, every item at once; each task shows its item, and the stage"
+        " goes on once every item is done. Its tasks can't jump out of the block or end the"
+        " stage, and an approval inside has one approver per step.",
+        ForEachIn,
+        edit=add_for_each,
+        summary=lambda a: f"Added a for-each over {a.field}: {a.key}",
+        strict=False,
+    ),
     "add_lane": Tool(
         "Add a lane of new tasks to a parallel block.",
         LaneIn,
@@ -3506,8 +3869,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_step_block": Tool(
-        "Remove a decision or parallel block from a stage (ask the owner first): keep_steps"
-        " leaves its tasks in its place, one after the other; else they go too.",
+        "Remove a decision, parallel or for-each block from a stage (ask the owner first):"
+        " keep_steps leaves its tasks in its place, one after the other; else they go too.",
         StepBlockRef,
         edit=remove_step_block,
         summary=lambda a: f"Removed block {a.block}" + (", kept its tasks" if a.keep_steps else ""),
@@ -3526,12 +3889,12 @@ TOOLS: dict[str, Tool] = {
         " The approval steps run right after the task, so don't add a separate review task for"
         " the same levels: it would be approved twice. Whoever submitted the task can't"
         " approve it. on_reject says whether a reject closes the case, ends only this stage, or"
-        " sends it back to a task.",
+        " sends it back to a task. A step's mode asks several people of the level: all of `of`"
+        " must approve, or at_least `k` of `of`; each is a different person.",
         ApprovalChain,
         edit=set_approval_chain,
         summary=lambda a: (
-            f"Approval of {a.task_id}: "
-            + (" → ".join(f"{c.department} L{c.level}" for c in a.chain) or "none")
+            f"Approval of {a.task_id}: " + (" → ".join(_chain_words(c) for c in a.chain) or "none")
         ),
     ),
     "set_sla": Tool(
@@ -3604,6 +3967,12 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Arranged form: {a.form}",
     ),
     # pages, blocks and the menu, from the layout and block manifests
+    "list_brand_assets": Tool(
+        "The client's brand images (key and alt text) a block's `image` prop can name, and"
+        " whether a logo and mark were uploaded. Only the owner uploads them, in the console.",
+        NoArgs,
+        read=list_brand_assets,
+    ),
     "list_layouts": Tool(
         "The page layouts: their regions, the blocks each region takes (and at most how many),"
         " and what a page of the layout needs (`requires`).",
@@ -3736,6 +4105,14 @@ TOOLS: dict[str, Tool] = {
         CaseScript,
         read=simulate_case,
         strict=False,  # the form values are free-form
+    ),
+    "test_rule_table": Tool(
+        "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
+        " you give (its inputs by field key) and answers the row that matched (from 1, null for"
+        " none) and its outputs. Nothing reaches the client's own engine.",
+        RuleTableTry,
+        read=test_rule_table,
+        strict=False,  # the values are free-form
     ),
     "explain_flow": Tool(
         "The flow in plain words: who starts it, each stage and what it waits for, each step and"

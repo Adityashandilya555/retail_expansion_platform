@@ -1069,6 +1069,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/brand/{slug}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Brand Asset
+         * @description A brand asset behind a link `/auth/workspace` or `/app/ui` signed; 403 once it expired.
+         */
+        get: operations["brand_asset_brand__slug___name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -1081,6 +1101,46 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/assistants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Assistants
+         * @description The assistants the calling owner approved and hasn't revoked, newest first.
+         */
+        get: operations["list_assistants_owner_assistants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/assistants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Assistant
+         * @description Sign an assistant out: its next `/mcp` call is 401. 404 for another owner's.
+         */
+        delete: operations["revoke_assistant_owner_assistants__grant_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1493,6 +1553,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/brand": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Brand
+         * @description The draft's brand, with links to every asset (the Brand panel's previews).
+         */
+        get: operations["get_brand_owner_clients__client_id__draft_brand_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Brand
+         * @description Remove the logo or mark, keep a generated mark's pattern, or edit the photos.
+         */
+        patch: operations["set_brand_owner_clients__client_id__draft_brand_patch"];
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Image
+         * @description Add a photo (JPEG, PNG or WebP, at most 4 MB), stored as WebP 1600 and 800 px wide.
+         *     `alt`, what a screen reader says for it, is required. At most 12 photos.
+         */
+        post: operations["upload_image_owner_clients__client_id__draft_brand_images_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload Logo
+         * @description Upload the logo, or the square mark (the collapsed sidebar and the favicon): an SVG
+         *     without scripts or outside references, or a PNG; at most 512 KB. Saved to the draft.
+         */
+        put: operations["upload_logo_owner_clients__client_id__draft_brand__slot__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/changes": {
         parameters: {
             query?: never;
@@ -1801,6 +1927,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/oauth/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide
+         * @description The owner's answer: approving makes (or keeps) the grant and a code for it, single use
+         *     for CODE_TTL seconds.
+         */
+        post: operations["decide_owner_oauth_authorize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/oauth/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Authorize Request
+         * @description The assistant asking to sign in as the calling owner; 400 when the request is wrong.
+         */
+        get: operations["authorize_request_owner_oauth_request_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/templates": {
         parameters: {
             query?: never;
@@ -1984,6 +2151,64 @@ export interface components {
              */
             unanswered: boolean;
         };
+        /**
+         * AssistantOut
+         * @description An assistant an owner approved (S3-06): it reaches `/mcp` until revoked.
+         */
+        AssistantOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /** Redirect Hosts */
+            redirect_hosts: string[];
+        };
+        /** AuthorizeIn */
+        AuthorizeIn: {
+            /** Approve */
+            approve: boolean;
+            /** Client Id */
+            client_id: string;
+            /** Code Challenge */
+            code_challenge?: string | null;
+            /** Code Challenge Method */
+            code_challenge_method?: string | null;
+            /** Redirect Uri */
+            redirect_uri?: string | null;
+            /** Resource */
+            resource?: string | null;
+            /** Response Type */
+            response_type?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** State */
+            state?: string | null;
+        };
+        /** AuthorizeOut */
+        AuthorizeOut: {
+            /** Redirect To */
+            redirect_to: string;
+        };
+        /**
+         * AuthorizeRequestOut
+         * @description What the owner is asked to approve.
+         */
+        AuthorizeRequestOut: {
+            /** Client Name */
+            client_name: string;
+            /** Redirect Host */
+            redirect_host: string;
+        };
         /** AutoStart */
         AutoStart: {
             /**
@@ -2066,6 +2291,66 @@ export interface components {
             props: {
                 [key: string]: unknown;
             };
+        };
+        /** BrandImage */
+        BrandImage: {
+            /**
+             * Alt
+             * @description Required: what a screen reader says for the image.
+             */
+            alt: string;
+            /** @description Absent: the centre. */
+            focal?: components["schemas"]["Focal"] | null;
+            /**
+             * Key
+             * @description What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.
+             */
+            key: string;
+        };
+        /** BrandImageOut */
+        BrandImageOut: {
+            /** Alt */
+            alt: string;
+            focal: components["schemas"]["Focal"] | null;
+            /** Key */
+            key: string;
+            /** Url */
+            url: string;
+            /** Url Small */
+            url_small: string;
+        };
+        /**
+         * BrandIn
+         * @description Only what is sent changes. A logo or mark is only removed here; a new one is
+         *     uploaded. `images` replaces the list: reorder, remove, or change alt text and focal
+         *     points; every key must be one already uploaded.
+         */
+        BrandIn: {
+            /** Filler Seed */
+            filler_seed?: number | null;
+            /** Images */
+            images?: components["schemas"]["BrandImage"][] | null;
+            /**
+             * Remove
+             * @default []
+             */
+            remove: ("logo" | "mark")[];
+        };
+        /**
+         * BrandOut
+         * @description The brand as the browser draws it; every link is a path on this API, signed for a while.
+         */
+        BrandOut: {
+            /** Filler Seed */
+            filler_seed: number;
+            /** Images */
+            images: components["schemas"]["BrandImageOut"][];
+            /** Logo Url */
+            logo_url: string | null;
+            /** Mark Url */
+            mark_url: string | null;
+            /** Seed */
+            seed: string;
         };
         /** CancelOut */
         CancelOut: {
@@ -2808,7 +3093,12 @@ export interface components {
             blocks: string[];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
-            /** @description By `<flow>.<stage>`: its name, department, `after` and the order of its tasks. */
+            /** @description By rule table key (issue 228). */
+            rules: components["schemas"]["KeyChanges"];
+            /**
+             * @description By `<flow>.<stage>`: its name, department, `after`, the order of its tasks and its rule
+             *     steps.
+             */
             stages: components["schemas"]["KeyChanges"];
             /** @description By task id, across every flow; moving a task to another stage changes it. */
             tasks: components["schemas"]["KeyChanges"];
@@ -3117,6 +3407,16 @@ export interface components {
             count: number;
             /** Flow */
             flow: string;
+        };
+        /**
+         * Focal
+         * @description The point a crop keeps in view, as fractions of the width and height from the top left.
+         */
+        Focal: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
         };
         /** FollowUpIn */
         FollowUpIn: {
@@ -3584,6 +3884,11 @@ export interface components {
             can_reassign: boolean;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /** Stage */
@@ -3789,7 +4094,8 @@ export interface components {
             version: number;
             /**
              * Warnings
-             * @description Roles a flow uses that nobody holds yet; shown after Publish, never blocking.
+             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
+             *     Publish, never blocking.
              * @default []
              */
             warnings: string[];
@@ -4323,6 +4629,11 @@ export interface components {
             form_key: string | null;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /**
@@ -4377,6 +4688,11 @@ export interface components {
             form_key: string | null;
             /** Id */
             id: string;
+            /**
+             * Item
+             * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
+             */
+            item?: string | null;
             /** Name */
             name: string;
             /**
@@ -4462,6 +4778,7 @@ export interface components {
         UiClient: {
             /** Accent */
             accent: string | null;
+            brand?: components["schemas"]["BrandOut"] | null;
             /** Name */
             name: string;
             /** Theme */
@@ -4679,6 +4996,7 @@ export interface components {
         WorkspaceOut: {
             /** Accent */
             accent: string | null;
+            brand: components["schemas"]["BrandOut"];
             /** Client Name */
             client_name: string;
             /** Theme */
@@ -6529,6 +6847,43 @@ export interface operations {
             };
         };
     };
+    brand_asset_brand__slug___name__get: {
+        parameters: {
+            query: {
+                exp: number;
+                sig: string;
+            };
+            header?: never;
+            path: {
+                slug: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "image/svg+xml": unknown;
+                    "image/webp": unknown;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     healthz_healthz_get: {
         parameters: {
             query?: never;
@@ -6548,6 +6903,64 @@ export interface operations {
                         [key: string]: boolean;
                     };
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_assistants_owner_assistants_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_assistant_owner_assistants__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -7284,6 +7697,148 @@ export interface operations {
             };
         };
     };
+    get_brand_owner_clients__client_id__draft_brand_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_brand_owner_clients__client_id__draft_brand_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrandIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_image_owner_clients__client_id__draft_brand_images_post: {
+        parameters: {
+            query: {
+                alt: string;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+                "image/png": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_logo_owner_clients__client_id__draft_brand__slot__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slot: "logo" | "mark";
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/png": string;
+                "image/svg+xml": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_changes_owner_clients__client_id__draft_changes_get: {
         parameters: {
             query?: {
@@ -7797,6 +8352,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OwnerMe"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    decide_owner_oauth_authorize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorizeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    authorize_request_owner_oauth_request_get: {
+        parameters: {
+            query: {
+                client_id: string;
+                redirect_uri?: string | null;
+                response_type?: string | null;
+                code_challenge?: string | null;
+                code_challenge_method?: string | null;
+                state?: string | null;
+                scope?: string | null;
+                resource?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeRequestOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
