@@ -6,6 +6,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
@@ -485,26 +486,30 @@ class _Compiler:
         return last
 
     def close(self, p: Proc, boundary: str, stage: Stage, *, rethrow: bool = False) -> None:
-        """A close caught at `boundary` ends the case; in a flow with cleanup (issue 247) it
-        first throws compensation, which runs each finished stage's cleanup, latest first, and
-        waits for them (in the main process: the engine can't throw through a call)."""
+        """A close caught at `boundary` ends the case. In a flow with cleanup (issue 247) it is
+        thrown on as `CLOSING_<stage>` to an interrupting event subprocess, which cancels every
+        running stage (so no second close can end the case mid-cleanup), then throws
+        compensation: each finished stage's cleanup, and waits for them. Thrown there, the
+        compensation reaches the process scope, as the withdraw's does."""
         if not self.cleans or rethrow:
             p.flow(boundary, self.closed(stage, rethrow=rethrow))
             return
-        undo = p.node(
-            f"{boundary}-cleanup",  # a stage key has no "-": no clash
-            "compensate",
-            "Clean up",
-            listeners=[("start", set_var(k, v)) for k, v in CLOSING]
-            + [("start", set_var("case_status", f"closing:{stage.key}"))],
+        k = stage.key
+        sets = CLOSING + [("case_status", f"closing:{k}")]
+        p.flow(boundary, End(f"Close in {stage.name}", error=f"CLOSING_{k}", sets=sets))
+        outer, p.scope = p.scope, p.node(f"close-{k}", "watch", f"Close in {stage.name}")
+        p.node(f"close-{k}-start", "start", "Closed", error=f"CLOSING_{k}")
+        p.node(f"close-{k}-cleanup", "compensate", "Clean up")  # a stage key has no "-"
+        p.flow(f"close-{k}-start", f"close-{k}-cleanup")
+        p.flow(
+            f"close-{k}-cleanup", replace(self.closed(stage), terminate=False), hint=f"close-{k}"
         )
-        p.flow(boundary, undo)
-        p.flow(undo, self.closed(stage), hint=boundary)
+        p.scope = outer
 
     def cleanup_handler(self, p: Proc, key: str, stage: Stage) -> None:
         """Issue 247: the stage's call activity gets a compensation boundary, whose handler calls
-        the stage's cleanup process. A job of its own (issue 261): a failing cleanup step is
-        retried, then an incident, never a rollback of the step that closed the case."""
+        the stage's cleanup process. The engine starts a compensation handler in the closing
+        step's transaction, ignoring asyncBefore: the cleanup process's start is async instead."""
         k = stage.key
         handler = p.node(
             f"cleanup-{k}",
@@ -512,7 +517,6 @@ class _Compiler:
             f"Clean up {stage.name}",
             called=cleanup_process_key(key, k),
             for_compensation=True,
-            async_before=True,
         )
         p.node(f"undo-{k}", "boundary", "Clean up", host=f"call_{k}", handler=handler)
 
@@ -522,7 +526,9 @@ class _Compiler:
         p = Proc(key, f"Clean up {stage.name}", startable=False)
         self.stage_key = stage.key
         skips = {t.id for t in stage.cleanup if t.skip_if is not None}
-        p.node("start", "start", "Start")
+        # a job of its own (issue 261): a failing start is retried, then an incident, never a
+        # rollback of the reject or withdraw that closed the case
+        p.node("start", "start", "Start", async_before=True)
         p.flow("start", self.entry(stage.cleanup[0]))
         p.node("done", "end", "Done")
         self.seq(p, stage.cleanup, "done", self.rule_fields(flow), skips)

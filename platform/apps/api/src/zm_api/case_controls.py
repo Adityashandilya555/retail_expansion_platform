@@ -153,6 +153,13 @@ async def _running(ctx: ClientContext, case: tasks.Case) -> list[dict[str, Any]]
     return sorted(found, key=lambda i: i["id"] != case.process_instance_id)
 
 
+async def _not_closing(ctx: ClientContext, case: tasks.Case) -> None:
+    """Issue 247: 409 while the case runs its finished stages' cleanup. A withdraw would cancel
+    that cleanup, and a held cleanup would have nothing to resume it from."""
+    if await cases.status_of(ctx, case) == "closing":
+        raise Conflict("The case is closing: its cleanup is running")
+
+
 async def _set_suspended(
     ctx: ClientContext, instances: list[dict[str, Any]], suspended: bool
 ) -> None:
@@ -190,6 +197,7 @@ async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawI
             errors=[FieldError(path="/reason", message="A reason is required")],
         )
     instances = await _running(ctx, case)
+    await _not_closing(ctx, case)
     held = bool(instances[0].get("suspended"))
     await _set_suspended(ctx, instances, False)
     values = {"withdraw_reason": body.reason, "withdrawn_by": str(user_id), ON_HOLD: False}
@@ -212,6 +220,7 @@ async def hold_case(
     """Pause the case, without a permission check (`by` None: the system). 409 when it is already
     on hold or has ended."""
     instances = await _running(ctx, case)
+    await _not_closing(ctx, case)
     if instances[0].get("suspended"):
         raise Conflict("The case is already on hold")
     await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})

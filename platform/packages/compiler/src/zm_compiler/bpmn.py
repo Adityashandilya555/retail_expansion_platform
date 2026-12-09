@@ -189,6 +189,14 @@ class Proc:
                 out.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
             else:
                 out.append(f"<bpmn:sequenceFlow {a} />")
+        # issue 247: an association is an artifact, and BPMN20.xsd puts artifacts after every flow
+        # element of the scope (Operaton refuses the deployment otherwise, ENGINE-09005)
+        out += [
+            f'<bpmn:association id="{i}_assoc" associationDirection="One" '
+            f'sourceRef="{i}" targetRef="{n["handler"]}" />'
+            for i, n in self.nodes.items()
+            if n.get("parent") == scope and n.get("handler")
+        ]
         return out
 
     @staticmethod
@@ -261,10 +269,17 @@ class Proc:
                 f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">{ext}\n'
                 f"{inner}\n</bpmn:subProcess>"
             )
+        if k == "start" and n.get("error"):  # issue 247: a close's interrupting event subprocess
+            return (
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="true">{ext}'
+                f'<bpmn:errorEventDefinition errorRef="Error_{n["error"]}" /></bpmn:startEvent>'
+            )
         if k == "start":
             form = f' operaton:formKey="{n["form"]}"' if n.get("form") else ""
             init = ' operaton:initiator="initiator"' if n.get("initiator") else ""
-            return f'<bpmn:startEvent id="{id_}"{name}{form}{init}>{ext}</bpmn:startEvent>'
+            # issue 247: a cleanup process starts in a job of its own
+            wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""
+            return f'<bpmn:startEvent id="{id_}"{name}{form}{init}{wait}>{ext}</bpmn:startEvent>'
         if k == "end":
             inner = (
                 f'<bpmn:errorEventDefinition errorRef="Error_{n["error"]}" />'
@@ -309,7 +324,7 @@ class Proc:
                 f'<bpmn:callActivity id="{id_}"{name}{undo} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
             )
-        if k == "compensate":  # issue 247: undo every finished stage, latest first, and wait
+        if k == "compensate":  # issue 247: undo every finished stage, and wait
             return (
                 f'<bpmn:intermediateThrowEvent id="{id_}"{name}>{ext}'
                 '<bpmn:compensateEventDefinition waitForCompletion="true" />'
@@ -388,8 +403,6 @@ class Proc:
             return (
                 f'<bpmn:boundaryEvent id="{id_}"{name} attachedToRef="{n["host"]}">'
                 "<bpmn:compensateEventDefinition /></bpmn:boundaryEvent>"
-                f'<bpmn:association id="{id_}_assoc" associationDirection="One" '
-                f'sourceRef="{id_}" targetRef="{n["handler"]}" />'
             )
         if k == "boundary":
             return (

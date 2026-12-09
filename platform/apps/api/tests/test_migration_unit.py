@@ -530,11 +530,13 @@ def test_a_new_for_each_gets_its_count_on_the_move_and_says_so() -> None:
 class DoneOperaton(FakeOperaton):
     """MX-1 finished the stages in `done` (their `m_<stage>`)."""
 
-    def __init__(self, done: set[str]) -> None:
+    def __init__(self, done: set[str], status: str = "open") -> None:
         super().__init__()
-        self.done = done
+        self.done, self.status = done, status
 
     async def variable(self, instance: str, name: str) -> Any:
+        if instance == "p1" and name == "case_status":
+            return self.status
         return "done" if instance == "p1" and name.removeprefix("m_") in self.done else None
 
 
@@ -556,3 +558,14 @@ def test_a_move_that_drops_or_adds_a_done_stages_cleanup_says_so() -> None:
     found = assess(DoneOperaton(set()), release(2, new), old_doc=old)
     assert [n for n in found.notes if "cleanup" in n] == []
     assert migration.cleanup_changes(old["flows"][0], old["flows"][0]) == {}
+
+
+def test_a_closing_case_isnt_moved() -> None:
+    """Issue 247: a case running its cleanup has a compensation under way; it ends soon."""
+    who = {"department": "bd", "level": 1}
+    old = live(matrix_retail())
+    old["flows"][0]["stages"][0]["cleanup"] = [{"id": "refund", "name": "Refund", "performer": who}]
+    found = assess(DoneOperaton(set(), "closing:legal"), release(2, old), old_doc=old)
+    assert not found.moves
+    assert "It is closing; it ends once its cleanup is done" in found.problems
+    assert assess(DoneOperaton(set()), release(2, old), old_doc=old).moves

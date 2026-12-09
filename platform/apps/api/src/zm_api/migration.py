@@ -413,6 +413,10 @@ async def _assess(
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
     # step, its approvals go to the table's default row. A rule step sets its variable in its
     # stage's own process, which hands it to the case's only when the stage ends
+    if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
+        status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
+        if status.startswith("closing"):  # its compensation is under way: nothing to map it to
+            out.problems.append("It is closing; it ends once its cleanup is done")
     for k, (name, lost) in cleanup_changes(flow, new_flow).items():
         if await operaton.variable(case.process_instance_id, f"m_{k}") != "done":
             continue  # not finished: the new release's cleanup applies once it is

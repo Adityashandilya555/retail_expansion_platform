@@ -3925,6 +3925,12 @@ export interface components {
              */
             cancels: components["schemas"]["CancelOut"][];
             /**
+             * Notes
+             * @description What the repair means for the stages' cleanup (issue 247).
+             * @default []
+             */
+            notes: string[];
+            /**
              * Starts
              * @description The stages that would start.
              */

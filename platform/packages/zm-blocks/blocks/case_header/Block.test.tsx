@@ -128,6 +128,7 @@ test("S3-45: Repair shows what will be cancelled and needs a reason", async () =
       "GET /app/cases/MX-0001/repair/preview": () => ({
         cancels: [{ task_id: "t-dd", name: "Fill DD checklist", stage: "legal" }],
         starts: ["design"],
+        notes: ["Design finished before: its cleanup will run twice if the case closes"],
       }),
       "POST /app/cases/MX-0001/repair": (req) => {
         sent.push(req);
@@ -143,6 +144,8 @@ test("S3-45: Repair shows what will be cancelled and needs a reason", async () =
   await user.click(await screen.findByRole("option", { name: "Design" }));
   expect(await within(dialog).findByText("Fill DD checklist (Legal)")).toBeDefined();
   expect(within(dialog).getByRole("list", { name: "Started stages" }).textContent).toBe("Design");
+  // issue 247: what the move means for the cleanup
+  expect(within(dialog).getByText("Design finished before: its cleanup will run twice if the case closes")).toBeDefined();
   const confirm = within(dialog).getByRole("button", { name: "Confirm" });
   expect(confirm.hasAttribute("disabled")).toBe(true); // no reason yet
   await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Sent on by mistake");

@@ -218,9 +218,11 @@ export interface Stage {
   watch?: Watch[];
   /**
    * Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
-   * finished, e.g. refund a deposit (issue 247). They run in order, latest stage first, before
-   * the case ends; a stage still running at the close gets none. A flow's own stages only, and
-   * a cleanup step can't close the case or end a stage.
+   * finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of
+   * every finished stage opens at the same time, and the case ends once all are done. A stage
+   * still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
+   * gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
+   * only, and a cleanup step can't close the case or end a stage.
    */
   cleanup?: Task[];
 }

@@ -72,6 +72,12 @@ def case_status(variables: Mapping[str, Any]) -> CaseStatus:
     return "closed" if status.startswith("closed") else "open"
 
 
+async def status_of(ctx: ClientContext, case: tasks.Case) -> CaseStatus:
+    """The case's status now, read from the engine's history of its main instance."""
+    found = await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
+    return case_status(_by_instance(found).get(case.process_instance_id, {}))
+
+
 def _held(variables: Mapping[str, Any]) -> bool:
     return case_status(variables) == "open" and bool(variables.get(ON_HOLD))
 

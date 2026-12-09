@@ -10,7 +10,7 @@ This note decides where that path is cut.
 |---|---|---|
 | Each stage's call activity in the main process (`call_<stage>`) | `asyncBefore`, retry `R3/PT1M` | Finishing a stage commits the user's work. The next stage starts as a job seconds later, so a failure there doesn't undo the submit. |
 | Business rule tasks (#228) | `asyncBefore` (when they land) | Same reason: work after the user's step. |
-| A stage's cleanup, its compensation handler `cleanup-<stage>` (#247) | `asyncBefore`, retry `R3/PT1M` | A close commits the reject; a failing cleanup is then retried, then an incident, never the reject's rollback. |
+| The start event of a stage's cleanup process `<flow>__<stage>__cleanup` (#247) | `asyncBefore`, retry `R3/PT1M` | A close commits the reject (or withdraw); a failing cleanup start is then retried, then an incident, never the reject's rollback. Not on the compensation handler `cleanup-<stage>`: the engine starts a handler in the throwing transaction and ignores its `asyncBefore`. |
 | User tasks, gateways, routes and `skip_if` inside a stage | no | A branch is decided in the user's request, so a bad condition fails there, where the person can see it. Except a stage's **first** step: see below. |
 
 The job runs the call activity, and with it the stage process up to its first wait state. So the first step's `skip_if`
