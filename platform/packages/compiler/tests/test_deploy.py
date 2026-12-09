@@ -19,7 +19,7 @@ import pytest
 
 from zm_compiler import Release, compile
 
-from .conftest import TWO_STAGE, doc, template, two_tracks, watched
+from .conftest import TWO_STAGE, cleaned, doc, template, two_tracks, watched
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -1477,3 +1477,117 @@ def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
     assert len(_signed(rest, business_key)) == 1  # the follow-up is open, the event still waits
     assert eventually(lambda: _open_keys(rest, business_key)) == ["legal_review"]
     assert timers() == []
+
+
+def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[str, str]:
+    """Issue 247: a case of `cleaned()` with the steps in `done` approved, in order."""
+    business_key = f"C-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    for step in done:
+        complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
+    return business_key, started.json()["id"]
+
+
+@pytest.mark.parametrize(
+    ("done", "rejects", "cleanup"),
+    [
+        ([], "bd_task", []),
+        (["bd_task"], "legal_review", ["refund_deposit"]),
+        (["bd_task", "legal_review"], "design_review", ["cancel_agreement", "refund_deposit"]),
+    ],
+)
+def test_a_close_opens_the_cleanup_of_each_finished_stage_only(
+    rest, deploy, done, rejects, cleanup
+) -> None:
+    """Issue 247: a reject in a stage opens the cleanup of the stages finished before it (both
+    at once), and none for the stage that closed; the case is closing until they are done."""
+    release = compile(doc(cleaned()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "cleanup-test")
+    business_key, main_id = _clean_case(rest, release, done)
+    stage = {"bd_task": "bd", "legal_review": "legal", "design_review": "design"}[rejects]
+    complete(rest, business_key, rejects, **{f"{rejects}_outcome": "reject"})
+    if not cleanup:  # no finished stage: the close behaves as before
+        status = eventually(lambda: main_variable(rest, main_id, "case_status"))
+        assert status == [f"closed:{stage}"]
+        assert _open_keys(rest, business_key) == []
+        return
+    assert eventually(lambda: _open_keys(rest, business_key), lambda k: k == cleanup) == cleanup
+    assert main_variable(rest, main_id, "case_status") == [f"closing:{stage}"]
+    for step in cleanup:
+        complete(rest, business_key, step)
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != [f"closing:{stage}"]
+    )
+    assert status == [f"closed:{stage}"]
+    assert rest.get("/process-instance", params={"businessKey": business_key}).json() == []
+
+
+def test_a_withdraw_after_bd_opens_the_refund_then_ends_withdrawn(rest, deploy) -> None:
+    """Issue 247: withdraw runs the finished stages' cleanup too; Legal, still running, gets
+    none."""
+    from zm_compiler import withdraw_message
+
+    release = compile(doc(cleaned()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "cleanup-withdraw-test")
+    business_key, main_id = _clean_case(rest, release, ["bd_task"])
+    eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["legal_review"])
+    body = {
+        "messageName": withdraw_message(release.process_keys["store_launch"]),
+        "processInstanceId": main_id,
+    }
+    sent = rest.post("/message", json=body)
+    assert sent.status_code == 204, sent.text
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
+    assert found == ["refund_deposit"]
+    assert main_variable(rest, main_id, "case_status") == ["closing"]
+    complete(rest, business_key, "refund_deposit")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["withdrawn"]
+    )
+    assert status == ["withdrawn"]
+
+
+def test_a_moved_case_keeps_its_cleanup_and_gets_none_new_for_done_stages(rest, deploy) -> None:
+    """Issue 247 with a move (#66): v1 cleans up BD only; a case past BD and Legal moves to v2,
+    which adds Legal's cleanup. BD's maps, so its cleanup moves; Legal finished before the move,
+    so the new cleanup doesn't apply: a reject in Design opens the refund only."""
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    old = cleaned()
+    old["flows"][0]["stages"][1]["cleanup"] = []
+    v1 = compile(doc(old), slug)
+    first = deploy(v1, "cleanup-move-v1")
+    business_key, main_id = _clean_case(rest, v1, ["bd_task", "legal_review"])
+    eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["design_review"])
+    v2 = compile(doc(cleaned()), slug)
+    second = deploy(v2, "cleanup-move-v2")
+    key = v1.process_keys["store_launch"]
+
+    def definition(deployment: dict[str, Any]) -> str:
+        params = {"deploymentId": deployment["id"], "key": key}
+        (found,) = rest.get("/process-definition", params=params).json()
+        return found["id"]
+
+    plan = rest.post(
+        "/migration/generate",
+        json={
+            "sourceProcessDefinitionId": definition(first),
+            "targetProcessDefinitionId": definition(second),
+            "updateEventTriggers": True,
+        },
+    )
+    assert plan.status_code == 200, plan.text
+    moved = rest.post(
+        "/migration/execute",
+        json={"migrationPlan": plan.json(), "processInstanceIds": [main_id]},
+    )
+    assert moved.status_code == 204, moved.text
+    complete(rest, business_key, "design_review", design_review_outcome="reject")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
+    assert found == ["refund_deposit"]

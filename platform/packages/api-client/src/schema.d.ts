@@ -2635,7 +2635,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2735,7 +2735,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -3370,7 +3370,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -4435,6 +4435,12 @@ export interface components {
              * @description The open tasks the repair would cancel.
              */
             cancels: components["schemas"]["CancelOut"][];
+            /**
+             * Notes
+             * @description What the repair means for the stages' cleanup (issue 247).
+             * @default []
+             */
+            notes: string[];
             /**
              * Starts
              * @description The stages that would start.
@@ -5579,7 +5585,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "completed" | "closed" | "withdrawn") | null;
+                status?: ("open" | "closing" | "completed" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;

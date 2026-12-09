@@ -6,6 +6,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
@@ -67,6 +68,8 @@ from zm_schema.semantics import (
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
 CLOSED = End("Closed", error="CLOSED")
+CLOSING = [("stage", "Closing (cleanup)")]
+"""Issue 247: what the case shows while its finished stages' cleanup runs."""
 
 
 def send_back_outcome(task_id: str) -> str:
@@ -109,6 +112,11 @@ def event_message(event_key: str) -> str:
     return f"zm_{event_key}"
 
 
+def cleanup_process_key(main_key: str, stage_key: str) -> str:
+    """The process of a stage's cleanup steps (issue 247)."""
+    return f"{main_key}__{stage_key}__cleanup"
+
+
 def process_key(client_slug: str, flow_key: str) -> str:
     return f"zm_{client_slug.replace('-', '_')}__{flow_key}"
 
@@ -145,6 +153,9 @@ class _Compiler:
         """The stage being compiled, whose result an `end_stage` reject sets."""
         self.stage_dept = ""
         """Its department: a wait's follow-up task (issue 244) goes to it."""
+        self.cleans = False
+        """Issue 247: the flow being compiled has a stage with cleanup, so its closes and its
+        withdraw first undo the finished stages. Off otherwise: byte-identical output."""
         self.for_each_fields = {
             item.for_each
             for st in every
@@ -347,6 +358,7 @@ class _Compiler:
             elif isinstance(p, RolePerformer) and role_group(p.role) not in starters:
                 starters.append(role_group(p.role))
         p = Proc(key, flow.name, starters=starters or None)
+        self.cleans = any(isinstance(s, Stage) and s.cleanup for s in flow.stages)
         p.node(
             "start",
             "start",
@@ -366,12 +378,15 @@ class _Compiler:
         )
         if flow.controls is not None and flow.controls.withdraw is not None:
             # issue 220: an interrupting event subprocess; it cancels every running stage
+            withdrawn = [("stage", "Withdrawn"), ("case_status", "withdrawn")]
+            # issue 247: the finished stages' cleanup first; the case shows closing meanwhile
+            cleanup = {"sets": CLOSING + [("case_status", "closing")], "cleanup": withdrawn}
             p.node(
                 "withdraw",
                 "withdraw",
                 "Withdrawn",
                 message=withdraw_message(key),
-                sets=[("stage", "Withdrawn"), ("case_status", "withdrawn")],
+                **(cleanup if self.cleans else {"sets": withdrawn}),
             )
 
         start_form = self.wf.forms.get(flow.start.form)
@@ -440,7 +455,7 @@ class _Compiler:
                         host=f"call_{k}",
                         error=f"CLOSED_{inner.key}",
                     )
-                    p.flow(f"closed_{inner.key}", self.closed(inner))
+                    self.close(p, f"closed_{inner.key}", inner)
             else:
                 p.node(
                     f"call_{k}",
@@ -458,7 +473,9 @@ class _Compiler:
                     ],
                 )
                 p.node(f"closed_{k}", "boundary", "Closed", host=f"call_{k}", error="CLOSED")
-                p.flow(f"closed_{k}", self.closed(s, rethrow=in_sub))
+                self.close(p, f"closed_{k}", s, rethrow=in_sub)
+                if s.cleanup:
+                    self.cleanup_handler(p, key, s)
             if k in guarded:
                 assert isinstance(s, Stage) and s.run_if is not None
                 p.flow(f"run_{k}", f"call_{k}", f"${{{self.cond(s.run_if)}}}", hint=f"run_{k}")
@@ -479,6 +496,55 @@ class _Compiler:
             for s in sinks:
                 p.flow(out(s), last)
         return last
+
+    def close(self, p: Proc, boundary: str, stage: Stage, *, rethrow: bool = False) -> None:
+        """A close caught at `boundary` ends the case. In a flow with cleanup (issue 247) it is
+        thrown on as `CLOSING_<stage>` to an interrupting event subprocess, which cancels every
+        running stage (so no second close can end the case mid-cleanup), then throws
+        compensation: each finished stage's cleanup, and waits for them. Thrown there, the
+        compensation reaches the process scope, as the withdraw's does."""
+        if not self.cleans or rethrow:
+            p.flow(boundary, self.closed(stage, rethrow=rethrow))
+            return
+        k = stage.key
+        sets = CLOSING + [("case_status", f"closing:{k}")]
+        p.flow(boundary, End(f"Close in {stage.name}", error=f"CLOSING_{k}", sets=sets))
+        outer, p.scope = p.scope, p.node(f"close-{k}", "watch", f"Close in {stage.name}")
+        p.node(f"close-{k}-start", "start", "Closed", error=f"CLOSING_{k}")
+        p.node(f"close-{k}-cleanup", "compensate", "Clean up")  # a stage key has no "-"
+        p.flow(f"close-{k}-start", f"close-{k}-cleanup")
+        p.flow(
+            f"close-{k}-cleanup", replace(self.closed(stage), terminate=False), hint=f"close-{k}"
+        )
+        p.scope = outer
+
+    def cleanup_handler(self, p: Proc, key: str, stage: Stage) -> None:
+        """Issue 247: the stage's call activity gets a compensation boundary, whose handler calls
+        the stage's cleanup process. The engine starts a compensation handler in the closing
+        step's transaction, ignoring asyncBefore: the cleanup process's start is async instead."""
+        k = stage.key
+        handler = p.node(
+            f"cleanup-{k}",
+            "call",
+            f"Clean up {stage.name}",
+            called=cleanup_process_key(key, k),
+            for_compensation=True,
+        )
+        p.node(f"undo-{k}", "boundary", "Clean up", host=f"call_{k}", handler=handler)
+
+    def cleanup(self, flow: Flow, stage: Stage) -> Proc:
+        """A stage's cleanup steps, in order, as a process of their own (issue 247)."""
+        key = cleanup_process_key(process_key(self.slug, flow.key), stage.key)
+        p = Proc(key, f"Clean up {stage.name}", startable=False)
+        self.stage_key = stage.key
+        skips = {t.id for t in stage.cleanup if t.skip_if is not None}
+        # a job of its own (issue 261): a failing start is retried, then an incident, never a
+        # rollback of the reject or withdraw that closed the case
+        p.node("start", "start", "Start", async_before=True)
+        p.flow("start", self.entry(stage.cleanup[0]))
+        p.node("done", "end", "Done")
+        self.seq(p, stage.cleanup, "done", self.rule_fields(flow), skips)
+        return p
 
     @staticmethod
     def closed(stage: Stage, *, rethrow: bool = False) -> End:
@@ -1153,6 +1219,8 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             if isinstance(stage, Stage):
                 proc = c.stage(flow, stage)
                 add(proc)
+                if stage.cleanup:
+                    add(c.cleanup(flow, stage))
     read = {f for fl in wf.flows for f in c.rule_fields(fl)}
     for ev in wf.events:  # issue 244: a delivery's routing values, as a form's (D5)
         c.routing[f"event:{ev.key}"] = [s.field for s in ev.sets if s.field in read]

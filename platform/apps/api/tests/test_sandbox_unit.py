@@ -179,6 +179,21 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
 
 
+def test_explain_reads_a_stages_cleanup() -> None:
+    """Issue 247: the steps that undo a stage's work if the case closes after it."""
+    who = {"department": "bd", "level": 1}
+    refund = {"id": "refund", "name": "Refund deposit", "performer": who}
+    stage = {"key": "loi", "name": "LOI", "department": "bd", "cleanup": [refund]}
+    stage["tasks"] = [{"id": "sign", "name": "Sign", "performer": who}]
+    flow = {"key": "f", "name": "Sites", "start": {"performers": [who]}, "stages": [stage]}
+    wf = {"flows": [flow], "org": {"departments": [{"key": "bd", "name": "BD"}]}}
+    text = sandbox.explain(wf, "f")
+    assert (
+        "  If the case closes or is withdrawn after this stage, first clean up:\n"
+        "    - Refund deposit: BD L1"
+    ) in text
+
+
 class FakeEngine:
     """Just enough engine for `simulate`: bd_review_draft is open, completing it opens
     bd_site_details; one stage start waits as a job, one timer is due."""

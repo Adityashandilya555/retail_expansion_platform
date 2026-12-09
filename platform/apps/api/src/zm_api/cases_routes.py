@@ -63,7 +63,7 @@ class CaseRow(_Model):
     flow: str
     title: str
     """The case's first text start field (e.g. the site's name), else its code."""
-    status: Literal["open", "completed", "closed", "withdrawn"]
+    status: Literal["open", "closing", "completed", "closed", "withdrawn"]
     stages: list[StageOut]
     fields: dict[str, Any]
     """Start-form values, without fields hidden from the user's level."""
@@ -234,7 +234,7 @@ async def list_cases(
     uid: Viewer,
     response: Response,
     flow: str | None = None,
-    status: Literal["open", "completed", "closed", "withdrawn"] | None = None,
+    status: Literal["open", "closing", "completed", "closed", "withdrawn"] | None = None,
     status_key: str | None = None,
 ) -> list[CaseRow]:
     """Every case of the client (newest first, up to 500) with its stage states. `status` is the

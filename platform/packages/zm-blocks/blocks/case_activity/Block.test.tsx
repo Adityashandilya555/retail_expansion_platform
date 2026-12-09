@@ -39,6 +39,18 @@ test("a stage the close cut short reads closed", async () => {
   expect(titles(await items())).toEqual(["Site created", "Legal closed"]);
 });
 
+test("issue 247: a finished stage's cleanup reads as its own start and end", async () => {
+  const closing = sampleCase({
+    events: [
+      { kind: "created", at: "2026-10-18T09:00:00Z", by: "u-bd2", by_name: null },
+      { kind: "cleanup_started", at: "2026-10-19T09:00:00Z", stage: "legal" },
+      { kind: "cleanup_done", at: "2026-10-19T10:00:00Z", stage: "legal" },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => closing } });
+  expect(titles(await items())).toEqual(["Site created", "Cleanup of Legal started", "Cleanup of Legal done"]);
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(activityPage, { path: PATH, routes, scheme });
   await items();

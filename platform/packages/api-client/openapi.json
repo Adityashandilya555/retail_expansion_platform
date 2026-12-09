@@ -1026,6 +1026,7 @@
           "status": {
             "enum": [
               "open",
+              "closing",
               "completed",
               "closed",
               "withdrawn"
@@ -1205,6 +1206,7 @@
           "status": {
             "enum": [
               "open",
+              "closing",
               "completed",
               "closed",
               "withdrawn"
@@ -2862,6 +2864,8 @@
               "stage_started",
               "stage_done",
               "stage_closed",
+              "cleanup_started",
+              "cleanup_done",
               "submitted",
               "reassigned",
               "repaired",
@@ -5529,6 +5533,15 @@
             "title": "Cancels",
             "type": "array"
           },
+          "notes": {
+            "default": [],
+            "description": "What the repair means for the stages' cleanup (issue 247).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
           "starts": {
             "description": "The stages that would start.",
             "items": {
@@ -8098,6 +8111,7 @@
                 {
                   "enum": [
                     "open",
+                    "closing",
                     "completed",
                     "closed",
                     "withdrawn"

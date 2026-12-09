@@ -68,11 +68,19 @@ class FakeDb:
 
 
 class Engine:
-    def __init__(self, *, ended: bool = False, correlates: bool = True, held: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        ended: bool = False,
+        correlates: bool = True,
+        held: bool = False,
+        status: str = "open",
+    ) -> None:
         self.instances = (
             [] if ended else [{"id": "pi-2", "suspended": held}, {"id": "pi-1", "suspended": held}]
         )
         self.correlates = correlates
+        self.status = status
         self.calls: list[tuple[Any, ...]] = []
 
         self.late: dict[str, Any] | None = None
@@ -85,6 +93,10 @@ class Engine:
             self.instances.append(self.late)
             self.late = None
         return found
+
+    async def history_variables(self, ids: list[str], names: list[str]) -> list[dict]:
+        assert ids == ["pi-1"] and names == ["case_status"]
+        return [{"processInstanceId": "pi-1", "name": "case_status", "value": self.status}]
 
     async def suspend(self, instance: str, suspended: bool) -> None:
         self.calls.append(("suspend", instance, suspended))
@@ -293,3 +305,16 @@ def test_a_reason_is_at_most_1000_characters() -> None:
     with pytest.raises(ValidationError):
         case_controls.HoldIn(reason="x" * 1001)
     assert case_controls.WithdrawIn(reason="x" * 1000).reason
+
+
+def test_a_closing_case_cant_be_withdrawn_or_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it."""
+    for status in ("closing:legal", "closing"):
+        ctx = world(monkeypatch, engine=Engine(status=status))
+        with pytest.raises(Conflict, match="cleanup"):
+            asyncio.run(
+                case_controls.withdraw(ctx, ASHA, "MX-0001", case_controls.WithdrawIn(reason="x"))
+            )
+        with pytest.raises(Conflict, match="cleanup"):
+            asyncio.run(case_controls.hold_case(ctx, CASE, None, None))
+        assert ctx.operaton.calls == [] and ctx.db.writes == []
