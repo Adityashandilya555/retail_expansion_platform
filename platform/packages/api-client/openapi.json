@@ -10162,7 +10162,7 @@
     },
     "/hooks/{client}/{event}": {
       "post": {
-        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of the body, hex>`, or `Authorization: Bearer\n<secret>`. `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is\nignored.",
+        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, send it again.",
         "operationId": "receive_hooks__client___event__post",
         "parameters": [
           {
@@ -11982,9 +11982,62 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/events/deliveries/{delivery}/deliver": {
+      "post": {
+        "description": "Deliver an unmatched delivery again, from its stored payload: once its case resumed, or\nreached the wait (a sender that came early). 404: no such delivery, or its event is no\nlonger in the live release; 409: it isn't unmatched (or is being delivered now).",
+        "operationId": "deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "delivery",
+            "required": true,
+            "schema": {
+              "title": "Delivery",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Deliver Again",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/events/{key}/secret": {
       "put": {
-        "description": "Set (or replace) the event's secret; the sender must use the new one from now on.",
+        "description": "Set (or replace) the event's secret; the sender must use the new one from now on. An\nevent's secret is kept by its key: a later release's event of the same key takes it too.",
         "operationId": "put_secret_owner_clients__client_id__events__key__secret_put",
         "parameters": [
           {

@@ -65,8 +65,8 @@ function SetSecret({ clientId, event }: { clientId: string; event: WebhookOut })
           />
           <Text size="sm" c="dimmed">
             {kind === "hmac"
-              ? "The sender signs each body: X-Zm-Signature: sha256=<HMAC-SHA256 of the body, hex>."
-              : "The sender sends Authorization: Bearer <secret>, for systems that can't sign."}
+              ? "The sender signs each delivery: X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\", hex>, with X-Zm-Timestamp the Unix time (within five minutes)."
+              : "The sender sends Authorization: Bearer <secret>, for systems that can't sign. A captured delivery can be replayed: prefer a signature."}
           </Text>
           <PasswordInput label="Secret" description="16 to 256 characters; not shown again" value={secret} onChange={(e) => setSecret(e.currentTarget.value)} error={refused} />
           <Group justify="flex-end">
@@ -80,6 +80,36 @@ function SetSecret({ clientId, event }: { clientId: string; event: WebhookOut })
         </Stack>
       </Modal>
     </>
+  );
+}
+
+type DeliveryOut = components["schemas"]["DeliveryOut"];
+
+/** Deliver an unmatched delivery again: once its case resumed, or reached the wait. */
+function DeliverAgain({ clientId, delivery }: { clientId: string; delivery: DeliveryOut }) {
+  const queries = useQueryClient();
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    setSending(true);
+    try {
+      const { data, error, response } = await api.POST("/owner/clients/{client_id}/events/deliveries/{delivery}/deliver", {
+        params: { path: { client_id: clientId, delivery: delivery.id } },
+      });
+      if (!response.ok) {
+        notifyError(error?.detail ?? "Couldn't deliver it again.");
+        return;
+      }
+      if (data?.status === "matched") notifyInfo("Delivered", `${delivery.case_code ?? "The case"} took it.`);
+      else notifyInfo("Still unmatched", "Nothing of the case waits for it yet.");
+      await queries.invalidateQueries({ queryKey: ["events", clientId, "deliveries"] });
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <Button variant="default" size="compact-sm" loading={sending} onClick={() => void send()}>
+      Deliver again
+    </Button>
   );
 }
 
@@ -124,6 +154,7 @@ export function Events({ clientId }: { clientId: string }) {
           { key: "event", header: "Event", render: (d) => d.event },
           { key: "case_code", header: "Case", render: (d) => d.case_code ?? "none in the payload" },
           { key: "reason", header: "Why", render: (d) => d.reason ?? d.status },
+          { key: "again", header: "", render: (d) => (d.status === "unmatched" ? <DeliverAgain clientId={clientId} delivery={d} /> : null) },
         ]}
       />
     </Stack>

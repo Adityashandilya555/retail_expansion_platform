@@ -578,7 +578,7 @@ def _items(
                 if w.get("timeout"):
                     on = w["on_timeout"]
                     then = (
-                        "a follow-up task, then waits again"
+                        "a follow-up task each time, while it still waits for the event"
                         if on == "remind"
                         else "the case closes"
                         if on == "close_case"

@@ -29,6 +29,8 @@ Where every secret lives, who reads it, and how to rotate it, plus the recurring
 | `service_account_password_next` | a rotation's new password, only while one is unfinished | `rotate-service-account` |
 | `supabase_ref`, `pooler_host`, `project_name`, `storage_url`, `storage_public_url`, `deploy_pending` | not secrets, kept readable in errors | worker, api |
 
+Each client's vault also seals each **webhook secret** (`app.event_secrets`, issue 244): `reseal` moves them too, client by client, after the registry (a client whose vault it can't reach or whose secret neither key opens is named, and the command exits 1). One that no longer opens shows as "Not set" in the console, and its webhook refuses deliveries (401) until the owner sets it again.
+
 Each client's vault also seals each **unsent invite token** (`app.invites.sealed`) until the worker emails it. `reseal` doesn't touch them: one sealed under a key that is gone is counted `unsent`, and the person is invited again.
 
 ### Vercel and GitHub

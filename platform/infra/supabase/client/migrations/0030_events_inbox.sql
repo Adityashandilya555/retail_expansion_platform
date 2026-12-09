@@ -6,7 +6,6 @@
 create table app.event_secrets (
   event_key  text primary key,
   sealed     bytea not null,
-  updated_by uuid,
   updated_at timestamptz not null default now()
 );
 

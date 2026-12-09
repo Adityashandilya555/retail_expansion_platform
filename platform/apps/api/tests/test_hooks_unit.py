@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import time
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from zm_api import cases, hooks, releases, secrets, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
+from zm_api.operaton import OperatonError
 
 SECRET = "s" * 32
 SYSTEM, ASHA = uuid.uuid4(), uuid.uuid4()
@@ -59,8 +61,10 @@ WORKFLOW: dict[str, Any] = {
         }
     ],
 }
-ROUTING = {"review": ["vendor_signed_on"]}
-"""Only the date routes: the note stays with us (D5)."""
+ROUTING = {"event:vendor_signed": ["vendor_signed_on"], "review": ["note"]}
+"""As the compiler writes it (`test_events.test_an_event_sends_the_fields_a_rule_reads`): the
+event's own list names only the date a rule reads; the note stays with us (D5), though a task's
+list names it."""
 
 
 class Res:
@@ -70,7 +74,7 @@ class Res:
     def scalar_one_or_none(self) -> Any:
         return self.value
 
-    scalar_one = scalar_one_or_none
+    scalar_one = one_or_none = scalar_one_or_none
 
     def one(self) -> Any:
         return self.value
@@ -85,7 +89,9 @@ class FakeDb:
         self.inbox: dict[tuple[str, str], dict[str, Any]] = {}
         self.submissions: dict[uuid.UUID, dict[str, Any]] = {}
         self.values: list[dict[str, Any]] = []
+        self.ids = 0
         self.admin = False
+        self.control: str | None = None  # the case's last hold or resume
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -102,16 +108,33 @@ class FakeDb:
                 if "select event_key, sealed, updated_at" in sql:
                     row = SimpleNamespace(event_key="vendor_signed", sealed=db.box, updated_at=None)
                     return Res(rows=[row] if db.box else [])
+                if "set status = 'received'" in sql:  # an owner's "Deliver again" claims it
+                    row = db.row(params["id"])
+                    if row is None or row["status"] != "unmatched":
+                        return Res(None)
+                    row["status"] = "received"
+                    return Res(SimpleNamespace(event_key=row["k"], payload=row["p"]))
+                if "set status = 'unmatched' where id" in sql:
+                    db.row(params["id"])["status"] = "unmatched"  # type: ignore[index]
+                    return Res()
+                if "select 1 from app.events_inbox" in sql:
+                    return Res(1 if db.row(params["id"]) else None)
+                if "delete from app.events_inbox" in sql:
+                    db.inbox = {k: r for k, r in db.inbox.items() if r["id"] != params["id"]}
+                    return Res()
+                if "from app.case_controls" in sql:
+                    return Res(db.control)
                 if "from app.events_inbox" in sql:
                     return Res(rows=list(db.inbox.values()))
                 if "insert into app.events_inbox" in sql:
                     key = (params["k"], params["d"])
                     if key in db.inbox:
                         return Res(None)
-                    db.inbox[key] = {**params, "id": len(db.inbox) + 1, "status": "received"}
+                    db.ids += 1
+                    db.inbox[key] = {**params, "id": db.ids, "status": "received"}
                     return Res(db.inbox[key]["id"])
                 if "update app.events_inbox" in sql:
-                    row = next(r for r in db.inbox.values() if r["id"] == params["id"])
+                    row = db.row(params["id"])
                     row.update(status=params["s"], reason=params["r"], submission=params["sub"])
                     return Res()
                 if "from app.users where is_system" in sql:
@@ -138,13 +161,19 @@ class FakeDb:
 
     begin = connect
 
+    def row(self, row_id: int) -> dict[str, Any] | None:
+        return next((r for r in self.inbox.values() if r["id"] == row_id), None)
+
 
 class Engine:
     def __init__(self, takes: int = 1) -> None:
         self.takes, self.calls = takes, []
+        self.error: Exception | None = None
 
     async def correlate_all(self, message: str, key: str, values: dict[str, Any]) -> int:
         self.calls.append((message, key, values))
+        if self.error is not None:
+            raise self.error
         return self.takes
 
     async def aclose(self) -> None:
@@ -180,11 +209,17 @@ class Resolver:
         pass
 
 
+def signature(raw: bytes, delivery: str = "", stamp: str = "", secret: str = SECRET) -> str:
+    content = hooks.signed_content(stamp or str(int(time.time())), delivery, raw)
+    return "sha256=" + hmac.new(secret.encode(), content, hashlib.sha256).hexdigest()
+
+
 def post(ctx: Any, body: Any, *, sign: str | None = SECRET, **headers: str) -> Any:
     raw = json.dumps(body).encode()
     if sign is not None:
-        mac = hmac.new(sign.encode(), raw, hashlib.sha256).hexdigest()
-        headers.setdefault("X-Zm-Signature", f"sha256={mac}")
+        stamp = headers.setdefault("X-Zm-Timestamp", str(int(time.time())))
+        mac = signature(raw, headers.get("X-Zm-Delivery", ""), stamp, sign)
+        headers.setdefault("X-Zm-Signature", mac)
     with TestClient(create_app(Resolver(ctx))) as http:  # type: ignore[arg-type]
         return http.post(
             "/hooks/acme/vendor_signed",
@@ -204,7 +239,7 @@ def test_a_signed_delivery_saves_the_values_as_the_system_user_then_moves_the_ca
     assert answer.json() == {"status": "matched"}
     (sub,) = ctx.db.submissions.values()
     assert sub["by"] == SYSTEM and sub["tdk"] == "event:vendor_signed"
-    assert sub["src"] == "event:vendor_signed:d1"
+    assert sub["src"].startswith("event:vendor_signed:1:")
     assert {v["f"]: v["v"] for v in ctx.db.values} == {
         "vendor_signed_on": "2026-12-01",
         "note": "via e-sign",
@@ -241,11 +276,41 @@ def test_a_bearer_token_for_senders_that_cant_sign() -> None:
     assert post(ctx, SIGNED, sign=None, Authorization="Bearer nope").status_code == 401
 
 
-def test_no_secret_no_client_or_no_event_is_404() -> None:
-    assert post(context(None), SIGNED).status_code == 404
+def test_no_client_is_404_no_secret_or_no_event_401() -> None:
+    assert post(context(None), SIGNED).status_code == 401  # not told apart from a bad signature
     with TestClient(create_app(Resolver(context(HMAC)))) as http:  # type: ignore[arg-type]
         assert http.post("/hooks/other/vendor_signed", json={}).status_code == 404
-        assert http.post("/hooks/acme/nope", json={}).status_code == 404
+        assert http.post("/hooks/acme/nope", json={}).status_code == 401
+
+
+def test_a_replay_under_a_new_id_or_an_old_timestamp_is_401() -> None:
+    ctx = context(HMAC)
+    raw = json.dumps(SIGNED).encode()
+    stamp = str(int(time.time()))
+    first = {
+        "X-Zm-Delivery": "d1",
+        "X-Zm-Timestamp": stamp,
+        "X-Zm-Signature": signature(raw, "d1", stamp),
+    }
+    assert post(ctx, SIGNED, sign=None, **first).status_code == 202
+    replayed = {**first, "X-Zm-Delivery": "attacker-1"}  # the id is signed too
+    assert post(ctx, SIGNED, sign=None, **replayed).status_code == 401
+    old = str(int(time.time()) - hooks.SKEW - 60)
+    late = {
+        "X-Zm-Delivery": "d2",
+        "X-Zm-Timestamp": old,
+        "X-Zm-Signature": signature(raw, "d2", old),
+    }
+    assert post(ctx, SIGNED, sign=None, **late).status_code == 401
+    assert len(ctx.operaton.calls) == 1
+
+
+def test_an_upper_case_signature_is_the_same_signature() -> None:
+    raw = json.dumps(SIGNED).encode()
+    stamp = str(int(time.time()))
+    loud = signature(raw, "d1", stamp).upper().replace("SHA256=", "sha256=")
+    headers = {"X-Zm-Delivery": "d1", "X-Zm-Timestamp": stamp, "X-Zm-Signature": loud}
+    assert post(context(HMAC), SIGNED, sign=None, **headers).status_code == 202
 
 
 def test_a_case_not_waiting_is_202_and_kept_unmatched() -> None:
@@ -255,6 +320,32 @@ def test_a_case_not_waiting_is_202_and_kept_unmatched() -> None:
     assert ctx.db.submissions == {} and ctx.db.values == []  # the values went again
     row = ctx.db.inbox["vendor_signed", "d1"]
     assert row["status"] == "unmatched" and row["reason"] == hooks.NOTHING_WAITS
+
+
+def test_an_engine_outage_is_503_keeps_the_values_and_lets_the_sender_retry() -> None:
+    ctx = context(HMAC)
+    ctx.operaton.error = OperatonError("correlate_all", None, None)  # unreachable or timed out
+    answer = post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"})
+    assert answer.status_code == 503
+    assert ctx.db.inbox == {}  # forgotten: the retry is no duplicate
+    assert len(ctx.db.submissions) == 1  # the engine may have taken it: its values stay
+    ctx.operaton.error = None
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "matched"}
+
+
+def test_an_engine_refusal_is_unmatched() -> None:
+    ctx = context(HMAC)
+    ctx.operaton.error = OperatonError("correlate_all", 400, "InvalidRequestException")
+    assert post(ctx, SIGNED).json() == {"status": "unmatched"}
+    assert ctx.db.submissions == {}
+
+
+def test_a_held_case_is_unmatched_with_its_own_reason() -> None:
+    ctx = context(HMAC)
+    ctx.db.control = "hold"
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "unmatched"}
+    assert ctx.db.inbox["vendor_signed", "d1"]["reason"] == hooks.HELD
+    assert ctx.operaton.calls == []
 
 
 def test_an_unknown_case_is_202_and_unmatched_without_the_engine() -> None:
@@ -276,6 +367,20 @@ def test_a_value_its_field_refuses_is_422_and_stores_nothing() -> None:
 def test_a_delivery_too_large_is_refused() -> None:
     big = {"data": {**SIGNED["data"], "note": "x" * hooks.MAX_BYTES}}
     assert post(context(HMAC), big).status_code == 422
+
+
+def test_a_chunked_delivery_is_refused_once_too_large_not_after_reading_it_all() -> None:
+    read = []
+
+    async def chunks() -> Any:
+        for _ in range(64):  # 4 MiB, no Content-Length
+            read.append(1)
+            yield b"x" * 65536
+
+    request = SimpleNamespace(headers={}, stream=chunks)
+    with pytest.raises(hooks.UnprocessableContent):
+        asyncio.run(hooks._read(request))  # type: ignore[arg-type]
+    assert len(read) == 2  # stopped at the chunk that passed the limit
 
 
 def test_paths_into_the_payload() -> None:
@@ -371,6 +476,40 @@ def test_the_owner_sets_a_secret_sealed_and_never_reads_it_back() -> None:
         asyncio.run(hooks.put_secret(owner, "nope", body, ctx))
 
 
+def test_a_secret_that_no_longer_opens_shows_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = context(HMAC)
+    from cryptography.fernet import Fernet
+
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY_PREVIOUS", raising=False)
+    (event,) = asyncio.run(hooks.list_events(uuid.uuid4(), ctx))
+    assert event.secret_kind is None
+    assert post(ctx, SIGNED).status_code == 401  # not a 500
+
+
+def test_the_owner_delivers_an_unmatched_delivery_again() -> None:
+    ctx = context(HMAC, takes=0)
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "unmatched"}
+    owner = uuid.uuid4()
+    ctx.operaton.takes = 1  # the case reached its wait since
+    assert asyncio.run(hooks.deliver_again(owner, 1, ctx)).status == "matched"
+    assert ctx.db.inbox["vendor_signed", "d1"]["status"] == "matched"
+    assert len(ctx.db.submissions) == 1
+    with pytest.raises(Conflict):  # only an unmatched one
+        asyncio.run(hooks.deliver_again(owner, 1, ctx))
+    with pytest.raises(NotFound):
+        asyncio.run(hooks.deliver_again(owner, 99, ctx))
+
+
+def test_a_failed_delivery_again_stays_unmatched() -> None:
+    ctx = context(HMAC, takes=0)
+    post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"})
+    ctx.operaton.error = OperatonError("correlate_all", 502, None)
+    with pytest.raises(Exception, match="unavailable"):
+        asyncio.run(hooks.deliver_again(uuid.uuid4(), 1, ctx))
+    assert ctx.db.inbox["vendor_signed", "d1"]["status"] == "unmatched"
+
+
 def test_a_waits_follow_up_task_belongs_to_its_stage() -> None:
     assert tasks.stage_of(WORKFLOW, "w__remind")["key"] == "legal"  # type: ignore[index]
     assert tasks.stage_of(WORKFLOW, "w") is None  # a wait itself is no task
@@ -380,5 +519,12 @@ def test_too_many_deliveries_from_one_address_are_429(monkeypatch: pytest.Monkey
     monkeypatch.setattr(hooks, "RATE", (1, 60.0))
     ctx = context(HMAC)
     with TestClient(create_app(Resolver(ctx))) as http:  # type: ignore[arg-type]
-        assert http.post("/hooks/acme/nope", json={}).status_code == 404
+        assert http.post("/hooks/other/x", json={}).status_code == 404  # no client: not counted
+        assert http.post("/hooks/acme/nope", json={}).status_code == 401
         assert http.post("/hooks/acme/nope", json={}).status_code == 429
+    assert list(http.app.state.hook_limit._hits) == ["acme testclient"]
+
+
+def test_a_case_starts_with_its_events_fields_null() -> None:
+    """The event's own routing list seeds the case, as a form's does; not other tasks' lists."""
+    assert tasks.flow_routing_names(ROUTING, WORKFLOW["flows"][0]) == {"vendor_signed_on"}

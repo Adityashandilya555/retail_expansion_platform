@@ -669,5 +669,5 @@ def test_explain_reads_a_wait_for_an_event() -> None:
         "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
         " P14D, then goes to Check",
         "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
-        " P14D, then a follow-up task, then waits again",
+        " P14D, then a follow-up task each time, while it still waits for the event",
     ]

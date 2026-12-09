@@ -1335,7 +1335,8 @@ def test_an_event_before_its_timeout_moves_the_case_on(rest, deploy) -> None:
 
 def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
     """Issue 244: the timer fires first (executed early here), so the follow-up task opens; done,
-    the stage waits again, and a later event still moves it on."""
+    another timeout starts. The event stays armed throughout: one that comes while a follow-up is
+    open moves the case on and cancels the follow-up."""
     from .test_events import waiting
 
     release = compile(doc(waiting(timeout="P14D", on_timeout="remind")), f"t{uuid.uuid4().hex[:6]}")
@@ -1357,8 +1358,10 @@ def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
     (job,) = eventually(timers, lambda jobs: len(jobs) == 1)
     assert rest.post(f"/job/{job['id']}/execute").status_code == 204
     assert eventually(lambda: _open_keys(rest, business_key)) == ["signed__remind"]
-    assert _signed(rest, business_key) == []  # the follow-up is open: nothing waits now
     complete(rest, business_key, "signed__remind")
-    eventually(timers, lambda jobs: len(jobs) == 1)  # waiting again, a new timer
-    assert len(eventually(lambda: _signed(rest, business_key))) == 1
+    (job,) = eventually(timers, lambda jobs: len(jobs) == 1)  # another timeout
+    assert rest.post(f"/job/{job['id']}/execute").status_code == 204
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["signed__remind"]
+    assert len(_signed(rest, business_key)) == 1  # the follow-up is open, the event still waits
     assert eventually(lambda: _open_keys(rest, business_key)) == ["legal_review"]
+    assert timers() == []

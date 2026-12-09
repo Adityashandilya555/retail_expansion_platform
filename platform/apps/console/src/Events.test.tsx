@@ -29,6 +29,7 @@ function draw(events: unknown[]) {
       const path = new URL(r.url).pathname;
       sent.push({ method: r.method, path, body: r.method === "PUT" ? await r.clone().json() : null });
       if (r.method === "PUT") return new Response(null, { status: 204 });
+      if (r.method === "POST") return json({ status: "matched" });
       return json(path.endsWith("/deliveries") ? [UNMATCHED] : events);
     }),
   );
@@ -65,4 +66,13 @@ test("no events, no section", async () => {
   const sent = draw([]);
   await waitFor(() => expect(sent.length).toBeGreaterThan(0));
   expect(screen.queryByText("Events from outside")).toBeNull();
+});
+
+test("an unmatched delivery is delivered again", async () => {
+  const sent = draw([EVENT]);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Deliver again" }));
+  await waitFor(() => expect(sent.some((s) => s.method === "POST")).toBe(true));
+  expect(sent.find((s) => s.method === "POST")?.path).toBe(`/owner/clients/${CLIENT}/events/deliveries/1/deliver`);
+  expect(await screen.findByText("Delivered")).toBeDefined();
 });

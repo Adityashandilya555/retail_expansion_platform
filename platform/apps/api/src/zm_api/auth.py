@@ -71,8 +71,15 @@ class RateLimit:
         self._limit, self._window, self._clock = limit, window, clock
         self._hits: dict[str, deque[float]] = {}
 
+    MAX_KEYS = 10_000
+    """Past this many keys, those with no hit in the window are dropped (spoofed or random keys
+    can't grow the map without bound)."""
+
     def allow(self, key: str) -> bool:
         now = self._clock()
+        if len(self._hits) >= self.MAX_KEYS:
+            window = self._window
+            self._hits = {k: h for k, h in self._hits.items() if h and now - h[-1] < window}
         hits = self._hits.setdefault(key, deque())
         while hits and now - hits[0] >= self._window:
             hits.popleft()

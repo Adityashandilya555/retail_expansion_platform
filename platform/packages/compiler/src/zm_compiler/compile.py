@@ -734,6 +734,9 @@ class _Compiler:
             p.flow(sid, nxt)
             return
         label = next(e.label for e in self.wf.events if e.key == w.event)
+        if w.on_timeout == "remind":
+            self.wait_remind(p, step, label, message, nxt)
+            return
         p.node(sid, "evgw", step.name)
         got = p.node(f"{sid}__event", "message", label, message=message)
         late = p.node(f"{sid}__timeout", "timer", "Timed out", duration=w.timeout)
@@ -743,17 +746,34 @@ class _Compiler:
         on = w.on_timeout
         if on == "close_case":
             p.flow(late, CLOSED)
-        elif on == "remind":  # a follow-up for the stage's department, then wait again
-            rid = f"{sid}__remind"
-            groups = ",".join(self.groups_for(self.stage_dept, 1, True))
-            p.node(rid, "task", f"Follow up: {step.name}", form=form_key(rid), groups=groups)
-            self.forms[rid] = build_form(self.wf, None, outcome_var=None, outcomes=[], show=[])
-            self.routing[rid] = []
-            p.flow(late, rid)
-            p.flow(rid, sid)
         else:
             assert isinstance(on, TimeoutTo)  # a step of the stage, as a route's `to`
             p.flow(late, f"{on.to}_skip" if on.to in skips else on.to)
+
+    def wait_remind(self, p: Proc, step: WaitStep, label: str, message: str, nxt: str) -> None:
+        """`on_timeout: remind`: an embedded sub-process whose message catch stays armed while a
+        lane beside it gives the stage's department a follow-up each timeout. The event ends
+        the sub-process (a terminate end, which cancels an open follow-up too)."""
+        sid, timeout = step.id, step.wait.timeout
+        p.node(sid, "sub", step.name)
+        outer, p.scope = p.scope, sid
+        p.node(f"{sid}__start", "start", "Wait")
+        p.node(f"{sid}__split", "par")
+        got = p.node(f"{sid}__event", "message", label, message=message)
+        late = p.node(f"{sid}__timeout", "timer", "Timed out", duration=timeout)
+        rid = f"{sid}__remind"
+        groups = ",".join(self.groups_for(self.stage_dept, 1, True))
+        p.node(rid, "task", f"Follow up: {step.name}", form=form_key(rid), groups=groups)
+        self.forms[rid] = build_form(self.wf, None, outcome_var=None, outcomes=[], show=[])
+        self.routing[rid] = []
+        p.flow(f"{sid}__start", f"{sid}__split")
+        p.flow(f"{sid}__split", got)
+        p.flow(f"{sid}__split", late)
+        p.flow(got, End("Received", terminate=True))
+        p.flow(late, rid)
+        p.flow(rid, late)  # followed up: wait another timeout
+        p.scope = outer
+        p.flow(sid, nxt)
 
     def task(
         self,
@@ -1113,6 +1133,9 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             if isinstance(stage, Stage):
                 proc = c.stage(flow, stage)
                 add(proc)
+    read = {f for fl in wf.flows for f in c.rule_fields(fl)}
+    for ev in wf.events:  # issue 244: a delivery's routing values, as a form's (D5)
+        c.routing[f"event:{ev.key}"] = [s.field for s in ev.sets if s.field in read]
     used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
     for sub_key, sub in wf.subflows.items():
         if sub_key not in used:

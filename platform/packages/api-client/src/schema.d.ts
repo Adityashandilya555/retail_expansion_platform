@@ -1121,9 +1121,10 @@ export interface paths {
         /**
          * Receive
          * @description A delivery of an event from another system (issue 244). Authenticated by the event's
-         *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of the body, hex>`, or `Authorization: Bearer
-         *     <secret>`. `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is
-         *     ignored.
+         *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
+         *     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
+         *     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
+         *     the engine was unavailable, send it again.
          */
         post: operations["receive_hooks__client___event__post"];
         delete?: never;
@@ -1740,6 +1741,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/events/deliveries/{delivery}/deliver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver Again
+         * @description Deliver an unmatched delivery again, from its stored payload: once its case resumed, or
+         *     reached the wait (a sender that came early). 404: no such delivery, or its event is no
+         *     longer in the live release; 409: it isn't unmatched (or is being delivered now).
+         */
+        post: operations["deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/events/{key}/secret": {
         parameters: {
             query?: never;
@@ -1750,7 +1773,8 @@ export interface paths {
         get?: never;
         /**
          * Put Secret
-         * @description Set (or replace) the event's secret; the sender must use the new one from now on.
+         * @description Set (or replace) the event's secret; the sender must use the new one from now on. An
+         *     event's secret is kept by its key: a later release's event of the same key takes it too.
          */
         put: operations["put_secret_owner_clients__client_id__events__key__secret_put"];
         post?: never;
@@ -7909,6 +7933,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeliveryOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                delivery: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

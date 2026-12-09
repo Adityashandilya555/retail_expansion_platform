@@ -210,6 +210,13 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     failing, and a later form that leaves it out doesn't overwrite it."""
     ids = {t["id"] for t in _flow_tasks(flow)}
     ids |= {i["id"] for st in flow["stages"] for i in steps_in(st["tasks"]) if "start_case" in i}
+    # issue 244: a wait's event fills fields as a form would
+    ids |= {
+        f"event:{e}"
+        for st in flow["stages"]
+        for i in steps_in(st["tasks"])
+        if (e := (i.get("wait") or {}).get("event"))
+    }
     names: set[str] = set()
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:

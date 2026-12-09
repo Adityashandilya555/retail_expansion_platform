@@ -223,3 +223,13 @@ def test_the_system_user_cannot_sign_in(
     assert refused.json() | {"request_id": 0} == wrong.json() | {"request_id": 0}  # the same 401
     user.update(password_hash=None)  # as the migration inserts it
     assert api.post("/auth/login", json=body).status_code == 401
+
+
+def test_rate_limit_drops_idle_keys_past_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(RateLimit, "MAX_KEYS", 3)
+    now = [0.0]
+    limit = RateLimit(10, 60.0, clock=lambda: now[0])
+    for key in "abc":
+        limit.allow(key)
+    now[0] = 61.0
+    assert limit.allow("d") and list(limit._hits) == ["d"]  # a, b and c had no hit in the window

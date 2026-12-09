@@ -3,7 +3,7 @@ cloud client's Data API, and move the sealed registry to a new key. Runbook: doc
 
     zm-worker rotate-service-account <slug> | --all
     zm-worker check-exposure [--quiet]
-    zm-worker reseal
+    zm-worker reseal      (also each ready client's webhook secrets, issue 244)
 """
 
 import argparse
@@ -23,6 +23,7 @@ from zm_api.context import SERVICE_ACCOUNT
 from zm_worker.dsn import libpq
 from zm_worker.provision import railway, supabase
 from zm_worker.provision.runner import Context, Settings, open_context, password, redact
+from zm_worker.vault_migrate import ready_clients
 
 log = logging.getLogger("zm_worker.security")
 
@@ -225,6 +226,34 @@ def reseal(conn: psycopg.Connection) -> list[str]:
     return failed
 
 
+def reseal_events(
+    clients: list[tuple[str, bytes | None]], connect: Callable[[str], Any] | None = None
+) -> list[str]:
+    """Issue 244: every ready client's webhook secrets (`app.event_secrets` in its own vault),
+    moved the same way, one transaction a client; the slugs whose vault can't be reached or
+    whose secrets open with neither key (left as they are)."""
+    connect = connect or (lambda dsn: psycopg.connect(libpq(dsn), autocommit=True))
+    failed: list[str] = []
+    for slug, box in clients:
+        try:
+            dsn = (sealed.unseal(box) if box else {}).get("zm_api_dsn")
+            if not dsn:
+                continue  # no vault in the registry
+            with connect(dsn) as conn, conn.transaction():
+                rows = conn.execute(
+                    "select event_key, sealed from app.event_secrets for update"
+                ).fetchall()
+                for key, secret in rows:
+                    conn.execute(
+                        "update app.event_secrets set sealed = %s where event_key = %s",
+                        (sealed.rotate(bytes(secret)), key),
+                    )
+        except Exception as exc:  # only its type: a connection error names the host and role
+            log.error("event secrets not resealed (%s)", type(exc).__name__, extra={"client": slug})
+            failed.append(slug)
+    return failed
+
+
 # --- commands ---------------------------------------------------------------------------------
 
 
@@ -277,5 +306,6 @@ def cli(command: str, argv: list[str]) -> None:
         _need(parser, "PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
         with psycopg.connect(libpq(os.environ["PLATFORM_DATABASE_URL"]), autocommit=True) as conn:
             failed = reseal(conn)
+        failed += reseal_events(ready_clients(os.environ["PLATFORM_DATABASE_URL"]))
     if failed:
         sys.exit(1)

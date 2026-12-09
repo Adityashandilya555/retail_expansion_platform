@@ -69,7 +69,7 @@ def test_with_a_timeout_whichever_comes_first(on_timeout: Any, target: str) -> N
     assert f'sourceRef="signed__timeout" targetRef="{target}"' in xml
 
 
-def test_remind_opens_a_follow_up_for_the_department_then_waits_again() -> None:
+def test_remind_keeps_the_event_armed_beside_each_follow_up() -> None:
     data = waiting(timeout="P14D", on_timeout="remind")
     release = compile(doc(data), "t")
     root = ET.fromstring(release.bpmn[LEGAL])
@@ -78,9 +78,26 @@ def test_remind_opens_a_follow_up_for_the_department_then_waits_again() -> None:
     groups = task.get("{http://operaton.org/schema/1.0/bpmn}candidateGroups")
     assert groups == "legal__L1,legal__L2"
     xml = release.bpmn[LEGAL].decode()
+    sub = root.find(".//bpmn:subProcess[@id='signed']", NS)
+    assert sub is not None  # the catch and the follow-up lane run side by side inside it
+    assert sub.find("bpmn:intermediateCatchEvent[@id='signed__event']", NS) is not None
+    assert sub.find("bpmn:userTask[@id='signed__remind']", NS) is not None
+    assert sub.find("bpmn:endEvent/bpmn:terminateEventDefinition", NS) is not None
+    assert 'sourceRef="signed__split" targetRef="signed__event"' in xml
+    assert 'sourceRef="signed__split" targetRef="signed__timeout"' in xml
     assert 'sourceRef="signed__timeout" targetRef="signed__remind"' in xml
-    assert 'sourceRef="signed__remind" targetRef="signed"' in xml
+    assert 'sourceRef="signed__remind" targetRef="signed__timeout"' in xml
+    assert 'sourceRef="signed__event" targetRef="signed__event_end"' in xml
+    assert 'sourceRef="signed" targetRef="legal_review"' in xml
     assert "signed__remind" in release.forms and release.routing_vars["signed__remind"] == []
+
+
+def test_an_event_sends_the_fields_a_rule_reads() -> None:
+    data = waiting()
+    review = data["flows"][0]["stages"][1]["tasks"][1]
+    review["skip_if"] = {"field": "vendor_signed_on", "op": "is_set"}
+    assert compile(doc(data), "t").routing_vars["event:vendor_signed"] == ["vendor_signed_on"]
+    assert compile(doc(waiting()), "t").routing_vars["event:vendor_signed"] == []
 
 
 def test_a_draft_without_events_compiles_as_before() -> None:
@@ -136,3 +153,22 @@ def test_timeout_and_on_timeout_go_with_an_event_and_together() -> None:
         0, {"id": "w", "name": "W", "wait": {"after": "P1D", "timeout": "P1D"}}
     )
     assert any("event" in e.message for e in validate(data))
+
+
+def test_a_wait_inside_a_for_each_waits_in_every_item() -> None:
+    """One delivery moves every item's wait at once (`correlate_all`, see zm_api.hooks)."""
+    from .test_multi import per_store
+
+    data = per_store()
+    data["fields"]["vendor_signed_on"] = {"type": "date", "label": "Signed on"}
+    data["events"] = [copy.deepcopy(SIGNED)]
+    each = data["flows"][0]["stages"][1]["tasks"][0]
+    wait = {"event": "vendor_signed", "timeout": "P14D", "on_timeout": "remind"}
+    each["steps"].insert(0, {"id": "signed", "name": "Vendor signs", "wait": wait})
+    root, _ = legal(data)
+    item = root.find(".//bpmn:subProcess[@id='each_store']", NS)
+    assert item is not None
+    assert (
+        item.find("bpmn:subProcess[@id='signed']/bpmn:userTask[@id='signed__remind']", NS)
+        is not None
+    )
