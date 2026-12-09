@@ -138,3 +138,88 @@ def test_b10_check_publish_names_the_refused_gateway(monkeypatch: pytest.MonkeyP
 
     assert "ENGINE-09005" in (asyncio.run(raw()).upstream_message or "")
     assert deployments_left() == []  # a refused deploy persists nothing
+
+
+def in_order() -> dict:
+    """Issue 262: BD picks three stores; Legal visits them one at a time and stops at the first
+    whose `site_ok` is yes, then reviews."""
+    legal = {"department": "legal", "level": 1, "or_above": True}
+    visit = {"id": "visit", "name": "Visit", "performer": legal, "form": "visit"}
+    return {
+        "schema_version": 4,
+        "org": {
+            "departments": [
+                {"key": d, "name": d.upper(), "levels": [{"n": 1, "name": "Exec"}]}
+                for d in ("bd", "legal")
+            ]
+        },
+        "flows": [
+            {
+                "key": "store_launch",
+                "name": "Store launch",
+                "case_label": "Site",
+                "case_code": {"pattern": "T-{seq:3}"},
+                "start": {"performers": [{"department": "bd", "level": 1}], "form": "start"},
+                "stages": [
+                    {
+                        "key": "legal",
+                        "name": "Legal",
+                        "department": "legal",
+                        "tasks": [
+                            {
+                                "key": "each_store",
+                                "for_each": "stores",
+                                "order": "sequential",
+                                "until": {"field": "site_ok", "op": "is_true"},
+                                "steps": [visit],
+                            },
+                            {"id": "review", "name": "Review", "performer": legal},
+                        ],
+                    }
+                ],
+            }
+        ],
+        "fields": {
+            "stores": {
+                "type": "multi_select",
+                "label": "Stores",
+                "options": [{"id": f"s{i}", "label": f"Store {i}"} for i in (1, 2, 3)],
+            },
+            "site_ok": {"type": "yes_no", "label": "Site OK"},
+        },
+        "forms": {
+            "start": {"sections": [{"key": "s", "title": "S", "rows": [[{"field": "stores"}]]}]},
+            "visit": {"sections": [{"key": "v", "title": "V", "rows": [[{"field": "site_ok"}]]}]},
+        },
+    }
+
+
+def test_a_simulated_sequential_for_each_stops_early() -> None:
+    """Issue 262: the second store's yes ends the loop; the third is never visited."""
+    model = migrate(in_order())
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(model, "pilot")
+
+    def visit(ok: bool) -> sandbox.ScriptStep:
+        return sandbox.ScriptStep(task="visit", values={"site_ok": ok}, outcome=None, auto=False)
+
+    script = sandbox.Script(
+        start={"stores": ["s1", "s2", "s3"]},
+        initiator_groups=["bd__L1"],
+        steps=[visit(False), visit(True)],
+    )
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(
+                engine, "pilot", workflow, release, "store_launch", script
+            )
+        finally:
+            await engine.aclose()
+
+    trace = asyncio.run(run())
+    assert [s.task for s in trace.steps] == ["visit", "visit"]
+    assert [t.task for t in trace.open_tasks] == ["review"]
+    assert deployments_left() == []

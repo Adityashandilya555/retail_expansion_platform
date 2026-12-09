@@ -173,7 +173,10 @@ LEGAL = f"legal.l1+{RUN}@pilot.demo"
 def test_workspace_code_gives_the_clients_look_or_a_generic_404(api: TestClient, env: dict) -> None:
     r = api.post("/auth/workspace", json={"workspace_code": env["pilot"].lower()})
     assert r.status_code == 200
-    assert r.json() == {"client_name": f"Pilot {RUN}", "theme": "quartz", "accent": None}
+    look = r.json()
+    brand = look.pop("brand")  # S3-39: no logo or images uploaded, so the generated mark only
+    assert look == {"client_name": f"Pilot {RUN}", "theme": "quartz", "accent": None}
+    assert (brand["logo_url"], brand["images"]) == (None, [])
     unknown = api.post("/auth/workspace", json={"workspace_code": "NOPE-" + RUN})
     assert unknown.status_code == 404 and unknown.json()["detail"] == "Workspace not found"
 

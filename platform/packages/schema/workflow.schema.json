@@ -373,6 +373,15 @@
             "$ref": "#/$defs/Page"
           },
           "type": "array"
+        },
+        "brand": {
+          "$ref": "#/$defs/Brand",
+          "default": {
+            "logo": null,
+            "mark": null,
+            "images": [],
+            "filler_seed": 0
+          }
         }
       },
       "title": "Apps",
@@ -475,6 +484,89 @@
         "steps"
       ],
       "title": "Branch",
+      "type": "object"
+    },
+    "Brand": {
+      "additionalProperties": false,
+      "description": "The client's logo, square mark and photos (S3-39), each a key in its bucket.",
+      "properties": {
+        "logo": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the generated mark (the client's initials on a pattern seeded by its slug)."
+        },
+        "mark": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The square mark for the collapsed sidebar and the favicon; absent: the generated one."
+        },
+        "images": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BrandImage"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "filler_seed": {
+          "default": 0,
+          "description": "Which of the generated mark's patterns the owner kept.",
+          "exclusiveMaximum": 6,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "title": "Brand",
+      "type": "object"
+    },
+    "BrandImage": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "alt": {
+          "description": "Required: what a screen reader says for the image.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "focal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Focal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the centre."
+        }
+      },
+      "required": [
+        "key",
+        "alt"
+      ],
+      "title": "BrandImage",
       "type": "object"
     },
     "Breach": {
@@ -1568,6 +1660,28 @@
       "title": "FlowControls",
       "type": "object"
     },
+    "Focal": {
+      "additionalProperties": false,
+      "description": "The point a crop keeps in view, as fractions of the width and height from the top left.",
+      "properties": {
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Focal",
+      "type": "object"
+    },
     "ForEach": {
       "additionalProperties": false,
       "properties": {
@@ -1594,7 +1708,7 @@
     },
     "ForEachBlock": {
       "additionalProperties": false,
-      "description": "The steps once per item of a list, every item at once (issue 218); the stage goes on once\neach item's steps are done. Its steps can't jump out of the block.",
+      "description": "The steps once per item of a list (issue 218); the stage goes on once each item's steps\nare done, or once `until` holds. Its steps can't jump out of the block.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -1632,6 +1746,58 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "order": {
+          "default": "parallel",
+          "description": "`parallel`: every item at once. `sequential` (issue 262): one item at a time, in the\norder `blocks.for_each_items` lists them, the next once the one before is done.",
+          "enum": [
+            "parallel",
+            "sequential"
+          ],
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 262, sequential only: checked after each item is done, over what the block's steps\nfill or decide; once it holds, no further item starts and the stage goes on. Each item\nstarts the fields it reads that the block fills as empty."
         }
       },
       "required": [
@@ -3092,6 +3258,66 @@
           "minLength": 1,
           "type": "string"
         },
+        "short": {
+          "anyOf": [
+            {
+              "maxLength": 12,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A short name for tight places (S3-40), e.g. \"LOI\", \"CA CODE\"; null: the name."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "badge-check",
+                "banknote",
+                "building-2",
+                "calendar",
+                "camera",
+                "clipboard-check",
+                "file-check",
+                "file-signature",
+                "file-text",
+                "flag",
+                "gavel",
+                "hammer",
+                "handshake",
+                "hard-hat",
+                "key",
+                "landmark",
+                "mail",
+                "map-pin",
+                "package",
+                "paint-roller",
+                "palette",
+                "pen-tool",
+                "phone",
+                "rocket",
+                "ruler",
+                "scale",
+                "search",
+                "shield-check",
+                "store",
+                "truck",
+                "users",
+                "wrench"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The stage's icon (S3-40), a Lucide name; null: a generic one."
+        },
         "department": {
           "type": "string"
         },
@@ -3940,7 +4166,13 @@
         "theme": "quartz",
         "accent": null,
         "nav": [],
-        "pages": []
+        "pages": [],
+        "brand": {
+          "filler_seed": 0,
+          "images": [],
+          "logo": null,
+          "mark": null
+        }
       }
     },
     "kpis": {

@@ -82,9 +82,10 @@ def _rule_fields(rule: Any) -> list[str]:
     return out + _idents(rule.get("legacy"))
 
 
-def _sub(rule: Any, fields: dict[str, str]) -> Any:
-    """`rule` with the fields of `fields` renamed, wherever `_rule_fields` finds them."""
-    if not fields:
+def _sub(rule: Any, fields: dict[str, str], tasks: dict[str, str] | None = None) -> Any:
+    """`rule` with the fields of `fields` renamed, wherever `_rule_fields` finds them; with
+    `tasks`, the task of each `{outcome: {task, is}}` too (issue 262's `until`)."""
+    if not fields and not tasks:
         return rule
     if isinstance(rule, str):
         return _TOKEN.sub(lambda m: fields.get(m.group(), m.group()), rule)
@@ -93,12 +94,15 @@ def _sub(rule: Any, fields: dict[str, str]) -> Any:
     out = dict(rule)
     if isinstance(out.get("field"), str):
         out["field"] = fields.get(out["field"], out["field"])
+    if tasks and isinstance(out.get("outcome"), dict):
+        task = out["outcome"].get("task")
+        out["outcome"] = {**out["outcome"], "task": tasks.get(task, task)}
     for key in ("all", "any"):
         if isinstance(out.get(key), list):
-            out[key] = [_sub(c, fields) for c in out[key]]
+            out[key] = [_sub(c, fields, tasks) for c in out[key]]
     for key, kind in (("not", dict), ("value", dict), ("legacy", str)):
         if isinstance(out.get(key), kind):
-            out[key] = _sub(out[key], fields)
+            out[key] = _sub(out[key], fields, tasks)
     return out
 
 
@@ -220,6 +224,7 @@ class _Needs:
             for br in b.get("branches", []):
                 self.rule(br.get("when"))
             self.field(b.get("for_each"))  # issue 218: the list it runs over
+            self.rule(b.get("until"))  # issue 262: its early stop
         for ref in _rule_refs(stage):
             self.rule_table(ref["rule"])
         for w in stage.get("watch", []):
@@ -271,6 +276,8 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
     for b in blocks_in(out["tasks"]) if "tasks" in out else []:
         if "for_each" in b:  # issue 218
             b["for_each"] = m.fields.get(b["for_each"], b["for_each"])
+            if b.get("until") is not None:  # issue 262
+                b["until"] = _sub(b["until"], m.fields, m.tasks)
     return out
 
 

@@ -118,6 +118,21 @@ test("issue 261: between stages the header says where the case is moving, or tha
   expect(await screen.findByText("Legal couldn't start: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
 });
 
+test("issue 261: a stage waiting on a rule step's job is continuing, then stuck", async () => {
+  let n = 0;
+  const rule = { stage: "legal", name: "Legal", step: "Pick the approver" };
+  drawPage(header({}), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        n++ === 0 ? sampleCase({ starting: [{ ...rule, stuck: false }] }) : sampleCase({ starting: [{ ...rule, stuck: true }] }),
+    },
+  });
+  expect(await screen.findByText("Continuing Legal…")).toBeDefined();
+  // it polls while the step waits, as for a stage start
+  expect(await screen.findByText("Pick the approver couldn't run: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
+});
+
 test("S3-45: Repair shows what will be cancelled and needs a reason", async () => {
   const user = userEvent.setup();
   const sent: unknown[] = [];

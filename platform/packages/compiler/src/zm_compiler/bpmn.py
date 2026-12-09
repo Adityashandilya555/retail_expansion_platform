@@ -198,7 +198,8 @@ class Proc:
 
     @staticmethod
     def _mi(n: dict[str, Any]) -> str:
-        """Issue 218: a parallel multi-instance, `(cardinality, completion condition or None)`."""
+        """Issue 218: a multi-instance, `(cardinality, completion condition or None)`; parallel
+        unless `sequential` (issue 262)."""
         if not n.get("mi"):
             return ""
         cardinality, completion = n["mi"]
@@ -206,7 +207,8 @@ class Proc:
         if completion:
             inner += f"<bpmn:completionCondition>{escape(completion)}</bpmn:completionCondition>"
         mi = "bpmn:multiInstanceLoopCharacteristics"
-        return f"<{mi}>{inner}</{mi}>"
+        attr = ' isSequential="true"' if n.get("sequential") else ""
+        return f"<{mi}{attr}>{inner}</{mi}>"
 
     @staticmethod
     def _ext(n: dict[str, Any]) -> str:
@@ -250,6 +252,7 @@ class Proc:
     def _node_xml(self, id_: str, n: dict[str, Any]) -> str:
         name = f" name={quoteattr(n['name'])}" if n["name"] else ""
         k, ext = n["kind"], self._ext(n)
+        wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""  # #261
         if k == "start" and n.get("condition"):  # issue 249: a watch's conditional start
             var = f' operaton:variableName="{n["variable"]}"' if n.get("variable") else ""
             return (
@@ -307,7 +310,6 @@ class Proc:
         if k == "par":
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":
-            wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""
             return (
                 f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
@@ -321,7 +323,7 @@ class Proc:
             return (
                 f'<bpmn:businessRuleTask id="{id_}"{name} operaton:decisionRef="{n["decision"]}" '
                 'operaton:decisionRefBinding="deployment" '
-                f'operaton:mapDecisionResult="singleResult">{ext}</bpmn:businessRuleTask>'
+                f'operaton:mapDecisionResult="singleResult"{wait}>{ext}</bpmn:businessRuleTask>'
             )
         if k == "evgw":  # issue 244: whichever comes first, an event or its timeout
             return f'<bpmn:eventBasedGateway id="{id_}"{name} />'

@@ -2,6 +2,7 @@
 // cookie the API sets on /auth. One refresh at a time: two with the same cookie would look like a
 // reused token, and the API would revoke the whole session.
 import { createApiClient, type components } from "@zm/api-client";
+import type { BrandLook } from "@zm/ui";
 import { setSentryTag } from "@zm/ui/sentry";
 
 type TokenOut = components["schemas"]["TokenOut"];
@@ -17,7 +18,17 @@ let inflight: Promise<boolean> | null = null;
 // Bumped by forget(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
 
-export const api = createApiClient(import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000", () => token);
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+export const api = createApiClient(API_BASE, () => token);
+
+type BrandOut = components["schemas"]["BrandOut"];
+
+/** The brand as @zm/ui draws it (S3-39): the API signs its links as paths on itself. */
+export function brandLook(brand: BrandOut | null | undefined): BrandLook | undefined {
+  if (!brand) return undefined;
+  const at = (path: string | null) => (path ? API_BASE.replace(/\/$/, "") + path : null);
+  return { seed: brand.seed, fillerSeed: brand.filler_seed, logoUrl: at(brand.logo_url), markUrl: at(brand.mark_url) };
+}
 
 const WORKSPACE_KEY = "zm:workspace";
 const OFFLINE = "Can't reach Z-Matrix right now. Check your connection and try again.";

@@ -390,6 +390,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "NSO - Ready to open",
             "department": None,
             "sla_days": 5,
+            "short": None,
+            "icon": None,
             "run_if": None,
         },
         lambda d: (
@@ -571,13 +573,22 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "before": "nso_launch_ready",
             "key": "per_store",
             "field": "stores",
-            "steps": [new("nso_store")],
+            "steps": [{**new("nso_store"), "form": "nso_readiness"}],
+            "order": "sequential",
+            "until": {"field": "pos_ready", "op": "is_true"},
         },
         lambda d: (
             blk(d, "per_store")["for_each"],
             [t["id"] for t in blk(d, "per_store")["steps"]],
+            blk(d, "per_store")["order"],
+            blk(d, "per_store")["until"],
         ),
-        ("stores", ["nso_store"]),
+        (
+            "stores",
+            ["nso_store"],
+            "sequential",
+            {"field": "pos_ready", "op": "is_true"},
+        ),
     ),
     (
         "remove_step_block",  # the block goes, its tasks stay in its place
@@ -970,6 +981,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"block": "task_inbox"},
         lambda r: (r["data"]["goes_in"], r["data"]["props"]["properties"]["scope"]["enum"]),
         ({"standard": ["main", "aside"]}, ["mine", "team"]),
+    ),
+    (
+        "list_brand_assets",  # S3-39: what a block's `image` can name; nothing uploaded yet
+        {},
+        lambda r: r["data"],
+        {"logo": False, "mark": False, "images": []},
     ),
     (
         "list_layouts",
@@ -1827,6 +1844,8 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
         "name": None,
         "department": None,
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": rule,
     }
     result = call(held, "update_stage", sent("update_stage", args))
@@ -1835,6 +1854,30 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
     result = call(held, "update_stage", sent("update_stage", {**args, "run_if": {}}))
     assert result["ok"], result
     assert "run_if" not in held.doc["flows"][0]["stages"][1]
+
+
+def test_update_stage_sets_and_removes_short_and_icon(held: SimpleNamespace) -> None:
+    """S3-40: the case cards' stage strip shows a stage's `short` and `icon`; "" removes them."""
+    args = {
+        "flow": "store_launch",
+        "stage": "nso",
+        "name": None,
+        "department": None,
+        "sla_days": None,
+        "short": "NSO",
+        "icon": "rocket",
+        "run_if": None,
+    }
+    result = call(held, "update_stage", sent("update_stage", args))
+    assert result["ok"], result
+    assert (stage(held.doc, "nso")["short"], stage(held.doc, "nso")["icon"]) == ("NSO", "rocket")
+    result = call(held, "update_stage", sent("update_stage", {**args, "short": "", "icon": ""}))
+    assert result["ok"], result
+    assert "short" not in stage(held.doc, "nso") and "icon" not in stage(held.doc, "nso")
+    # the schema bounds them: a long short name or an unknown icon fails validation
+    for bad in ({"short": "Ready to open!"}, {"icon": "unicorn"}):
+        refused = call(held, "update_stage", sent("update_stage", {**args, **bad}))
+        assert refused["ok"] is False, bad
 
 
 def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
@@ -2209,6 +2252,8 @@ def test_update_stage_keeps_task_performers(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": None,
     }
     result = call(held, "update_stage", sent("update_stage", args))
@@ -2458,6 +2503,15 @@ def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNam
     said = refused(held, "remove_stage", gone)
     assert f"kpi_strip block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
     held.doc["apps"]["pages"][0]["regions"]["main"].pop()
+    # S3-40: a welcome_hero tile and a trend_chart's measure name a stage too
+    for block, props in (
+        ("welcome_hero", {"tiles": [{"label": "S", "stage": "scratch"}]}),
+        ("trend_chart", {"measure": {"stage_done": "scratch"}}),
+    ):
+        held.doc["apps"]["pages"][0]["regions"]["main"].append({"block": block, "props": props})
+        said = refused(held, "remove_stage", gone)
+        assert f"{block} block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
+        held.doc["apps"]["pages"][0]["regions"]["main"].pop()
     assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
 
 
@@ -2522,6 +2576,8 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": None,
     }
     result = call(held, "apply_batch", batch([{"tool": "update_stage", "args": args}], "Moved NSO"))
@@ -2550,6 +2606,15 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
     ops[17] = {"tool": "add_field", "args": {**ADD_FIELD, "key": "site_name"}}  # taken
     said = refused(held, "apply_batch", {"label": "x", "ops": ops})
     assert said.startswith("op 17 (add_field)")
+
+
+def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:
+    held.doc["apps"]["brand"] = {
+        "logo": "logo-0a1b2c3d4e5f.svg",
+        "images": [{"key": "store", "alt": "The store", "focal": {"x": 0.5, "y": 0.2}}],
+    }
+    found = call(held, "list_brand_assets", {})["data"]
+    assert found == {"logo": True, "mark": False, "images": [{"key": "store", "alt": "The store"}]}
 
 
 def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:
@@ -2836,6 +2901,8 @@ def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
                 "name": "x",
                 "department": None,
                 "sla_days": None,
+                "short": None,
+                "icon": None,
                 "run_if": None,
             },
         ),
@@ -3121,6 +3188,17 @@ def test_a_kpi_that_cant_be_computed_is_refused(
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:
     said = refused(held, "remove_kpi", {"key": "sites_launched"})
     assert said == "KPI 'sites_launched' is shown by: kpi_strip block on page 'home'"
+    # S3-40: a welcome_hero tile or a trend_chart names the block that shows it
+    main = held.doc["apps"]["pages"][0]["regions"].setdefault("main", [])
+    main.append(
+        {"block": "welcome_hero", "props": {"tiles": [{"kind": "kpi", "kpi": "stage_days"}]}}
+    )
+    main.append({"block": "trend_chart", "props": {"measure": {"kpi": "stage_days"}}})
+    said = refused(held, "remove_kpi", {"key": "stage_days"})
+    assert (
+        "welcome_hero block on page 'home'" in said and "trend_chart block on page 'home'" in said
+    )
+    del main[-2:]
     # a KPI no tile shows goes
     assert call(held, "remove_kpi", sent("remove_kpi", {"key": "stage_days"}))["ok"]
 

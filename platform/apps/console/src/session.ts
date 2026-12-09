@@ -12,7 +12,11 @@ let inflight: Promise<boolean> | null = null;
 // Bumped by forget(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
 
-export const api = createApiClient(import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000", () => token);
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+export const api = createApiClient(API_BASE, () => token);
+
+/** A link the API signed as a path on itself (brand assets, S3-39), for an `<img>`. */
+export const apiLink = (path: string | null | undefined) => (path ? API_BASE.replace(/\/$/, "") + path : null);
 
 /** A call's data, or an Error with the API's detail. */
 export async function must<T>(call: Promise<{ data?: T; error?: { detail?: string | null } }>): Promise<T> {

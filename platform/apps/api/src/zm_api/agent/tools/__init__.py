@@ -735,9 +735,17 @@ class ForEachIn(_Edit):
     """Unique among the stage's tasks and blocks: a letter, then letters, digits or `_`."""
     field: str
     """A multi_select, checklist or line_items field filled before the block: its steps run once
-    per picked option, ticked item or row, all at once."""
+    per picked option, ticked item or row."""
     steps: list[NewTask]
     """New tasks each item goes through, in order: at least one."""
+    order: Literal["parallel", "sequential"]
+    """`parallel`: every item at once. `sequential`: one item at a time, in the list's order,
+    the next once the one before is done."""
+    until: dict[str, Any] | None
+    """Stop early (sequential only): a rule as a task's skip_if, checked once each item is done,
+    reading at least one field or outcome the block's tasks fill or decide, e.g. `{"field":
+    "site_ok", "op": "is_true"}`; once it holds no further item starts and the stage goes on.
+    Null: every item runs."""
 
 
 class LaneIn(_Edit):
@@ -1035,6 +1043,12 @@ class StageChanges(_Edit):
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None
     """Days a case may spend in the stage; null keeps it."""
+    short: str | None
+    """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
+    null keeps it, "" removes it."""
+    icon: str | None
+    """A Lucide icon for the stage, one of the schema's stage icons (e.g. "scale", "rocket");
+    null keeps it, "" removes it."""
     run_if: dict[str, Any] | None
     """The stage runs only when this rule holds, else it is skipped and the stages after it go
     on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
@@ -1662,14 +1676,22 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
 
 
 def _kpi_tiles(doc: Doc, key: str) -> list[str]:
-    """The pages whose kpi_strip shows the KPI."""
+    """The blocks that show the KPI, by page: a kpi_strip or welcome_hero tile, or a
+    trend_chart's `measure` (S3-40)."""
+
+    def shows(b: Doc) -> bool:
+        props = b.get("props", {})
+        if b["block"] == "trend_chart":
+            return props.get("measure", {}).get("kpi") == key
+        tiles = props.get("tiles", []) if b["block"] in ("kpi_strip", "welcome_hero") else []
+        return any(t.get("kpi") == key for t in tiles)
+
     return [
-        f"kpi_strip block on page '{page['key']}'"
+        f"{b['block']} block on page '{page['key']}'"
         for page in doc.get("apps", {}).get("pages", [])
         for blocks in page.get("regions", {}).values()
         for b in blocks
-        if b["block"] == "kpi_strip"
-        and any(t.get("kpi") == key for t in b.get("props", {}).get("tiles", []))
+        if shows(b)
     ]
 
 
@@ -2224,6 +2246,10 @@ def add_for_each(doc: Doc, a: ForEachIn) -> Patch:
     if not a.steps:
         raise UnprocessableContent("A for-each needs a step")
     value = {"key": a.key, "for_each": a.field, "steps": _new(a.steps)}
+    if a.order == "sequential":  # issue 262; parallel is the default, left out
+        value["order"] = a.order
+    if a.until:
+        value["until"] = _rule(a.until)
     return _insert(_place(doc, a.flow, a.stage, a.before), value)
 
 
@@ -2328,13 +2354,17 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     if a.department is not None:
         _department(doc, a.department)
     values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
     patch: Patch = [
         {"op": "add", "path": f"{at}/{k}", "value": v} for k, v in values.items() if v is not None
     ]
-    if a.run_if == {} and "run_if" in JsonPointer(at).resolve(doc):
-        patch.append({"op": "remove", "path": f"{at}/run_if"})
+    stage = JsonPointer(at).resolve(doc)
+    cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    patch += [
+        {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
+    ]
     return patch
 
 
@@ -2433,9 +2463,11 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
                     continue
                 named = (
                     [t.get("stage") for t in props.get("tiles", [])]
-                    if b["block"] == "kpi_strip"
+                    if b["block"] in ("kpi_strip", "welcome_hero")
                     else props.get("stages", [])
                     if b["block"] == "case_table"
+                    else [props.get("measure", {}).get("stage_done")]
+                    if b["block"] == "trend_chart"
                     else []
                 )
                 if a.stage in named:
@@ -2973,9 +3005,8 @@ def _items_brief(items: list[Doc]) -> list[Doc]:
         if "lanes" in i:
             out.append({"parallel": i["key"], "lanes": [_items_brief(x) for x in i["lanes"]]})
         elif "for_each" in i:  # issue 218
-            out.append(
-                {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
-            )
+            each = {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
+            out.append(each | {k: i[k] for k in ("order", "until") if k in i})  # issue 262
         elif "branches" in i:
             out.append(
                 {
@@ -3183,6 +3214,17 @@ def _goes_in(block: str) -> Doc:
         for name, layout in catalogue.load()["layouts"].items()
         if (found := [r["key"] for r in layout["regions"] if block in r["allowed_blocks"]])
     }
+
+
+async def list_brand_assets(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    brand = (doc.get("apps") or {}).get("brand") or {}
+    found = {
+        "logo": brand.get("logo") is not None,
+        "mark": brand.get("mark") is not None,
+        "images": [{"key": i["key"], "alt": i["alt"]} for i in brand.get("images", [])],
+    }
+    return _ok("Brand assets", found, draft_sha256=sha)
 
 
 async def list_layouts(_ctx: ClientContext, _: NoArgs) -> Result:
@@ -3552,7 +3594,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_kpi": Tool(
-        "Remove a KPI. Refused while a kpi_strip tile shows it; the refusal names the pages.",
+        "Remove a KPI. Refused while a block shows it (a kpi_strip or welcome_hero tile, a"
+        " trend_chart); the refusal names the blocks and pages.",
         KpiRef,
         edit=remove_kpi,
         summary=lambda a: f"Removed KPI: {a.key}",
@@ -3919,9 +3962,10 @@ TOOLS: dict[str, Tool] = {
     "add_for_each": Tool(
         "Add a for-each block to a stage: new tasks that run once per item of a list field"
         " (a multi_select's picked options, a checklist's ticked items, a line_items field's"
-        " rows) filled before it, every item at once; each task shows its item, and the stage"
-        " goes on once every item is done. Its tasks can't jump out of the block or end the"
-        " stage, and an approval inside has one approver per step.",
+        " rows) filled before it, every item at once or (order sequential) one at a time; each"
+        " task shows its item, and the stage goes on once every item is done, or (sequential)"
+        " once `until` holds. Its tasks can't jump out of the block or end the stage, and an"
+        " approval inside has one approver per step.",
         ForEachIn,
         edit=add_for_each,
         summary=lambda a: f"Added a for-each over {a.field}: {a.key}",
@@ -4042,6 +4086,12 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Arranged form: {a.form}",
     ),
     # pages, blocks and the menu, from the layout and block manifests
+    "list_brand_assets": Tool(
+        "The client's brand images (key and alt text) a block's `image` prop can name, and"
+        " whether a logo and mark were uploaded. Only the owner uploads them, in the console.",
+        NoArgs,
+        read=list_brand_assets,
+    ),
     "list_layouts": Tool(
         "The page layouts: their regions, the blocks each region takes (and at most how many),"
         " and what a page of the layout needs (`requires`).",

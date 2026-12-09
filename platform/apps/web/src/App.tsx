@@ -1,9 +1,9 @@
 import { Anchor, Button, PasswordInput, Stack, TextInput } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
-import { AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
+import { AuthCard, BrandMark, notifyError, SignInForm, ZmProvider } from "@zm/ui";
 import { useState } from "react";
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
-import { acceptInvite, findWorkspace, savedWorkspace, signIn, startPreview, type Workspace } from "./session";
+import { acceptInvite, brandLook, findWorkspace, savedWorkspace, signIn, startPreview, type Workspace } from "./session";
 import { Shell } from "./Shell";
 
 /** `/`: the workspace code. */
@@ -49,7 +49,12 @@ function Login({ workspace }: { workspace: Workspace | null }) {
   const [pending, setPending] = useState(false);
   if (!workspace) return <Navigate to="/" replace />;
   return (
-    <AuthCard title={workspace.client_name} description="Sign in with your work email.">
+    <AuthCard
+      title={workspace.client_name}
+      description="Sign in with your work email."
+      // the client's logo (else its generated mark) shows only once its code was entered (S3-39)
+      brand={<BrandMark name={workspace.client_name} variant="logo" size={40} brand={brandLook(workspace.brand) ?? { seed: workspace.code }} />}
+    >
       <SignInForm
         pending={pending}
         onSubmit={async ({ email, password }) => {

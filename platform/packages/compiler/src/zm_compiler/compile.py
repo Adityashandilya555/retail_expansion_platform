@@ -212,6 +212,9 @@ class _Compiler:
                         add(name)
                 if isinstance(item, WaitStep) and item.wait.until is not None:  # issue 220
                     add(item.wait.until)
+                if isinstance(item, ForEachBlock) and item.until is not None:  # issue 262
+                    for name in fields_read(item.until):
+                        add(name)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
                 if isinstance(t.priority, PriorityRule):  # read when the task is created (#250)
@@ -672,14 +675,24 @@ class _Compiler:
         cardinality is `<field>_count`, which the API sends with the form that fills the field
         (a collection would have to be a `java.util.Collection`,
         MultiInstanceActivityBehavior.java:110-131 at v2.2.2); null (never filled) runs none.
-        Each instance has its `loopCounter`, by which the API names the item on its tasks."""
+        Each instance has its `loopCounter`, by which the API names the item on its tasks.
+        Issue 262: `sequential` runs one instance at a time; `until` is the completion condition,
+        checked as each instance ends."""
         if not FIELD_KEY.fullmatch(b.for_each):
             raise CompileError(f"{b.for_each!r} of {b.key} is not a field key")
         n = count_var(b.for_each)
         label = self.wf.fields[b.for_each].label
-        p.node(b.key, "sub", f"For each: {label}", mi=(f"${{{n} == null ? 0 : {n}}}", None))
+        until = f"${{{self.cond(b.until)}}}" if b.until is not None else None
+        seq = {"sequential": True} if b.order == "sequential" else {}
+        p.node(b.key, "sub", f"For each: {label}", mi=(f"${{{n} == null ? 0 : {n}}}", until), **seq)
         outer, p.scope = p.scope, b.key
-        p.node(f"{b.key}__fe_start", "start", "Item")
+        # issue 262: what `until` reads of the block starts null on each item, so a field an
+        # item leaves blank can't stop the loop with an earlier item's (or an earlier run's) value
+        inside = [x for x, _, _ in stage_items(b.steps, "", Place(())) if isinstance(x, Task)]
+        filled = {f for x in inside for f in _filled(self.wf, x)}
+        reset = [f for f in fields_read(b.until) if f in filled] if b.until is not None else []
+        listeners = [("start", f"${{execution.setVariable('{f}', null)}}") for f in reset]
+        p.node(f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if reset else {}))
         end = p.node(f"{b.key}__fe_end", "end", "Item done")
         p.flow(f"{b.key}__fe_start", self.entry(b.steps[0]))
         self.seq(p, b.steps, end, rule_fields, skips)
@@ -705,7 +718,14 @@ class _Compiler:
         table = self.wf.rules[step.rule]
         outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
         p.node(
-            step.id, "rule", step.name, decision=decision_key(self.slug, step.rule), outputs=outputs
+            step.id,
+            "rule",
+            step.name,
+            decision=decision_key(self.slug, step.rule),
+            outputs=outputs,
+            # #261: work after the user's step, so a decision that throws is a retried job (then
+            # an incident on this step), never a rollback of the submit before it
+            async_before=True,
         )
         p.flow(step.id, nxt)
 

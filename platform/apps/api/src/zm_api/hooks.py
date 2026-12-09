@@ -31,7 +31,7 @@ import json
 import time
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from cryptography.fernet import InvalidToken
@@ -42,7 +42,6 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import releases, secrets, tasks
-from zm_api.auth import RateLimit
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -62,6 +61,9 @@ from zm_compiler.forms import field_schema
 from zm_schema.blocks import steps_in
 from zm_schema.forms import submission_errors
 from zm_schema.models import FieldDef
+
+if TYPE_CHECKING:  # auth imports brand → files → cases → hooks: a runtime import would be circular
+    from zm_api.auth import RateLimit
 
 MAX_BYTES = 64 * 1024
 SIGNATURE = "x-zm-signature"

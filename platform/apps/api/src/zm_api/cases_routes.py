@@ -160,7 +160,10 @@ class StartingOut(_Model):
     stage: str
     name: str
     stuck: bool = False
-    """The stage's start failed every retry: it waits for the owner (issue 261)."""
+    """The stage's start (or `step`) failed every retry: it waits for the owner (issue 261)."""
+    step: str | None = None
+    """A step inside the running stage that waits for its job, a rule step (issue 261): the
+    stage is continuing, not moving to."""
 
 
 class LinkedCase(_Model):
