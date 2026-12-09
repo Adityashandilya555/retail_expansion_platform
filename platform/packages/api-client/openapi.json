@@ -5554,9 +5554,21 @@
             "title": "Stage",
             "type": "string"
           },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A step inside the running stage that waits for its job, a rule step (issue 261): the\nstage is continuing, not moving to.",
+            "title": "Step"
+          },
           "stuck": {
             "default": false,
-            "description": "The stage's start failed every retry: it waits for the owner (issue 261).",
+            "description": "The stage's start (or `step`) failed every retry: it waits for the owner (issue 261).",
             "title": "Stuck",
             "type": "boolean"
           }

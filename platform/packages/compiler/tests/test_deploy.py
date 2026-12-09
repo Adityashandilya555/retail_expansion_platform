@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -953,6 +954,11 @@ def test_a_rule_step_that_throws_is_an_incident_not_the_users_rollback(rest, dep
         return rest.get("/job", params=params).json()
 
     [failed] = eventually(job, lambda js: bool(js) and js[0].get("exceptionMessage") is not None)
+    # the engine read R3/PT1M from the rule task: 3 tries, the next one a minute on (the default
+    # strategy would also leave 2 retries, but due at once)
+    assert failed["retries"] == 2, failed
+    due = datetime.strptime(failed["dueDate"], "%Y-%m-%dT%H:%M:%S.%f%z")
+    assert timedelta(seconds=30) < due - datetime.now(UTC) < timedelta(seconds=90), failed
     # don't wait out R3/PT1M: give up its retries now, as the third failure would
     assert rest.put(f"/job/{failed['id']}/retries", json={"retries": 0}).status_code == 204
     stage_id = failed["processInstanceId"]

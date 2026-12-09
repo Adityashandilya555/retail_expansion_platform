@@ -24,8 +24,14 @@ The compiler emits these attributes (`zm_compiler.compile`, `bpmn.RETRY_CYCLE`).
 
 A rule step's job also runs what follows it up to the next wait state: the routes that read its outputs and the
 creation of the next task. So a bad route right after a rule step fails in the job, as an incident on the rule step,
-not in the user's request. While that job waits, the stage reads as in progress with no open task; the case page has
-no "Moving to…" line for it, as it is mid-stage. A stuck rule step shows in #245's "needs attention" view.
+not in the user's request. While that job waits, the stage reads as in progress with no open task. `GET
+/app/cases/{code}` lists it in `starting` too, with the step's name in `step`, so the case header says "Continuing
+<stage>…" and keeps reading the case until the next task exists; once the job is an incident (on the stage's own
+instance), it says "<step> couldn't run: waiting for the owner". The engine's message is for #245's view.
+
+When a rule step is the last step of a lane, its job can reach the lanes' parallel join while a person finishes the
+other lane. The engine locks the join's parent execution, so one of the two loses with an optimistic lock. Both
+recover: a job retried after a lost lock keeps its retries, and the API completes the task again (`tasks.py`).
 
 ## What it changes
 
