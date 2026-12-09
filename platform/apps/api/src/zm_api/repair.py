@@ -24,7 +24,7 @@ the top level of the `management` department; a platform owner always may, throu
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -74,6 +74,8 @@ class RepairPreviewOut(BaseModel):
     """The open tasks the repair would cancel."""
     starts: list[str]
     """The stages that would start."""
+    notes: list[str] = []
+    """What the repair means for the stages' cleanup (issue 247)."""
 
 
 class RepairStageOut(BaseModel):
@@ -124,6 +126,8 @@ class Plan:
     """`{activity_instance_id, stage, task_ids}` per stage run cancelled (recorded)."""
     cancels: list[CancelOut]
     starts: list[str]
+    notes: list[str] = field(default_factory=list)
+    """What the repair means for the stages' cleanup (issue 247)."""
 
 
 def _stage_key(activity_id: str) -> str:
@@ -198,11 +202,6 @@ async def _done(ctx: ClientContext, case: tasks.Case) -> set[str]:
     return {k for k, a in last.items() if a.get("endTime") and not a.get("canceled")}
 
 
-async def _status(ctx: ClientContext, case: tasks.Case) -> cases.CaseStatus:
-    found = await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
-    return cases.case_status(cases._by_instance(found).get(case.process_instance_id, {}))
-
-
 async def plan(
     ctx: ClientContext,
     case: tasks.Case,
@@ -227,7 +226,7 @@ async def plan(
         raise UnprocessableContent(
             "No such stage", errors=[FieldError(path="/stage", message="Not a stage of this flow")]
         )
-    status = await _status(ctx, case)
+    status = await cases.status_of(ctx, case)
     if action == "reopen":
         return await _plan_reopen(ctx, case, stages, stage, status, earlier)
     if status != "open":
@@ -270,8 +269,16 @@ async def plan(
         starts = [stage]
         instructions = [_start(stage), *[_cancel(i, waiting) for i, _ in cut]]  # start first: above
     cut_stages = {k for _, k in cut}
+    notes: list[str] = []
     if action == "move":  # a skip continues through the join itself, as the stage finishing does
-        instructions += _joins(stages, {stage}, on - cut_stages, await _done(ctx, case))
+        done = await _done(ctx, case)
+        instructions += _joins(stages, {stage}, on - cut_stages, done)
+        # issue 247: each finished run of a stage leaves its own compensation subscription
+        again = next((s for s in stages if s["key"] == stage and s.get("cleanup")), None)
+        if again is not None and stage in done:
+            notes.append(
+                f"{again['name']} finished before: its cleanup will run twice if the case closes"
+            )
     by_stage: dict[str, list[Json]] = {}
     for t in open_tasks:
         found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
@@ -298,6 +305,7 @@ async def plan(
             for t in ts
         ],
         starts,
+        notes,
     )
 
 
@@ -347,7 +355,17 @@ async def _plan_reopen(
         [{"activity_instance_id": a["id"], "stage": k, "task_ids": []} for k, a in closed.items()],
         [],
         [stage, *others],
+        [  # issue 247: the close undid these stages' work, and the reopen doesn't redo it
+            f"{name}'s cleanup ran when the case closed: its work stays undone"
+            for name in _cleaned(found, stages)
+        ],
     )
+
+
+def _cleaned(found: list[Json], stages: list[Mapping[str, Any]]) -> list[str]:
+    """The names of the stages whose cleanup (`cleanup-<stage>`) ran in the history `found`."""
+    ran = {str(a.get("activityId", "")).removeprefix("cleanup-") for a in found}
+    return [s["name"] for s in stages if s["key"] in ran]
 
 
 async def _repaired_ids(conn: Any, case_id: UUID) -> set[str]:
@@ -403,7 +421,7 @@ async def preview(
     """The confirmation screen: what would be cancelled and started. Changes nothing."""
     case = await _case_for(ctx, actor, kind, code)
     found = await plan(ctx, case, action, stage, branches)
-    return RepairPreviewOut(cancels=found.cancels, starts=found.starts)
+    return RepairPreviewOut(cancels=found.cancels, starts=found.starts, notes=found.notes)
 
 
 async def repair(

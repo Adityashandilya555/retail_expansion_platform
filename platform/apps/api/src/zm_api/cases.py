@@ -1,7 +1,8 @@
 """Cases, read side (#91, S1-26): the Sites list and a Site's page (D19).
 
 Where a case is comes from Operaton's history of its main process, where the compiler sets
-`case_status` (`open`, `closed:<stage>`, `completed`) and one `m_<stage>` per stage (`in progress`
+`case_status` (`open`, `closing:<stage>` while a close's cleanup runs (issue 247), `closed:<stage>`,
+`completed`) and one `m_<stage>` per stage (`in progress`
 when the stage's call activity starts, `done` when it ends; compile.py). The list reads those
 variables for every case in one request, and a stage's start from when its variable was first set
 (S2-29: days in stage, overdue). Operaton's terminate end also cancels any stage still
@@ -35,7 +36,9 @@ from zm_schema.blocks import stage_steps, tasks_in
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
 StageState = Literal["queued", "open", "done", "closed", "skipped", "rejected"]
-CaseStatus = Literal["open", "completed", "closed", "withdrawn"]
+CaseStatus = Literal["open", "closing", "completed", "closed", "withdrawn"]
+"""`closing`: the case closed (or was withdrawn) and its finished stages' cleanup steps run;
+it ends `closed` (`withdrawn`) once they are done (issue 247)."""
 ON_HOLD = "case_on_hold"
 """The main instance's variable while the case is held (issue 220, `case_controls.ON_HOLD`)."""
 STAGE_MARKS = (("m_", ""), ("", "_result"))
@@ -64,7 +67,15 @@ def case_status(variables: Mapping[str, Any]) -> CaseStatus:
     status = str(variables.get("case_status") or "open")
     if status in ("completed", "withdrawn"):  # withdrawn: issue 220
         return status  # type: ignore[return-value]
+    if status.startswith("closing"):  # `closing:<stage>`, or `closing` for a withdraw
+        return "closing"
     return "closed" if status.startswith("closed") else "open"
+
+
+async def status_of(ctx: ClientContext, case: tasks.Case) -> CaseStatus:
+    """The case's status now, read from the engine's history of its main instance."""
+    found = await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
+    return case_status(_by_instance(found).get(case.process_instance_id, {}))
 
 
 def _held(variables: Mapping[str, Any]) -> bool:
@@ -107,7 +118,8 @@ def stage_states(
     a restart stays done. A cancelled run whose activity instance id is in `repaired` reads that
     state instead of `closed`: `skipped` for a skip, `queued` for a move or reopen."""
     status = str(variables.get("case_status") or "")
-    closing = status.removeprefix("closed:") if status.startswith("closed:") else None
+    # issue 247: while its cleanup runs, a closing case's stages read as once it closed
+    closing = status.split(":", 1)[1] if status.startswith(("closed:", "closing:")) else None
     later = _after(stages, closing) if closing else set()
     holder = next((s.get("via") for s in stages if s["key"] == closing), None)
     if holder:  # a close inside a sub-flow: what follows the use follows the stage
@@ -137,7 +149,7 @@ def stage_states(
             state = "closed"
         elif k in later:
             state = "queued"
-        if status == "withdrawn" and state == "queued":  # issue 220: it won't run now
+        if status in ("withdrawn", "closing") and state == "queued":  # issue 220: it won't run now
             state = "closed"
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         out.append(
@@ -872,6 +884,8 @@ EventKind = Literal[
     "stage_started",
     "stage_done",
     "stage_closed",
+    "cleanup_started",
+    "cleanup_done",
     "submitted",
     "reassigned",
     "repaired",
@@ -920,12 +934,20 @@ def events(
 ) -> list[Event]:
     """`created`, then each stage run's start and end (its call activity's history; a cancelled
     run, closed or cut short by a close, ends `stage_closed`, unless a repair cancelled it, which
-    has its own event: its id is in `repaired`) and each submission, oldest first.
+    has its own event: its id is in `repaired`), each stage's cleanup run (issue 247: its
+    compensation handler, `cleanup-<stage>`) and each submission, oldest first.
     `created` leads: the case row is written once Operaton has started the case, so its time
     trails the first stage's start."""
     found = list(submitted)  # a submission completes its task before the stage it ends
     for a in activities:
-        stage = str(a.get("activityId", "")).removeprefix("call_")
+        activity = str(a.get("activityId", ""))
+        if activity.startswith("cleanup-"):
+            stage = activity.removeprefix("cleanup-")
+            found.append(Event("cleanup_started", time_of(a["startTime"]), stage=stage))
+            if a.get("endTime") and not a.get("canceled"):
+                found.append(Event("cleanup_done", time_of(a["endTime"]), stage=stage))
+            continue
+        stage = activity.removeprefix("call_")
         found.append(Event("stage_started", time_of(a["startTime"]), stage=stage))
         if a.get("endTime") and str(a.get("id")) not in (repaired or {}):
             kind: EventKind = "stage_closed" if a.get("canceled") else "stage_done"

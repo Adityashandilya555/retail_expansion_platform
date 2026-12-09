@@ -150,3 +150,34 @@ def watched(**watch: Any) -> dict[str, Any]:
         | watch
     ]
     return data
+
+
+def cleaned() -> dict[str, Any]:
+    """Issue 247: BD (cleanup: refund the deposit), Legal (cleanup: cancel the agreement), then
+    Design, each of which can close the case; the case can be withdrawn too."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 4
+    flow = data["flows"][0]
+    flow["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
+    bd, legal = flow["stages"]
+    legal1 = {"department": "legal", "level": 1}
+    reject = {"id": "reject", "label": "Reject", "to": "@close"}
+    bd["tasks"][0]["outcomes"] = [{"id": "approve", "label": "Approve"}, reject]
+    bd["cleanup"] = [{"id": "refund_deposit", "name": "Refund deposit", "performer": legal1}]
+    legal["cleanup"] = [{"id": "cancel_agreement", "name": "Cancel agreement", "performer": legal1}]
+    design = {
+        "key": "design",
+        "name": "Design",
+        "department": "legal",
+        "after": ["legal"],
+        "tasks": [
+            {
+                "id": "design_review",
+                "name": "Design review",
+                "performer": legal1,
+                "outcomes": [{"id": "approve", "label": "Approve"}, reject],
+            }
+        ],
+    }
+    flow["stages"].append(design)
+    return data

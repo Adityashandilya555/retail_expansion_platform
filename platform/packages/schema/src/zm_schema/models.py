@@ -911,6 +911,13 @@ class Stage(_Model):
     sets_status: StageStatuses | None = None
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""
+    cleanup: list[Task] = []
+    """Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
+    finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of
+    every finished stage opens at the same time, and the case ends once all are done. A stage
+    still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
+    gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
+    only, and a cleanup step can't close the case or end a stage."""
 
 
 class Subflow(_Model):

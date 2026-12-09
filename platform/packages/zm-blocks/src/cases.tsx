@@ -24,6 +24,7 @@ export function flowOf(ui: AppUi, key: string | null | undefined): Flow | undefi
 
 export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
   open: ["open", "Open"],
+  closing: ["warning", "Closing (cleanup)"],
   completed: ["done", "Completed"],
   closed: ["closed", "Closed"],
   withdrawn: ["closed", "Withdrawn"],

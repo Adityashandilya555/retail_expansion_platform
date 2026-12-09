@@ -73,8 +73,8 @@ function Repair({ c }: { c: CaseDetail }) {
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
-          {c.status !== "closed" && c.status !== "withdrawn" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
-          {c.status !== "closed" && c.status !== "withdrawn" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
+          {c.status === "open" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
+          {c.status === "open" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
           {c.status === "closed" && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
@@ -239,7 +239,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                   On hold
                 </Badge>
               )}
-              {c.can_repair && <Repair c={c} />}
+              {c.can_repair && c.status !== "closing" && <Repair c={c} />}
               <Controls c={c} />
             </Group>
             <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
