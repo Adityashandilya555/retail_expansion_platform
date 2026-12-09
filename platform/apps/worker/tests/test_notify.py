@@ -431,3 +431,33 @@ def test_a_reopened_case_notifies_its_second_completion() -> None:
     cycle(db, engine, NOW + timedelta(minutes=2))  # re-reading either completes nothing new
     done = [e["dedupe"] for e in db.events if e["kind"] == "case_completed"]
     assert len(done) == 2 and len(set(done)) == 2
+
+
+def test_a_fired_watch_notifies_whom_it_names_once() -> None:
+    """Issue 249: the watch's start event in history is one event, for the watch's recipients
+    only (not the flow's rules)."""
+    wf = copy.deepcopy(RAW)
+    wf["fields"]["budget"] = {"type": "number", "label": "Budget"}
+    wf["flows"][0]["stages"][0]["watch"] = [
+        {
+            "key": "big",
+            "when": {"field": "budget", "op": "gt", "value": 5},
+            "then": {"notify": [{"to": {"role": "cfo"}, "channel": "in_app"}]},
+        }
+    ]
+    db = Db(WorkflowV1.model_validate(wf).model_dump(mode="json"))
+    engine = Engine()
+    start = stamp(NOW - timedelta(seconds=30))
+    engine.started = [
+        {
+            "id": "w1",
+            "activityId": "watch__big-start",
+            "rootProcessInstanceId": "p1",
+            "startTime": start,
+        },
+    ]
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
+    assert db.kinds() == ["watch_fired"] and db.events[0]["payload"] == {"watch": "big"}
+    assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
+    assert db.notifications[0]["title"] == "T-001: Budget is more than 5"

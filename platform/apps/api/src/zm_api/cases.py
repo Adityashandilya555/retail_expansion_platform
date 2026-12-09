@@ -30,7 +30,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
 from zm_schema import group_id
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import stage_steps, tasks_in
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -499,7 +499,7 @@ async def _reached(
                 for st in fl["stages"]:
                     before = st["key"] not in dept and _after(fl["stages"], st["key"]) & dept
                     if not before:
-                        for t in tasks_in(st["tasks"]):
+                        for t in tasks_in(stage_steps(st)):
                             # with its approval steps: one by a field has no group (#217)
                             keys |= {t["id"], *approvals.step_ids(t)}
             for d in wf["org"]["departments"]:

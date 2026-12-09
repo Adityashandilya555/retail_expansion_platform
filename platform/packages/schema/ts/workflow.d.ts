@@ -114,6 +114,11 @@ export interface Flow {
    * `[]`: nobody.
    */
   notify?: NotifyRule[] | null;
+  /**
+   * Watch rules over the whole flow (issue 249): each runs in the stages that can change a
+   * field it reads. Notify only: a step needs a stage's watch.
+   */
+  watch?: Watch[];
 }
 export interface CaseCode {
   /**
@@ -200,6 +205,10 @@ export interface Stage {
       )
     | null;
   sets_status?: StageStatuses | null;
+  /**
+   * Watch rules while this stage runs (issue 249).
+   */
+  watch?: Watch[];
 }
 export interface Task {
   id: string;
@@ -695,6 +704,48 @@ export interface WaitFor {
 export interface StageStatuses {
   start?: string | null;
   end?: string | null;
+}
+/**
+ * React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage
+ * runs, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's
+ * process (a flow's watch: of each stage whose forms fill a field it reads).
+ */
+export interface Watch {
+  key: string;
+  /**
+   * Fields only: no outcome, stage or initiator rule.
+   */
+  when:
+    | FieldCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | LegacyRule;
+  then: WatchThen;
+  /**
+   * Fire each time a write leaves the rule holding, not once per case; needs a `when` that
+   * reads one field.
+   */
+  repeat?: boolean;
+}
+/**
+ * What a watch does when its rule starts to hold: exactly one of these.
+ */
+export interface WatchThen {
+  /**
+   * A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+   * watch only; its outcomes and routes stay within it (no `to` a task, no `@end`).
+   */
+  add_step?: Task | null;
+  notify?: [WatchNotice, ...WatchNotice[]] | null;
+}
+export interface WatchNotice {
+  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  channel: "email" | "in_app";
 }
 export interface SubflowUse {
   /**

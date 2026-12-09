@@ -53,6 +53,7 @@ class Proc:
         "boundary": (36, 36),
         "external": (110, 80),
         "message": (36, 36),
+        "watch": (120, 80),
         "sub": (120, 80),
         "timer": (36, 36),
         "withdraw": (120, 80),
@@ -65,7 +66,8 @@ class Proc:
         self.nodes: dict[str, dict[str, Any]] = {}
         self.flows: list[dict[str, Any]] = []
         self.scope: str | None = None
-        """The embedded sub-process new nodes go in (issue 218); None: the process itself."""
+        """The sub-process new nodes go in: a for-each's embedded one (issue 218) or a watch's
+        event subprocess (issue 249); None: the process itself."""
 
     def node(self, id_: str, kind: str, name: str = "", **kw: Any) -> str:
         if id_ in self.nodes:
@@ -150,8 +152,8 @@ class Proc:
         body.append(f"<bpmn:process {attrs}>")
         body += self._scope_xml(None)
         body += ["</bpmn:process>", self._di(None)]
-        # each embedded sub-process is drawn collapsed, its steps on a plane of their own
-        body += [self._di(i) for i, n in self.nodes.items() if n["kind"] == "sub"]
+        # each sub-process (a for-each's or a watch's) is drawn collapsed, on a plane of its own
+        body += [self._di(i) for i, n in self.nodes.items() if n["kind"] in ("sub", "watch")]
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" '
@@ -229,6 +231,22 @@ class Proc:
     def _node_xml(self, id_: str, n: dict[str, Any]) -> str:
         name = f" name={quoteattr(n['name'])}" if n["name"] else ""
         k, ext = n["kind"], self._ext(n)
+        if k == "start" and n.get("condition"):  # issue 249: a watch's conditional start
+            var = f' operaton:variableName="{n["variable"]}"' if n.get("variable") else ""
+            return (
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="false">{ext}'
+                f'<bpmn:conditionalEventDefinition id="{id_}_cond"{var} '
+                'operaton:variableEvents="create, update">'
+                '<bpmn:condition xsi:type="bpmn:tFormalExpression">'
+                f"{escape(n['condition'])}</bpmn:condition>"
+                "</bpmn:conditionalEventDefinition></bpmn:startEvent>"
+            )
+        if k == "watch":  # issue 249: a non-interrupting event subprocess
+            inner = "\n".join(self._scope_xml(id_))
+            return (
+                f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">{ext}\n'
+                f"{inner}\n</bpmn:subProcess>"
+            )
         if k == "start":
             form = f' operaton:formKey="{n["form"]}"' if n.get("form") else ""
             init = ' operaton:initiator="initiator"' if n.get("initiator") else ""
@@ -404,7 +422,7 @@ class Proc:
             f'bpmnElement="{element}">'
         ]
         for i, (x, y, w, h) in box.items():
-            collapsed = ' isExpanded="false"' if nodes[i]["kind"] == "sub" else ""
+            collapsed = ' isExpanded="false"' if nodes[i]["kind"] in ("sub", "watch") else ""
             out.append(
                 f'<bpmndi:BPMNShape id="{i}_di" bpmnElement="{i}"{collapsed}><dc:Bounds '
                 f'x="{x:.0f}" y="{y:.0f}" width="{w}" height="{h}" /></bpmndi:BPMNShape>'

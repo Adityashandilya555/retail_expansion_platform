@@ -18,7 +18,7 @@ import pytest
 
 from zm_compiler import Release, compile
 
-from .conftest import TWO_STAGE, doc, template, two_tracks
+from .conftest import TWO_STAGE, doc, template, two_tracks, watched
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -802,6 +802,124 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
         ).json()
     )
     assert len(legal) == 1
+
+
+def test_a_watch_opens_the_cfo_step_once_when_the_budget_goes_above_50_l(rest, deploy) -> None:
+    """Issue 249: below ₹50 L nothing happens; a submission above it opens the CFO step at once,
+    mid-stage; a second raise opens no other; the stage waits for the step before Legal."""
+    release = compile(doc(watched()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "watch-test")
+
+    def start() -> str:
+        business_key = f"T-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={
+                "businessKey": business_key,
+                "variables": _engine_variables(
+                    {"initiator_groups": ",bd__L1,", "bud_total": None}  # as the API starts it
+                ),
+            },
+        )
+        assert started.status_code == 200, started.text
+        return business_key
+
+    def open_tasks(business_key: str, key: str, wait: float = 20) -> list[dict[str, Any]]:
+        return eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": key},
+            ).json(),
+            wait=wait,
+        )
+
+    def submit(business_key: str, key: str, budget: int | None = None) -> None:
+        (task,) = open_tasks(business_key, key)
+        values = {} if budget is None else {"bud_total": budget}
+        done = rest.post(
+            f"/task/{task['id']}/complete", json={"variables": _engine_variables(values)}
+        )
+        assert done.status_code == 204, done.text
+
+    # below the threshold, twice: no CFO step, and the case moves on to Legal
+    low = start()
+    submit(low, "bd_task", 3_000_000)
+    submit(low, "bd_revise", 4_000_000)
+    assert len(open_tasks(low, "legal_review")) == 1
+    assert open_tasks(low, "cfo_ok", wait=0) == []
+
+    # above it: the CFO step opens at once, beside the revision
+    high = start()
+    submit(high, "bd_task", 6_000_000)
+    assert len(open_tasks(high, "cfo_ok")) == 1
+    assert len(open_tasks(high, "bd_revise")) == 1
+    # a second raise opens no other
+    submit(high, "bd_revise", 7_000_000)
+    assert len(open_tasks(high, "cfo_ok", wait=2)) == 1
+    # BD's own steps are done, but its stage waits for the CFO step
+    assert open_tasks(high, "legal_review", wait=2) == []
+    submit(high, "cfo_ok")
+    assert len(open_tasks(high, "legal_review")) == 1
+
+
+def test_a_flow_watch_fires_once_across_stages_running_at_once(rest, deploy) -> None:
+    """Issue 249: BD and Legal run at once and both fill the budget; the flag is the case's
+    (its main instance's), so the second raise, in the other stage, fires nothing."""
+    data = watched()
+    bd, legal = data["flows"][0]["stages"]
+    del bd["watch"]
+    bd["tasks"] = bd["tasks"][:1]
+    legal["after"] = []
+    legal["tasks"][0]["form"] = "budget"
+    data["flows"][0]["watch"] = [
+        {
+            "key": "big",
+            "when": {"field": "bud_total", "op": "gt", "value": 5000000},
+            "then": {"notify": [{"to": "initiator", "channel": "in_app"}]},
+        }
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "flow-watch-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", "bud_total": None}),
+        },
+    )
+    assert started.status_code == 200, started.text
+
+    def submit(key: str, budget: int, **more: str) -> None:
+        (task,) = eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": key},
+            ).json()
+        )
+        values = _engine_variables({"bud_total": budget, **more})
+        done = rest.post(f"/task/{task['id']}/complete", json={"variables": values})
+        assert done.status_code == 204, done.text
+
+    def fired() -> int:
+        instances = rest.get(
+            "/history/process-instance", params={"processInstanceBusinessKey": business_key}
+        ).json()
+        return sum(
+            len(
+                rest.get(
+                    "/history/activity-instance",
+                    params={"processInstanceId": i["id"], "activityId": "watch__big-start"},
+                ).json()
+            )
+            for i in instances
+        )
+
+    submit("bd_task", 6_000_000)
+    assert eventually(fired) == 1
+    submit("legal_review", 7_000_000, legal_review_outcome="approve")
+    time.sleep(1)
+    assert fired() == 1
 
 
 def _start_multi(rest: httpx.Client, release: Release, **values: Any) -> tuple[str, str]:

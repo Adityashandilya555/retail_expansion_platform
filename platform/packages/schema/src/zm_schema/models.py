@@ -689,6 +689,76 @@ for _m in (Parallel, Branch, Decision, ForEachBlock):
     _m.model_rebuild()
 
 
+def _recipient_tag(v: Any) -> str | None:
+    if v in ("performer", "initiator"):
+        return v
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()
+    )
+    if "role" in keys:
+        return "RolePerformer"
+    if "from_field" in keys:
+        return "FieldPerformer"
+    if "department" in keys:
+        return "DeptLevel"
+    return None
+
+
+Recipient = Annotated[
+    Annotated[Literal["performer"], Tag("performer")]
+    | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")]
+    | Annotated[FieldPerformer, Tag("FieldPerformer")],
+    Discriminator(
+        _recipient_tag,
+        custom_error_type="recipient",
+        custom_error_message=(
+            'notify "performer", "initiator", {department, level}, {role: <key>} '
+            "or {from_field: <user field>}"
+        ),
+    ),
+]
+
+
+class WatchNotice(_Model):
+    to: Recipient
+    channel: Literal["email", "in_app"]
+
+
+class WatchThen(_Model):
+    """What a watch does when its rule starts to hold: exactly one of these."""
+
+    add_step: Task | None = None
+    """A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+    watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
+    notify: list[WatchNotice] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one(self) -> "WatchThen":
+        if (self.add_step is None) == (self.notify is None):
+            raise ValueError("a watch does exactly one thing: add_step or notify")
+        return self
+
+
+class Watch(_Model):
+    """React when a value changes mid-stage (issue 249): when `when` starts to hold while a stage
+    runs, do `then`. Compiled as a non-interrupting conditional event subprocess of the stage's
+    process (a flow's watch: of each stage whose forms fill a field it reads)."""
+
+    key: Id
+    when: Condition
+    """Fields only: no outcome, stage or initiator rule."""
+    then: WatchThen
+    repeat: bool = False
+    """Fire each time a write leaves the rule holding, not once per case; needs a `when` that
+    reads one field."""
+
+
 class StageStatuses(_Model):
     """Each a key of the flow's `statuses` (#231)."""
 
@@ -709,6 +779,8 @@ class Stage(_Model):
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
     successors go on. Null: always."""
     sets_status: StageStatuses | None = None
+    watch: list[Watch] = []
+    """Watch rules while this stage runs (issue 249)."""
 
 
 class Subflow(_Model):
@@ -781,42 +853,6 @@ NotifyOn = str
 `case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
 
 
-def _recipient_tag(v: Any) -> str | None:
-    if v in ("performer", "initiator"):
-        return v
-    keys = (
-        set(v)
-        if isinstance(v, dict)
-        else set(type(v).model_fields)
-        if isinstance(v, BaseModel)
-        else set()
-    )
-    if "role" in keys:
-        return "RolePerformer"
-    if "from_field" in keys:
-        return "FieldPerformer"
-    if "department" in keys:
-        return "DeptLevel"
-    return None
-
-
-Recipient = Annotated[
-    Annotated[Literal["performer"], Tag("performer")]
-    | Annotated[Literal["initiator"], Tag("initiator")]
-    | Annotated[DeptLevel, Tag("DeptLevel")]
-    | Annotated[RolePerformer, Tag("RolePerformer")]
-    | Annotated[FieldPerformer, Tag("FieldPerformer")],
-    Discriminator(
-        _recipient_tag,
-        custom_error_type="recipient",
-        custom_error_message=(
-            'notify "performer", "initiator", {department, level}, {role: <key>} '
-            "or {from_field: <user field>}"
-        ),
-    ),
-]
-
-
 class NotifyRule(_Model):
     on: NotifyOn
     to: Recipient
@@ -849,6 +885,9 @@ class Flow(_Model):
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);
     `[]`: nobody."""
+    watch: list[Watch] = []
+    """Watch rules over the whole flow (issue 249): each runs in the stages that can change a
+    field it reads. Notify only: a step needs a stage's watch."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

@@ -43,7 +43,7 @@ from zm_api.errors import (
 from zm_compiler import process_key
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.errors import loc_to_path
 from zm_schema.models import Condition, FieldType, Id, NotifyRule, StatusDef
 
@@ -976,6 +976,51 @@ class StageChanges(_Edit):
     it; null keeps it."""
 
 
+class NewWatch(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str | None
+    """The stage whose watch it is (needed to add a step); null: the whole flow's (it runs in each
+    stage whose forms fill a field it reads)."""
+    key: str
+    """Unique in the draft: a letter, then letters, digits or `_`."""
+    when: dict[str, Any]
+    """The rule, over fields only, as a task's skip_if, e.g. `{"field": "bud_total", "op":
+    "gt", "value": 5000000}`. It fires when a submit or a correction leaves it holding."""
+    add_step: NewTask | None
+    """The step it opens at once, beside the stage's own steps (the stage waits for it too); null
+    when it notifies."""
+    notify: list[dict[str, Any]] | None
+    """Whom it tells, `[{"to": ..., "channel": "email" | "in_app"}]`, `to` as in a flow's notify
+    rules (not `performer`); null when it adds a step."""
+    repeat: bool
+    """False: once per case. True: each time a write leaves the rule holding (one field only)."""
+
+
+class WatchChanges(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str | None
+    """The stage whose watch it is; null: the flow's own."""
+    key: str
+    when: dict[str, Any] | None
+    """Null keeps the rule."""
+    add_step: NewTask | None
+    """Replaces what it does with this step; null keeps it."""
+    notify: list[dict[str, Any]] | None
+    """Replaces what it does with these notices; null keeps it."""
+    repeat: bool | None
+    """Null keeps it."""
+
+
+class WatchRef(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str | None
+    """The stage whose watch it is; null: the flow's own."""
+    key: str
+
+
 class StageRef(_Edit):
     flow: str
     """Flow key, from get_overview."""
@@ -1105,6 +1150,9 @@ def _tasks(doc: Doc) -> Iterator[tuple[str, Doc]]:
             if "use" in stage:  # a use holds the sub-flow's tasks, listed once under it
                 continue
             yield from _seq_tasks(f"{base}/stages/{si}/tasks", stage["tasks"])
+            for wi, w in enumerate(stage.get("watch", [])):  # the step a watch adds (issue 249)
+                if (w.get("then") or {}).get("add_step"):  # `add_step: null` is none
+                    yield f"{base}/stages/{si}/watch/{wi}/then/add_step", w["then"]["add_step"]
 
 
 def _seq_tasks(at: str, items: list[Doc]) -> Iterator[tuple[str, Doc]]:
@@ -2122,13 +2170,57 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     return patch
 
 
+def _watches(doc: Doc, flow: str, stage: str | None) -> str:
+    """The stage (or flow) holding the watches."""
+    return _stage(doc, flow, stage) if stage else _ptr("flows", _flow(doc, flow))
+
+
+def _watch(doc: Doc, a: WatchChanges | WatchRef) -> tuple[str, Doc]:
+    at = _watches(doc, a.flow, a.stage)
+    found = JsonPointer(at).resolve(doc).get("watch", [])
+    i = _index(found, a.key, "watch")
+    return f"{at}/watch/{i}", found[i]
+
+
+def _then(add_step: NewTask | None, notify: list[dict[str, Any]] | None) -> Doc:
+    if (add_step is None) == (notify is None):
+        raise UnprocessableContent("A watch does one thing: give add_step or notify")
+    return {"add_step": _new([add_step])[0]} if add_step else {"notify": notify}
+
+
+def add_watch(doc: Doc, a: NewWatch) -> Patch:
+    at = _watches(doc, a.flow, a.stage)
+    watch = {"key": a.key, "when": _rule(a.when), "then": _then(a.add_step, a.notify)}
+    watch |= {"repeat": True} if a.repeat else {}
+    if "watch" in JsonPointer(at).resolve(doc):
+        return [{"op": "add", "path": f"{at}/watch/-", "value": watch}]
+    return [{"op": "add", "path": f"{at}/watch", "value": [watch]}]
+
+
+def update_watch(doc: Doc, a: WatchChanges) -> Patch:
+    at, watch = _watch(doc, a)
+    new = dict(watch)
+    if a.when is not None:
+        new["when"] = _rule(a.when)
+    if a.add_step is not None or a.notify is not None:
+        new["then"] = _then(a.add_step, a.notify)
+    if a.repeat is not None:
+        new.pop("repeat", None)
+        new |= {"repeat": True} if a.repeat else {}
+    return [{"op": "replace", "path": at, "value": new}]
+
+
+def remove_watch(doc: Doc, a: WatchRef) -> Patch:
+    return [{"op": "remove", "path": _watch(doc, a)[0]}]
+
+
 def explain_stage(doc: Doc, a: StageChanges) -> str:
     stage = JsonPointer(_stage(doc, a.flow, a.stage)).resolve(doc)
     if a.department is None or a.department == stage["department"]:
         return ""
     others = [
         f"{t['id']} ({t['performer']['department']} L{t['performer']['level']})"
-        for t in tasks_in(stage["tasks"])
+        for t in tasks_in(stage_steps(stage))
         if t["performer"].get("department", a.department) != a.department
     ]
     if not others:
@@ -2143,7 +2235,7 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
     blockers = [
         f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
     ]
-    mine = list(tasks_in(stage["tasks"]))
+    mine = list(tasks_in(stage_steps(stage)))
     here = {t["id"] for t in mine}
     held = set().union(*(_form_fields(doc, t.get("form")) for t in mine)) if mine else set()
     held -= _form_fields(doc, flow["start"]["form"])
@@ -2931,7 +3023,11 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
     if not errors:
-        return {"ok": True, "summary": "The draft is valid"}
+        out: Result = {"ok": True, "summary": "The draft is valid"}
+        # advice Publish doesn't refuse: a watch no stage can set off (issue 249)
+        if warnings := await drafts.draft_warnings(ctx):
+            out["warnings"] = [w.model_dump() for w in warnings]
+        return out
     found = [e.model_dump() for e in errors]
     return {"ok": False, "summary": f"{len(errors)} problems in the draft", "errors": found}
 
@@ -3290,6 +3386,28 @@ TOOLS: dict[str, Tool] = {
         edit=update_stage,
         summary=lambda a: f"Updated stage: {a.stage}",
         explain=explain_stage,
+        strict=False,
+    ),
+    "add_watch": Tool(
+        "Add a watch rule (issue 249): when a value changes mid-stage and the rule starts to hold,"
+        " open a step at once (a stage's watch) or notify people. Once per case unless repeat.",
+        NewWatch,
+        edit=add_watch,
+        summary=lambda a: f"Added watch: {a.key}",
+        strict=False,
+    ),
+    "update_watch": Tool(
+        "Change a watch rule's rule, what it does, or repeat; null keeps a value.",
+        WatchChanges,
+        edit=update_watch,
+        summary=lambda a: f"Updated watch: {a.key}",
+        strict=False,
+    ),
+    "remove_watch": Tool(
+        "Remove a watch rule (and the step it adds).",
+        WatchRef,
+        edit=remove_watch,
+        summary=lambda a: f"Removed watch: {a.key}",
         strict=False,
     ),
     "remove_stage": Tool(
