@@ -692,6 +692,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "validate": None,
             "visible_if": None,
             "required_if": None,
+            "lookup": None,
+            "options_from": None,
             "formula": "",
             "help": "",
         },
@@ -710,6 +712,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "validate": None,
             "visible_if": None,
             "required_if": None,
+            "lookup": None,
+            "options_from": None,
             "formula": "",
             "help": "",
         },
@@ -1004,6 +1008,18 @@ ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
 }
 # every key but `flow` is optional there (a key not given is unchanged): the argument checks below
 # drop and mistype each key, so its row is the bare call, which the other keys' rows extend
+CC_LIST = {
+    "key": "cost_centres",
+    "label": "Cost centres",
+    "columns": [
+        {"key": "name", "label": "Name", "type": "text"},
+        {"key": "owner", "label": "Budget owner", "type": "text"},
+    ],
+}
+ARGS |= {  # S3-56: test_list_tools_and_a_lookup_field runs them
+    "add_list": sent("add_list", CC_LIST),
+    "update_list": sent("update_list", {**CC_LIST, "label": "Cost centers"}),
+}
 ARGS["set_flow_policy"] = sent("set_flow_policy", {"flow": "store_launch"})
 SUB_STAGE = {
     "key": "id_check",
@@ -1429,6 +1445,8 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "validate": None,
         "visible_if": None,
         "required_if": None,
+        "lookup": None,
+        "options_from": None,
         "formula": "",
         "help": "",
     }
@@ -2896,6 +2914,8 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "validate": None,
         "visible_if": None,
         "required_if": None,
+        "lookup": None,
+        "options_from": None,
     }
     assert call(held, "add_field", sent("add_field", note))["ok"]
     assert held.doc["fields"]["noc_note"] == {
@@ -2925,6 +2945,8 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,
+        "lookup": None,
+        "options_from": None,
     }
     result = call(held, "add_field", sent("add_field", gstin))
     assert result["ok"], result
@@ -3694,3 +3716,43 @@ def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
     removed = call(held, "remove_task", sent("remove_task", {"task_id": "cool_off"}))
     assert removed["ok"], removed
     assert "cool_off" not in ids(held.doc, "bd_loi")
+
+
+def test_list_tools_and_a_lookup_field(held: SimpleNamespace) -> None:
+    """S3-56: the agent defines a list's columns and fields that pick from it; never its rows."""
+    assert call(held, "add_list", ARGS["add_list"])["summary"] == "Added list: Cost centres"
+    assert held.doc["lists"] == [CC_LIST]
+    assert call(held, "add_list", ARGS["add_list"])["ok"] is False  # already there
+    base = ARGS["add_field"]
+    lookup = {
+        "source": {"list": "cost_centres"},
+        "show": ["name"],
+        "fills": [],
+        "allow_self": False,
+    }
+    picked = call(
+        held,
+        "add_field",
+        {
+            **base,
+            "key": "cost_centre",
+            "type": "lookup",
+            "label": "Cost centre",
+            "options": [],
+            "lookup": lookup,
+        },
+    )
+    assert picked["ok"] is True, picked
+    field = held.doc["fields"]["cost_centre"]
+    assert (field["source"], field["show"]) == ({"list": "cost_centres"}, ["name"])
+    assert "fills" not in field and "allow_self" not in field  # empty: not written
+    city = {**base, "key": "cc_city", "type": "select", "label": "City", "options": []}
+    city["options_from"] = {"list": "cost_centres", "label": "name"}
+    assert call(held, "add_field", city)["ok"] is True
+    assert held.doc["fields"]["cc_city"]["options_from"] == {
+        "list": "cost_centres",
+        "label": "name",
+    }
+    assert call(held, "update_list", ARGS["update_list"])["summary"] == "Changed list: Cost centers"
+    assert call(held, "update_list", {**ARGS["update_list"], "key": "nope"})["ok"] is False
+    assert tools.overview(held.doc)["lists"][0]["label"] == "Cost centers"

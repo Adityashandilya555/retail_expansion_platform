@@ -81,6 +81,8 @@ To react when a value changes mid-stage (the budget goes above ₹50 L, so the C
 
 Several people deciding one step ("2 of 3 directors", "all department heads") is a chain step's `mode` in `set_approval_chain`: `all` with `of`, or `at_least` with `k` of `of`, each a different person of that level. Work done once per item of a list ("review each selected store", "a quote from each vendor") is `add_for_each` over a multi_select, checklist or line_items field filled before it: its new tasks run for every item at once, each showing its item.
 
+Picking an existing record ("the vendor", "the cost centre", "the store") is a `lookup` field, never retyped values: its `source` is a flow's cases (e.g. completed vendor cases) or a data list from `add_list` (master data the client keeps, such as cost centres or projects), `show` names the picker's columns, and `fills` copies values from the pick into fields on the same form, as a snapshot. A select whose options the client changes often (cities, projects) takes `options_from` a list instead of fixed options. The client admin keeps a list's rows on the Lists page: you define its columns only, and never read or edit rows.
+
 Who may withdraw a running case (every open task goes; optionally with a required reason) or put it on hold and resume it is `set_flow_controls`; null for either means nobody. A step that waits is `add_wait` with `until` (a date field filled before it: the stage goes on on that date) or `after` (an ISO duration from reaching it, e.g. P7D), never both. An empty date doesn't wait; a date is midnight UTC. A hold pauses tasks and timers but not SLA clocks: an SLA due during the hold fires on resume.
 
 Check and summarise. After your edits call `validate_draft` and fix any problem your changes
