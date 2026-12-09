@@ -919,6 +919,55 @@ def test_a_case_goes_to_the_level_the_rule_table_gives(
     assert len(board) == (1 if group == "management__L2" else 0)
 
 
+def test_a_rule_step_that_throws_is_an_incident_not_the_users_rollback(rest, deploy) -> None:
+    """Issue 261 (261b): a rule step runs as a job. The step before it commits; the decision
+    fails (its key reads a variable nobody set), becomes an incident on the rule step, and once
+    the cause is fixed a retry moves the case on to the approval."""
+    wf = json.loads(RULES.read_text())
+    prep = {"id": "prep", "name": "Prepare", "performer": {"initiator": True}}
+    wf["flows"][0]["stages"][0]["tasks"].insert(0, prep)
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    release = compile(doc(wf), slug)
+    stage_key = f"{release.process_keys['capex']}__approval"
+    stage = f"{stage_key}.bpmn"
+    good = f'operaton:decisionRef="zm_{slug}__rule__approver_matrix"'.encode()
+    assert good in release.bpmn[stage]
+    broken = release.bpmn[stage].replace(good, b'operaton:decisionRef="${fix_me}"')
+    deploy(replace(release, bpmn={**release.bpmn, stage: broken}), "rule-incident-test")
+
+    business_key = f"CX-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['capex']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables(
+                {"initiator_groups": ",bd__L1,", "region": "north", "category": "it", "amount": 1}
+            ),
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "prep")  # the user's submit succeeds: 204
+
+    def job() -> list[dict[str, Any]]:
+        params = {"processDefinitionKey": stage_key, "activityId": "pick_approver"}
+        return rest.get("/job", params=params).json()
+
+    [failed] = eventually(job, lambda js: bool(js) and js[0].get("exceptionMessage") is not None)
+    # don't wait out R3/PT1M: give up its retries now, as the third failure would
+    assert rest.put(f"/job/{failed['id']}/retries", json={"retries": 0}).status_code == 204
+    stage_id = failed["processInstanceId"]
+    (incident,) = rest.get("/incident", params={"processInstanceId": stage_id}).json()
+    assert incident["activityId"] == "pick_approver"
+    assert not rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
+
+    # the owner fixes the cause and retries: the rule decides and the approval opens
+    fix = {"value": f"zm_{slug}__rule__approver_matrix", "type": "String"}
+    assert rest.put(f"/process-instance/{stage_id}/variables/fix_me", json=fix).status_code == 204
+    assert rest.put(f"/job/{failed['id']}/retries", json={"retries": 1}).status_code == 204
+    assert rest.post(f"/job/{failed['id']}/execute").status_code == 204
+    complete(rest, business_key, "confirm")
+
+
 def test_a_watch_opens_the_cfo_step_once_when_the_budget_goes_above_50_l(rest, deploy) -> None:
     """Issue 249: below ₹50 L nothing happens; a submission above it opens the CFO step at once,
     mid-stage; a second raise opens no other; the stage waits for the step before Legal."""

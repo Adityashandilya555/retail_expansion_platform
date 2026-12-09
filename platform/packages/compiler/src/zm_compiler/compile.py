@@ -696,7 +696,14 @@ class _Compiler:
         table = self.wf.rules[step.rule]
         outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
         p.node(
-            step.id, "rule", step.name, decision=decision_key(self.slug, step.rule), outputs=outputs
+            step.id,
+            "rule",
+            step.name,
+            decision=decision_key(self.slug, step.rule),
+            outputs=outputs,
+            # #261: work after the user's step, so a decision that throws is a retried job (then
+            # an incident on this step), never a rollback of the submit before it
+            async_before=True,
         )
         p.flow(step.id, nxt)
 
