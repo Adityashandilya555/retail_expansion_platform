@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
+from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
@@ -35,6 +36,8 @@ from zm_schema.models import (
     RejectTo,
     RelativeApprover,
     RolePerformer,
+    RuleApprover,
+    RuleStep,
     Sla,
     Stage,
     StartCaseStep,
@@ -43,6 +46,8 @@ from zm_schema.models import (
     WaitStep,
     Watch,
 )
+from zm_schema.rules import default_row
+from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     FIELD_KEY,
     GROUP_ID,
@@ -192,6 +197,9 @@ class _Compiler:
             for item, _, _ in stage_items(stage.tasks, "", Place(())):
                 if isinstance(item, StartCaseStep):  # the worker reads the map's values
                     for name in item.start_case.map.values():
+                        add(name)
+                if isinstance(item, RuleStep):  # #228: the decision reads its inputs
+                    for name in self.wf.rules[item.rule].inputs:
                         add(name)
                 if isinstance(item, WaitStep) and item.wait.until is not None:  # issue 220
                     add(item.wait.until)
@@ -551,18 +559,22 @@ class _Compiler:
         p.scope = outer
 
     @staticmethod
-    def entry(item: Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep) -> str:
+    def entry(
+        item: Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
+    ) -> str:
         """Where the flow enters a step or block (#215)."""
         if isinstance(item, Parallel | Decision | ForEachBlock):
             return item.key
-        if isinstance(item, StartCaseStep | WaitStep):
+        if isinstance(item, StartCaseStep | WaitStep | RuleStep):
             return item.id
         return f"{item.id}_skip" if item.skip_if is not None else item.id
 
     def seq(
         self,
         p: Proc,
-        items: Sequence[Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep],
+        items: Sequence[
+            Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep
+        ],
         nxt: str,
         rule_fields: list[str],
         skips: set[str],
@@ -581,6 +593,8 @@ class _Compiler:
                 self.for_each(p, item, after, rule_fields, skips)
             elif isinstance(item, WaitStep):
                 self.wait(p, item, after)
+            elif isinstance(item, RuleStep):
+                self.rule_step(p, item, after)
             else:
                 self.task(p, item, after, rule_fields, skips)
         return self.entry(items[0]) if items else nxt
@@ -675,6 +689,16 @@ class _Compiler:
         p.node(f"{sid}_wait", "message", step.name, message=child_done_message(sid))
         p.flow(sid, f"{sid}_wait")
         p.flow(f"{sid}_wait", nxt)
+
+    def rule_step(self, p: Proc, step: RuleStep, nxt: str) -> None:
+        """A business rule task (#228): the release's decision for the table, each output into
+        `<rule>__<output>` for routing and approvers."""
+        table = self.wf.rules[step.rule]
+        outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
+        p.node(
+            step.id, "rule", step.name, decision=decision_key(self.slug, step.rule), outputs=outputs
+        )
+        p.flow(step.id, nxt)
 
     @staticmethod
     def wait(p: Proc, step: WaitStep, nxt: str) -> None:
@@ -816,6 +840,14 @@ class _Compiler:
             label = self.wf.fields[a.from_field].label
             who = a.from_field if any(e in label for e in ("${", "#{")) else label
             return f"{t.name}: approval by {who}", {"assignee": f"${{{a.from_field}}}"}
+        if isinstance(a, RuleApprover):  # #228: the group the table gave, set by its rule step
+            table = self.wf.rules[a.rule]
+            row = default_row(table)
+            assert row is not None  # the validator's rule
+            # unset (the step was skipped, or the case moved here past it) or null: the default
+            got = f"execution.getVariable('{rule_var(a.rule, a.output)}')"
+            groups = f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"
+            return f"{t.name}: approval by {table.name}", {"groups": groups}
         assert isinstance(a, DeptLevel)
         dept = next(d for d in self.wf.org.departments if d.key == a.department)
         return (
@@ -1049,6 +1081,10 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         for stage in sub.stages:
             proc = c.stage(sub_key, stage)
             add(proc)
+    types = dict(wf.fields)
+    for key, table in wf.rules.items():  # #228: one decision each, in the same deployment
+        name = decision_key(client_slug, key)
+        bpmn[f"{name}.dmn"] = dmn(name, table, types)
     groups = [
         Group(group_id(d.key, lv.n), f"{d.name} L{lv.n} · {lv.name}")
         for d in wf.org.departments

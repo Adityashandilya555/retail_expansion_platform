@@ -156,14 +156,14 @@ def _task_def(view: tasks.TaskView) -> dict[str, Any]:
 
 async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, Any] | None:
     """The `{department, level}` an approval step is for: a relative approver's (#217) from the
-    group the case resolved it to. None for any other step, and for a field approver, which any
-    colleague may be asked about like a field step."""
+    group the case resolved it to, as a rule approver's (issue 228). None for any other step, and
+    for a field approver, which any colleague may be asked about like a field step."""
     key = view.task["taskDefinitionKey"]
     step = approvals.step_of(view.release.workflow, key)
     if step is None:
         return None
     link = step.approval["chain"][step.ids.index(key)]
-    if "relative" in policy.approver(link):
+    if {"relative", "rule"} & set(policy.approver(link)):
         for g in await reassign.groups_of(ctx, view.task["id"]):
             dept, sep, n = g.rpartition("__L")
             if sep and n.isdigit():

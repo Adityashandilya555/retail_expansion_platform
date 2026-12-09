@@ -804,6 +804,121 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
     assert len(legal) == 1
 
 
+# --- issue 228: rule tables ----------------------------------------------------------------------
+
+RULES = Path(__file__).parents[2] / "schema" / "tests" / "valid" / "rule_tables.json"
+LAKH = 100_000
+
+
+@pytest.mark.parametrize(
+    ("region", "category", "amount", "row", "level"),
+    [
+        ("north", "it", 12 * LAKH, 1, "finance__L3"),
+        ("south", "it", 60 * LAKH, 2, "management__L2"),
+        ("north", "retail", 12 * LAKH, 3, "finance__L2"),
+        ("north", "it", 5 * LAKH, 3, "finance__L2"),
+    ],
+)
+def test_the_deployed_decision_table_decides_as_written(
+    rest, deploy, region, category, amount, row, level
+) -> None:
+    """The compiled DMN deploys with the release and, evaluated over REST, picks the first row
+    that matches, as `test_rule_table` reads it (`zm_row`)."""
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    body = deploy(compile(doc(json.loads(RULES.read_text())), slug), "rule-table-test")
+    found = rest.get(
+        "/decision-definition",
+        params={"deploymentId": body["id"], "key": f"zm_{slug}__rule__approver_matrix"},
+    ).json()
+    assert len(found) == 1, found
+    values = _engine_variables({"region": region, "category": category, "amount": amount})
+    result = rest.post(
+        f"/decision-definition/{found[0]['id']}/evaluate", json={"variables": values}
+    )
+    assert result.status_code == 200, result.text
+    [hit] = result.json()
+    assert (hit["zm_row"]["value"], hit["level"]["value"]) == (row, level)
+
+
+def test_a_blank_input_matches_no_ne_cell(rest, deploy) -> None:
+    """`ne` on a blank (null) input is false, as in a condition: the default row decides."""
+    wf = json.loads(RULES.read_text())
+    wf["rules"]["approver_matrix"]["rows"][0]["when"][0] = {"op": "ne", "value": "south"}
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    body = deploy(compile(doc(wf), slug), "rule-table-null-test")
+    [found] = rest.get(
+        "/decision-definition",
+        params={"deploymentId": body["id"], "key": f"zm_{slug}__rule__approver_matrix"},
+    ).json()
+    values = _engine_variables({"region": None, "category": "it", "amount": 12 * LAKH})
+    result = rest.post(f"/decision-definition/{found['id']}/evaluate", json={"variables": values})
+    assert result.status_code == 200, result.text
+    assert [h["level"]["value"] for h in result.json()] == ["finance__L2"]
+
+
+@pytest.mark.parametrize(
+    ("region", "amount", "group", "cleared"),
+    [
+        ("north", 12 * LAKH, "finance__L3", False),
+        ("south", 60 * LAKH, "management__L2", False),
+        # as for a skipped step or a case moved past it: the default row's group
+        ("north", 12 * LAKH, "finance__L2", True),
+    ],
+)
+def test_a_case_goes_to_the_level_the_rule_table_gives(
+    rest, deploy, region, amount, group, cleared
+) -> None:
+    """The rule step sets `approver_matrix__level` before the task; its approval step goes to
+    that group (the default row's when it is null); and a branch reading the output runs the
+    board pack only for management."""
+    release = compile(doc(json.loads(RULES.read_text())), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "rule-table-case-test")
+    business_key = f"CX-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['capex']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables(
+                {
+                    "initiator_groups": ",bd__L1,",
+                    "region": region,
+                    "category": "it",
+                    "amount": amount,
+                }
+            ),
+        },
+    )
+    assert started.status_code == 200, started.text
+    if cleared:  # the rule step set it in the stage's own process, where confirm waits
+        [confirm] = eventually(
+            lambda: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "confirm"},
+            ).json()
+        )
+        var = f"/process-instance/{confirm['processInstanceId']}/variables/approver_matrix__level"
+        assert rest.put(var, json={"value": None, "type": "Null"}).status_code == 204
+    complete(rest, business_key, "confirm")
+    step = "confirm__appr_rule_approver_matrix_level"
+    found = eventually(
+        lambda: rest.get(
+            "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": step}
+        ).json()
+    )
+    assert len(found) == 1, found
+    links = rest.get(f"/task/{found[0]['id']}/identity-links").json()
+    assert {link["groupId"] for link in links if link["type"] == "candidate"} == {group}
+    complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
+    board = eventually(
+        lambda: rest.get(
+            "/task",
+            params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "board_pack"},
+        ).json(),
+        wait=20 if group == "management__L2" else 3,
+    )
+    assert len(board) == (1 if group == "management__L2" else 0)
+
+
 def test_a_watch_opens_the_cfo_step_once_when_the_budget_goes_above_50_l(rest, deploy) -> None:
     """Issue 249: below ₹50 L nothing happens; a submission above it opens the CFO step at once,
     mid-stage; a second raise opens no other; the stage waits for the step before Legal."""

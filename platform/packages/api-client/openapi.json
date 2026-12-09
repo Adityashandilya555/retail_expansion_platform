@@ -2137,9 +2137,13 @@
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
           },
+          "rules": {
+            "$ref": "#/components/schemas/KeyChanges",
+            "description": "By rule table key (issue 228)."
+          },
           "stages": {
             "$ref": "#/components/schemas/KeyChanges",
-            "description": "By `<flow>.<stage>`: its name, department, `after` and the order of its tasks."
+            "description": "By `<flow>.<stage>`: its name, department, `after`, the order of its tasks and its rule\nsteps."
           },
           "tasks": {
             "$ref": "#/components/schemas/KeyChanges",
@@ -2161,6 +2165,7 @@
           "stages",
           "tasks",
           "fields",
+          "rules",
           "blocks",
           "theme",
           "accent"
@@ -4645,7 +4650,7 @@
           },
           "warnings": {
             "default": [],
-            "description": "Roles a flow uses that nobody holds yet; shown after Publish, never blocking.",
+            "description": "Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after\nPublish, never blocking.",
             "items": {
               "type": "string"
             },

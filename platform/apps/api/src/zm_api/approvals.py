@@ -8,7 +8,7 @@ with reasons, `app.submissions.reason`.
 """
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -44,6 +44,8 @@ class Step:
     task: dict[str, Any]
     stage_tasks: list[dict[str, Any]]
     ids: list[str]
+    rules: dict[str, str] = field(default_factory=dict)
+    """Each rule table's name by key (#228), for a rule approver's name."""
 
     @property
     def approval(self) -> dict[str, Any]:
@@ -71,7 +73,8 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
     for t, stage_tasks in _tasks(workflow):
         if t["id"] == base and t.get("approval"):
             ids = step_ids(t)
-            return Step(t, stage_tasks, ids) if task_def_key in ids else None
+            rules = {k: r["name"] for k, r in (workflow.get("rules") or {}).items()}
+            return Step(t, stage_tasks, ids, rules) if task_def_key in ids else None
     return None
 
 
@@ -116,7 +119,10 @@ def status_of(outcome: str | None) -> Status:
 
 
 def approver_name(
-    link: Mapping[str, Any], names: Mapping[str, str], fields: Mapping[str, str]
+    link: Mapping[str, Any],
+    names: Mapping[str, str],
+    fields: Mapping[str, str],
+    rules: Mapping[str, str] | None = None,
 ) -> str:
     a = policy.approver(link)
     if "department" in a:
@@ -124,6 +130,8 @@ def approver_name(
     if "relative" in a:
         up = int(a["up"])
         return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"
+    if "rule" in a:  # issue 228: the group a rule table gave
+        return f"Chosen by {(rules or {}).get(a['rule'], a['rule'])}"
     return fields.get(a["from_field"], a["from_field"])
 
 
@@ -197,7 +205,7 @@ def chain(
             status = "skipped"
         out.append(
             Link(
-                name=approver_name(link, names or {}, fields or {}),
+                name=approver_name(link, names or {}, fields or {}, step.rules),
                 department=fixed["department"] if fixed else None,
                 department_name=(names or {}).get(fixed["department"]) if fixed else None,
                 level=fixed["level"] if fixed else None,

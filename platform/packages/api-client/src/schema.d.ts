@@ -2808,7 +2808,12 @@ export interface components {
             blocks: string[];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
-            /** @description By `<flow>.<stage>`: its name, department, `after` and the order of its tasks. */
+            /** @description By rule table key (issue 228). */
+            rules: components["schemas"]["KeyChanges"];
+            /**
+             * @description By `<flow>.<stage>`: its name, department, `after`, the order of its tasks and its rule
+             *     steps.
+             */
             stages: components["schemas"]["KeyChanges"];
             /** @description By task id, across every flow; moving a task to another stage changes it. */
             tasks: components["schemas"]["KeyChanges"];
@@ -3794,7 +3799,8 @@ export interface components {
             version: number;
             /**
              * Warnings
-             * @description Roles a flow uses that nobody holds yet; shown after Publish, never blocking.
+             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
+             *     Publish, never blocking.
              * @default []
              */
             warnings: string[];

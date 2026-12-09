@@ -15,14 +15,14 @@ ALLOW_SELF_FROM = 3
 
 
 def approver(link: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The link's approver: `{department, level}`, `{relative: "initiator", up}` or
-    `{from_field}`."""
+    """The link's approver: `{department, level}`, `{relative: "initiator", up}`, `{from_field}`
+    or `{rule, output}` (#228)."""
     found = link.get("approver")
     return found if isinstance(found, Mapping) else link
 
 
 def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
-    """`{department, level}` of a fixed level approver; None for a relative or field one."""
+    """`{department, level}` of a fixed level approver; None for a relative, field or rule one."""
     a = approver(link)
     return {"department": a["department"], "level": a["level"]} if "department" in a else None
 
@@ -49,6 +49,8 @@ def _key(a: Mapping[str, Any]) -> str:
         return f"{a['department']}_L{a['level']}"
     if "relative" in a:
         return f"up{a['up']}"
+    if "rule" in a:
+        return f"rule_{a['rule']}_{a['output']}"
     return f"by_{a['from_field']}"
 
 
