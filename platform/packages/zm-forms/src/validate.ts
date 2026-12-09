@@ -58,16 +58,30 @@ function toFieldError(e: ErrorObject): FieldError | null {
 export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date()): FieldError[] {
   const validate = ajv.compile(schema); // cached per schema object
   const hidden = hiddenFields(schema, values);
+  const filled = fillTargets(schema);
+  // a lookup's fill target is the server's to fill (S3-56 review): left empty here, it isn't "Required" yet
+  const serverFills = (f: FieldError) => f.message === "Required" && filled.has(unescape(f.path.split("/")[1] ?? ""));
   const byPath = new Map<string, FieldError>();
   for (const e of validate(values) ? [] : (validate.errors ?? [])) {
     const f = toFieldError(e);
-    if (f && !byPath.has(f.path) && !hidden.has(unescape(f.path.split("/")[1] ?? ""))) byPath.set(f.path, f);
+    if (f && !byPath.has(f.path) && !hidden.has(unescape(f.path.split("/")[1] ?? "")) && !serverFills(f)) byPath.set(f.path, f);
   }
   for (const [field, message] of Object.entries(ruleErrors(schema, values, hidden, today))) {
     const path = `/${escape(field)}`;
-    if (!byPath.has(path)) byPath.set(path, { path, message });
+    if (!byPath.has(path) && !serverFills({ path, message })) byPath.set(path, { path, message });
   }
   return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** The fields a lookup on this form fills from its pick (`x-zm-lookup.fills`, S3-56): the API copies the picked record's
+ * values into them at submit, so the form shows them read-only and never asks for them. */
+export function fillTargets(schema: FormSchema): Set<string> {
+  const out = new Set<string>();
+  for (const p of Object.values(schema.properties)) {
+    const fills = (p["x-zm-lookup"] as { fills?: unknown } | undefined)?.fills;
+    if (Array.isArray(fills)) for (const f of fills) if (typeof f === "string" && f in schema.properties) out.add(f);
+  }
+  return out;
 }
 
 const unescape = (part: string) => part.replaceAll("~1", "/").replaceAll("~0", "~");

@@ -15,7 +15,7 @@ const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })))
 const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
-import { dateBounds, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
+import { dateBounds, fillTargets, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
 
@@ -395,6 +395,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   // issue 221: what the form's rules hide and require as it stands (the API checks the same on submit)
   const hidden = hiddenFields(schema, form.getValues());
   const needed = requiredNow(schema, form.getValues(), hidden);
+  // a lookup's fill targets (S3-56 review): the API copies the pick's values into them, so they are read-only here
+  const filled = fillTargets(schema);
 
   function showErrors(errors: FieldError[]) {
     const byField: Record<string, string> = {};
@@ -497,7 +499,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       );
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field) || needed.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} loadPicks={loadPicks} derived={derived} />
+                        <Field name={cell.field} field={field} form={form} required={!filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field)} files={files} onUploading={onUploading} loadPeople={loadPeople} loadPicks={loadPicks} derived={derived} />
                         {typeof field.description === "string" && field.description && !DESCRIBED.has(field["x-zm-type"] ?? "text") && (
                           <Box mt={4}>
                             <Guidance text={field.description} />

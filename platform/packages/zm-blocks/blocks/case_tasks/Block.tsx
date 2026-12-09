@@ -232,7 +232,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   const files = useMemo(() => fileApi(api, { task_id: id }, code), [api, id, code]);
   // the release's form key is the task's: Operaton's `zm:<task id>` without its prefix (S3-56)
   const formKey = (task.data?.task.form_key ?? "").replace(/^zm:/, "");
-  const loadPicks = useMemo(() => picksLoader(api, formKey), [api, formKey]);
+  const loadPicks = useMemo(() => picksLoader(api, formKey, id), [api, formKey, id]);
   if (task.isPending) return <Loading />;
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 

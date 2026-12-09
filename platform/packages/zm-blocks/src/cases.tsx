@@ -92,14 +92,18 @@ const isPick = (v: unknown): v is Pick => !!v && typeof v === "object" && typeof
 const plain = (v: unknown) => (v === null || v === undefined || v === "" ? "—" : typeof v === "boolean" ? (v ? "Yes" : "No") : String(v));
 
 /** A lookup's pick on a case page (S3-56): its label, a link when it is a case the viewer may open, and the record's
- * `show` columns as they are now ("Current values"), beside the snapshot the case kept. */
-export function LookupValue({ field, value }: { field: string; value: Pick }) {
+ * `show` columns as they are now ("Current values"), beside the snapshot the case kept. The API answers for the case
+ * that holds the pick (`caseCode`, S3-56 review); without one (a list of cases) it is the label only. */
+export function LookupValue({ field, value, caseCode }: { field: string; value: Pick; caseCode?: string }) {
   const api = useBlocksApi();
   const [open, setOpen] = useState(false);
   const current = useQuery({
-    queryKey: ["app", "lookups", field, value.id],
+    queryKey: ["app", "lookups", field, value.id, caseCode],
+    enabled: !!caseCode,
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/lookups/{field}/current/{record_id}", { params: { path: { field, record_id: value.id } } });
+      const { data, response } = await api.GET("/app/lookups/{field}/current/{record_id}", {
+        params: { path: { field, record_id: value.id }, query: { case: caseCode ?? "" } },
+      });
       if (!data) throw new Error(`GET /app/lookups/${field}/current answered ${response.status}`);
       return data;
     },
@@ -132,10 +136,10 @@ export function LookupValue({ field, value }: { field: string; value: Pick }) {
 }
 
 /** A start field's value as `startFieldText` reads it, a multi-select's choices as chips (S3-55), a lookup's pick with
- * its current values (S3-56). */
-export function FieldValue({ flow, field, value, property, type }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null }) {
+ * its current values when the case holding it is named (`caseCode`, S3-56). */
+export function FieldValue({ flow, field, value, property, type, caseCode }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null; caseCode?: string }) {
   const schema = propertyOf(flow, field, property, type);
-  if (schema?.["x-zm-type"] === "lookup" && isPick(value)) return <LookupValue field={field} value={value} />;
+  if (schema?.["x-zm-type"] === "lookup" && isPick(value)) return <LookupValue field={field} value={value} caseCode={caseCode} />;
   if (schema?.["x-zm-type"] === "multi_select" && Array.isArray(value) && value.length > 0) {
     const label = (id: unknown) => schema["x-zm-options"]?.find((o) => o.id === id)?.label ?? String(id);
     return (

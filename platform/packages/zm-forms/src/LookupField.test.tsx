@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { describe, expect, test, vi } from "vitest";
 import type { LoadPicks, Picks } from "./LookupField";
-import type { FormSchema } from "./validate";
+import { fillTargets, formErrors, type FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
 const pick = { type: "object", properties: { source: { type: "string" }, id: { type: "string", minLength: 1 }, label: { type: "string" } }, required: ["id"], additionalProperties: false };
@@ -75,6 +75,27 @@ describe("lookup", () => {
   test("without a loader it says it can't search here", () => {
     renderForm({ loadPicks: undefined });
     expect(screen.getByText("Can't search here")).toBeTruthy();
+  });
+});
+
+describe("fill targets (S3-56 review)", () => {
+  // `gstin` is required and filled from the vendor pick: the server fills it, so the browser neither edits nor asks for it
+  const FILLED: FormSchema = { ...SCHEMA, properties: { ...SCHEMA.properties, gstin: { type: "string", minLength: 1, title: "GSTIN", "x-zm-type": "text" } }, required: ["vendor", "gstin"] };
+  const FILLED_LAYOUT = [{ key: "s", title: "Vendor", rows: [[{ field: "vendor" }], [{ field: "gstin" }]] }];
+
+  test("are the lookup's fills that the form has, and aren't Required in the browser", () => {
+    expect([...fillTargets(FILLED)]).toEqual(["gstin"]);
+    expect(fillTargets(SCHEMA).size).toBe(0); // a fill to a field the form doesn't have
+    expect(formErrors(FILLED, { vendor: { id: "VN-0012" } })).toEqual([]);
+    expect(formErrors(FILLED, { vendor: { id: "VN-0012" }, gstin: 5 }).map((e) => e.path)).toEqual(["/gstin"]); // only Required is the server's
+  });
+
+  test("render read-only, without the asterisk, and don't block the submit", async () => {
+    const { user, onSubmit } = renderForm({ schema: FILLED, layout: FILLED_LAYOUT, values: { vendor: { id: "VN-0012", label: "Acme Interiors" } } });
+    const gstin = screen.getByLabelText("GSTIN") as HTMLInputElement;
+    expect(gstin.readOnly).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await vi.waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ vendor: { id: "VN-0012", label: "Acme Interiors" } })));
   });
 });
 
