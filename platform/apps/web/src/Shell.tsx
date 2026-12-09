@@ -5,13 +5,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
 import { Bell, FilePen, ListTree, LogOut, UsersRound, Users } from "lucide-react";
-import { Suspense, lazy, useState } from "react";
+import { useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
+import { Lists } from "./Lists";
 import { Team } from "./Team";
-// the Lists page (S3-56) loads when a client admin opens it: the shell's initial JS stays within its budget
-const Lists = lazy(() => import("./Lists").then((m) => ({ default: m.Lists })));
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
 
@@ -228,9 +227,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         ) : admin && path === PEOPLE ? (
           <People selfId={me.data.id} />
         ) : admin && path === LISTS ? (
-          <Suspense fallback={<Center py="xl"><Loader size="sm" /></Center>}>
-            <Lists />
-          </Suspense>
+          <Lists />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
         ) : ui.isError ? (

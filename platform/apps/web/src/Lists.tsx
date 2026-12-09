@@ -1,7 +1,7 @@
 // `/app/admin/lists` (S3-56): the client admin keeps the client's data lists (cost centres, cities, projects): adds and
 // edits rows and deactivates them, never deletes them, so a case that picked one keeps showing it. A fixed route of the
 // shell for client admins, like People. The lists' columns come from the release; a new row is offered at once.
-import { Button, Drawer, Group, NumberInput, Select, Stack, Switch, Text, TextInput } from "@mantine/core";
+import { Button, Drawer, Group, Select, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError, PageHeader, type Column } from "@zm/ui";
@@ -20,7 +20,20 @@ const text = (v: unknown) => (v === null || v === undefined ? "" : typeof v === 
 /** One column's input, by its type. */
 function ValueInput({ column, value, error, onChange }: { column: ColumnOut; value: unknown; error?: string; onChange: (v: unknown) => void }) {
   if (column.type === "number" || column.type === "currency") {
-    return <NumberInput label={column.label} error={error} value={typeof value === "number" ? value : ""} onChange={(v) => onChange(typeof v === "number" ? v : null)} />;
+    // a plain input (NumberInput would add its own chunk to the app): the API checks it is a number
+    const shown = typeof value === "number" ? String(value) : typeof value === "string" ? value : "";
+    return (
+      <TextInput
+        label={column.label}
+        inputMode="decimal"
+        error={error}
+        value={shown}
+        onChange={(e) => {
+          const raw = e.currentTarget.value.trim();
+          onChange(raw === "" ? null : Number.isFinite(Number(raw)) ? Number(raw) : raw);
+        }}
+      />
+    );
   }
   if (column.type === "yes_no") {
     return <Switch label={column.label} error={error} checked={value === true} onChange={(e) => onChange(e.currentTarget.checked)} />;
@@ -183,7 +196,7 @@ export function Lists() {
             onRetry={() => void rows.refetch()}
             emptyText={q ? "No rows match" : inactive ? "No deactivated rows" : "No rows yet"}
             selection={{ selected, onChange: setSelected, label }}
-            paging={rows.data && { page, total: rows.data.total, perPage: rows.data.per_page, onPageChange: setPage }}
+            paging={{ page, total: rows.data?.total ?? 0, perPage: rows.data?.per_page ?? 50, onPageChange: setPage }}
           />
           {editing !== null && <RowDrawer key={editing === "new" ? "new" : editing.id} list={list} row={editing} onClose={() => setEditing(null)} />}
         </>

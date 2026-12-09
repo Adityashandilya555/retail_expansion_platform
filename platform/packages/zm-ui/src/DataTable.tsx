@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Checkbox, Group, Pagination, Skeleton, Stack, Table, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
+import { Alert, Box, Button, Checkbox, Group, Skeleton, Stack, Table, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useViewTransition } from "./motion";
@@ -210,16 +210,27 @@ export function DataTable<T>({
       </Table>
     </Table.ScrollContainer>
   );
-  if (!paging || pages <= 1) return table;
+  if (!paging) return table;
+  // the same tree with one page or many, so the table isn't remounted (its sort kept) when a pager appears
   return (
     <Stack gap="sm">
       {table}
+      {pages > 1 && (
       <Group justify="space-between" gap="sm">
         <Text size="sm" c="dimmed">
           {`${(paging.page - 1) * paging.perPage + 1}–${Math.min(paging.page * paging.perPage, paging.total)} of ${paging.total}`}
         </Text>
-        <Pagination total={pages} value={paging.page} onChange={paging.onPageChange} size="sm" getControlProps={(control) => ({ "aria-label": `${control} page` })} />
+        <Group gap="xs">
+            {/* Previous and Next, not Mantine's Pagination: its page buttons would cost the app's JS budget */}
+            <Button variant="default" size="xs" disabled={paging.page <= 1} onClick={() => paging.onPageChange(paging.page - 1)}>
+              Previous page
+            </Button>
+            <Button variant="default" size="xs" disabled={paging.page >= pages} onClick={() => paging.onPageChange(paging.page + 1)}>
+              Next page
+            </Button>
+          </Group>
       </Group>
+      )}
     </Stack>
   );
 }

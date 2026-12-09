@@ -1188,3 +1188,76 @@ test("Team: a failed load retries, and a refused release says why", async () => 
   await user.click(await screen.findByRole("button", { name: "Release Check invoice" }));
   expect(await screen.findByText("Only whoever holds this step, or a supervisor, can release it")).toBeDefined();
 });
+
+// S3-56: the client admin's Lists page
+const CITIES = { key: "cities", label: "Cities", columns: [{ key: "name", label: "Name", type: "text" }, { key: "pop", label: "Population", type: "number" }], active_rows: 53 };
+const cityRow = (i: number, active = true) => ({ id: `row-${i}`, values: { name: `Town ${i}`, pop: i }, active, updated_at: "2026-12-01T00:00:00Z" });
+
+function listsApi(routes: Record<string, Handler> = {}): Request[] {
+  return adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "GET /app/admin/lists/cities/rows": (r) => {
+      const page = Number(new URL(r.url).searchParams.get("page") ?? 1);
+      const rows = Array.from({ length: page === 1 ? 50 : 3 }, (_, i) => cityRow((page - 1) * 50 + i));
+      return json({ rows, total: 53, page, per_page: 50 });
+    },
+    ...routes,
+  });
+}
+
+test("Lists shows 50 rows a page, and deactivates the rows picked", async () => {
+  const seen = listsApi({ "POST /app/admin/lists/cities/deactivate": () => json({ count: 3 }) });
+  renderAt("/app/admin/lists");
+  const table = await screen.findByRole("table", { name: "Cities" });
+  expect(await within(table).findByText("Town 0")).toBeDefined();
+  expect(within(table).getAllByRole("row")).toHaveLength(51);
+  expect(screen.getByText("1–50 of 53")).toBeDefined();
+  const user = userEvent.setup();
+  for (const name of ["Town 1", "Town 2", "Town 3"]) await user.click(within(table).getByRole("checkbox", { name: `Select ${name}` }));
+  await user.click(screen.getByRole("button", { name: "Deactivate 3" }));
+  await vi.waitFor(async () => expect(await bodies(seen, "POST")).toEqual([{ ids: ["row-1", "row-2", "row-3"], active: false }]));
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(await within(screen.getByRole("table", { name: "Cities" })).findByText("Town 52")).toBeDefined();
+});
+
+test("adding a row sends its values; a value the API refuses shows on its field", async () => {
+  let refused = true;
+  const seen = listsApi({
+    "POST /app/admin/lists/cities/rows": () =>
+      refused
+        ? json({ type: "about:blank", title: "Unprocessable", status: 422, detail: "Invalid", request_id: "r", errors: [{ path: "/values/pop", message: "Enter a number" }] }, 422)
+        : json(cityRow(99), 201),
+  });
+  renderAt("/app/admin/lists");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Add row" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Add to Cities" }));
+  await user.type(dialog.getByLabelText("Name"), "Mysuru");
+  await user.type(dialog.getByLabelText("Population"), "920550");
+  await user.click(dialog.getByRole("button", { name: "Add row" }));
+  expect(await dialog.findByText("Enter a number")).toBeDefined();
+  refused = false;
+  await user.click(dialog.getByRole("button", { name: "Add row" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Add to Cities" })).toBeNull());
+  expect((await bodies(seen, "POST")).at(-1)).toEqual({ values: { name: "Mysuru", pop: 920550 } });
+});
+
+test("a row opens to edit, and deactivated rows can be shown and brought back", async () => {
+  const seen = listsApi({
+    "PATCH /app/admin/lists/cities/rows/row-0": () => json(cityRow(0)),
+    "POST /app/admin/lists/cities/deactivate": () => json({ count: 1 }),
+  });
+  renderAt("/app/admin/lists");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Town 0"));
+  const dialog = within(await screen.findByRole("dialog", { name: "Edit row of Cities" }));
+  await user.clear(dialog.getByLabelText("Name"));
+  await user.type(dialog.getByLabelText("Name"), "Hubli");
+  await user.click(dialog.getByRole("button", { name: "Save" }));
+  await vi.waitFor(async () => expect(await bodies(seen, "PATCH")).toEqual([{ values: { name: "Hubli", pop: 0 } }]));
+  await user.click(screen.getByLabelText("Show deactivated rows"));
+  await vi.waitFor(() => expect(seen.some((r) => new URL(r.url).searchParams.get("inactive") === "true")).toBe(true));
+  await user.click(await screen.findByRole("checkbox", { name: "Select Town 4" }));
+  await user.click(screen.getByRole("button", { name: "Reactivate 1" }));
+  await vi.waitFor(async () => expect((await bodies(seen, "POST")).at(-1)).toEqual({ ids: ["row-4"], active: true }));
+});
