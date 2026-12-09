@@ -70,10 +70,16 @@ test("an image needs alt text before it can be uploaded", async () => {
 
 test("clicking a photo keeps that point in view; alt text and removal save the list", async () => {
   const sent = draw({ images: [IMAGE] });
-  const pick = await screen.findByRole("button", { name: "Pick the focal point of The store" });
+  const pick = await screen.findByRole("slider", { name: "Focal point of The store" });
   pick.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 }) as DOMRect;
-  fireEvent.click(pick, { clientX: 50, clientY: 75 });
+  fireEvent.click(pick, { clientX: 0, clientY: 0, detail: 0 }); // a click the keyboard made: no point
+  fireEvent.click(pick, { clientX: 50, clientY: 75, detail: 1 });
   await waitFor(() => expect(patches(sent).at(-1)).toEqual({ remove: [], images: [{ key: "img-1", alt: "The store", focal: { x: 0.25, y: 0.75 } }] }));
+  expect(patches(sent)).toHaveLength(1);
+  // the keyboard moves it from where it is (the middle, unset)
+  fireEvent.keyDown(pick, { key: "ArrowRight" });
+  await waitFor(() => expect(patches(sent).at(-1)).toEqual({ remove: [], images: [{ key: "img-1", alt: "The store", focal: { x: 0.55, y: 0.5 } }] }));
+  expect(pick.getAttribute("aria-valuetext")).toBe("50% across, 50% down");
   const alt = screen.getByLabelText("Alt text of img-1");
   await userEvent.clear(alt);
   await userEvent.type(alt, "Our store");

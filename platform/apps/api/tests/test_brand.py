@@ -45,7 +45,7 @@ PNG = picture("PNG", (64, 64))
     [
         (b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "a script"),
         (b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', "a script"),
-        (b'<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:x()"/></svg>', "outside"),
+        (b'<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:x()"/></svg>', "can't"),
         (
             b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink">'
             b'<image x:href="https://evil.example/t.png"/></svg>',
@@ -59,7 +59,39 @@ PNG = picture("PNG", (64, 64))
             b'<svg xmlns="http://www.w3.org/2000/svg"><style>@import "x.css";</style></svg>',
             "outside",
         ),
-        (b'<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>', "embeds"),
+        (b'<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>', "can't"),
+        # the review of S3-39's probes: each got past the old denylist
+        (
+            b'<?xml version="1.0"?><?xml-stylesheet href="https://evil.example/x.css"?>'
+            b'<svg xmlns="http://www.w3.org/2000/svg"/>',
+            "processing instruction",
+        ),
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><image href="#a">'
+            b'<set attributeName="href" to="https://evil.example/p.png"/></image></svg>',
+            "can't",
+        ),
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><rect>'
+            b'<animate attributeName="href" values="javascript:alert(1)"/></rect></svg>',
+            "can't",
+        ),
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:u\\72l(https://e.x/f)}'
+            b"</style></svg>",
+            "outside",
+        ),
+        (
+            b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background:'
+            b'image-set("https://evil.example/x.png" 1x)}</style></svg>',
+            "outside",
+        ),
+        (
+            '<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg"/>'.encode(
+                "utf-16"
+            ),
+            "UTF-8",
+        ),
         (b'<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg"/>', "entities"),
         (b"<html/>", "isn't an SVG"),
         (b"<svg", "isn't a valid SVG"),
@@ -87,6 +119,8 @@ def test_a_logo_is_an_svg_or_png_of_at_most_512_kb() -> None:
         (picture("JPEG", (8, 8)), "image/png"),
         (PNG, "image/jpeg"),
         (b"x" * (brand.LOGO_BYTES + 1), "image/png"),
+        # wider than LOGO_SIDE: a cheap file that would cost every browser 400 MB to draw
+        (picture("PNG", (brand.LOGO_SIDE + 1, 8), "1"), "image/png"),
     ]
     for data, kind in refused:
         with pytest.raises(brand.BrandRefused):
@@ -112,6 +146,16 @@ def test_a_photo_becomes_webp_1600_and_800_wide_never_wider_than_it_was() -> Non
 def test_a_photo_that_isnt_jpeg_png_or_webp_within_4_mb_is_refused(data: bytes) -> None:
     with pytest.raises(brand.BrandRefused):
         brand.photo_files(data)
+
+
+def test_a_decompression_bomb_is_refused_not_a_500(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pillow raises DecompressionBombError past 2 x MAX_IMAGE_PIXELS, before any check runs."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+    bomb = picture("PNG", (40, 40), "1")
+    with pytest.raises(brand.BrandRefused, match="pixels"):
+        brand.photo_files(bomb)
+    with pytest.raises(brand.BrandRefused, match="pixels"):
+        brand.logo_file(bomb, "image/png")
 
 
 def test_a_photo_with_too_many_pixels_is_refused_before_decoding(

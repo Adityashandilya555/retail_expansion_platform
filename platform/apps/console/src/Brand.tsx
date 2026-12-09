@@ -1,6 +1,6 @@
 // The client's brand (S3-39): its logo, square mark and photos, saved to the draft like the look.
 // Uploads go through the API, which checks each file; the previews use links it signs.
-import { Button, FileButton, Group, Image, SimpleGrid, Stack, Text, TextInput, Title, UnstyledButton } from "@mantine/core";
+import { Box, Button, FileButton, Group, Image, SimpleGrid, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { BrandImage, FILLER_SEEDS, Monogram, notifyError } from "@zm/ui";
@@ -16,6 +16,48 @@ const LOGO_TYPES = "image/svg+xml,image/png";
 const IMAGE_TYPES = "image/jpeg,image/png,image/webp";
 const MAX_IMAGES = 12;
 const raw = (body: unknown) => body as BodyInit;
+
+const STEP = 0.05;
+const clamp = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+
+/** Picks the point a crop keeps in view: the whole photo, uncropped, so a click lands where it looks; a dot marks the
+ * current point. Arrow keys move it for keyboard users; a click the keyboard made (no pointer, `detail` 0) is
+ * ignored, since it has no position. */
+function FocalPicker({ src, alt, focal, disabled, onPick }: { src: string | null; alt: string; focal?: { x: number; y: number } | null; disabled: boolean; onPick: (focal: { x: number; y: number }) => void }) {
+  const at = focal ?? { x: 0.5, y: 0.5 };
+  const keys: Record<string, [number, number]> = { ArrowLeft: [-STEP, 0], ArrowRight: [STEP, 0], ArrowUp: [0, -STEP], ArrowDown: [0, STEP] };
+  return (
+    <Box
+      role="slider"
+      tabIndex={disabled ? -1 : 0}
+      aria-label={`Focal point of ${alt}`}
+      aria-valuetext={`${Math.round(at.x * 100)}% across, ${Math.round(at.y * 100)}% down`}
+      aria-disabled={disabled}
+      pos="relative"
+      style={{ cursor: disabled ? "default" : "crosshair", lineHeight: 0 }}
+      onClick={(e) => {
+        if (disabled || e.detail === 0) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        onPick({ x: clamp((e.clientX - r.left) / (r.width || 1)), y: clamp((e.clientY - r.top) / (r.height || 1)) });
+      }}
+      onKeyDown={(e) => {
+        const move = keys[e.key];
+        if (disabled || !move) return;
+        e.preventDefault();
+        onPick({ x: clamp(at.x + move[0]), y: clamp(at.y + move[1]) });
+      }}
+    >
+      {src ? <img src={src} alt="" style={{ width: "100%", height: "auto", display: "block", borderRadius: "var(--mantine-radius-md)" }} /> : <BrandImage alt={alt} height={140} />}
+      <Box
+        aria-hidden
+        pos="absolute"
+        w={14}
+        h={14}
+        style={{ left: `${at.x * 100}%`, top: `${at.y * 100}%`, transform: "translate(-50%, -50%)", borderRadius: "50%", border: "2px solid var(--mantine-color-white)", boxShadow: "0 0 0 2px var(--mantine-primary-color-filled)" }}
+      />
+    </Box>
+  );
+}
 
 /** The brand panel of a ready client's overview. */
 export function Brand({ clientId, clientName, slug }: { clientId: string; clientName: string; slug: string }) {
@@ -174,21 +216,18 @@ export function Brand({ clientId, clientName, slug }: { clientId: string; client
       <SimpleGrid cols={{ base: 1, sm: 2, md: 3 }}>
         {b.images.map((image, i) => (
           <Stack key={image.key} gap={6}>
-            <UnstyledButton
-              aria-label={`Pick the focal point of ${image.alt}`}
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                const at = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
-                const focal = { x: at((e.clientX - r.left) / (r.width || 1)), y: at((e.clientY - r.top) / (r.height || 1)) };
-                saveImages(images.map((x, j) => (j === i ? { ...x, focal } : x)));
-              }}
-            >
-              <BrandImage src={apiLink(image.url)} srcSmall={apiLink(image.url_small)} alt={image.alt} focal={image.focal} height={140} />
-            </UnstyledButton>
+            <FocalPicker
+              src={apiLink(image.url_small) ?? apiLink(image.url)}
+              alt={image.alt}
+              focal={image.focal}
+              disabled={busy}
+              onPick={(focal) => saveImages(images.map((x, j) => (j === i ? { ...x, focal } : x)))}
+            />
             <Text size="xs" c="dimmed">
               {image.key}
             </Text>
             <TextInput
+              disabled={busy}
               aria-label={`Alt text of ${image.key}`}
               defaultValue={image.alt}
               maxLength={200}

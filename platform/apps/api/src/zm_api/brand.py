@@ -38,6 +38,7 @@ KB = 1024
 LOGO_BYTES = 512 * KB
 IMAGE_BYTES = 4 * KB * KB
 IMAGE_PIXELS = 40_000_000  # a larger photo (or a decompression bomb) is refused before decoding
+LOGO_SIDE = 4096  # a PNG logo's widest side: plenty for a logo, and cheap for every browser
 WIDTHS = (1600, 800)
 WORKSPACE_TTL = 5 * 60  # the sign-in page's links
 SESSION_TTL = 60 * 60  # the signed-in shell's
@@ -59,9 +60,25 @@ class BrandRefused(UnprocessableContent):
 
 # --- checking and making the files ----------------------------------------------------------
 
-_EMBEDS = {"script", "foreignobject", "iframe", "object", "embed", "handler", "listener"}
-_URL = re.compile(r"url\(\s*['\"]?\s*([^'\")\s]*)", re.IGNORECASE)
+# an allowlist (review of S3-39): what a logo may be drawn with. Anything else, animation (`set`,
+# `animate…`, which can retarget an `href`) and scripts included, is refused.
+_ELEMENTS = {
+    *("svg", "g", "defs", "title", "desc", "metadata", "symbol", "use", "style"),
+    *("path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "image"),
+    *("text", "tspan", "textpath", "clippath", "mask", "marker", "pattern"),
+    *("lineargradient", "radialgradient", "stop", "filter"),
+    *("feblend", "fecolormatrix", "fecomponenttransfer", "fecomposite", "feflood"),
+    *("fegaussianblur", "femerge", "femergenode", "feoffset", "fedropshadow"),
+    *("fefunca", "fefuncb", "fefuncg", "fefuncr", "femorphology", "fetile"),
+}
+# CSS that fetches something: `url(`, `image(`, `image-set(`, `src(`, `@import`; and any escape,
+# which could spell one of them (`u\72l(`)
+_CSS_FETCH = re.compile(r"(url|image|image-set|src)\s*\(|@import|\\", re.IGNORECASE)
+_CSS_REF = re.compile(r"(?:url|image|image-set|src)\s*\(\s*['\"]?\s*([^'\")\s]*)", re.IGNORECASE)
 _DATA_IMAGE = re.compile(r"^data:image/(png|jpeg|webp|gif);base64,", re.IGNORECASE)
+_PI = re.compile(
+    rb"<\?(?!xml\s)", re.IGNORECASE
+)  # a processing instruction other than the declaration
 
 
 def _local(name: str) -> str:
@@ -75,15 +92,30 @@ def _inside(ref: str) -> bool:
 
 
 def _outside_css(css: str) -> bool:
-    return "@import" in css.lower() or any(not _inside(u) for u in _URL.findall(css))
+    """CSS that may fetch something: an `@import`, an escape, or a `url(…)` (or `image(…)`,
+    `image-set(…)`, `src(…)`) to anything but a fragment or an embedded image."""
+    if "@import" in css.lower() or "\\" in css:
+        return True
+    if not _CSS_FETCH.search(css):
+        return False
+    refs = _CSS_REF.findall(css)
+    # a fetch whose target this can't read (a quoted list in `image-set`) counts as outside
+    return not refs or any(not _inside(u) for u in refs) or "image-set" in css.lower()
 
 
 def svg_problem(data: bytes) -> str | None:
-    """Why an SVG can't be a logo: a script (an element or an `on…` handler), embedded content,
-    or a reference to anything outside the file (a link, `url(…)`, `@import`, an entity);
-    None when it can."""
-    if re.search(rb"<!(DOCTYPE|ENTITY)", data, re.IGNORECASE):
+    """Why an SVG can't be a logo: not UTF-8, an entity or a processing instruction, an element
+    outside the allowlist (scripts, embedded content and animation among them), an `on…`
+    handler, or a reference to anything outside the file (a link, a CSS fetch); None when it
+    can."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "Save the SVG as UTF-8"
+    if re.search(r"<!(DOCTYPE|ENTITY)", text, re.IGNORECASE):
         return "The SVG declares entities; save it without a DOCTYPE"
+    if _PI.search(data):
+        return "The SVG has a processing instruction (such as a stylesheet link)"
     try:
         root = ElementTree.fromstring(data)
     except ElementTree.ParseError:
@@ -92,10 +124,10 @@ def svg_problem(data: bytes) -> str | None:
         return "This isn't an SVG file"
     for el in root.iter():
         name = _local(el.tag) if isinstance(el.tag, str) else ""
-        if name == "script" or name in {"handler", "listener"}:
+        if name in {"script", "handler", "listener"}:
             return "The SVG contains a script"
-        if name in _EMBEDS:
-            return "The SVG embeds other content"
+        if name not in _ELEMENTS:
+            return f"The SVG uses <{name}>, which a logo can't"
         if name == "style" and el.text and _outside_css(el.text):
             return "The SVG refers to an outside file"
         for attr, value in el.attrib.items():
@@ -121,7 +153,13 @@ def logo_file(data: bytes, content_type: str) -> tuple[bytes, str]:
             with Image.open(io.BytesIO(data)) as image:
                 if image.format != "PNG":
                     raise BrandRefused("This isn't a PNG file")
+                if max(image.size) > LOGO_SIDE:
+                    raise BrandRefused(f"A logo is at most {LOGO_SIDE} pixels on its longest side")
                 image.verify()
+        except Image.DecompressionBombError:
+            raise BrandRefused(
+                f"A logo is at most {LOGO_SIDE} pixels on its longest side"
+            ) from None
         except (UnidentifiedImageError, OSError, SyntaxError):
             raise BrandRefused("This isn't a PNG file") from None
         return data, "png"
@@ -141,6 +179,8 @@ def photo_files(data: bytes) -> dict[int, bytes]:
                 raise BrandRefused("The image has too many pixels")
             image = ImageOps.exif_transpose(opened)
             image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+    except Image.DecompressionBombError:
+        raise BrandRefused("The image has too many pixels") from None
     except (UnidentifiedImageError, OSError, SyntaxError):
         raise BrandRefused("An image is a JPEG, PNG or WebP file") from None
     made: dict[int, bytes] = {}
