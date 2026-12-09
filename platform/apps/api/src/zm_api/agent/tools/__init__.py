@@ -396,6 +396,40 @@ class FlowControlsIn(_Edit):
     """Who may put a case on hold (its tasks and timers wait) and resume it; null = nobody."""
 
 
+class EventSetIn(_Args):
+    from_: str = Field(alias="from")
+    """A dot path into the payload, e.g. `data.signed_on`; a number picks a list item."""
+    field: str
+    """The field it fills: text, textarea, number, currency, percent, date, select, yes_no or
+    rating."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+
+class NewEvent(_Edit):
+    key: str
+    """Short id, e.g. `vendor_signed`; it never changes and names the webhook."""
+    label: str
+    """What people see, e.g. "Vendor signed"."""
+    case_code_from: str
+    """A dot path to the case code in the payload, e.g. `data.case_code`."""
+    sets: list[EventSetIn]
+    """The values it fills, each into a field of the draft; [] = none."""
+
+
+class EventChanges(NewEvent):
+    """Every value is set, the key names the event."""
+
+
+class EventRef(_Edit):
+    key: str
+
+
+class WaitTimeoutTo(_Args):
+    to: str
+    """A task of the same stage."""
+
+
 class WaitIn(_Edit):
     flow: str
     stage: str
@@ -411,6 +445,14 @@ class WaitIn(_Edit):
     """A date field filled before the wait: the stage goes on on that date. Null with `after`."""
     after: str | None
     """How long to wait from reaching it, as an ISO duration (P7D, PT4H). Null with `until`."""
+    event: str | None
+    """An event's key (`add_event`): the stage waits until it arrives. Null with `until` or
+    `after`."""
+    timeout: str | None
+    """With `event`: how long to wait for it (ISO duration, e.g. P14D); null = forever."""
+    on_timeout: Literal["remind", "close_case"] | WaitTimeoutTo | None
+    """With `timeout`: `remind` (a follow-up task for the stage's department, then wait again),
+    `close_case`, or `{to: <task>}`; null without a timeout."""
 
 
 class Delegable(_Edit):
@@ -1879,11 +1921,51 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
 
 
 def add_wait(doc: Doc, a: WaitIn) -> Patch:
-    if (a.until is None) == (a.after is None):
-        raise UnprocessableContent("A wait needs exactly one of `until` and `after`")
-    wait = {"until": a.until} if a.until is not None else {"after": a.after}
+    if sum(x is not None for x in (a.until, a.after, a.event)) != 1:
+        raise UnprocessableContent("A wait needs exactly one of `until`, `after` and `event`")
+    wait: Doc = (
+        {"until": a.until}
+        if a.until is not None
+        else {"after": a.after}
+        if a.after is not None
+        else {"event": a.event}
+    )
+    if a.timeout is not None or a.on_timeout is not None:
+        on = a.on_timeout.model_dump() if isinstance(a.on_timeout, WaitTimeoutTo) else a.on_timeout
+        wait |= {"timeout": a.timeout, "on_timeout": on}
     value = {"id": a.id, "name": a.name, "wait": wait}
     return _insert(_place(doc, a.flow, a.stage, a.before, a.into), value)
+
+
+def _event(doc: Doc, key: str) -> str:
+    return _ptr("events", _index(doc.get("events", []), key, "event"))
+
+
+def add_event(doc: Doc, a: NewEvent) -> Patch:
+    if any(e["key"] == a.key for e in doc.get("events", [])):
+        raise Conflict(f"An event {a.key} already exists")
+    value = a.model_dump(by_alias=True)
+    if "events" in doc:
+        return [{"op": "add", "path": "/events/-", "value": value}]
+    return [{"op": "add", "path": "/events", "value": [value]}]
+
+
+def update_event(doc: Doc, a: EventChanges) -> Patch:
+    return [{"op": "replace", "path": _event(doc, a.key), "value": a.model_dump(by_alias=True)}]
+
+
+def _event_waits(doc: Doc, key: str) -> list[str]:
+    return [
+        f"wait {t['id']}"
+        for _, t in _tasks(doc, steps=True)
+        if (t.get("wait") or {}).get("event") == key
+    ]
+
+
+def remove_event(doc: Doc, a: EventRef) -> Patch:
+    at = _event(doc, a.key)
+    _must_be_unused(_event_waits(doc, a.key), f"event {a.key}")
+    return [{"op": "remove", "path": at}]
 
 
 def set_delegable(doc: Doc, a: Delegable) -> Patch:
@@ -3714,11 +3796,36 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_wait": Tool(
         "Add a wait to a stage: the stage pauses until a date field's date (`until`, a date"
-        " filled earlier, e.g. the contract start) or for a while (`after`, e.g. P7D), then goes"
-        " on with the next step.",
+        " filled earlier, e.g. the contract start), for a while (`after`, e.g. P7D), or for an"
+        " event from outside (`event`; with `timeout` and `on_timeout`, whichever comes first),"
+        " then goes on with the next step.",
         WaitIn,
         edit=add_wait,
         summary=lambda a: f"Added wait: {a.name}",
+        strict=False,
+    ),
+    "add_event": Tool(
+        "Add an event from outside: another system (e-sign, bank, vendor portal) posts it to the"
+        " event's webhook with the case code, filling the fields you map; a wait step can wait"
+        " for it (`add_wait` with `event`). The owner sets the webhook's secret in the console:"
+        " you never see or ask for it.",
+        NewEvent,
+        edit=add_event,
+        summary=lambda a: f"Added event: {a.key}",
+        strict=False,
+    ),
+    "update_event": Tool(
+        "Set every value of an event from outside (its key stays).",
+        EventChanges,
+        edit=update_event,
+        summary=lambda a: f"Updated event: {a.key}",
+        strict=False,
+    ),
+    "remove_event": Tool(
+        "Remove an event from outside; refused while a wait step waits for it.",
+        EventRef,
+        edit=remove_event,
+        summary=lambda a: f"Removed event: {a.key}",
         strict=False,
     ),
     "set_statuses": Tool(

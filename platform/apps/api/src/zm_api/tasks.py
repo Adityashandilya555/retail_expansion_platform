@@ -349,9 +349,12 @@ async def people_for(
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
+    wait = task_def_key.removesuffix("__remind")  # issue 244: a wait's follow-up task
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
+                return stage
+            if wait != task_def_key and any(i.get("id") == wait for i in steps_in(stage["tasks"])):
                 return stage
     return None
 

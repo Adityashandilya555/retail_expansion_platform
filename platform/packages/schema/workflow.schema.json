@@ -816,6 +816,64 @@
       "title": "Escalation",
       "type": "object"
     },
+    "EventDef": {
+      "additionalProperties": false,
+      "description": "Something another system tells the platform about a case (issue 244), by webhook\n(`POST /hooks/{client}/{key}`) or by hand (\"Mark received\"); a wait step can wait for it.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "description": "What people see, e.g. \"Vendor signed\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "case_code_from": {
+          "description": "Where the case code is in the payload.",
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "sets": {
+          "default": [],
+          "description": "Values it fills, saved as a submission by the system user.",
+          "items": {
+            "$ref": "#/$defs/EventSet"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "case_code_from"
+      ],
+      "title": "EventDef",
+      "type": "object"
+    },
+    "EventSet": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "Where the value is in the payload.",
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "field": {
+          "description": "The field it fills, checked against the field's type.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "field"
+      ],
+      "title": "EventSet",
+      "type": "object"
+    },
     "FieldApprover": {
       "additionalProperties": false,
       "properties": {
@@ -3554,6 +3612,20 @@
       "title": "Task",
       "type": "object"
     },
+    "TimeoutTo": {
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "description": "A step of the same stage the case goes to instead.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "title": "TimeoutTo",
+      "type": "object"
+    },
     "WaitFor": {
       "additionalProperties": false,
       "properties": {
@@ -3581,6 +3653,51 @@
           ],
           "default": null,
           "description": "How long the stage waits, from when it reaches the step."
+        },
+        "event": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of `events` (issue 244): the stage waits until that event arrives for the case."
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `event`: how long to wait for it, from reaching the step; then `on_timeout`."
+        },
+        "on_timeout": {
+          "anyOf": [
+            {
+              "enum": [
+                "remind",
+                "close_case"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TimeoutTo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `timeout`: `remind` opens a follow-up task for the stage's department, then waits\nagain; `close_case` closes the case; `{to}` goes to that step."
         }
       },
       "title": "WaitFor",
@@ -3588,7 +3705,7 @@
     },
     "WaitStep": {
       "additionalProperties": false,
-      "description": "A step with no performer: the stage waits until a date, or for a while (issue 220).",
+      "description": "A step with no performer: the stage waits until a date, for a while (issue 220), or for an\nevent from outside (issue 244).",
       "properties": {
         "id": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -3866,6 +3983,14 @@
         }
       },
       "type": "object"
+    },
+    "events": {
+      "default": [],
+      "description": "Events from outside (issue 244): webhooks a wait step can wait for.",
+      "items": {
+        "$ref": "#/$defs/EventDef"
+      },
+      "type": "array"
     }
   },
   "required": [

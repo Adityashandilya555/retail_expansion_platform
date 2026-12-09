@@ -43,6 +43,7 @@ from zm_schema.models import (
     StartCaseStep,
     SubflowUse,
     Task,
+    TimeoutTo,
     WaitStep,
     Watch,
 )
@@ -102,6 +103,12 @@ def withdraw_message(process_key: str) -> str:
     return f"zm_withdraw__{process_key}"
 
 
+def event_message(event_key: str) -> str:
+    """The message a wait for an event from outside catches (issue 244); the API correlates it
+    by the case code, which every stage instance carries as its business key."""
+    return f"zm_{event_key}"
+
+
 def process_key(client_slug: str, flow_key: str) -> str:
     return f"zm_{client_slug.replace('-', '_')}__{flow_key}"
 
@@ -136,6 +143,8 @@ class _Compiler:
         draft compiles byte-identically to the compiler before it."""
         self.stage_key = ""
         """The stage being compiled, whose result an `end_stage` reject sets."""
+        self.stage_dept = ""
+        """Its department: a wait's follow-up task (issue 244) goes to it."""
         self.for_each_fields = {
             item.for_each
             for st in every
@@ -501,7 +510,7 @@ class _Compiler:
             users = [f for f in self.wf.flows if any(_uses(e, flow) for e in f.stages)]
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
-        self.stage_key = stage.key
+        self.stage_key, self.stage_dept = stage.key, stage.department
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
         p.node("start", "start", "Start")
         p.flow("start", self.entry(stage.tasks[0]))
@@ -592,7 +601,7 @@ class _Compiler:
             elif isinstance(item, ForEachBlock):
                 self.for_each(p, item, after, rule_fields, skips)
             elif isinstance(item, WaitStep):
-                self.wait(p, item, after)
+                self.wait(p, item, after, skips)
             elif isinstance(item, RuleStep):
                 self.rule_step(p, item, after)
             else:
@@ -700,18 +709,51 @@ class _Compiler:
         )
         p.flow(step.id, nxt)
 
-    @staticmethod
-    def wait(p: Proc, step: WaitStep, nxt: str) -> None:
+    def wait(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
         """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date
         string) or a duration from reaching it. An empty date doesn't wait (`PT0S`, which the
         engine's due-date calendar reads as a duration): a null `timeDate` would fail the
-        transaction and leave the case stuck."""
+        transaction and leave the case stuck. An event (issue 244) is a message catch, or with a
+        timeout an event-based gateway: whichever comes first, the message or the timer."""
+        if step.wait.event is not None:
+            self.wait_event(p, step, nxt, skips)
+            return
         if step.wait.until is not None:
             f = step.wait.until
             p.node(step.id, "timer", step.name, date=f"${{empty {f} ? 'PT0S' : {f}}}")
         else:
             p.node(step.id, "timer", step.name, duration=step.wait.after)
         p.flow(step.id, nxt)
+
+    def wait_event(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
+        w, sid = step.wait, step.id
+        assert w.event is not None
+        message = event_message(w.event)
+        if w.timeout is None:
+            p.node(sid, "message", step.name, message=message)
+            p.flow(sid, nxt)
+            return
+        label = next(e.label for e in self.wf.events if e.key == w.event)
+        p.node(sid, "evgw", step.name)
+        got = p.node(f"{sid}__event", "message", label, message=message)
+        late = p.node(f"{sid}__timeout", "timer", "Timed out", duration=w.timeout)
+        p.flow(sid, got)
+        p.flow(sid, late)
+        p.flow(got, nxt)
+        on = w.on_timeout
+        if on == "close_case":
+            p.flow(late, CLOSED)
+        elif on == "remind":  # a follow-up for the stage's department, then wait again
+            rid = f"{sid}__remind"
+            groups = ",".join(self.groups_for(self.stage_dept, 1, True))
+            p.node(rid, "task", f"Follow up: {step.name}", form=form_key(rid), groups=groups)
+            self.forms[rid] = build_form(self.wf, None, outcome_var=None, outcomes=[], show=[])
+            self.routing[rid] = []
+            p.flow(late, rid)
+            p.flow(rid, sid)
+        else:
+            assert isinstance(on, TimeoutTo)  # a step of the stage, as a route's `to`
+            p.flow(late, f"{on.to}_skip" if on.to in skips else on.to)
 
     def task(
         self,

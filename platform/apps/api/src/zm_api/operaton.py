@@ -537,6 +537,21 @@ class OperatonClient:
             raise
         return True
 
+    async def correlate_all(
+        self, message: str, business_key: str, values: Mapping[str, Any]
+    ) -> int:
+        """`POST /message` to every execution of the case (its business key) waiting for it
+        (issue 244): how many took it; 0, not an error, when nothing waits."""
+        body = {
+            "messageName": message,
+            "businessKey": business_key,
+            "all": True,
+            "resultEnabled": True,
+            "processVariables": variables(values),
+        }
+        found = await self._call("correlate_all", "POST", "message", json=body)
+        return len(found) if isinstance(found, list) else 0
+
     async def history_instance(self, instance_id: str) -> Json:
         """`GET /history/process-instance/{id}`: its `state` (ACTIVE, COMPLETED,
         EXTERNALLY_TERMINATED, ...) and `endTime`."""

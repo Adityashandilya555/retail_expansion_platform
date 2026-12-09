@@ -25,7 +25,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, reassign, releases, scope, tasks
+from zm_api import approvals, hooks, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -1073,6 +1073,8 @@ class CaseDetail:
     withdraw_reason_required: bool = False
     can_hold: bool = False
     """The user may hold the open case, or resume it while held."""
+    receivable: list[dict[str, Any]] = field(default_factory=list)
+    """Events the user may mark received on the open case (issue 244): `hooks.receivable`."""
 
 
 async def starting(
@@ -1398,6 +1400,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             (case_controls.control_of(workflow, case.flow, "withdraw") or {}).get("reason_required")
         ),
         can_hold=row.status == "open" and controlled("hold"),
+        receivable=hooks.receivable(workflow, case.flow, me.levels, bool(admin))
+        if row.status == "open"
+        else [],
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank

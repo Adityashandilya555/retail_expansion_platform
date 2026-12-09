@@ -36,6 +36,14 @@ class End:
     """Variables set by a start listener on the end event, in order."""
 
 
+def msg_id(message: str) -> str:
+    """A message's element id: a waiting start-case step's `Msg_<step>` (#223), an event's
+    `Msg_event__<key>` (issue 244, its name `zm_<key>`)."""
+    if message.startswith(MESSAGE_PREFIX):
+        return f"Msg_{message.removeprefix(MESSAGE_PREFIX)}"
+    return f"Msg_event__{message.removeprefix('zm_')}"
+
+
 def set_var(name: str, value: str) -> str:
     # JUEL string literal: escape the escape character first, then the quote
     escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
@@ -58,6 +66,7 @@ class Proc:
         "sub": (120, 80),
         "timer": (36, 36),
         "withdraw": (120, 80),
+        "evgw": (50, 50),
     }
 
     def __init__(
@@ -136,10 +145,7 @@ class Proc:
         messages = {
             n["message"] for n in self.nodes.values() if n.get("message") and n["kind"] == "message"
         }
-        body += [
-            f'<bpmn:message id="Msg_{m.removeprefix(MESSAGE_PREFIX)}" name={quoteattr(m)} />'
-            for m in sorted(messages)
-        ]
+        body += [f'<bpmn:message id="{msg_id(m)}" name={quoteattr(m)} />' for m in sorted(messages)]
         body += [  # issue 220: a withdrawable flow's message
             f'<bpmn:message id="Msg_{i}" name={quoteattr(n["message"])} />'
             for i, n in self.nodes.items()
@@ -317,8 +323,10 @@ class Proc:
                 'operaton:decisionRefBinding="deployment" '
                 f'operaton:mapDecisionResult="singleResult">{ext}</bpmn:businessRuleTask>'
             )
+        if k == "evgw":  # issue 244: whichever comes first, an event or its timeout
+            return f'<bpmn:eventBasedGateway id="{id_}"{name} />'
         if k == "message":
-            ref = f"Msg_{n['message'].removeprefix(MESSAGE_PREFIX)}"
+            ref = msg_id(n["message"])
             return (
                 f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
                 f'<bpmn:messageEventDefinition messageRef="{ref}" />'

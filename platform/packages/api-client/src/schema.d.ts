@@ -288,6 +288,29 @@ export interface paths {
         patch: operations["edit_comment_app_cases__code__comments__comment_id__patch"];
         trace?: never;
     };
+    "/app/cases/{code}/events/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Received
+         * @description Mark an event from outside received by hand (issue 244): save the values as the user's
+         *     submission and move on whatever of the case waits for it. 403 unless the user is in the
+         *     department of a stage that waits for it, 422 for a value its field refuses, 409 when nothing
+         *     waits for it now.
+         */
+        post: operations["post_received_app_cases__code__events__key__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/fields/{field}/correct": {
         parameters: {
             query?: never;
@@ -1086,6 +1109,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/hooks/{client}/{event}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive
+         * @description A delivery of an event from another system (issue 244). Authenticated by the event's
+         *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of the body, hex>`, or `Authorization: Bearer
+         *     <secret>`. `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is
+         *     ignored.
+         */
+        post: operations["receive_hooks__client___event__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/auth/login": {
         parameters: {
             query?: never;
@@ -1654,6 +1700,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Events
+         * @description The active release's events, each with its webhook path and whether its secret is set.
+         */
+        get: operations["list_events_owner_clients__client_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/events/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deliveries
+         * @description The newest deliveries, newest first: unmatched ones (to review), or all of them.
+         */
+        get: operations["list_deliveries_owner_clients__client_id__events_deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/events/{key}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Secret
+         * @description Set (or replace) the event's secret; the sender must use the new one from now on.
+         */
+        put: operations["put_secret_owner_clients__client_id__events__key__secret_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/migration": {
         parameters: {
             query?: never;
@@ -2184,6 +2290,13 @@ export interface components {
             on_hold: boolean;
             /** Open Tasks */
             open_tasks: number;
+            /**
+             * Receivable
+             * @description Events the user may mark received (issue 244): `POST /app/cases/{code}/events/{key}`. Offered
+             *     while the case is open; 409 there when nothing of it waits for the event now.
+             * @default []
+             */
+            receivable: components["schemas"]["ReceivableOut"][];
             /**
              * Release Version
              * @description The release the case started on, which its start values were captured on.
@@ -2770,6 +2883,30 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** DeliveryOut */
+        DeliveryOut: {
+            /** Case Code */
+            case_code: string | null;
+            /** Delivery Id */
+            delivery_id: string;
+            /** Event */
+            event: string;
+            /** Id */
+            id: number;
+            payload: components["schemas"]["JsonValue"];
+            /** Reason */
+            reason: string | null;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "received" | "matched" | "unmatched";
+        };
         /** Department */
         Department: {
             /**
@@ -3181,6 +3318,14 @@ export interface components {
         HoldIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** HookOut */
+        HookOut: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "matched" | "unmatched" | "duplicate";
         };
         /** ImpactOut */
         ImpactOut: {
@@ -3850,6 +3995,53 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /** ReceivableField */
+        ReceivableField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Options
+             * @description select: the values it may take.
+             * @default []
+             */
+            options: string[];
+            /**
+             * Type
+             * @description The field's type: what input to show and what value to send.
+             */
+            type: string;
+        };
+        /** ReceivableOut */
+        ReceivableOut: {
+            /**
+             * Fields
+             * @description The values the event fills, all optional.
+             */
+            fields: components["schemas"]["ReceivableField"][];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /** ReceivedIn */
+        ReceivedIn: {
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /** ReceivedOut */
+        ReceivedOut: {
+            /** Code */
+            code: string;
+            /** Event */
+            event: string;
+        };
         /** Refused */
         Refused: {
             /** Category */
@@ -4098,6 +4290,16 @@ export interface components {
             kind: "agent";
             /** Text */
             text: string;
+        };
+        /** SecretIn */
+        SecretIn: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "hmac" | "bearer";
+            /** Secret */
+            secret: string;
         };
         /** SectionOut */
         SectionOut: {
@@ -4682,6 +4884,19 @@ export interface components {
             /** Live */
             live: string | null;
         };
+        /** WebhookOut */
+        WebhookOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Path */
+            path: string;
+            /** Secret Kind */
+            secret_kind: ("hmac" | "bearer") | null;
+            /** Secret Set At */
+            secret_set_at: string | null;
+        };
         /** WithdrawIn */
         WithdrawIn: {
             /** Reason */
@@ -5263,6 +5478,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommentOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_received_app_cases__code__events__key__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceivedIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceivedOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -6577,6 +6828,47 @@ export interface operations {
             };
         };
     };
+    receive_hooks__client___event__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client: string;
+                event: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The same delivery again: ignored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookOut"];
+                };
+            };
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     owner_login_owner_auth_login_post: {
         parameters: {
             query?: never;
@@ -7553,6 +7845,105 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["FieldError"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_events_owner_clients__client_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_deliveries_owner_clients__client_id__events_deliveries_get: {
+        parameters: {
+            query?: {
+                status?: "unmatched" | "all";
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_secret_owner_clients__client_id__events__key__secret_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

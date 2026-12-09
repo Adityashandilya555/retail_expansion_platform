@@ -842,9 +842,30 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "Cooling off",
             "until": None,
             "after": "P2D",
+            "event": None,
+            "timeout": None,
+            "on_timeout": None,
         },
         lambda d: stage(d, "bd_loi")["tasks"][1],
         {"id": "cool_off", "name": "Cooling off", "wait": {"after": "P2D"}},
+    ),
+    (
+        "add_event",
+        {
+            "key": "landlord_signed",
+            "label": "Landlord signed",
+            "case_code_from": "case",
+            "sets": [],
+        },
+        lambda d: d["events"],
+        [
+            {
+                "key": "landlord_signed",
+                "label": "Landlord signed",
+                "case_code_from": "case",
+                "sets": [],
+            }
+        ],
     ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
 ]
@@ -982,6 +1003,16 @@ ARGS |= {  # test_date_rule_tools_and_set_schedule runs them on a draft with a d
     "update_date_rule": sent("update_date_rule", {**DATE_RULE, "offset": "P0D"}),
     "remove_date_rule": sent("remove_date_rule", {"key": "renewal"}),
     "set_schedule": sent("set_schedule", {"flow": "store_launch", "schedule": {"every": "P1M"}}),
+}
+EVENT = {
+    "key": "landlord_signed",
+    "label": "Landlord signed",
+    "case_code_from": "data.case",
+    "sets": [{"from": "data.title", "field": "title"}],
+}
+ARGS |= {  # test_event_tools_and_a_wait_for_an_event runs them (issue 244)
+    "update_event": sent("update_event", {**EVENT, "label": "Signed"}),
+    "remove_event": sent("remove_event", {"key": "landlord_signed"}),
 }
 KPI = {
     "key": "legal_days",
@@ -3683,6 +3714,9 @@ def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
         "name": "Cooling off",
         "until": None,
         "after": "P2D",
+        "event": None,
+        "timeout": None,
+        "on_timeout": None,
     }
     assert call(held, "add_wait", sent("add_wait", wait))["ok"]
     assert "cool_off" not in [t["id"] for _, t in tools._tasks(held.doc)]
@@ -3694,3 +3728,42 @@ def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
     removed = call(held, "remove_task", sent("remove_task", {"task_id": "cool_off"}))
     assert removed["ok"], removed
     assert "cool_off" not in ids(held.doc, "bd_loi")
+
+
+def test_event_tools_and_a_wait_for_an_event(held: SimpleNamespace) -> None:
+    """Issue 244: add, update and remove an event; a wait for it, whichever comes first with its
+    timeout; the event can't go while the wait uses it."""
+    _with_contract_end(held)  # the vendor flow's `title`, a text field
+    added = call(held, "add_event", sent("add_event", EVENT))
+    assert added["ok"], added
+    assert held.doc["events"] == [EVENT]
+    assert call(held, "add_event", sent("add_event", EVENT))["ok"] is False  # already there
+    assert call(held, "update_event", ARGS["update_event"])["ok"]
+    assert held.doc["events"][0]["label"] == "Signed"
+    wait = {
+        "flow": "store_launch",
+        "stage": "bd_loi",
+        "before": "bd_send_legal",
+        "into": None,
+        "id": "landlord",
+        "name": "Landlord signs",
+        "until": None,
+        "after": None,
+        "event": "landlord_signed",
+        "timeout": "P14D",
+        "on_timeout": "remind",
+    }
+    result = call(held, "add_wait", sent("add_wait", wait))
+    assert result["ok"], result
+    assert stage(held.doc, "bd_loi")["tasks"][1]["wait"] == {
+        "event": "landlord_signed",
+        "timeout": "P14D",
+        "on_timeout": "remind",
+    }
+    refused = call(held, "remove_event", ARGS["remove_event"])
+    assert refused["ok"] is False and "wait landlord" in str(refused)
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "landlord"}))["ok"]
+    assert call(held, "remove_event", ARGS["remove_event"])["ok"]
+    assert held.doc["events"] == []
+    both = call(held, "add_wait", sent("add_wait", {**wait, "after": "P1D"}))
+    assert both["ok"] is False and "exactly one" in str(both)

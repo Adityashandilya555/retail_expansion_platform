@@ -71,11 +71,25 @@ from zm_schema.models import (
     Subflow,
     SubflowUse,
     Task,
+    TimeoutTo,
     WaitStep,
     Watch,
     WorkflowV1,
 )
 from zm_schema.subflows import flat_stage_models
+
+EVENT_TYPES = {
+    "text",
+    "textarea",
+    "number",
+    "currency",
+    "percent",
+    "date",
+    "select",
+    "yes_no",
+    "rating",
+}
+"""Field types an event (issue 244) may fill: one plain value each."""
 
 FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 NUMBER_TYPES = {"number", "currency", "percent", "computed"}
@@ -340,6 +354,8 @@ UNREADABLE_WHY = "is an EL word or a name the engine sets"
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
+    event_keys = {e.key for e in doc.events}
+    event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}
 
     def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
         """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
@@ -1207,6 +1223,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if isinstance(item, WaitStep):  # issue 220: its id names its timer event
                     check_text(item.name, join(ip, "name"))
                     starts.add(item.id)
+                    if item.wait.event is not None and item.wait.event not in event_keys:
+                        err(join(ip, "wait.event"), f"unknown event '{item.wait.event}'")
                 if isinstance(item, Task | StartCaseStep | RuleStep | WaitStep):
                     if WATCH_PREFIX in item.id:  # a watch's node ids are `watch__<key>…`
                         err(join(ip, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
@@ -1240,6 +1258,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             "nodes. Pick another key",
                         )
                     block_keys.setdefault(item.key, ip)
+            root = join(sp, "tasks")
+            for item, ip, place in stage_items(stage.tasks, root, Place((root,))):
+                on = item.wait.on_timeout if isinstance(item, WaitStep) else None
+                if isinstance(on, TimeoutTo):  # issue 244: as a route's `to`
+                    at = join(ip, "wait.on_timeout.to")
+                    if on.to not in in_stage:
+                        err(at, f"'{on.to}' is not a task in stage '{stage.key}'")
+                    elif not place.reaches(in_stage[on.to]):
+                        err(at, f"'{on.to}' is in another lane or branch: it can't be reached here")
             for t, tp, place in tasks:
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
@@ -1463,6 +1490,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     decided.add(f"rule:{item.rule}")
                 elif isinstance(item, WaitStep) and item.wait.until is not None:
                     check_wait_until(item.wait.until, join(ip, "wait.until"), before)
+                elif isinstance(item, WaitStep) and item.wait.event in event_sets:
+                    before |= event_sets[item.wait.event]  # issue 244: the event filled them
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
@@ -1705,6 +1734,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             continue
         check_copy(src, dst, rule.copy_fields, join(rp, "copy_fields"))
         check_automatic(dst, join(rp, "start_flow"))
+
+    # ── events from outside (issue 244) ──
+    for i, ev in enumerate(doc.events):
+        ep = join("events", i)
+        if any(e.key == ev.key for e in doc.events[:i]):
+            err(join(ep, "key"), f"duplicate event key '{ev.key}'")
+        if "__" in ev.key:  # its message is `zm_<key>`; `__` is the compiler's separator
+            err(join(ep, "key"), "an event key can't contain '__'")
+        for si, s in enumerate(ev.sets):
+            f = doc.fields.get(s.field)
+            if f is None or f.type not in EVENT_TYPES:
+                err(join(ep, "sets", si, "field"), f"'{s.field}' is not a field an event can fill")
+            elif [x.field for x in ev.sets].index(s.field) != si:
+                err(join(ep, "sets", si, "field"), f"'{s.field}' is filled twice")
 
     for i, flow in enumerate(doc.flows):
         sched = flow.schedule
