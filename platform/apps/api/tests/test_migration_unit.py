@@ -268,6 +268,40 @@ def test_a_case_parked_before_a_stage_moves_with_its_main_process() -> None:
     assert found.instances == {"p1": MAIN}
 
 
+class RuleParkedOperaton(FakeOperaton):
+    """Issue 261 (261b): MX-1's legal stage waits at its rule step's job, a transition instance
+    before the `businessRuleTask`, with no task open. `kept`: v2 still has the rule step."""
+
+    def __init__(self, *, kept: bool) -> None:
+        super().__init__()
+        self.kept = kept
+
+    async def generate_migration(self, source: str, target: str) -> dict[str, Any]:
+        plan = await super().generate_migration(source, target)
+        if source.startswith(STAGE + ":") and self.kept:
+            plan["instructions"].append(
+                {"sourceActivityIds": ["legal_rule"], "targetActivityIds": ["legal_rule"]}
+            )
+        return plan
+
+    async def activity_instances(self, instance: str) -> dict[str, Any]:
+        if instance == "p1":
+            return await super().activity_instances(instance)
+        rule = {"activityId": "legal_rule", "activityType": "businessRuleTask"}
+        return {
+            **tree(),
+            "childTransitionInstances": [{**rule, "activityName": "Pick the approver"}],
+        }
+
+
+def test_a_case_parked_at_a_rule_step_moves_or_is_listed() -> None:
+    found = assess(RuleParkedOperaton(kept=True))
+    assert found.moves and found.problems == []
+    assert found.instances == {"p1": MAIN, "s1": STAGE}
+    gone = assess(RuleParkedOperaton(kept=False))
+    assert not gone.moves and gone.problems == ["Pick the approver isn't in v2"]
+
+
 def test_a_removed_step_or_stage_stops_the_case() -> None:
     assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
     stage = "Stage Legal - Due diligence isn't in v2"

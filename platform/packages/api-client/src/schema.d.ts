@@ -4471,8 +4471,14 @@ export interface components {
             /** Stage */
             stage: string;
             /**
+             * Step
+             * @description A step inside the running stage that waits for its job, a rule step (issue 261): the
+             *     stage is continuing, not moving to.
+             */
+            step?: string | null;
+            /**
              * Stuck
-             * @description The stage's start failed every retry: it waits for the owner (issue 261).
+             * @description The stage's start (or `step`) failed every retry: it waits for the owner (issue 261).
              * @default false
              */
             stuck: boolean;
