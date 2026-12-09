@@ -1,5 +1,6 @@
 // AI assistants (#181, S3-07): an owner's personal access tokens for `/mcp` (#179) and how to connect
 // an assistant with one. A new token is answered once and shown once; the list has names only.
+// Assistants that signed in with OAuth (claude.ai, ChatGPT; S3-06) are listed and signed out here too.
 import { Button, Code, Group, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
@@ -8,6 +9,7 @@ import { useState, type FormEvent } from "react";
 import { api, must } from "./session";
 
 type OwnerTokenOut = components["schemas"]["OwnerTokenOut"];
+type AssistantOut = components["schemas"]["AssistantOut"];
 
 /** `/mcp` on the API, absolute even when VITE_API_BASE_URL is a path (a Vercel `/api` rewrite). */
 export const mcpUrl = () => new URL(`${(import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "")}/mcp`, window.location.origin).href;
@@ -58,9 +60,76 @@ function Steps({ token }: { token: string }) {
           2,
         )}
       </Code>
-      <Text size="sm">claude.ai and ChatGPT connectors need a sign-in the API doesn't offer yet (#180).</Text>
+      <Text size="sm">
+        claude.ai (Settings, Connectors, Add custom connector) and ChatGPT (a connector in developer mode): give the URL above, without a token. They send you here to
+        sign in and allow them; they then show up under Signed-in assistants.
+      </Text>
       <Text size="sm">The assistant edits a client's draft only; a person still previews and publishes here.</Text>
     </Stack>
+  );
+}
+
+/** Assistants an owner allowed through an OAuth sign-in; Sign out ends their access at once. */
+function SignedInAssistants() {
+  const queries = useQueryClient();
+  const assistants = useQuery({ queryKey: ["owner-assistants"], queryFn: () => must(api.GET("/owner/assistants")) });
+  const [confirming, setConfirming] = useState<AssistantOut | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function signOut(a: AssistantOut) {
+    setConfirming(null);
+    setBusy(a.id);
+    try {
+      const { error } = await api.DELETE("/owner/assistants/{grant_id}", { params: { path: { grant_id: a.id } } });
+      if (error) throw new Error(error.detail ?? "Request failed");
+      notifyInfo("Assistant signed out", `${a.name} can't reach your clients until you allow it again.`);
+      await queries.invalidateQueries({ queryKey: ["owner-assistants"] });
+    } catch (error) {
+      notifyError(reason(error, "Couldn't sign the assistant out."));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <>
+      <DataTable
+        caption="Signed-in assistants"
+        columns={[
+          { key: "name", header: "Name", sortValue: (a) => a.name },
+          { key: "redirect_hosts", header: "Returns to", render: (a) => a.redirect_hosts.join(", ") },
+          { key: "created_at", header: "Allowed", render: (a) => when(a.created_at), sortValue: (a) => a.created_at },
+          { key: "last_used_at", header: "Last used", render: (a) => when(a.last_used_at), sortValue: (a) => a.last_used_at ?? "" },
+          {
+            key: "sign_out",
+            header: "Actions",
+            align: "right",
+            render: (a) => (
+              <Button variant="default" size="compact-sm" aria-label={`Sign out ${a.name}`} loading={busy === a.id} disabled={busy !== null} onClick={() => setConfirming(a)}>
+                Sign out
+              </Button>
+            ),
+          },
+        ]}
+        rows={assistants.data ?? []}
+        rowKey={(a) => a.id}
+        loading={assistants.isLoading}
+        error={assistants.isError ? "Couldn't load your assistants." : null}
+        onRetry={() => void assistants.refetch()}
+        emptyText="No assistant has signed in."
+      />
+      <Modal opened={confirming !== null} onClose={() => setConfirming(null)} title={`Sign out ${confirming?.name ?? "assistant"}?`}>
+        <Stack gap="md">
+          <Text size="sm">It stops working at once. To connect it again, add it in the assistant and allow it here.</Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" onClick={() => setConfirming(null)}>
+              Keep it
+            </Button>
+            <Button onClick={() => confirming && void signOut(confirming)}>Sign out</Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </>
   );
 }
 
@@ -151,6 +220,7 @@ export function AssistantsPage() {
         onRetry={() => void tokens.refetch()}
         emptyText="No tokens yet."
       />
+      <SignedInAssistants />
       <Steps token={made?.token ?? "zmpat_…"} />
       <Modal opened={confirming !== null} onClose={() => setConfirming(null)} title={`Revoke ${confirming?.name ?? "token"}?`}>
         <Stack gap="md">
