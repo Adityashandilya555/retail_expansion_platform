@@ -51,7 +51,7 @@ afterEach(() => {
 test("the owner sees who asks and where it returns, and Allow sends the browser back with the code", async () => {
   const sent = vi.spyOn(go, "to").mockImplementation(() => {});
   const calls = api({
-    "GET /owner/oauth/request": () => json({ client_name: "Claude", redirect_host: "claude.ai" }),
+    "GET /owner/oauth/request": () => json({ client_name: "Claude", redirect_host: "https://claude.ai" }),
     "POST /owner/oauth/authorize": async (r) => {
       const body = await r.json();
       expect(body).toMatchObject({ approve: true, client_id: "1b2c3d4e-0000-4000-8000-000000000009", state: "st-1", code_challenge_method: "S256" });
@@ -60,7 +60,7 @@ test("the owner sees who asks and where it returns, and Allow sends the browser 
   });
   renderAt(`/assistants/authorize?${QUERY}`);
   expect(await screen.findByText("Allow Claude to work on your clients' drafts?")).toBeDefined();
-  expect(screen.getByText("claude.ai")).toBeDefined();
+  expect(screen.getByText("https://claude.ai")).toBeDefined();
   expect(calls.find((c) => c.startsWith("GET /owner/oauth/request"))).toContain("state=st-1");
   await userEvent.setup().click(screen.getByRole("button", { name: "Allow" }));
   await waitFor(() => expect(sent).toHaveBeenCalledWith("https://claude.ai/api/mcp/auth_callback?code=c1&iss=x&state=st-1"));
@@ -70,7 +70,7 @@ test("Deny goes back too, and a failed answer says so and can be retried", async
   const sent = vi.spyOn(go, "to").mockImplementation(() => {});
   let tries = 0;
   api({
-    "GET /owner/oauth/request": () => json({ client_name: "ChatGPT", redirect_host: "chatgpt.com" }),
+    "GET /owner/oauth/request": () => json({ client_name: "ChatGPT", redirect_host: "https://chatgpt.com" }),
     "POST /owner/oauth/authorize": async (r) => {
       tries += 1;
       if (tries === 1) return json({ detail: "This owner isn't active" }, 401);
@@ -98,7 +98,7 @@ test("signed out, the owner signs in first and comes back to the same request", 
   api(
     {
       "POST /owner/auth/login": () => json({ access_token: "o1", token_type: "bearer", expires_in: 900 }),
-      "GET /owner/oauth/request": () => json({ client_name: "Claude", redirect_host: "claude.ai" }),
+      "GET /owner/oauth/request": () => json({ client_name: "Claude", redirect_host: "https://claude.ai" }),
     },
     false,
   );
@@ -121,7 +121,7 @@ test("sign-in never sends the owner to another site", async () => {
 });
 
 test("signed-in assistants are listed, and Sign out ends one after asking", async () => {
-  let listed = [{ id: "1b2c3d4e-0000-4000-8000-00000000000a", name: "Claude", redirect_hosts: ["claude.ai"], created_at: AT, last_used_at: null }];
+  let listed = [{ id: "1b2c3d4e-0000-4000-8000-00000000000a", name: "Claude", redirect_hosts: ["https://claude.ai"], created_at: AT, last_used_at: null }];
   api({
     "GET /owner/tokens": () => json([]),
     "GET /owner/assistants": () => json(listed),
@@ -133,7 +133,7 @@ test("signed-in assistants are listed, and Sign out ends one after asking", asyn
   renderAt("/assistants");
   const user = userEvent.setup();
   const table = await screen.findByRole("table", { name: "Signed-in assistants" });
-  await waitFor(() => expect(within(table).getByText("claude.ai")).toBeDefined());
+  await waitFor(() => expect(within(table).getByText("https://claude.ai")).toBeDefined());
   await user.click(within(table).getByRole("button", { name: "Sign out Claude" }));
   await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign out" }));
   await waitFor(() => expect(within(table).getByText("No assistant has signed in.")).toBeDefined());
@@ -142,7 +142,7 @@ test("signed-in assistants are listed, and Sign out ends one after asking", asyn
 test("a failed sign-out says so and keeps the assistant listed", async () => {
   api({
     "GET /owner/tokens": () => json([]),
-    "GET /owner/assistants": () => json([{ id: "1b2c3d4e-0000-4000-8000-00000000000b", name: "ChatGPT", redirect_hosts: ["chatgpt.com"], created_at: AT, last_used_at: AT }]),
+    "GET /owner/assistants": () => json([{ id: "1b2c3d4e-0000-4000-8000-00000000000b", name: "ChatGPT", redirect_hosts: ["https://chatgpt.com"], created_at: AT, last_used_at: AT }]),
     "DELETE /owner/assistants/1b2c3d4e-0000-4000-8000-00000000000b": () => json({ detail: "No such assistant" }, 404),
   });
   renderAt("/assistants");

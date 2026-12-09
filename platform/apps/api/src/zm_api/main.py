@@ -40,6 +40,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        settings.mcp_oauth_issuer()  # a bad MCP_OAUTH_ISSUER stops the start, not a later /mcp call
         async with mcp.run():
             yield
         await app.state.resolver.aclose()

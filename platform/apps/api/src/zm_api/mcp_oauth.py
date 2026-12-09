@@ -28,7 +28,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Protocol
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
@@ -157,6 +157,15 @@ class SqlStore:
 
     async def register(self, name: str, redirect_uris: list[str]) -> UUID:
         async with self.platform.engine().begin() as conn:
+            # registration is open (DCR): a client nobody approved within a day is dropped, so
+            # the table can't grow without limit
+            await conn.execute(
+                text(
+                    "delete from platform.mcp_oauth_clients c where c.created_at <"
+                    " now() - interval '1 day' and not exists (select 1 from"
+                    f" {_GRANTS} g where g.client_id = c.id)"
+                )
+            )
             return (
                 await conn.execute(
                     text(
@@ -342,8 +351,15 @@ class SqlStore:
             return found.first() is not None
 
 
+def origin(uri: str) -> str:
+    """`scheme://host[:port]` of a redirect URI: what the consent page and the assistants list
+    show, so a look-alike on another scheme or port isn't hidden behind a bare host name."""
+    parts = urlsplit(uri)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def _hosts(uris: Any) -> list[str]:
-    return sorted({urlsplit(u).hostname or "" for u in uris})
+    return sorted({origin(u) for u in uris})
 
 
 def store(request: Request) -> Store:
@@ -410,12 +426,22 @@ def _limited(request: Request) -> bool:
 
 
 def redirect_ok(uri: Any) -> bool:
-    """An absolute https URI, or http on a loopback host (native apps); no fragment."""
+    """An absolute https URI, or http on a loopback host (native apps); no fragment. Only plain
+    printable ASCII, no backslash and no userinfo, and it reads back as written: a browser and
+    Python then agree on its host (`https://evil.example\\@claude.ai/cb` is evil.example to a
+    browser and claude.ai to urlsplit)."""
     if not isinstance(uri, str) or not uri or len(uri) > MAX_URI:
+        return False
+    if any(not 0x21 <= ord(c) <= 0x7E for c in uri) or "\\" in uri:
         return False
     try:
         parts = urlsplit(uri)
+        _ = parts.port  # a port that isn't a number raises here
     except ValueError:
+        return False
+    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+        return False
+    if urlunsplit(parts) != uri or "%5c" in parts.netloc.lower():
         return False
     if parts.fragment or "#" in uri or not parts.hostname:
         return False
@@ -591,7 +617,7 @@ async def authorize_request(
 ) -> AuthorizeRequestOut:
     """The assistant asking to sign in as the calling owner; 400 when the request is wrong."""
     client, uri = await _consent_check(request, p)
-    return AuthorizeRequestOut(client_name=client.name, redirect_host=urlsplit(uri).hostname or "")
+    return AuthorizeRequestOut(client_name=client.name, redirect_host=origin(uri))
 
 
 @routes.post("/oauth/authorize")

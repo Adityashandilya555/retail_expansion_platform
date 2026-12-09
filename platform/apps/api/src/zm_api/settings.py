@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit
 
 
 def cors_allowed_origins() -> list[str]:
@@ -47,8 +48,15 @@ def mcp_oauth_issuer() -> str | None:
     raw = (os.environ.get("MCP_OAUTH_ISSUER") or "").rstrip("/")
     if not raw:
         return None
-    local = raw.startswith(("http://localhost", "http://127.0.0.1"))
-    if not (raw.startswith("https://") or local) or "?" in raw or "#" in raw:
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+    except ValueError:
+        raise RuntimeError("MCP_OAUTH_ISSUER must be an https origin") from None
+    # the host compared exactly: `http://localhost.evil.com` is not local
+    local = parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1"}
+    plain = not (parts.query or parts.fragment or parts.username or "\\" in raw)
+    if not (parts.scheme == "https" and parts.hostname or local) or not plain:
         raise RuntimeError("MCP_OAUTH_ISSUER must be an https origin")
     return raw
 

@@ -295,7 +295,9 @@ async def test_a_revoked_grant_is_401_on_the_next_call_and_leaves_the_list(app) 
     async with http(app) as api:
         client_id, got = await signed_in(app, api, owner)
         listed = (await api.get("/owner/assistants", headers=owner_jwt(owner))).json()
-        assert [(a["name"], a["redirect_hosts"]) for a in listed] == [("Claude", ["claude.ai"])]
+        assert [(a["name"], a["redirect_hosts"]) for a in listed] == [
+            ("Claude", ["https://claude.ai"])
+        ]
         other = await api.delete(
             f"/owner/assistants/{listed[0]['id']}", headers=owner_jwt(uuid.uuid4())
         )
@@ -506,7 +508,7 @@ async def test_the_console_shows_who_asks_and_a_denial_goes_back_as_access_denie
         client_id = await register(api, client_name="  ChatGPT  ")
         query = params(client_id, pkce()[1])
         asked = await api.get("/owner/oauth/request", params=query, headers=owner_jwt(owner))
-        assert asked.json() == {"client_name": "ChatGPT", "redirect_host": "claude.ai"}
+        assert asked.json() == {"client_name": "ChatGPT", "redirect_host": "https://claude.ai"}
         denied = await api.post(
             "/owner/oauth/authorize", json={**query, "approve": False}, headers=owner_jwt(owner)
         )
@@ -549,6 +551,13 @@ async def test_an_owner_who_isnt_active_cant_approve(app) -> None:
         {"redirect_uris": ["https://" + "a" * 2001]},
         {"redirect_uris": [5]},
         ["not", "an", "object"],
+        # review of PR 301: a browser and urlsplit must agree on the host the consent page shows
+        {"redirect_uris": ["https://evil.example\\@claude.ai/cb"]},
+        {"redirect_uris": ["https://claude.ai@evil.example/cb"]},
+        {"redirect_uris": ["https://evil.example%5C@claude.ai/cb"]},
+        {"redirect_uris": ["https://claude.ai/c b"]},
+        {"redirect_uris": ["https://claud\u00e9.ai/cb"]},
+        {"redirect_uris": ["https://claude.ai:x/cb"]},
     ],
 )
 async def test_a_registration_outside_the_rules_is_refused(app, body) -> None:
@@ -640,7 +649,17 @@ async def test_an_access_token_is_nothing_while_the_issuer_isnt_set(monkeypatch)
     assert await mcp_oauth.verify(None, "zmoat_anything") is None  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("value", ["http://api.example.com", "https://a.example?x=1", "ftp://x"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://api.example.com",
+        "https://a.example?x=1",
+        "ftp://x",
+        "http://localhost.evil.com",  # not loopback: the host is compared exactly
+        "https://",
+        "https://a.example:port",
+    ],
+)
 def test_the_issuer_must_be_https(value, monkeypatch) -> None:
     monkeypatch.setenv("MCP_OAUTH_ISSUER", value)
     with pytest.raises(RuntimeError):
@@ -706,7 +725,9 @@ async def test_the_flow_on_the_platform_database(real) -> None:
         ).json()
         assert new["access_token"] != got["access_token"]
         listed = await _assistants(api, owner)
-        assert [(a["name"], a["redirect_hosts"]) for a in listed] == [("Claude", ["claude.ai"])]
+        assert [(a["name"], a["redirect_hosts"]) for a in listed] == [
+            ("Claude", ["https://claude.ai"])
+        ]
         assert listed[0]["last_used_at"] is not None  # the verify above
 
         await approve(api, owner, params(client_id, challenge))  # the same grant, kept
@@ -734,3 +755,31 @@ async def test_the_flow_on_the_platform_database(real) -> None:
     assert await oauth.client(uuid.uuid4()) is None
     assert await oauth.find("nope") is None
     assert not await oauth.approve(uuid.UUID(client_id), uuid.uuid4(), "h", REDIRECT, challenge)
+
+
+@pytest.mark.integration
+async def test_a_client_nobody_approved_within_a_day_is_dropped_at_the_next_registration(
+    real,
+) -> None:
+    """Review of PR 301: open registration can't grow the table without limit; a client with a
+    grant stays, however old."""
+    from sqlalchemy import text
+
+    app, owner = real
+    async with http(app) as api:
+        stale = uuid.UUID(await register(api))
+        kept = uuid.UUID(await register(api))
+        verifier, challenge = pkce()
+        await approve(api, owner, params(str(kept), challenge))
+        async with app.state.platform.engine().begin() as conn:
+            await conn.execute(
+                text(
+                    "update platform.mcp_oauth_clients set created_at = now() - interval '2 days'"
+                    " where id = any(:ids)"
+                ),
+                {"ids": [stale, kept]},
+            )
+        await register(api)
+    oauth = app.state.oauth
+    assert await oauth.client(stale) is None
+    assert await oauth.client(kept) is not None
