@@ -18,7 +18,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import jwt
@@ -30,6 +30,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import settings
+from zm_api.brand import WORKSPACE_TTL, BrandOut, brand_out
 from zm_api.context import (
     ClientCtx,
     OwnerCtx,
@@ -71,8 +72,15 @@ class RateLimit:
         self._limit, self._window, self._clock = limit, window, clock
         self._hits: dict[str, deque[float]] = {}
 
+    MAX_KEYS = 10_000
+    """Past this many keys, those with no hit in the window are dropped (spoofed or random keys
+    can't grow the map without bound)."""
+
     def allow(self, key: str) -> bool:
         now = self._clock()
+        if len(self._hits) >= self.MAX_KEYS:
+            window = self._window
+            self._hits = {k: h for k, h in self._hits.items() if h and now - h[-1] < window}
         hits = self._hits.setdefault(key, deque())
         while hits and now - hits[0] >= self._window:
             hits.popleft()
@@ -95,6 +103,8 @@ class WorkspaceOut(BaseModel):
     """Theme preset key (D19), e.g. `quartz`."""
     accent: str | None
     """The client's default accent; null = the preset's own."""
+    brand: BrandOut
+    """The logo and mark, behind links that expire in minutes; never the images (S3-39)."""
 
 
 class LoginIn(BaseModel):
@@ -304,7 +314,7 @@ def _clear_cookie(response: Response, t: _Tokens) -> None:
     response.delete_cookie(t.cookie, path=t.path, secure=True, httponly=True, samesite="strict")
 
 
-async def _look(resolver: Resolver, row: Client) -> tuple[str, str | None]:
+async def _look(resolver: Resolver, row: Client) -> tuple[str, str | None, dict[str, Any]]:
     """The client's theme preset and default accent for the sign-in screen (D19), from its active
     release (#23). Before the first publish, or if the vault doesn't answer within 2 s, the
     defaults: the sign-in screen must never fail because of its colours."""
@@ -319,12 +329,14 @@ async def _look(resolver: Resolver, row: Client) -> tuple[str, str | None]:
         logging.getLogger("zm_api.auth").warning(
             "sign-in look: using defaults", extra={"client": row.slug}, exc_info=True
         )
-        return "quartz", None
+        return "quartz", None, {}
     if release is None:
-        return "quartz", None
+        return "quartz", None, {}
     theme, accent = release.ui.get("theme"), release.ui.get("accent")
-    return (theme if isinstance(theme, str) else "quartz"), (
-        accent if isinstance(accent, str) else None
+    return (
+        (theme if isinstance(theme, str) else "quartz"),
+        (accent if isinstance(accent, str) else None),
+        release.ui,
     )
 
 
@@ -346,8 +358,12 @@ async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
     row = await request.app.state.resolver.find_code(body.workspace_code)
     if row is None or row.status != "ready":
         raise NotFound("Workspace not found")
-    theme, accent = await _look(request.app.state.resolver, row)
-    return WorkspaceOut(client_name=row.name, theme=theme, accent=accent)
+    theme, accent, ui = await _look(request.app.state.resolver, row)
+    try:
+        brand = brand_out(row.slug, ui, WORKSPACE_TTL, images=False)
+    except ValueError:  # never fail sign-in over a logo: the generated mark instead
+        brand = brand_out(row.slug, {}, WORKSPACE_TTL)
+    return WorkspaceOut(client_name=row.name, theme=theme, accent=accent, brand=brand)
 
 
 @router.post("/login")

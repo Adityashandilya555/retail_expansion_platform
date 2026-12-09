@@ -61,6 +61,8 @@ export function CaseActivity({ ui, page }: BlockProps) {
     }
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 247: a finished stage's cleanup, run as the case closes
+    if (e.kind === "cleanup_started" || e.kind === "cleanup_done") return `Cleanup of ${stageName(e.stage)} ${e.kind === "cleanup_done" ? "done" : "started"}`;
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;
   };
   const [view, setView] = useState<"All" | "Changes">("All");

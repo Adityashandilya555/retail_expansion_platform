@@ -371,6 +371,29 @@ export interface paths {
         patch: operations["edit_comment_app_cases__code__comments__comment_id__patch"];
         trace?: never;
     };
+    "/app/cases/{code}/events/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Received
+         * @description Mark an event from outside received by hand (issue 244): save the values as the user's
+         *     submission and move on whatever of the case waits for it. 403 unless the user is in the
+         *     department of a stage that waits for it, 422 for a value its field refuses, 409 when nothing
+         *     waits for it now.
+         */
+        post: operations["post_received_app_cases__code__events__key__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/fields/{field}/correct": {
         parameters: {
             query?: never;
@@ -1192,6 +1215,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/brand/{slug}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Brand Asset
+         * @description A brand asset behind a link `/auth/workspace` or `/app/ui` signed; 403 once it expired.
+         */
+        get: operations["brand_asset_brand__slug___name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/healthz": {
         parameters: {
             query?: never;
@@ -1204,6 +1247,70 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/hooks/{client}/{event}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive
+         * @description A delivery of an event from another system (issue 244). Authenticated by the event's
+         *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
+         *     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
+         *     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
+         *     the engine was unavailable, send it again.
+         */
+        post: operations["receive_hooks__client___event__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/assistants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Assistants
+         * @description The assistants the calling owner approved and hasn't revoked, newest first.
+         */
+        get: operations["list_assistants_owner_assistants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/assistants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Assistant
+         * @description Sign an assistant out: its next `/mcp` call is 401. 404 for another owner's.
+         */
+        delete: operations["revoke_assistant_owner_assistants__grant_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1616,6 +1723,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/brand": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Brand
+         * @description The draft's brand, with links to every asset (the Brand panel's previews).
+         */
+        get: operations["get_brand_owner_clients__client_id__draft_brand_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Brand
+         * @description Remove the logo or mark, keep a generated mark's pattern, or edit the photos.
+         */
+        patch: operations["set_brand_owner_clients__client_id__draft_brand_patch"];
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Image
+         * @description Add a photo (JPEG, PNG or WebP, at most 4 MB), stored as WebP 1600 and 800 px wide.
+         *     `alt`, what a screen reader says for it, is required. At most 12 photos.
+         */
+        post: operations["upload_image_owner_clients__client_id__draft_brand_images_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/brand/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload Logo
+         * @description Upload the logo, or the square mark (the collapsed sidebar and the favicon): an SVG
+         *     without scripts or outside references, or a PNG; at most 512 KB. Saved to the draft.
+         */
+        put: operations["upload_logo_owner_clients__client_id__draft_brand__slot__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/changes": {
         parameters: {
             query?: never;
@@ -1777,6 +1950,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Events
+         * @description The active release's events, each with its webhook path and whether its secret is set.
+         */
+        get: operations["list_events_owner_clients__client_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/events/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deliveries
+         * @description The newest deliveries, newest first: unmatched ones (to review), or all of them.
+         */
+        get: operations["list_deliveries_owner_clients__client_id__events_deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/events/deliveries/{delivery}/deliver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver Again
+         * @description Deliver an unmatched delivery again, from its stored payload: once its case resumed, or
+         *     reached the wait (a sender that came early). 404: no such delivery, or its event is no
+         *     longer in the live release; 409: it isn't unmatched (or is being delivered now).
+         */
+        post: operations["deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/events/{key}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Secret
+         * @description Set (or replace) the event's secret; the sender must use the new one from now on. An
+         *     event's secret is kept by its key: a later release's event of the same key takes it too.
+         */
+        put: operations["put_secret_owner_clients__client_id__events__key__secret_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/migration": {
         parameters: {
             query?: never;
@@ -1916,6 +2172,47 @@ export interface paths {
         };
         /** Owner Me */
         get: operations["owner_me_owner_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/oauth/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide
+         * @description The owner's answer: approving makes (or keeps) the grant and a code for it, single use
+         *     for CODE_TTL seconds.
+         */
+        post: operations["decide_owner_oauth_authorize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/oauth/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Authorize Request
+         * @description The assistant asking to sign in as the calling owner; 400 when the request is wrong.
+         */
+        get: operations["authorize_request_owner_oauth_request_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2107,6 +2404,64 @@ export interface components {
              */
             unanswered: boolean;
         };
+        /**
+         * AssistantOut
+         * @description An assistant an owner approved (S3-06): it reaches `/mcp` until revoked.
+         */
+        AssistantOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /** Redirect Hosts */
+            redirect_hosts: string[];
+        };
+        /** AuthorizeIn */
+        AuthorizeIn: {
+            /** Approve */
+            approve: boolean;
+            /** Client Id */
+            client_id: string;
+            /** Code Challenge */
+            code_challenge?: string | null;
+            /** Code Challenge Method */
+            code_challenge_method?: string | null;
+            /** Redirect Uri */
+            redirect_uri?: string | null;
+            /** Resource */
+            resource?: string | null;
+            /** Response Type */
+            response_type?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** State */
+            state?: string | null;
+        };
+        /** AuthorizeOut */
+        AuthorizeOut: {
+            /** Redirect To */
+            redirect_to: string;
+        };
+        /**
+         * AuthorizeRequestOut
+         * @description What the owner is asked to approve.
+         */
+        AuthorizeRequestOut: {
+            /** Client Name */
+            client_name: string;
+            /** Redirect Host */
+            redirect_host: string;
+        };
         /** AutoStart */
         AutoStart: {
             /**
@@ -2189,6 +2544,66 @@ export interface components {
             props: {
                 [key: string]: unknown;
             };
+        };
+        /** BrandImage */
+        BrandImage: {
+            /**
+             * Alt
+             * @description Required: what a screen reader says for the image.
+             */
+            alt: string;
+            /** @description Absent: the centre. */
+            focal?: components["schemas"]["Focal"] | null;
+            /**
+             * Key
+             * @description What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.
+             */
+            key: string;
+        };
+        /** BrandImageOut */
+        BrandImageOut: {
+            /** Alt */
+            alt: string;
+            focal: components["schemas"]["Focal"] | null;
+            /** Key */
+            key: string;
+            /** Url */
+            url: string;
+            /** Url Small */
+            url_small: string;
+        };
+        /**
+         * BrandIn
+         * @description Only what is sent changes. A logo or mark is only removed here; a new one is
+         *     uploaded. `images` replaces the list: reorder, remove, or change alt text and focal
+         *     points; every key must be one already uploaded.
+         */
+        BrandIn: {
+            /** Filler Seed */
+            filler_seed?: number | null;
+            /** Images */
+            images?: components["schemas"]["BrandImage"][] | null;
+            /**
+             * Remove
+             * @default []
+             */
+            remove: ("logo" | "mark")[];
+        };
+        /**
+         * BrandOut
+         * @description The brand as the browser draws it; every link is a path on this API, signed for a while.
+         */
+        BrandOut: {
+            /** Filler Seed */
+            filler_seed: number;
+            /** Images */
+            images: components["schemas"]["BrandImageOut"][];
+            /** Logo Url */
+            logo_url: string | null;
+            /** Mark Url */
+            mark_url: string | null;
+            /** Seed */
+            seed: string;
         };
         /** CancelOut */
         CancelOut: {
@@ -2308,6 +2723,13 @@ export interface components {
             /** Open Tasks */
             open_tasks: number;
             /**
+             * Receivable
+             * @description Events the user may mark received (issue 244): `POST /app/cases/{code}/events/{key}`. Offered
+             *     while the case is open; 409 there when nothing of it waits for the event now.
+             * @default []
+             */
+            receivable: components["schemas"]["ReceivableOut"][];
+            /**
              * Release Version
              * @description The release the case started on, which its start values were captured on.
              */
@@ -2336,7 +2758,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2436,7 +2858,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -2926,6 +3348,30 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** DeliveryOut */
+        DeliveryOut: {
+            /** Case Code */
+            case_code: string | null;
+            /** Delivery Id */
+            delivery_id: string;
+            /** Event */
+            event: string;
+            /** Id */
+            id: number;
+            payload: components["schemas"]["JsonValue"];
+            /** Reason */
+            reason: string | null;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "received" | "matched" | "unmatched";
+        };
         /** Department */
         Department: {
             /**
@@ -3080,7 +3526,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -3279,6 +3725,16 @@ export interface components {
             /** Flow */
             flow: string;
         };
+        /**
+         * Focal
+         * @description The point a crop keeps in view, as fractions of the width and height from the top left.
+         */
+        Focal: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
         /** FollowUpIn */
         FollowUpIn: {
             /**
@@ -3337,6 +3793,14 @@ export interface components {
         HoldIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** HookOut */
+        HookOut: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "matched" | "unmatched" | "duplicate";
         };
         /** ImpactOut */
         ImpactOut: {
@@ -4035,6 +4499,53 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /** ReceivableField */
+        ReceivableField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Options
+             * @description select: the values it may take.
+             * @default []
+             */
+            options: string[];
+            /**
+             * Type
+             * @description The field's type: what input to show and what value to send.
+             */
+            type: string;
+        };
+        /** ReceivableOut */
+        ReceivableOut: {
+            /**
+             * Fields
+             * @description The values the event fills, all optional.
+             */
+            fields: components["schemas"]["ReceivableField"][];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /** ReceivedIn */
+        ReceivedIn: {
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /** ReceivedOut */
+        ReceivedOut: {
+            /** Code */
+            code: string;
+            /** Event */
+            event: string;
+        };
         /** Refused */
         Refused: {
             /** Category */
@@ -4109,6 +4620,12 @@ export interface components {
              * @description The open tasks the repair would cancel.
              */
             cancels: components["schemas"]["CancelOut"][];
+            /**
+             * Notes
+             * @description What the repair means for the stages' cleanup (issue 247).
+             * @default []
+             */
+            notes: string[];
             /**
              * Starts
              * @description The stages that would start.
@@ -4330,6 +4847,16 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** SecretIn */
+        SecretIn: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "hmac" | "bearer";
+            /** Secret */
+            secret: string;
+        };
         /** SectionOut */
         SectionOut: {
             /** Fields */
@@ -4407,8 +4934,14 @@ export interface components {
             /** Stage */
             stage: string;
             /**
+             * Step
+             * @description A step inside the running stage that waits for its job, a rule step (issue 261): the
+             *     stage is continuing, not moving to.
+             */
+            step?: string | null;
+            /**
              * Stuck
-             * @description The stage's start failed every retry: it waits for the owner (issue 261).
+             * @description The stage's start (or `step`) failed every retry: it waits for the owner (issue 261).
              * @default false
              */
             stuck: boolean;
@@ -4714,6 +5247,7 @@ export interface components {
         UiClient: {
             /** Accent */
             accent: string | null;
+            brand?: components["schemas"]["BrandOut"] | null;
             /** Name */
             name: string;
             /** Theme */
@@ -4768,10 +5302,14 @@ export interface components {
             after: string[];
             /** Department */
             department: string;
+            /** Icon */
+            icon?: string | null;
             /** Key */
             key: string;
             /** Name */
             name: string;
+            /** Short */
+            short?: string | null;
             /** Sla Days */
             sla_days?: number | null;
             /** Via */
@@ -4913,6 +5451,19 @@ export interface components {
             /** Live */
             live: string | null;
         };
+        /** WebhookOut */
+        WebhookOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Path */
+            path: string;
+            /** Secret Kind */
+            secret_kind: ("hmac" | "bearer") | null;
+            /** Secret Set At */
+            secret_set_at: string | null;
+        };
         /** WithdrawIn */
         WithdrawIn: {
             /** Reason */
@@ -4927,6 +5478,7 @@ export interface components {
         WorkspaceOut: {
             /** Accent */
             accent: string | null;
+            brand: components["schemas"]["BrandOut"];
             /** Client Name */
             client_name: string;
             /** Theme */
@@ -5434,7 +5986,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "completed" | "closed" | "withdrawn") | null;
+                status?: ("open" | "closing" | "completed" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;
@@ -5664,6 +6216,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommentOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_received_app_cases__code__events__key__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceivedIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceivedOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -7014,6 +7602,43 @@ export interface operations {
             };
         };
     };
+    brand_asset_brand__slug___name__get: {
+        parameters: {
+            query: {
+                exp: number;
+                sig: string;
+            };
+            header?: never;
+            path: {
+                slug: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "image/svg+xml": unknown;
+                    "image/webp": unknown;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     healthz_healthz_get: {
         parameters: {
             query?: never;
@@ -7033,6 +7658,105 @@ export interface operations {
                         [key: string]: boolean;
                     };
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    receive_hooks__client___event__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client: string;
+                event: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The same delivery again: ignored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookOut"];
+                };
+            };
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_assistants_owner_assistants_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_assistant_owner_assistants__grant_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -7769,6 +8493,148 @@ export interface operations {
             };
         };
     };
+    get_brand_owner_clients__client_id__draft_brand_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrandOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_brand_owner_clients__client_id__draft_brand_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrandIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_image_owner_clients__client_id__draft_brand_images_post: {
+        parameters: {
+            query: {
+                alt: string;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+                "image/png": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_logo_owner_clients__client_id__draft_brand__slot__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slot: "logo" | "mark";
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/png": string;
+                "image/svg+xml": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_changes_owner_clients__client_id__draft_changes_get: {
         parameters: {
             query?: {
@@ -8033,6 +8899,137 @@ export interface operations {
             };
         };
     };
+    list_events_owner_clients__client_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_deliveries_owner_clients__client_id__events_deliveries_get: {
+        parameters: {
+            query?: {
+                status?: "unmatched" | "all";
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                delivery: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_secret_owner_clients__client_id__events__key__secret_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecretIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_impact_owner_clients__client_id__migration_get: {
         parameters: {
             query?: {
@@ -8282,6 +9279,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OwnerMe"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    decide_owner_oauth_authorize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorizeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    authorize_request_owner_oauth_request_get: {
+        parameters: {
+            query: {
+                client_id: string;
+                redirect_uri?: string | null;
+                response_type?: string | null;
+                code_challenge?: string | null;
+                code_challenge_method?: string | null;
+                state?: string | null;
+                scope?: string | null;
+                resource?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeRequestOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

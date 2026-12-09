@@ -8,12 +8,14 @@
     "./test": "./src/test/index.tsx"
   },
   "dependencies": {
-    "@mantine/core": "~9.7.2",
+    "@mantine/charts": "9.7.2",
+    "@mantine/core": "9.7.2",
     "@xyflow/react": "12.12.1",
     "@zm/api-client": "workspace:*",
     "@zm/forms": "workspace:*",
     "@zm/ui": "workspace:*",
-    "react-router": "8.5.0"
+    "react-router": "8.5.0",
+    "recharts": "3.11.3"
   },
   "peerDependencies": {
     "@tanstack/react-query": "^5.104.2",

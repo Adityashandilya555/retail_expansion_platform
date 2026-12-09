@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ import pytest
 
 from zm_compiler import Release, compile
 
-from .conftest import TWO_STAGE, doc, template, two_tracks, watched
+from .conftest import TWO_STAGE, cleaned, doc, template, two_tracks, watched
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -919,6 +920,60 @@ def test_a_case_goes_to_the_level_the_rule_table_gives(
     assert len(board) == (1 if group == "management__L2" else 0)
 
 
+def test_a_rule_step_that_throws_is_an_incident_not_the_users_rollback(rest, deploy) -> None:
+    """Issue 261 (261b): a rule step runs as a job. The step before it commits; the decision
+    fails (its key reads a variable nobody set), becomes an incident on the rule step, and once
+    the cause is fixed a retry moves the case on to the approval."""
+    wf = json.loads(RULES.read_text())
+    prep = {"id": "prep", "name": "Prepare", "performer": {"initiator": True}}
+    wf["flows"][0]["stages"][0]["tasks"].insert(0, prep)
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    release = compile(doc(wf), slug)
+    stage_key = f"{release.process_keys['capex']}__approval"
+    stage = f"{stage_key}.bpmn"
+    good = f'operaton:decisionRef="zm_{slug}__rule__approver_matrix"'.encode()
+    assert good in release.bpmn[stage]
+    broken = release.bpmn[stage].replace(good, b'operaton:decisionRef="${fix_me}"')
+    deploy(replace(release, bpmn={**release.bpmn, stage: broken}), "rule-incident-test")
+
+    business_key = f"CX-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['capex']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables(
+                {"initiator_groups": ",bd__L1,", "region": "north", "category": "it", "amount": 1}
+            ),
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "prep")  # the user's submit succeeds: 204
+
+    def job() -> list[dict[str, Any]]:
+        params = {"processDefinitionKey": stage_key, "activityId": "pick_approver"}
+        return rest.get("/job", params=params).json()
+
+    [failed] = eventually(job, lambda js: bool(js) and js[0].get("exceptionMessage") is not None)
+    # the engine read R3/PT1M from the rule task: 3 tries, the next one a minute on (the default
+    # strategy would also leave 2 retries, but due at once)
+    assert failed["retries"] == 2, failed
+    due = datetime.strptime(failed["dueDate"], "%Y-%m-%dT%H:%M:%S.%f%z")
+    assert timedelta(seconds=30) < due - datetime.now(UTC) < timedelta(seconds=90), failed
+    # don't wait out R3/PT1M: give up its retries now, as the third failure would
+    assert rest.put(f"/job/{failed['id']}/retries", json={"retries": 0}).status_code == 204
+    stage_id = failed["processInstanceId"]
+    (incident,) = rest.get("/incident", params={"processInstanceId": stage_id}).json()
+    assert incident["activityId"] == "pick_approver"
+    assert not rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
+
+    # the owner fixes the cause and retries: the rule decides and the approval opens
+    fix = {"value": f"zm_{slug}__rule__approver_matrix", "type": "String"}
+    assert rest.put(f"/process-instance/{stage_id}/variables/fix_me", json=fix).status_code == 204
+    assert rest.put(f"/job/{failed['id']}/retries", json={"retries": 1}).status_code == 204
+    assert rest.post(f"/job/{failed['id']}/execute").status_code == 204
+    complete(rest, business_key, "confirm")
+
+
 def test_a_watch_opens_the_cfo_step_once_when_the_budget_goes_above_50_l(rest, deploy) -> None:
     """Issue 249: below ₹50 L nothing happens; a submission above it opens the CFO step at once,
     mid-stage; a second raise opens no other; the stage waits for the step before Legal."""
@@ -1119,6 +1174,63 @@ def test_a_for_each_over_nothing_goes_straight_on(rest, deploy) -> None:
     _open(rest, business_key, "legal_review", 1)
 
 
+def _review(rest: httpx.Client, task: dict[str, Any], site_ok: bool) -> None:
+    body = {"variables": _engine_variables({"site_ok": site_ok})}
+    done = rest.post(f"/task/{task['id']}/complete", json=body)
+    assert done.status_code == 204, done.text
+
+
+def test_a_sequential_for_each_opens_one_item_at_a_time(rest, deploy) -> None:
+    """Issue 262: three stores, one review open at a time, in order; then Legal's review."""
+    from .test_sequential import in_order
+
+    release = compile(doc(in_order(until=None)), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-seq-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,s3,", stores_count=3)
+    complete(rest, business_key, "bd_task")
+    for n in range(3):
+        [task] = _open(rest, business_key, "fit_out", 1)
+        counter = rest.get(f"/task/{task['id']}/variables/loopCounter").json()["value"]
+        assert counter == n
+        _review(rest, task, site_ok=True)  # no `until`: a yes doesn't stop it
+    _open(rest, business_key, "legal_review", 1)
+
+
+def test_a_sequential_for_each_stops_once_its_until_holds(rest, deploy) -> None:
+    """Issue 262: `until: site_ok is yes`; the second store says yes, so the third never opens
+    and the stage goes on."""
+    from .test_sequential import in_order
+
+    release = compile(doc(in_order()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-until-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,s3,", stores_count=3)
+    complete(rest, business_key, "bd_task")
+    [first] = _open(rest, business_key, "fit_out", 1)
+    _review(rest, first, site_ok=False)
+    [second] = _open(rest, business_key, "fit_out", 1)
+    assert second["id"] != first["id"]
+    _review(rest, second, site_ok=True)
+    _open(rest, business_key, "legal_review", 1)
+    _open(rest, business_key, "fit_out", 0)
+
+
+def test_a_blank_answer_cant_stop_a_sequential_for_each_with_an_older_value(rest, deploy) -> None:
+    """Review of issue 262: `site_ok` is already yes when the loop starts (a run before, a
+    correction); an item that leaves it blank doesn't stop the loop, as each item starts it
+    empty."""
+    from .test_sequential import in_order
+
+    release = compile(doc(in_order()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "for-each-reset-test")
+    business_key, _ = _start_multi(rest, release, stores=",s1,s2,", stores_count=2, site_ok=True)
+    complete(rest, business_key, "bd_task")
+    [first] = _open(rest, business_key, "fit_out", 1)
+    done = rest.post(f"/task/{first['id']}/complete", json={"variables": {}})
+    assert done.status_code == 204, done.text
+    [second] = _open(rest, business_key, "fit_out", 1)
+    assert second["id"] != first["id"]
+
+
 def _controlled_case(
     rest: httpx.Client, release: Release, contract_start: str | None
 ) -> tuple[str, str]:
@@ -1261,3 +1373,221 @@ def test_withdraw_ends_the_case_and_every_open_task(rest, deploy) -> None:
     assert main_variable(rest, main_id, "case_status") == ["withdrawn"]
     assert main_variable(rest, main_id, "withdraw_reason") == ["Landlord pulled out"]
     assert rest.post("/message", json=body).status_code == 400  # already ended
+
+
+def _event_case(rest: httpx.Client, release: Release) -> str:
+    """A case of `test_events.waiting`'s flow, at Legal's wait for the vendor's signature."""
+    business_key = f"E-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key
+
+
+def _signed(rest: httpx.Client, business_key: str) -> list[Any]:
+    """The API's correlation (issue 244): by the case code, to whatever waits; [] when nothing
+    does (never a 400)."""
+    from zm_compiler import event_message
+
+    sent = rest.post(
+        "/message",
+        json={
+            "messageName": event_message("vendor_signed"),
+            "businessKey": business_key,
+            "all": True,
+            "resultEnabled": True,
+            "processVariables": {"vendor_signed_on": {"value": "2026-12-01", "type": "String"}},
+        },
+    )
+    assert sent.status_code == 200, sent.text
+    return sent.json()
+
+
+def _legal(rest: httpx.Client, release: Release, business_key: str) -> str:
+    key = f"{release.process_keys['store_launch']}__legal"
+    found = rest.get(
+        "/process-instance", params={"businessKey": business_key, "processDefinitionKey": key}
+    ).json()
+    return found[0]["id"]
+
+
+def _open_keys(rest: httpx.Client, business_key: str) -> list[str]:
+    found = rest.get("/task", params={"processInstanceBusinessKey": business_key}).json()
+    return sorted(t["taskDefinitionKey"] for t in found)
+
+
+def test_an_event_before_its_timeout_moves_the_case_on(rest, deploy) -> None:
+    """Issue 244: nothing waits before Legal starts (the delivery is unmatched); once Legal waits
+    on its event-based gateway, the message wins, the timer goes, and the review opens with the
+    value on the stage."""
+    from .test_events import waiting
+
+    release = compile(doc(waiting(timeout="P14D", on_timeout="remind")), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "event-test")
+    business_key = _event_case(rest, release)
+    eventually(lambda: _open_keys(rest, business_key))
+    assert _signed(rest, business_key) == []  # BD's step is still open: unmatched
+    complete(rest, business_key, "bd_task")
+    assert len(eventually(lambda: _signed(rest, business_key))) == 1
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["legal_review"]
+    legal = _legal(rest, release, business_key)
+    timers = rest.get("/job", params={"timers": "true", "processInstanceId": legal}).json()
+    assert timers == []  # the timer went with the gateway's other branch
+    values = rest.get(
+        "/history/variable-instance",
+        params={"variableName": "vendor_signed_on", "processInstanceId": legal},
+    ).json()
+    assert [v["value"] for v in values] == ["2026-12-01"]
+
+
+def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
+    """Issue 244: the timer fires first (executed early here), so the follow-up task opens; done,
+    another timeout starts. The event stays armed throughout: one that comes while a follow-up is
+    open moves the case on and cancels the follow-up."""
+    from .test_events import waiting
+
+    release = compile(doc(waiting(timeout="P14D", on_timeout="remind")), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "event-timeout-test")
+    business_key = _event_case(rest, release)
+    complete(rest, business_key, "bd_task")
+    key = f"{release.process_keys['store_launch']}__legal"
+
+    def timers() -> list[dict[str, Any]]:
+        legal = rest.get(
+            "/process-instance", params={"businessKey": business_key, "processDefinitionKey": key}
+        ).json()
+        if not legal:
+            return []
+        return rest.get(
+            "/job", params={"processInstanceId": legal[0]["id"], "timers": "true"}
+        ).json()
+
+    (job,) = eventually(timers, lambda jobs: len(jobs) == 1)
+    assert rest.post(f"/job/{job['id']}/execute").status_code == 204
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["signed__remind"]
+    complete(rest, business_key, "signed__remind")
+    (job,) = eventually(timers, lambda jobs: len(jobs) == 1)  # another timeout
+    assert rest.post(f"/job/{job['id']}/execute").status_code == 204
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["signed__remind"]
+    assert len(_signed(rest, business_key)) == 1  # the follow-up is open, the event still waits
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["legal_review"]
+    assert timers() == []
+
+
+def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[str, str]:
+    """Issue 247: a case of `cleaned()` with the steps in `done` approved, in order."""
+    business_key = f"C-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    for step in done:
+        complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
+    return business_key, started.json()["id"]
+
+
+@pytest.mark.parametrize(
+    ("done", "rejects", "cleanup"),
+    [
+        ([], "bd_task", []),
+        (["bd_task"], "legal_review", ["refund_deposit"]),
+        (["bd_task", "legal_review"], "design_review", ["cancel_agreement", "refund_deposit"]),
+    ],
+)
+def test_a_close_opens_the_cleanup_of_each_finished_stage_only(
+    rest, deploy, done, rejects, cleanup
+) -> None:
+    """Issue 247: a reject in a stage opens the cleanup of the stages finished before it (both
+    at once), and none for the stage that closed; the case is closing until they are done."""
+    release = compile(doc(cleaned()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "cleanup-test")
+    business_key, main_id = _clean_case(rest, release, done)
+    stage = {"bd_task": "bd", "legal_review": "legal", "design_review": "design"}[rejects]
+    complete(rest, business_key, rejects, **{f"{rejects}_outcome": "reject"})
+    if not cleanup:  # no finished stage: the close behaves as before
+        status = eventually(lambda: main_variable(rest, main_id, "case_status"))
+        assert status == [f"closed:{stage}"]
+        assert _open_keys(rest, business_key) == []
+        return
+    assert eventually(lambda: _open_keys(rest, business_key), lambda k: k == cleanup) == cleanup
+    assert main_variable(rest, main_id, "case_status") == [f"closing:{stage}"]
+    for step in cleanup:
+        complete(rest, business_key, step)
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != [f"closing:{stage}"]
+    )
+    assert status == [f"closed:{stage}"]
+    assert rest.get("/process-instance", params={"businessKey": business_key}).json() == []
+
+
+def test_a_withdraw_after_bd_opens_the_refund_then_ends_withdrawn(rest, deploy) -> None:
+    """Issue 247: withdraw runs the finished stages' cleanup too; Legal, still running, gets
+    none."""
+    from zm_compiler import withdraw_message
+
+    release = compile(doc(cleaned()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "cleanup-withdraw-test")
+    business_key, main_id = _clean_case(rest, release, ["bd_task"])
+    eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["legal_review"])
+    body = {
+        "messageName": withdraw_message(release.process_keys["store_launch"]),
+        "processInstanceId": main_id,
+    }
+    sent = rest.post("/message", json=body)
+    assert sent.status_code == 204, sent.text
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
+    assert found == ["refund_deposit"]
+    assert main_variable(rest, main_id, "case_status") == ["closing"]
+    complete(rest, business_key, "refund_deposit")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["withdrawn"]
+    )
+    assert status == ["withdrawn"]
+
+
+def test_a_moved_case_keeps_its_cleanup_and_gets_none_new_for_done_stages(rest, deploy) -> None:
+    """Issue 247 with a move (#66): v1 cleans up BD only; a case past BD and Legal moves to v2,
+    which adds Legal's cleanup. BD's maps, so its cleanup moves; Legal finished before the move,
+    so the new cleanup doesn't apply: a reject in Design opens the refund only."""
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    old = cleaned()
+    old["flows"][0]["stages"][1]["cleanup"] = []
+    v1 = compile(doc(old), slug)
+    first = deploy(v1, "cleanup-move-v1")
+    business_key, main_id = _clean_case(rest, v1, ["bd_task", "legal_review"])
+    eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["design_review"])
+    v2 = compile(doc(cleaned()), slug)
+    second = deploy(v2, "cleanup-move-v2")
+    key = v1.process_keys["store_launch"]
+
+    def definition(deployment: dict[str, Any]) -> str:
+        params = {"deploymentId": deployment["id"], "key": key}
+        (found,) = rest.get("/process-definition", params=params).json()
+        return found["id"]
+
+    plan = rest.post(
+        "/migration/generate",
+        json={
+            "sourceProcessDefinitionId": definition(first),
+            "targetProcessDefinitionId": definition(second),
+            "updateEventTriggers": True,
+        },
+    )
+    assert plan.status_code == 200, plan.text
+    moved = rest.post(
+        "/migration/execute",
+        json={"migrationPlan": plan.json(), "processInstanceIds": [main_id]},
+    )
+    assert moved.status_code == 204, moved.text
+    complete(rest, business_key, "design_review", design_review_outcome="reject")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
+    assert found == ["refund_deposit"]

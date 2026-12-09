@@ -36,6 +36,14 @@ class End:
     """Variables set by a start listener on the end event, in order."""
 
 
+def msg_id(message: str) -> str:
+    """A message's element id: a waiting start-case step's `Msg_<step>` (#223), an event's
+    `Msg_event__<key>` (issue 244, its name `zm_<key>`)."""
+    if message.startswith(MESSAGE_PREFIX):
+        return f"Msg_{message.removeprefix(MESSAGE_PREFIX)}"
+    return f"Msg_event__{message.removeprefix('zm_')}"
+
+
 def set_var(name: str, value: str) -> str:
     # JUEL string literal: escape the escape character first, then the quote
     escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
@@ -58,6 +66,8 @@ class Proc:
         "sub": (120, 80),
         "timer": (36, 36),
         "withdraw": (120, 80),
+        "evgw": (50, 50),
+        "compensate": (36, 36),
     }
 
     def __init__(
@@ -136,10 +146,7 @@ class Proc:
         messages = {
             n["message"] for n in self.nodes.values() if n.get("message") and n["kind"] == "message"
         }
-        body += [
-            f'<bpmn:message id="Msg_{m.removeprefix(MESSAGE_PREFIX)}" name={quoteattr(m)} />'
-            for m in sorted(messages)
-        ]
+        body += [f'<bpmn:message id="{msg_id(m)}" name={quoteattr(m)} />' for m in sorted(messages)]
         body += [  # issue 220: a withdrawable flow's message
             f'<bpmn:message id="Msg_{i}" name={quoteattr(n["message"])} />'
             for i, n in self.nodes.items()
@@ -188,11 +195,20 @@ class Proc:
                 out.append(f"<bpmn:sequenceFlow {a}>{ext}{cond}</bpmn:sequenceFlow>")
             else:
                 out.append(f"<bpmn:sequenceFlow {a} />")
+        # issue 247: an association is an artifact, and BPMN20.xsd puts artifacts after every flow
+        # element of the scope (Operaton refuses the deployment otherwise, ENGINE-09005)
+        out += [
+            f'<bpmn:association id="{i}_assoc" associationDirection="One" '
+            f'sourceRef="{i}" targetRef="{n["handler"]}" />'
+            for i, n in self.nodes.items()
+            if n.get("parent") == scope and n.get("handler")
+        ]
         return out
 
     @staticmethod
     def _mi(n: dict[str, Any]) -> str:
-        """Issue 218: a parallel multi-instance, `(cardinality, completion condition or None)`."""
+        """Issue 218: a multi-instance, `(cardinality, completion condition or None)`; parallel
+        unless `sequential` (issue 262)."""
         if not n.get("mi"):
             return ""
         cardinality, completion = n["mi"]
@@ -200,7 +216,8 @@ class Proc:
         if completion:
             inner += f"<bpmn:completionCondition>{escape(completion)}</bpmn:completionCondition>"
         mi = "bpmn:multiInstanceLoopCharacteristics"
-        return f"<{mi}>{inner}</{mi}>"
+        attr = ' isSequential="true"' if n.get("sequential") else ""
+        return f"<{mi}{attr}>{inner}</{mi}>"
 
     @staticmethod
     def _ext(n: dict[str, Any]) -> str:
@@ -244,6 +261,7 @@ class Proc:
     def _node_xml(self, id_: str, n: dict[str, Any]) -> str:
         name = f" name={quoteattr(n['name'])}" if n["name"] else ""
         k, ext = n["kind"], self._ext(n)
+        wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""  # #261
         if k == "start" and n.get("condition"):  # issue 249: a watch's conditional start
             var = f' operaton:variableName="{n["variable"]}"' if n.get("variable") else ""
             return (
@@ -260,10 +278,16 @@ class Proc:
                 f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">{ext}\n'
                 f"{inner}\n</bpmn:subProcess>"
             )
+        if k == "start" and n.get("error"):  # issue 247: a close's interrupting event subprocess
+            return (
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="true">{ext}'
+                f'<bpmn:errorEventDefinition errorRef="Error_{n["error"]}" /></bpmn:startEvent>'
+            )
         if k == "start":
             form = f' operaton:formKey="{n["form"]}"' if n.get("form") else ""
             init = ' operaton:initiator="initiator"' if n.get("initiator") else ""
-            return f'<bpmn:startEvent id="{id_}"{name}{form}{init}>{ext}</bpmn:startEvent>'
+            # issue 247: a cleanup process starts in a job of its own (`wait`)
+            return f'<bpmn:startEvent id="{id_}"{name}{form}{init}{wait}>{ext}</bpmn:startEvent>'
         if k == "end":
             inner = (
                 f'<bpmn:errorEventDefinition errorRef="Error_{n["error"]}" />'
@@ -301,10 +325,17 @@ class Proc:
         if k == "par":
             return f'<bpmn:parallelGateway id="{id_}"{name} />'
         if k == "call":
-            wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""
+            # issue 247: a stage's cleanup, started only by a compensation throw
+            undo = ' isForCompensation="true"' if n.get("for_compensation") else ""
             return (
-                f'<bpmn:callActivity id="{id_}"{name} calledElement="{n["called"]}" '
+                f'<bpmn:callActivity id="{id_}"{name}{undo} calledElement="{n["called"]}" '
                 f'operaton:calledElementBinding="deployment"{wait}>{ext}</bpmn:callActivity>'
+            )
+        if k == "compensate":  # issue 247: undo every finished stage, and wait
+            return (
+                f'<bpmn:intermediateThrowEvent id="{id_}"{name}>{ext}'
+                '<bpmn:compensateEventDefinition waitForCompletion="true" />'
+                "</bpmn:intermediateThrowEvent>"
             )
         if k == "external":
             return (
@@ -315,10 +346,12 @@ class Proc:
             return (
                 f'<bpmn:businessRuleTask id="{id_}"{name} operaton:decisionRef="{n["decision"]}" '
                 'operaton:decisionRefBinding="deployment" '
-                f'operaton:mapDecisionResult="singleResult">{ext}</bpmn:businessRuleTask>'
+                f'operaton:mapDecisionResult="singleResult"{wait}>{ext}</bpmn:businessRuleTask>'
             )
+        if k == "evgw":  # issue 244: whichever comes first, an event or its timeout
+            return f'<bpmn:eventBasedGateway id="{id_}"{name} />'
         if k == "message":
-            ref = f"Msg_{n['message'].removeprefix(MESSAGE_PREFIX)}"
+            ref = msg_id(n["message"])
             return (
                 f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
                 f'<bpmn:messageEventDefinition messageRef="{ref}" />'
@@ -336,20 +369,35 @@ class Proc:
                 "</bpmn:intermediateCatchEvent>"
             )
         if k == "withdraw":  # issue 220: an interrupting event subprocess, started by a message
-            marks = "".join(
-                '<operaton:executionListener event="start" '
-                f"expression={quoteattr(set_var(var, value))} />"
-                for var, value in n["sets"]
+            marks = self._ext(
+                {"kind": "end", "listeners": [("start", set_var(*x)) for x in n["sets"]]}
+            )
+            # issue 247: with cleanup, the start marks the case closing, and the end withdrawn
+            ends = n.get("cleanup")
+            done = (
+                self._ext({"kind": "end", "listeners": [("start", set_var(*x)) for x in ends]})
+                if ends
+                else ""
+            )
+            to = f"{id_}_cleanup" if ends else f"{id_}_end"
+            undo = (
+                f'<bpmn:intermediateThrowEvent id="{id_}_cleanup" name="Clean up">'
+                '<bpmn:compensateEventDefinition waitForCompletion="true" />'
+                "</bpmn:intermediateThrowEvent>"
+                f'<bpmn:sequenceFlow id="{id_}_flow2" sourceRef="{id_}_cleanup" '
+                f'targetRef="{id_}_end" />'
+                if ends
+                else ""
             )
             return (
                 f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">'
                 # isInterrupting is read as TRUE.equalsIgnoreCase: always written out
                 f'<bpmn:startEvent id="{id_}_start" name="Withdraw" isInterrupting="true">'
-                f"<bpmn:extensionElements>{marks}</bpmn:extensionElements>"
+                f"{marks}"
                 f'<bpmn:messageEventDefinition messageRef="Msg_{id_}" /></bpmn:startEvent>'
-                f'<bpmn:sequenceFlow id="{id_}_flow" sourceRef="{id_}_start" '
-                f'targetRef="{id_}_end" />'
-                f'<bpmn:endEvent id="{id_}_end" name="Withdrawn" />'
+                f'<bpmn:sequenceFlow id="{id_}_flow" sourceRef="{id_}_start" targetRef="{to}" />'
+                f"{undo}"
+                f'<bpmn:endEvent id="{id_}_end" name="Withdrawn">{done}</bpmn:endEvent>'
                 "</bpmn:subProcess>"
             )
         if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
@@ -359,6 +407,11 @@ class Proc:
                 f'<bpmn:timerEventDefinition id="{id_}_timer">'
                 f"<bpmn:timeDuration>{n['timer']}</bpmn:timeDuration>"
                 "</bpmn:timerEventDefinition></bpmn:boundaryEvent>"
+            )
+        if k == "boundary" and n.get("handler"):  # issue 247: a finished stage's cleanup
+            return (
+                f'<bpmn:boundaryEvent id="{id_}"{name} attachedToRef="{n["host"]}">'
+                "<bpmn:compensateEventDefinition /></bpmn:boundaryEvent>"
             )
         if k == "boundary":
             return (

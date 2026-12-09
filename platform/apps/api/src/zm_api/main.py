@@ -7,6 +7,7 @@ from starlette.routing import Route
 
 from zm_api import (
     auth,
+    brand,
     cases_routes,
     change_requests,
     clients,
@@ -16,11 +17,13 @@ from zm_api import (
     drafts,
     errors,
     files,
+    hooks,
     kpis_routes,
     lists,
     logs,
     lookups,
     mcp_endpoint,
+    mcp_oauth,
     migration,
     notifications_routes,
     owner_tokens,
@@ -41,6 +44,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        settings.mcp_oauth_issuer()  # a bad MCP_OAUTH_ISSUER stops the start, not a later /mcp call
         async with mcp.run():
             yield
         await app.state.resolver.aclose()
@@ -52,6 +56,9 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.workspace_limit = auth.RateLimit(10, 60.0)  # POST /auth/workspace: 10/min/IP
     # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
+    app.state.hook_limit = auth.RateLimit(*hooks.RATE)  # POST /hooks/{client}/…, per client and IP
+    app.state.oauth = mcp_oauth.SqlStore(app.state.platform)  # MCP sign-in (S3-06)
+    app.state.oauth_limit = mcp_oauth.limit()
     errors.install(app)
     for router in (
         auth.router,
@@ -60,6 +67,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         auth.owner_routes,
         clients.routes,
         drafts.routes,
+        brand.routes,
+        brand.public,
         publish.routes,
         decisions.routes,
         migration.routes,
@@ -68,6 +77,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         notifications_routes.routes,
         cases_routes.routes,
         files.routes,
+        hooks.hook_routes,
+        hooks.owner_routes,
         ui.routes,
         kpis_routes.routes,
         people.routes,
@@ -76,6 +87,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         people.people_routes,
         people.owner_routes,
         owner_tokens.routes,
+        mcp_oauth.public,
+        mcp_oauth.routes,
         change_requests.routes,
         cr_assistant.routes,
         cr_review.routes,

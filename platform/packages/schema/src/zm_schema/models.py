@@ -648,21 +648,38 @@ class StartCase(_Model):
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
 
 
+class TimeoutTo(_Model):
+    to: str
+    """A step of the same stage the case goes to instead."""
+
+
 class WaitFor(_SlaModel):
     until: str | None = None
     """A `date` field filled before the step: the stage goes on on that date."""
     after: Duration | None = None
     """How long the stage waits, from when it reaches the step."""
+    event: Id | None = None
+    """A key of `events` (issue 244): the stage waits until that event arrives for the case."""
+    timeout: Duration | None = None
+    """With `event`: how long to wait for it, from reaching the step; then `on_timeout`."""
+    on_timeout: Literal["remind", "close_case"] | TimeoutTo | None = None
+    """With `timeout`: `remind` opens a follow-up task for the stage's department, then waits
+    again; `close_case` closes the case; `{to}` goes to that step."""
 
     @model_validator(mode="after")
     def _exactly_one(self) -> "WaitFor":
-        if (self.until is None) == (self.after is None):
-            raise ValueError("a wait needs exactly one of `until` and `after`")
+        if sum(x is not None for x in (self.until, self.after, self.event)) != 1:
+            raise ValueError("a wait needs exactly one of `until`, `after` and `event`")
+        if self.event is None and (self.timeout is not None or self.on_timeout is not None):
+            raise ValueError("`timeout` and `on_timeout` go with `event` only")
+        if (self.timeout is None) != (self.on_timeout is None):
+            raise ValueError("`timeout` and `on_timeout` go together")
         return self
 
 
 class WaitStep(_Model):
-    """A step with no performer: the stage waits until a date, or for a while (issue 220)."""
+    """A step with no performer: the stage waits until a date, for a while (issue 220), or for an
+    event from outside (issue 244)."""
 
     id: Id
     name: Text
@@ -732,14 +749,21 @@ class RuleStep(_Model):
 
 
 class ForEachBlock(_Model):
-    """The steps once per item of a list, every item at once (issue 218); the stage goes on once
-    each item's steps are done. Its steps can't jump out of the block."""
+    """The steps once per item of a list (issue 218); the stage goes on once each item's steps
+    are done, or once `until` holds. Its steps can't jump out of the block."""
 
     key: Id
     for_each: str
     """A multi_select (its picked options), checklist (its ticked items) or line_items (its rows)
     field filled before the block."""
     steps: list["StageItem"] = Field(min_length=1)
+    order: Literal["parallel", "sequential"] = "parallel"
+    """`parallel`: every item at once. `sequential` (issue 262): one item at a time, in the
+    order `blocks.for_each_items` lists them, the next once the one before is done."""
+    until: Condition | None = None
+    """Issue 262, sequential only: checked after each item is done, over what the block's steps
+    fill or decide; once it holds, no further item starts and the stage goes on. Each item
+    starts the fields it reads that the block fills as empty."""
 
 
 def _stage_item_tag(v: Any) -> str:
@@ -849,9 +873,50 @@ class StageStatuses(_Model):
     end: Id | None = None
 
 
+StageIcon = Literal[
+    "badge-check",
+    "banknote",
+    "building-2",
+    "calendar",
+    "camera",
+    "clipboard-check",
+    "file-check",
+    "file-signature",
+    "file-text",
+    "flag",
+    "gavel",
+    "hammer",
+    "handshake",
+    "hard-hat",
+    "key",
+    "landmark",
+    "mail",
+    "map-pin",
+    "package",
+    "paint-roller",
+    "palette",
+    "pen-tool",
+    "phone",
+    "rocket",
+    "ruler",
+    "scale",
+    "search",
+    "shield-check",
+    "store",
+    "truck",
+    "users",
+    "wrench",
+]
+"""The Lucide icons a stage may show (S3-40): the case cards' stage strip draws them."""
+
+
 class Stage(_Model):
     key: Id
     name: Text
+    short: Annotated[str, StringConstraints(min_length=1, max_length=12)] | None = None
+    """A short name for tight places (S3-40), e.g. "LOI", "CA CODE"; null: the name."""
+    icon: StageIcon | None = None
+    """The stage's icon (S3-40), a Lucide name; null: a generic one."""
     department: str
     after: list[str] = []
     """Stage keys of the same flow that must finish first; several = parallel join."""
@@ -864,6 +929,13 @@ class Stage(_Model):
     sets_status: StageStatuses | None = None
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""
+    cleanup: list[Task] = []
+    """Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
+    finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of
+    every finished stage opens at the same time, and the case ends once all are done. A stage
+    still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
+    gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
+    only, and a cleanup step can't close the case or end a stage."""
 
 
 class Subflow(_Model):
@@ -1172,12 +1244,49 @@ class Page(_Model):
     regions: dict[str, list[BlockRef]] = {}
 
 
+AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
+"""A brand asset's name in the client's bucket, under `brand/` (S3-39): never a URL."""
+ImageKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}$")]
+
+BRAND_IMAGES = 12
+FILLER_SEEDS = 6
+
+
+class Focal(_Model):
+    """The point a crop keeps in view, as fractions of the width and height from the top left."""
+
+    x: Annotated[float, Field(ge=0, le=1)]
+    y: Annotated[float, Field(ge=0, le=1)]
+
+
+class BrandImage(_Model):
+    key: ImageKey
+    """What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`."""
+    alt: Text
+    """Required: what a screen reader says for the image."""
+    focal: Focal | None = None
+    """Absent: the centre."""
+
+
+class Brand(_Model):
+    """The client's logo, square mark and photos (S3-39), each a key in its bucket."""
+
+    logo: AssetKey | None = None
+    """Absent: the generated mark (the client's initials on a pattern seeded by its slug)."""
+    mark: AssetKey | None = None
+    """The square mark for the collapsed sidebar and the favicon; absent: the generated one."""
+    images: list[BrandImage] = Field(default=[], max_length=BRAND_IMAGES)
+    filler_seed: Annotated[int, Field(ge=0, lt=FILLER_SEEDS)] = 0
+    """Which of the generated mark's patterns the owner kept."""
+
+
 class Apps(_Model):
     theme: Annotated[str, StringConstraints(min_length=1)] = "quartz"
     """Theme preset key (D19)."""
     accent: str | None = None
     nav: list[NavItem] = []
     pages: list[Page] = []
+    brand: Brand = Brand()
 
 
 KpiScope = Literal["viewer", "client"]
@@ -1238,6 +1347,34 @@ class DateRule(_Model):
     """Show the new case as started from the source case."""
 
 
+EventPath = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", max_length=200)
+]
+"""A dot path into a JSON payload, e.g. `data.signed_on`; a number picks a list item."""
+
+
+class EventSet(_Model):
+    from_: EventPath = Field(alias="from")
+    """Where the value is in the payload."""
+    field: str
+    """The field it fills, checked against the field's type."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+
+class EventDef(_Model):
+    """Something another system tells the platform about a case (issue 244), by webhook
+    (`POST /hooks/{client}/{key}`) or by hand ("Mark received"); a wait step can wait for it."""
+
+    key: Id
+    label: Text
+    """What people see, e.g. "Vendor signed"."""
+    case_code_from: EventPath
+    """Where the case code is in the payload."""
+    sets: list[EventSet] = []
+    """Values it fills, saved as a submission by the system user."""
+
+
 # ── document ────────────────────────────────────────────────────────────────
 
 
@@ -1262,6 +1399,8 @@ class WorkflowV1(_Model):
     """Master data lists (S3-56): their columns; their rows are the client's data."""
     rules: dict[Id, RuleTable] = {}
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
+    events: list[EventDef] = []
+    """Events from outside (issue 244): webhooks a wait step can wait for."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

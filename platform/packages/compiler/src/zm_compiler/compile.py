@@ -6,6 +6,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
@@ -43,6 +44,7 @@ from zm_schema.models import (
     StartCaseStep,
     SubflowUse,
     Task,
+    TimeoutTo,
     WaitStep,
     Watch,
 )
@@ -66,6 +68,8 @@ from zm_schema.semantics import (
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
 CLOSED = End("Closed", error="CLOSED")
+CLOSING = [("stage", "Closing (cleanup)")]
+"""Issue 247: what the case shows while its finished stages' cleanup runs."""
 
 
 def send_back_outcome(task_id: str) -> str:
@@ -102,6 +106,17 @@ def withdraw_message(process_key: str) -> str:
     return f"zm_withdraw__{process_key}"
 
 
+def event_message(event_key: str) -> str:
+    """The message a wait for an event from outside catches (issue 244); the API correlates it
+    by the case code, which every stage instance carries as its business key."""
+    return f"zm_{event_key}"
+
+
+def cleanup_process_key(main_key: str, stage_key: str) -> str:
+    """The process of a stage's cleanup steps (issue 247)."""
+    return f"{main_key}__{stage_key}__cleanup"
+
+
 def process_key(client_slug: str, flow_key: str) -> str:
     return f"zm_{client_slug.replace('-', '_')}__{flow_key}"
 
@@ -136,6 +151,11 @@ class _Compiler:
         draft compiles byte-identically to the compiler before it."""
         self.stage_key = ""
         """The stage being compiled, whose result an `end_stage` reject sets."""
+        self.stage_dept = ""
+        """Its department: a wait's follow-up task (issue 244) goes to it."""
+        self.cleans = False
+        """Issue 247: the flow being compiled has a stage with cleanup, so its closes and its
+        withdraw first undo the finished stages. Off otherwise: byte-identical output."""
         self.for_each_fields = {
             item.for_each
             for st in every
@@ -203,6 +223,9 @@ class _Compiler:
                         add(name)
                 if isinstance(item, WaitStep) and item.wait.until is not None:  # issue 220
                     add(item.wait.until)
+                if isinstance(item, ForEachBlock) and item.until is not None:  # issue 262
+                    for name in fields_read(item.until):
+                        add(name)
             for t in _tasks(stage):
                 rules = [r.when for r in t.route] + ([t.skip_if] if t.skip_if is not None else [])
                 if isinstance(t.priority, PriorityRule):  # read when the task is created (#250)
@@ -335,6 +358,7 @@ class _Compiler:
             elif isinstance(p, RolePerformer) and role_group(p.role) not in starters:
                 starters.append(role_group(p.role))
         p = Proc(key, flow.name, starters=starters or None)
+        self.cleans = any(isinstance(s, Stage) and s.cleanup for s in flow.stages)
         p.node(
             "start",
             "start",
@@ -354,12 +378,15 @@ class _Compiler:
         )
         if flow.controls is not None and flow.controls.withdraw is not None:
             # issue 220: an interrupting event subprocess; it cancels every running stage
+            withdrawn = [("stage", "Withdrawn"), ("case_status", "withdrawn")]
+            # issue 247: the finished stages' cleanup first; the case shows closing meanwhile
+            cleanup = {"sets": CLOSING + [("case_status", "closing")], "cleanup": withdrawn}
             p.node(
                 "withdraw",
                 "withdraw",
                 "Withdrawn",
                 message=withdraw_message(key),
-                sets=[("stage", "Withdrawn"), ("case_status", "withdrawn")],
+                **(cleanup if self.cleans else {"sets": withdrawn}),
             )
 
         start_form = self.wf.forms.get(flow.start.form)
@@ -428,7 +455,7 @@ class _Compiler:
                         host=f"call_{k}",
                         error=f"CLOSED_{inner.key}",
                     )
-                    p.flow(f"closed_{inner.key}", self.closed(inner))
+                    self.close(p, f"closed_{inner.key}", inner)
             else:
                 p.node(
                     f"call_{k}",
@@ -446,7 +473,9 @@ class _Compiler:
                     ],
                 )
                 p.node(f"closed_{k}", "boundary", "Closed", host=f"call_{k}", error="CLOSED")
-                p.flow(f"closed_{k}", self.closed(s, rethrow=in_sub))
+                self.close(p, f"closed_{k}", s, rethrow=in_sub)
+                if s.cleanup:
+                    self.cleanup_handler(p, key, s)
             if k in guarded:
                 assert isinstance(s, Stage) and s.run_if is not None
                 p.flow(f"run_{k}", f"call_{k}", f"${{{self.cond(s.run_if)}}}", hint=f"run_{k}")
@@ -467,6 +496,55 @@ class _Compiler:
             for s in sinks:
                 p.flow(out(s), last)
         return last
+
+    def close(self, p: Proc, boundary: str, stage: Stage, *, rethrow: bool = False) -> None:
+        """A close caught at `boundary` ends the case. In a flow with cleanup (issue 247) it is
+        thrown on as `CLOSING_<stage>` to an interrupting event subprocess, which cancels every
+        running stage (so no second close can end the case mid-cleanup), then throws
+        compensation: each finished stage's cleanup, and waits for them. Thrown there, the
+        compensation reaches the process scope, as the withdraw's does."""
+        if not self.cleans or rethrow:
+            p.flow(boundary, self.closed(stage, rethrow=rethrow))
+            return
+        k = stage.key
+        sets = CLOSING + [("case_status", f"closing:{k}")]
+        p.flow(boundary, End(f"Close in {stage.name}", error=f"CLOSING_{k}", sets=sets))
+        outer, p.scope = p.scope, p.node(f"close-{k}", "watch", f"Close in {stage.name}")
+        p.node(f"close-{k}-start", "start", "Closed", error=f"CLOSING_{k}")
+        p.node(f"close-{k}-cleanup", "compensate", "Clean up")  # a stage key has no "-"
+        p.flow(f"close-{k}-start", f"close-{k}-cleanup")
+        p.flow(
+            f"close-{k}-cleanup", replace(self.closed(stage), terminate=False), hint=f"close-{k}"
+        )
+        p.scope = outer
+
+    def cleanup_handler(self, p: Proc, key: str, stage: Stage) -> None:
+        """Issue 247: the stage's call activity gets a compensation boundary, whose handler calls
+        the stage's cleanup process. The engine starts a compensation handler in the closing
+        step's transaction, ignoring asyncBefore: the cleanup process's start is async instead."""
+        k = stage.key
+        handler = p.node(
+            f"cleanup-{k}",
+            "call",
+            f"Clean up {stage.name}",
+            called=cleanup_process_key(key, k),
+            for_compensation=True,
+        )
+        p.node(f"undo-{k}", "boundary", "Clean up", host=f"call_{k}", handler=handler)
+
+    def cleanup(self, flow: Flow, stage: Stage) -> Proc:
+        """A stage's cleanup steps, in order, as a process of their own (issue 247)."""
+        key = cleanup_process_key(process_key(self.slug, flow.key), stage.key)
+        p = Proc(key, f"Clean up {stage.name}", startable=False)
+        self.stage_key = stage.key
+        skips = {t.id for t in stage.cleanup if t.skip_if is not None}
+        # a job of its own (issue 261): a failing start is retried, then an incident, never a
+        # rollback of the reject or withdraw that closed the case
+        p.node("start", "start", "Start", async_before=True)
+        p.flow("start", self.entry(stage.cleanup[0]))
+        p.node("done", "end", "Done")
+        self.seq(p, stage.cleanup, "done", self.rule_fields(flow), skips)
+        return p
 
     @staticmethod
     def closed(stage: Stage, *, rethrow: bool = False) -> End:
@@ -501,7 +579,7 @@ class _Compiler:
             users = [f for f in self.wf.flows if any(_uses(e, flow) for e in f.stages)]
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
-        self.stage_key = stage.key
+        self.stage_key, self.stage_dept = stage.key, stage.department
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
         p.node("start", "start", "Start")
         p.flow("start", self.entry(stage.tasks[0]))
@@ -592,7 +670,7 @@ class _Compiler:
             elif isinstance(item, ForEachBlock):
                 self.for_each(p, item, after, rule_fields, skips)
             elif isinstance(item, WaitStep):
-                self.wait(p, item, after)
+                self.wait(p, item, after, skips)
             elif isinstance(item, RuleStep):
                 self.rule_step(p, item, after)
             else:
@@ -663,14 +741,24 @@ class _Compiler:
         cardinality is `<field>_count`, which the API sends with the form that fills the field
         (a collection would have to be a `java.util.Collection`,
         MultiInstanceActivityBehavior.java:110-131 at v2.2.2); null (never filled) runs none.
-        Each instance has its `loopCounter`, by which the API names the item on its tasks."""
+        Each instance has its `loopCounter`, by which the API names the item on its tasks.
+        Issue 262: `sequential` runs one instance at a time; `until` is the completion condition,
+        checked as each instance ends."""
         if not FIELD_KEY.fullmatch(b.for_each):
             raise CompileError(f"{b.for_each!r} of {b.key} is not a field key")
         n = count_var(b.for_each)
         label = self.wf.fields[b.for_each].label
-        p.node(b.key, "sub", f"For each: {label}", mi=(f"${{{n} == null ? 0 : {n}}}", None))
+        until = f"${{{self.cond(b.until)}}}" if b.until is not None else None
+        seq = {"sequential": True} if b.order == "sequential" else {}
+        p.node(b.key, "sub", f"For each: {label}", mi=(f"${{{n} == null ? 0 : {n}}}", until), **seq)
         outer, p.scope = p.scope, b.key
-        p.node(f"{b.key}__fe_start", "start", "Item")
+        # issue 262: what `until` reads of the block starts null on each item, so a field an
+        # item leaves blank can't stop the loop with an earlier item's (or an earlier run's) value
+        inside = [x for x, _, _ in stage_items(b.steps, "", Place(())) if isinstance(x, Task)]
+        filled = {f for x in inside for f in _filled(self.wf, x)}
+        reset = [f for f in fields_read(b.until) if f in filled] if b.until is not None else []
+        listeners = [("start", f"${{execution.setVariable('{f}', null)}}") for f in reset]
+        p.node(f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if reset else {}))
         end = p.node(f"{b.key}__fe_end", "end", "Item done")
         p.flow(f"{b.key}__fe_start", self.entry(b.steps[0]))
         self.seq(p, b.steps, end, rule_fields, skips)
@@ -696,22 +784,82 @@ class _Compiler:
         table = self.wf.rules[step.rule]
         outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
         p.node(
-            step.id, "rule", step.name, decision=decision_key(self.slug, step.rule), outputs=outputs
+            step.id,
+            "rule",
+            step.name,
+            decision=decision_key(self.slug, step.rule),
+            outputs=outputs,
+            # #261: work after the user's step, so a decision that throws is a retried job (then
+            # an incident on this step), never a rollback of the submit before it
+            async_before=True,
         )
         p.flow(step.id, nxt)
 
-    @staticmethod
-    def wait(p: Proc, step: WaitStep, nxt: str) -> None:
+    def wait(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
         """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date
         string) or a duration from reaching it. An empty date doesn't wait (`PT0S`, which the
         engine's due-date calendar reads as a duration): a null `timeDate` would fail the
-        transaction and leave the case stuck."""
+        transaction and leave the case stuck. An event (issue 244) is a message catch, or with a
+        timeout an event-based gateway: whichever comes first, the message or the timer."""
+        if step.wait.event is not None:
+            self.wait_event(p, step, nxt, skips)
+            return
         if step.wait.until is not None:
             f = step.wait.until
             p.node(step.id, "timer", step.name, date=f"${{empty {f} ? 'PT0S' : {f}}}")
         else:
             p.node(step.id, "timer", step.name, duration=step.wait.after)
         p.flow(step.id, nxt)
+
+    def wait_event(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
+        w, sid = step.wait, step.id
+        assert w.event is not None
+        message = event_message(w.event)
+        if w.timeout is None:
+            p.node(sid, "message", step.name, message=message)
+            p.flow(sid, nxt)
+            return
+        label = next(e.label for e in self.wf.events if e.key == w.event)
+        if w.on_timeout == "remind":
+            self.wait_remind(p, step, label, message, nxt)
+            return
+        p.node(sid, "evgw", step.name)
+        got = p.node(f"{sid}__event", "message", label, message=message)
+        late = p.node(f"{sid}__timeout", "timer", "Timed out", duration=w.timeout)
+        p.flow(sid, got)
+        p.flow(sid, late)
+        p.flow(got, nxt)
+        on = w.on_timeout
+        if on == "close_case":
+            p.flow(late, CLOSED)
+        else:
+            assert isinstance(on, TimeoutTo)  # a step of the stage, as a route's `to`
+            p.flow(late, f"{on.to}_skip" if on.to in skips else on.to)
+
+    def wait_remind(self, p: Proc, step: WaitStep, label: str, message: str, nxt: str) -> None:
+        """`on_timeout: remind`: an embedded sub-process whose message catch stays armed while a
+        lane beside it gives the stage's department a follow-up each timeout. The event ends
+        the sub-process (a terminate end, which cancels an open follow-up too)."""
+        sid, timeout = step.id, step.wait.timeout
+        p.node(sid, "sub", step.name)
+        outer, p.scope = p.scope, sid
+        p.node(f"{sid}__start", "start", "Wait")
+        p.node(f"{sid}__split", "par")
+        got = p.node(f"{sid}__event", "message", label, message=message)
+        late = p.node(f"{sid}__timeout", "timer", "Timed out", duration=timeout)
+        rid = f"{sid}__remind"
+        groups = ",".join(self.groups_for(self.stage_dept, 1, True))
+        p.node(rid, "task", f"Follow up: {step.name}", form=form_key(rid), groups=groups)
+        self.forms[rid] = build_form(self.wf, None, outcome_var=None, outcomes=[], show=[])
+        self.routing[rid] = []
+        p.flow(f"{sid}__start", f"{sid}__split")
+        p.flow(f"{sid}__split", got)
+        p.flow(f"{sid}__split", late)
+        p.flow(got, End("Received", terminate=True))
+        p.flow(late, rid)
+        p.flow(rid, late)  # followed up: wait another timeout
+        p.scope = outer
+        p.flow(sid, nxt)
 
     def task(
         self,
@@ -1071,6 +1219,11 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             if isinstance(stage, Stage):
                 proc = c.stage(flow, stage)
                 add(proc)
+                if stage.cleanup:
+                    add(c.cleanup(flow, stage))
+    read = {f for fl in wf.flows for f in c.rule_fields(fl)}
+    for ev in wf.events:  # issue 244: a delivery's routing values, as a form's (D5)
+        c.routing[f"event:{ev.key}"] = [s.field for s in ev.sets if s.field in read]
     used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
     for sub_key, sub in wf.subflows.items():
         if sub_key not in used:

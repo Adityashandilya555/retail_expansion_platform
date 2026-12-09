@@ -491,3 +491,31 @@ def test_a_reopen_seeds_a_for_each_count_from_the_case_only_where_it_is_missing(
     run(repair._seed(ctx(engine), CASE, "pi-2"))
     [(_, _, again)] = [c for c in engine.calls if c[0] == "vars"]
     assert "stores_count" not in again
+
+
+def test_the_preview_notes_what_a_repair_means_for_the_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 247: a stage moved back to after it finished gets its cleanup twice on a close; a
+    reopen after a cleanup carries on with that stage's work undone."""
+    legal = next(s for s in DOC["flows"][0]["stages"] if s["key"] == "legal")
+    monkeypatch.setitem(legal, "cleanup", [{"id": "cancel_agreement"}])  # read by key only
+    history = [done("bd_loi", "h0"), done("legal", "h1"), done("finance", "h2")]
+    back = plan(Engine(running=("design",), history=history), "move", "legal")
+    assert back.notes == [
+        f"{legal['name']} finished before: its cleanup will run twice if the case closes"
+    ]
+    first = plan(
+        Engine(running=("legal", "finance"), history=[done("bd_loi", "h0")]), "move", "design"
+    )
+    assert first.notes == []
+    cleaned = [
+        *CLOSED,
+        {"id": "c1", "activityId": "cleanup-bd_loi", "processDefinitionId": "def-1"},
+    ]
+    reopened = plan(Engine(status="closed:legal", history=cleaned), "reopen", "legal")
+    bd = next(s for s in DOC["flows"][0]["stages"] if s["key"] == "bd_loi")
+    assert reopened.notes == [
+        f"{bd['name']}'s cleanup ran when the case closed: its work stays undone"
+    ]
+    assert plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal").notes == []

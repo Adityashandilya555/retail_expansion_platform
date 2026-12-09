@@ -118,6 +118,21 @@ test("issue 261: between stages the header says where the case is moving, or tha
   expect(await screen.findByText("Legal couldn't start: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
 });
 
+test("issue 261: a stage waiting on a rule step's job is continuing, then stuck", async () => {
+  let n = 0;
+  const rule = { stage: "legal", name: "Legal", step: "Pick the approver" };
+  drawPage(header({}), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        n++ === 0 ? sampleCase({ starting: [{ ...rule, stuck: false }] }) : sampleCase({ starting: [{ ...rule, stuck: true }] }),
+    },
+  });
+  expect(await screen.findByText("Continuing Legal…")).toBeDefined();
+  // it polls while the step waits, as for a stage start
+  expect(await screen.findByText("Pick the approver couldn't run: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
+});
+
 test("S3-45: Repair shows what will be cancelled and needs a reason", async () => {
   const user = userEvent.setup();
   const sent: unknown[] = [];
@@ -128,6 +143,7 @@ test("S3-45: Repair shows what will be cancelled and needs a reason", async () =
       "GET /app/cases/MX-0001/repair/preview": () => ({
         cancels: [{ task_id: "t-dd", name: "Fill DD checklist", stage: "legal" }],
         starts: ["design"],
+        notes: ["Design finished before: its cleanup will run twice if the case closes"],
       }),
       "POST /app/cases/MX-0001/repair": (req) => {
         sent.push(req);
@@ -143,6 +159,8 @@ test("S3-45: Repair shows what will be cancelled and needs a reason", async () =
   await user.click(await screen.findByRole("option", { name: "Design" }));
   expect(await within(dialog).findByText("Fill DD checklist (Legal)")).toBeDefined();
   expect(within(dialog).getByRole("list", { name: "Started stages" }).textContent).toBe("Design");
+  // issue 247: what the move means for the cleanup
+  expect(within(dialog).getByText("Design finished before: its cleanup will run twice if the case closes")).toBeDefined();
   const confirm = within(dialog).getByRole("button", { name: "Confirm" });
   expect(confirm.hasAttribute("disabled")).toBe(true); // no reason yet
   await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Sent on by mistake");
@@ -180,6 +198,12 @@ test("a closed case offers Reopen, and a refused repair keeps the dialog open wi
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
   expect(await within(dialog).findByText("Can't do this")).toBeDefined();
   expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
+});
+
+test("issue 247: a closing case shows Closing (cleanup) and offers no repair while its cleanup runs", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true, status: "closing" }) } });
+  expect(await screen.findByText("Closing (cleanup)")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Repair" })).toBeNull(); // until the cleanup is done
 });
 
 test("a preview the API refuses is shown in the dialog, and Skip lists only running stages", async () => {
@@ -291,4 +315,42 @@ test("issue 220: a withdrawn case reads Withdrawn, with no Case menu", async () 
   });
   expect(await screen.findByText("Withdrawn")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Case" })).toBeNull();
+});
+
+test("issue 244: Mark received sends the event's values by their field types", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  const event = {
+    key: "vendor_signed",
+    label: "Vendor signed",
+    fields: [
+      { key: "vendor_signed_on", label: "Signed on", type: "date", options: [] },
+      { key: "copies", label: "Copies", type: "number", options: [] },
+    ],
+  };
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ receivable: [event] }),
+      "POST /app/cases/MX-0001/events/vendor_signed": (req) => {
+        sent.push(req);
+        return { code: "MX-0001", event: "vendor_signed" };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Mark received" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Vendor signed" }));
+  const dialog = await screen.findByRole("dialog", { name: "Vendor signed: MX-0001" });
+  await user.type(within(dialog).getByLabelText("Signed on"), "2026-12-01");
+  await user.type(within(dialog).getByRole("spinbutton", { name: "Copies" }), "2");
+  await user.click(within(dialog).getByRole("button", { name: "Mark received" }));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ values: { vendor_signed_on: "2026-12-01", copies: 2 } });
+});
+
+test("issue 244: no receivable event, no Mark received", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  expect(await screen.findByText("Open")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Mark received" })).toBeNull();
 });

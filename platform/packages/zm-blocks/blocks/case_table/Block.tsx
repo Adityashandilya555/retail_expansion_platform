@@ -1,6 +1,6 @@
 import { Badge, Chip, Code, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import {
   ageStage,
@@ -12,6 +12,7 @@ import {
   type FlowOf,
   inTableScope,
   inTile,
+  Loading,
   overdueStage,
   stagesOf,
   startFieldText,
@@ -26,8 +27,12 @@ import {
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
-/** `props` as manifest.v2.json allows them (v1 has no `tabs`; the renderer has already validated them). */
-type Props = { flow?: string; columns?: string[]; stages?: string[]; tabs?: Tab[] };
+// the cards view (S3-40) loads only when a page asks for it
+const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
+
+/** `props` as manifest.v3.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`; the
+ * renderer has already validated them). */
+type Props = { flow?: string; columns?: string[]; stages?: string[]; tabs?: Tab[]; view?: "table" | "cards"; subtitle_fields?: string[] };
 
 /** Up to this many stages (after `stages`) the stage filter is chips; past it, a dropdown (S3-36). */
 const MAX_CHIPS = 5;
@@ -51,9 +56,16 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * and a status Select (`?status=<key>`) show the business status (S3-33). A kpi_strip tile picked in
  * the URL (`?kpi=`, #94) shows the cases it counts instead of the tab and stage filter, so the table
  * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
- * "New <case>" (S3-02). */
+ * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip. */
 export function CaseTable({ props, ui }: BlockProps) {
-  const { flow: flowKey, columns = ["code", "title", "stage", "status", "open_tasks"], stages: only, tabs = DEFAULT_TABS } = props as Props;
+  const {
+    flow: flowKey,
+    columns = ["code", "title", "stage", "status", "open_tasks"],
+    stages: only,
+    tabs = DEFAULT_TABS,
+    view = "table",
+    subtitle_fields: subtitleFields = [],
+  } = props as Props;
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -172,19 +184,27 @@ export function CaseTable({ props, ui }: BlockProps) {
   );
 
   const tabKey = tile ? null : tab ? tileKey(tab) : null;
+  const emptyText = scoped.length === 0 ? `No ${plural} yet` : `No ${plural} here`;
+  const error = cases.isError ? `Couldn't load the ${plural}.` : null;
   const body = (
     <>
-      <DataTable
-        caption={`${label}s`}
-        columns={shown}
-        rows={rows}
-        rowKey={(c) => c.code}
-        onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}
-        loading={cases.isPending}
-        error={cases.isError ? `Couldn't load the ${plural}.` : null}
-        onRetry={() => void cases.refetch()}
-        emptyText={scoped.length === 0 ? `No ${plural} yet` : `No ${plural} here`}
-      />
+      {view === "cards" ? (
+        <Suspense fallback={<Loading />}>
+          <CaseCards rows={rows} flow={flow} subtitleFields={subtitleFields} loading={cases.isPending} error={error} onRetry={() => void cases.refetch()} emptyText={emptyText} />
+        </Suspense>
+      ) : (
+        <DataTable
+          caption={`${label}s`}
+          columns={shown}
+          rows={rows}
+          rowKey={(c) => c.code}
+          onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}
+          loading={cases.isPending}
+          error={error}
+          onRetry={() => void cases.refetch()}
+          emptyText={emptyText}
+        />
+      )}
       {cases.data?.truncated && (
         <Text size="xs" c="dimmed">
           {`Showing the newest ${cases.data.rows.length} ${plural}.`}

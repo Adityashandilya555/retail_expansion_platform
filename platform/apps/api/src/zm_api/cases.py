@@ -1,7 +1,8 @@
 """Cases, read side (#91, S1-26): the Sites list and a Site's page (D19).
 
 Where a case is comes from Operaton's history of its main process, where the compiler sets
-`case_status` (`open`, `closed:<stage>`, `completed`) and one `m_<stage>` per stage (`in progress`
+`case_status` (`open`, `closing:<stage>` while a close's cleanup runs (issue 247), `closed:<stage>`,
+`completed`) and one `m_<stage>` per stage (`in progress`
 when the stage's call activity starts, `done` when it ends; compile.py). The list reads those
 variables for every case in one request, and a stage's start from when its variable was first set
 (S2-29: days in stage, overdue). Operaton's terminate end also cancels any stage still
@@ -25,7 +26,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, reassign, releases, scope, tasks
+from zm_api import approvals, hooks, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -35,7 +36,9 @@ from zm_schema.blocks import stage_steps, tasks_in
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
 StageState = Literal["queued", "open", "done", "closed", "skipped", "rejected"]
-CaseStatus = Literal["open", "completed", "closed", "withdrawn"]
+CaseStatus = Literal["open", "closing", "completed", "closed", "withdrawn"]
+"""`closing`: the case closed (or was withdrawn) and its finished stages' cleanup steps run;
+it ends `closed` (`withdrawn`) once they are done (issue 247)."""
 ON_HOLD = "case_on_hold"
 """The main instance's variable while the case is held (issue 220, `case_controls.ON_HOLD`)."""
 STAGE_MARKS = (("m_", ""), ("", "_result"))
@@ -64,7 +67,15 @@ def case_status(variables: Mapping[str, Any]) -> CaseStatus:
     status = str(variables.get("case_status") or "open")
     if status in ("completed", "withdrawn"):  # withdrawn: issue 220
         return status  # type: ignore[return-value]
+    if status.startswith("closing"):  # `closing:<stage>`, or `closing` for a withdraw
+        return "closing"
     return "closed" if status.startswith("closed") else "open"
+
+
+async def status_of(ctx: ClientContext, case: tasks.Case) -> CaseStatus:
+    """The case's status now, read from the engine's history of its main instance."""
+    found = await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
+    return case_status(_by_instance(found).get(case.process_instance_id, {}))
 
 
 def _held(variables: Mapping[str, Any]) -> bool:
@@ -107,7 +118,8 @@ def stage_states(
     a restart stays done. A cancelled run whose activity instance id is in `repaired` reads that
     state instead of `closed`: `skipped` for a skip, `queued` for a move or reopen."""
     status = str(variables.get("case_status") or "")
-    closing = status.removeprefix("closed:") if status.startswith("closed:") else None
+    # issue 247: while its cleanup runs, a closing case's stages read as once it closed
+    closing = status.split(":", 1)[1] if status.startswith(("closed:", "closing:")) else None
     later = _after(stages, closing) if closing else set()
     holder = next((s.get("via") for s in stages if s["key"] == closing), None)
     if holder:  # a close inside a sub-flow: what follows the use follows the stage
@@ -137,7 +149,7 @@ def stage_states(
             state = "closed"
         elif k in later:
             state = "queued"
-        if status == "withdrawn" and state == "queued":  # issue 220: it won't run now
+        if status in ("withdrawn", "closing") and state == "queued":  # issue 220: it won't run now
             state = "closed"
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         out.append(
@@ -872,6 +884,8 @@ EventKind = Literal[
     "stage_started",
     "stage_done",
     "stage_closed",
+    "cleanup_started",
+    "cleanup_done",
     "submitted",
     "reassigned",
     "repaired",
@@ -920,12 +934,20 @@ def events(
 ) -> list[Event]:
     """`created`, then each stage run's start and end (its call activity's history; a cancelled
     run, closed or cut short by a close, ends `stage_closed`, unless a repair cancelled it, which
-    has its own event: its id is in `repaired`) and each submission, oldest first.
+    has its own event: its id is in `repaired`), each stage's cleanup run (issue 247: its
+    compensation handler, `cleanup-<stage>`) and each submission, oldest first.
     `created` leads: the case row is written once Operaton has started the case, so its time
     trails the first stage's start."""
     found = list(submitted)  # a submission completes its task before the stage it ends
     for a in activities:
-        stage = str(a.get("activityId", "")).removeprefix("call_")
+        activity = str(a.get("activityId", ""))
+        if activity.startswith("cleanup-"):
+            stage = activity.removeprefix("cleanup-")
+            found.append(Event("cleanup_started", time_of(a["startTime"]), stage=stage))
+            if a.get("endTime") and not a.get("canceled"):
+                found.append(Event("cleanup_done", time_of(a["endTime"]), stage=stage))
+            continue
+        stage = activity.removeprefix("call_")
         found.append(Event("stage_started", time_of(a["startTime"]), stage=stage))
         if a.get("endTime") and str(a.get("id")) not in (repaired or {}):
             kind: EventKind = "stage_closed" if a.get("canceled") else "stage_done"
@@ -942,6 +964,9 @@ class Starting:
     stage: str
     name: str
     stuck: bool = False
+    step: str | None = None
+    """Set (261b) when the stage has started and a step inside it waits for its job (a rule
+    step): the step's name. The stage is continuing, not moving."""
 
 
 @dataclass(frozen=True)
@@ -1073,30 +1098,66 @@ class CaseDetail:
     withdraw_reason_required: bool = False
     can_hold: bool = False
     """The user may hold the open case, or resume it while held."""
+    receivable: list[dict[str, Any]] = field(default_factory=list)
+    """Events the user may mark received on the open case (issue 244): `hooks.receivable`."""
 
 
 async def starting(
     ctx: ClientContext, instance_id: str, stages: list[Mapping[str, Any]]
 ) -> list[Starting]:
-    """The stages a running case is moving to: the main process's asynchronous continuations
-    before `call_<stage>` (transition instances, not yet started), and whether one is stuck."""
+    """What a running case waits on the job executor for: the stages it is moving to (transition
+    instances before `call_<stage>`) and, inside a running stage, a step whose job hasn't run yet
+    (261b: a rule step); each stuck once an incident holds it."""
+    names = {s["key"]: s["name"] for s in stages}
     try:
         tree = await ctx.operaton.activity_instances(instance_id)
+        return await _waiting_jobs(ctx, instance_id, tree, names, None)
     except NotFound:  # ended (or was deleted) between reading its status and now
         return []
-    names = {s["key"]: s["name"] for s in stages}
-    waiting = [
-        a
-        for t in tree.get("childTransitionInstances") or []
-        if (a := str(t.get("activityId", ""))).startswith("call_") and a[5:] in names
-    ]
-    if not waiting:  # the usual case: no stage start pending, so no incident to look for
-        return []
-    try:
-        failed = {i.get("activityId") for i in await ctx.operaton.incidents(instance_id)}
-    except NotFound:
-        return []
-    return [Starting(a[5:], names[a[5:]], a in failed) for a in waiting]
+
+
+def _transitions(node: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    out = list(node.get("childTransitionInstances") or [])
+    for child in node.get("childActivityInstances") or []:
+        out += _transitions(child)
+    return out
+
+
+async def _waiting_jobs(
+    ctx: ClientContext,
+    instance_id: str,
+    tree: Mapping[str, Any],
+    names: Mapping[str, str],
+    stage: str | None,
+) -> list[Starting]:
+    """One process instance and its activity tree: the main one or a sub-flow's (`stage` None,
+    whose `call_<stage>` continuations are stage starts), or a stage's (any continuation is a
+    step waiting for its job)."""
+    waiting = {
+        a: str(t.get("activityName") or a)  # a for-each's items wait at one step: one line
+        for t in _transitions(tree)
+        if (a := str(t.get("activityId", ""))) and (stage or a[5:] in names and a[:5] == "call_")
+    }
+    failed = (
+        {i.get("activityId") for i in await ctx.operaton.incidents(instance_id)}
+        if waiting
+        else set()
+    )
+    if stage:
+        return [Starting(stage, names[stage], a in failed, step) for a, step in waiting.items()]
+    out = [Starting(a[5:], names[a[5:]], a in failed) for a in waiting]
+    if not any(
+        str(c.get("activityId", "")).startswith("call_")
+        for c in tree.get("childActivityInstances") or []
+    ):
+        return out  # the usual case for a waiting stage start: nothing running to look inside
+    for child in await ctx.operaton.find_instances({"superProcessInstance": instance_id}):
+        inner = await ctx.operaton.activity_instances(child["id"])
+        # the root's activityId is the definition id, `<key>:<version>:<id>`; a stage's key ends
+        # in `__<stage>`, a sub-flow's names no stage (its own stages are one level down)
+        key = str(inner.get("activityId", "")).split(":")[0].rsplit("__", 1)[-1]
+        out += await _waiting_jobs(ctx, child["id"], inner, names, key if key in names else None)
+    return out
 
 
 async def instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
@@ -1398,6 +1459,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             (case_controls.control_of(workflow, case.flow, "withdraw") or {}).get("reason_required")
         ),
         can_hold=row.status == "open" and controlled("hold"),
+        receivable=hooks.receivable(workflow, case.flow, me.levels, bool(admin))
+        if row.status == "open"
+        else [],
         sections=sections(
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank

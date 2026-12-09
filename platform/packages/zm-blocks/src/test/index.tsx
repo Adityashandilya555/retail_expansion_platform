@@ -195,6 +195,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     can_withdraw: false,
     withdraw_reason_required: false,
     can_hold: false,
+    receivable: [],
     sections: [
       {
         key: "site",
@@ -222,6 +223,18 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     ...over,
   };
 }
+
+/** `GET /app/me` for Legal L1 (welcome_hero greets them by first name, S3-40). */
+export const sampleMe: components["schemas"]["Me"] = {
+  id: "u-l1",
+  name: "Asha Rao",
+  email: "legal.l1@matrix-retail.demo",
+  is_client_admin: false,
+  preview: false,
+  client: { name: "Matrix Retail", slug: "matrix-retail" },
+  memberships: [{ department: "legal", level: 1, scope: "own" }],
+  preferences: {},
+};
 
 /** `GET /app/tasks/t-dd`: the DD checklist (real compiler output), showing the signed LOI. */
 export const sampleTask: TaskDetail = {

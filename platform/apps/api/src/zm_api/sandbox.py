@@ -567,12 +567,32 @@ def _items(
         elif "for_each" in item:  # issue 218: every item at once, then wait for all
             key = item["for_each"]
             label = (fields.get(key) or {}).get("label") or key
-            out.append(f"{pad}- For each item of {label}, at once, then wait for all:")
+            until = item.get("until")  # issue 262; a draft isn't checked here
+            stop = rule_words(until, fields, names, steps) if until else ""
+            if item.get("order") == "sequential":
+                how = "one at a time, in order" + (f", stopping once {stop}" if stop else "")
+            elif stop:
+                how = f"at once, until {stop} (the items still open end)"
+            else:
+                how = "at once, then wait for all"
+            out.append(f"{pad}- For each item of {label}, {how}:")
             out += _items(item["steps"], fields, names, pad + "  ", steps, version)
         elif "wait" in item:  # issue 220: a timer
             w = item["wait"]
             if "until" in w:
                 when = f"until {(fields.get(w['until']) or {}).get('label') or w['until']}"
+            elif "event" in w:  # issue 244: a webhook or "Mark received"
+                when = f"for the event {w['event']} from outside"
+                if w.get("timeout"):
+                    on = w["on_timeout"]
+                    then = (
+                        "a follow-up task each time, while it still waits for the event"
+                        if on == "remind"
+                        else "the case closes"
+                        if on == "close_case"
+                        else f"goes to {steps.get(on['to'], on['to'])}"
+                    )
+                    when += f", whichever comes first: it or {w['timeout']}, then {then}"
             else:
                 when = f"for {w['after']}"
             out.append(f"{pad}- {item['name']}: waits {when}")
@@ -663,6 +683,10 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
         for w in st.get("watch") or []:
             lines += _watch(w, fields, names, "  ", steps, version)
+        if st.get("cleanup"):  # issue 247
+            lines.append("  If the case closes or is withdrawn after this stage, first clean up:")
+            for t in st["cleanup"]:
+                lines += _task(t, fields, names, "    ", steps, version)
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)

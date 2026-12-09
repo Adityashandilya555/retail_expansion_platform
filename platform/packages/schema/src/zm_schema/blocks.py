@@ -72,9 +72,9 @@ def watch_steps(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def stage_steps(stage: Mapping[str, Any]) -> list[Any]:
-    """A stage's items, then the steps its watches add (issue 249): what `tasks_in` and
-    `steps_in` take to find every step of the stage."""
-    return [*_list(stage.get("tasks")), *watch_steps(stage)]
+    """A stage's items, then the steps its watches add (issue 249), then its cleanup steps
+    (issue 247): what `tasks_in` and `steps_in` take to find every step of the stage."""
+    return [*_list(stage.get("tasks")), *watch_steps(stage), *_list(stage.get("cleanup"))]
 
 
 FOR_EACH_TYPES = ("multi_select", "checklist", "line_items")

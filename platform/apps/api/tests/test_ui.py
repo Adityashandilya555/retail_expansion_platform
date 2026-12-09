@@ -97,7 +97,7 @@ def test_client_look_release_version_and_flows() -> None:
     wf = matrix_retail()
     wf["flows"][0]["stages"][2]["sla_days"] = 5  # legal (S2-29)
     out = ui.visible_ui("Matrix Retail", release(version=3, workflow=wf), {"legal": 1})
-    look = {"name": "Matrix Retail", "theme": "quartz", "accent": "slate"}
+    look = {"name": "Matrix Retail", "theme": "quartz", "accent": "slate", "brand": None}
     assert out.client.model_dump() == look
     assert out.release.version == 3
     (flow,) = out.flows
@@ -110,6 +110,8 @@ def test_client_look_release_version_and_flows() -> None:
         "after": [],
         "via": None,
         "via_name": None,
+        "short": None,
+        "icon": None,
     }
     assert [s.department for s in flow.stages][:4] == ["bd", "bd", "legal", "bd"]
     # #53: the flow map's arrows, and the document checklist's slots (none hidden from BD L1)
@@ -319,7 +321,9 @@ def test_app_ui_needs_a_client_token(api: TestClient) -> None:
 
 def test_app_ui_returns_the_filtered_release(api: TestClient, vault: dict[str, Any]) -> None:
     body = api.get("/app/ui", headers=bearer(token())).json()
+    brand = body["client"].pop("brand")
     assert body["client"] == {"name": "Pilot-Local", "theme": "quartz", "accent": "slate"}
+    assert brand["seed"] == "pilot-local" and brand["logo_url"] is None
     assert body["release"] == {"version": 1}
     assert [n["page"] for n in body["nav"]] == ["home", "sites", "legal"]
     assert body["flows"][0]["case_label"] == "Site"
@@ -449,3 +453,8 @@ def test_stages_without_an_after_key_are_roots() -> None:
     assert [(s.key, s.after, s.via) for s in found] == [("first", [], None), ("a", [], "kyc_step")]
     plain = {"flows": [{"key": "f", "stages": [{"key": "x", "name": "X", "department": "bd"}]}]}
     assert ui.ui_stages(plain, plain["flows"][0])[0].after == []
+    # S3-40: a stage's short name and icon reach the shell (null when unset)
+    assert (found[0].short, found[0].icon) == (None, None)
+    plain["flows"][0]["stages"][0] |= {"short": "X1", "icon": "scale"}
+    drawn = ui.ui_stages(plain, plain["flows"][0])[0]
+    assert (drawn.short, drawn.icon) == ("X1", "scale")

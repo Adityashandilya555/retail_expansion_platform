@@ -210,6 +210,13 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     failing, and a later form that leaves it out doesn't overwrite it."""
     ids = {t["id"] for t in _flow_tasks(flow)}
     ids |= {i["id"] for st in flow["stages"] for i in steps_in(st["tasks"]) if "start_case" in i}
+    # issue 244: a wait's event fills fields as a form would
+    ids |= {
+        f"event:{e}"
+        for st in flow["stages"]
+        for i in steps_in(st["tasks"])
+        if (e := (i.get("wait") or {}).get("event"))
+    }
     names: set[str] = set()
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
@@ -349,9 +356,12 @@ async def people_for(
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
+    wait = task_def_key.removesuffix("__remind")  # issue 244: a wait's follow-up task
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
+                return stage
+            if wait != task_def_key and any(i.get("id") == wait for i in steps_in(stage["tasks"])):
                 return stage
     return None
 
@@ -1055,6 +1065,7 @@ async def _items(
         )
     out = []
     in_blocks: dict[str, str] = {}
+    in_order: set[str] = set()
     for t in tasks:
         case = cases.get(business.get(t.get("processInstanceId")) or "")
         if case is None or (flow is not None and case.flow != flow):
@@ -1076,10 +1087,12 @@ async def _items(
             follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
         )
         out.append((item, case, stage))
-        field = for_each_field(workflow, t["taskDefinitionKey"]) if workflow else None
-        if field is not None:
-            in_blocks[t["id"]] = field
-    return await _for_each_items(ctx, out, workflows, in_blocks) if in_blocks else out
+        block = _for_each_block(workflow, t["taskDefinitionKey"]) if workflow else None
+        if block is not None:
+            in_blocks[t["id"]] = str(block["for_each"])
+            if block.get("order") == "sequential":  # issue 262
+                in_order.add(t["id"])
+    return await _for_each_items(ctx, out, workflows, in_blocks, in_order) if in_blocks else out
 
 
 LABEL_CALLS = 8
@@ -1091,10 +1104,12 @@ async def _for_each_items(
     found: list[tuple[TaskItem, Case, dict[str, Any] | None]],
     workflows: Mapping[int, dict[str, Any]],
     keys: Mapping[str, str],
+    in_order: Collection[str] = (),
 ) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
     """Each task inside a for-each block (`keys`: task id → the block's field) named with its
     item (issue 218): the case's value of the field at the task's `loopCounter`, the engine's
-    instance number. One engine call per such task, `LABEL_CALLS` at a time; a task whose call
+    instance number; in a sequential block (`in_order`, issue 262) with its place too, "Item 2
+    of 5: <item>". One engine call per such task, `LABEL_CALLS` at a time; a task whose call
     fails keeps no label rather than failing the list.
     shortcut: the label reads the field's latest value, so a correction of the list while the
     block runs shifts the labels; snapshot the items at the block's start if that happens."""
@@ -1127,7 +1142,10 @@ async def _for_each_items(
             defs = workflows[case.release_version].get("fields", {})
             labels = for_each_items(defs.get(field) or {}, values.get((case.id, field)))
             if 0 <= n < len(labels):
-                item = replace(item, item=labels[n])
+                label = labels[n]
+                if item.id in in_order:
+                    label = f"Item {n + 1} of {len(labels)}: {label}"
+                item = replace(item, item=label)
         out.append((item, case, stage))
     return out
 

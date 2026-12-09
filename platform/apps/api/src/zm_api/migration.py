@@ -288,6 +288,23 @@ def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[s
     return out
 
 
+def cleanup_changes(
+    old_flow: Mapping[str, Any], new_flow: Mapping[str, Any] | None
+) -> dict[str, tuple[str, bool]]:
+    """Issue 247: each stage whose cleanup a move changes, with its name and True when the new
+    release drops the cleanup, False when it adds one. Operaton moves a finished stage's cleanup
+    when the stage maps (its key is in the new release, with cleanup), and drops it otherwise;
+    cleanup new in the target doesn't apply to stages finished before the move."""
+    old = {s["key"]: s for s in old_flow.get("stages", []) if "use" not in s}
+    new = {s["key"]: s for s in (new_flow or {}).get("stages", []) if "use" not in s}
+    out: dict[str, tuple[str, bool]] = {}
+    for k in dict.fromkeys([*old, *new]):
+        had, has = bool(old.get(k, {}).get("cleanup")), bool(new.get(k, {}).get("cleanup"))
+        if had != has:
+            out[k] = ((old.get(k) or new[k]).get("name", k), had)
+    return out
+
+
 async def _assess(
     operaton: OperatonClient,
     plans: Plans,
@@ -396,6 +413,17 @@ async def _assess(
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
     # step, its approvals go to the table's default row. A rule step sets its variable in its
     # stage's own process, which hands it to the case's only when the stage ends
+    if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
+        status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
+        if status.startswith("closing"):  # its compensation is under way: nothing to map it to
+            out.problems.append("It is closing; it ends once its cleanup is done")
+    for k, (name, lost) in cleanup_changes(flow, new_flow).items():
+        if await operaton.variable(case.process_instance_id, f"m_{k}") != "done":
+            continue  # not finished: the new release's cleanup applies once it is
+        if lost:
+            out.notes.append(f"{name} is done: its cleanup won't run if the case closes")
+        else:
+            out.notes.append(f"{name} was done before the move: its new cleanup won't run for it")
     holders = [case.process_instance_id, *(c["id"] for c in children)]
     for name, (table, group) in _rule_approvers(new.workflow, new_flow).items():
         if all([await operaton.variable(i, name) is None for i in holders]):

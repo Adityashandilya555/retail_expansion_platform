@@ -141,6 +141,13 @@ def _nso(d: Doc) -> list[Doc]:
 
 CIVIL_HIGH = {"field": "bud_civil", "op": "gt", "value": 5000000}
 CFO_STEP = {"id": "cfo_ok", "name": "CFO approval", "performer": MANAGER, "form": None, "show": []}
+REFUND_STEP = {
+    "id": "refund_deposit",
+    "name": "Refund deposit",
+    "performer": MANAGER,
+    "form": None,
+    "show": [],
+}
 WATCH = {
     "key": "civil_high",
     "when": CIVIL_HIGH,
@@ -390,6 +397,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "NSO - Ready to open",
             "department": None,
             "sla_days": 5,
+            "short": None,
+            "icon": None,
             "run_if": None,
         },
         lambda d: (
@@ -571,13 +580,22 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "before": "nso_launch_ready",
             "key": "per_store",
             "field": "stores",
-            "steps": [new("nso_store")],
+            "steps": [{**new("nso_store"), "form": "nso_readiness"}],
+            "order": "sequential",
+            "until": {"field": "pos_ready", "op": "is_true"},
         },
         lambda d: (
             blk(d, "per_store")["for_each"],
             [t["id"] for t in blk(d, "per_store")["steps"]],
+            blk(d, "per_store")["order"],
+            blk(d, "per_store")["until"],
         ),
-        ("stores", ["nso_store"]),
+        (
+            "stores",
+            ["nso_store"],
+            "sequential",
+            {"field": "pos_ready", "op": "is_true"},
+        ),
     ),
     (
         "remove_step_block",  # the block goes, its tasks stay in its place
@@ -836,6 +854,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"withdraw": {"who": [{"initiator": True}], "reason_required": True}},
     ),
     (
+        "set_cleanup",  # issue 247
+        {"flow": "store_launch", "stage": "bd_loi", "steps": [REFUND_STEP]},
+        lambda d: stage(d, "bd_loi")["cleanup"],
+        [{k: v for k, v in REFUND_STEP.items() if v is not None}],
+    ),
+    (
         "add_wait",
         {
             "flow": "store_launch",
@@ -846,9 +870,30 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "Cooling off",
             "until": None,
             "after": "P2D",
+            "event": None,
+            "timeout": None,
+            "on_timeout": None,
         },
         lambda d: stage(d, "bd_loi")["tasks"][1],
         {"id": "cool_off", "name": "Cooling off", "wait": {"after": "P2D"}},
+    ),
+    (
+        "add_event",
+        {
+            "key": "landlord_signed",
+            "label": "Landlord signed",
+            "case_code_from": "case",
+            "sets": [],
+        },
+        lambda d: d["events"],
+        [
+            {
+                "key": "landlord_signed",
+                "label": "Landlord signed",
+                "case_code_from": "case",
+                "sets": [],
+            }
+        ],
     ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
 ]
@@ -955,6 +1000,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ({"standard": ["main", "aside"]}, ["mine", "team"]),
     ),
     (
+        "list_brand_assets",  # S3-39: what a block's `image` can name; nothing uploaded yet
+        {},
+        lambda r: r["data"],
+        {"logo": False, "mark": False, "images": []},
+    ),
+    (
         "list_layouts",
         {},
         lambda r: {la["name"]: [g["key"] for g in la["regions"]] for la in r["data"]},
@@ -986,6 +1037,16 @@ ARGS |= {  # test_date_rule_tools_and_set_schedule runs them on a draft with a d
     "update_date_rule": sent("update_date_rule", {**DATE_RULE, "offset": "P0D"}),
     "remove_date_rule": sent("remove_date_rule", {"key": "renewal"}),
     "set_schedule": sent("set_schedule", {"flow": "store_launch", "schedule": {"every": "P1M"}}),
+}
+EVENT = {
+    "key": "landlord_signed",
+    "label": "Landlord signed",
+    "case_code_from": "data.case",
+    "sets": [{"from": "data.title", "field": "title"}],
+}
+ARGS |= {  # test_event_tools_and_a_wait_for_an_event runs them (issue 244)
+    "update_event": sent("update_event", {**EVENT, "label": "Signed"}),
+    "remove_event": sent("remove_event", {"key": "landlord_signed"}),
 }
 KPI = {
     "key": "legal_days",
@@ -1814,6 +1875,8 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
         "name": None,
         "department": None,
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": rule,
     }
     result = call(held, "update_stage", sent("update_stage", args))
@@ -1822,6 +1885,30 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
     result = call(held, "update_stage", sent("update_stage", {**args, "run_if": {}}))
     assert result["ok"], result
     assert "run_if" not in held.doc["flows"][0]["stages"][1]
+
+
+def test_update_stage_sets_and_removes_short_and_icon(held: SimpleNamespace) -> None:
+    """S3-40: the case cards' stage strip shows a stage's `short` and `icon`; "" removes them."""
+    args = {
+        "flow": "store_launch",
+        "stage": "nso",
+        "name": None,
+        "department": None,
+        "sla_days": None,
+        "short": "NSO",
+        "icon": "rocket",
+        "run_if": None,
+    }
+    result = call(held, "update_stage", sent("update_stage", args))
+    assert result["ok"], result
+    assert (stage(held.doc, "nso")["short"], stage(held.doc, "nso")["icon"]) == ("NSO", "rocket")
+    result = call(held, "update_stage", sent("update_stage", {**args, "short": "", "icon": ""}))
+    assert result["ok"], result
+    assert "short" not in stage(held.doc, "nso") and "icon" not in stage(held.doc, "nso")
+    # the schema bounds them: a long short name or an unknown icon fails validation
+    for bad in ({"short": "Ready to open!"}, {"icon": "unicorn"}):
+        refused = call(held, "update_stage", sent("update_stage", {**args, **bad}))
+        assert refused["ok"] is False, bad
 
 
 def test_set_approval_chain_refuses_a_reason_option_would_refuse() -> None:
@@ -2196,6 +2283,8 @@ def test_update_stage_keeps_task_performers(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": None,
     }
     result = call(held, "update_stage", sent("update_stage", args))
@@ -2445,6 +2534,15 @@ def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNam
     said = refused(held, "remove_stage", gone)
     assert f"kpi_strip block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
     held.doc["apps"]["pages"][0]["regions"]["main"].pop()
+    # S3-40: a welcome_hero tile and a trend_chart's measure name a stage too
+    for block, props in (
+        ("welcome_hero", {"tiles": [{"label": "S", "stage": "scratch"}]}),
+        ("trend_chart", {"measure": {"stage_done": "scratch"}}),
+    ):
+        held.doc["apps"]["pages"][0]["regions"]["main"].append({"block": block, "props": props})
+        said = refused(held, "remove_stage", gone)
+        assert f"{block} block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
+        held.doc["apps"]["pages"][0]["regions"]["main"].pop()
     assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
 
 
@@ -2509,6 +2607,8 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
         "name": None,
         "department": "management",
         "sla_days": None,
+        "short": None,
+        "icon": None,
         "run_if": None,
     }
     result = call(held, "apply_batch", batch([{"tool": "update_stage", "args": args}], "Moved NSO"))
@@ -2537,6 +2637,15 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
     ops[17] = {"tool": "add_field", "args": {**ADD_FIELD, "key": "site_name"}}  # taken
     said = refused(held, "apply_batch", {"label": "x", "ops": ops})
     assert said.startswith("op 17 (add_field)")
+
+
+def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:
+    held.doc["apps"]["brand"] = {
+        "logo": "logo-0a1b2c3d4e5f.svg",
+        "images": [{"key": "store", "alt": "The store", "focal": {"x": 0.5, "y": 0.2}}],
+    }
+    found = call(held, "list_brand_assets", {})["data"]
+    assert found == {"logo": True, "mark": False, "images": [{"key": "store", "alt": "The store"}]}
 
 
 def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:
@@ -2823,6 +2932,8 @@ def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
                 "name": "x",
                 "department": None,
                 "sla_days": None,
+                "short": None,
+                "icon": None,
                 "run_if": None,
             },
         ),
@@ -3112,6 +3223,17 @@ def test_a_kpi_that_cant_be_computed_is_refused(
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:
     said = refused(held, "remove_kpi", {"key": "sites_launched"})
     assert said == "KPI 'sites_launched' is shown by: kpi_strip block on page 'home'"
+    # S3-40: a welcome_hero tile or a trend_chart names the block that shows it
+    main = held.doc["apps"]["pages"][0]["regions"].setdefault("main", [])
+    main.append(
+        {"block": "welcome_hero", "props": {"tiles": [{"kind": "kpi", "kpi": "stage_days"}]}}
+    )
+    main.append({"block": "trend_chart", "props": {"measure": {"kpi": "stage_days"}}})
+    said = refused(held, "remove_kpi", {"key": "stage_days"})
+    assert (
+        "welcome_hero block on page 'home'" in said and "trend_chart block on page 'home'" in said
+    )
+    del main[-2:]
     # a KPI no tile shows goes
     assert call(held, "remove_kpi", sent("remove_kpi", {"key": "stage_days"}))["ok"]
 
@@ -3705,6 +3827,9 @@ def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
         "name": "Cooling off",
         "until": None,
         "after": "P2D",
+        "event": None,
+        "timeout": None,
+        "on_timeout": None,
     }
     assert call(held, "add_wait", sent("add_wait", wait))["ok"]
     assert "cool_off" not in [t["id"] for _, t in tools._tasks(held.doc)]
@@ -3756,3 +3881,53 @@ def test_list_tools_and_a_lookup_field(held: SimpleNamespace) -> None:
     assert call(held, "update_list", ARGS["update_list"])["summary"] == "Changed list: Cost centers"
     assert call(held, "update_list", {**ARGS["update_list"], "key": "nope"})["ok"] is False
     assert tools.overview(held.doc)["lists"][0]["label"] == "Cost centers"
+
+
+def test_event_tools_and_a_wait_for_an_event(held: SimpleNamespace) -> None:
+    """Issue 244: add, update and remove an event; a wait for it, whichever comes first with its
+    timeout; the event can't go while the wait uses it."""
+    _with_contract_end(held)  # the vendor flow's `title`, a text field
+    added = call(held, "add_event", sent("add_event", EVENT))
+    assert added["ok"], added
+    assert held.doc["events"] == [EVENT]
+    assert call(held, "add_event", sent("add_event", EVENT))["ok"] is False  # already there
+    assert call(held, "update_event", ARGS["update_event"])["ok"]
+    assert held.doc["events"][0]["label"] == "Signed"
+    wait = {
+        "flow": "store_launch",
+        "stage": "bd_loi",
+        "before": "bd_send_legal",
+        "into": None,
+        "id": "landlord",
+        "name": "Landlord signs",
+        "until": None,
+        "after": None,
+        "event": "landlord_signed",
+        "timeout": "P14D",
+        "on_timeout": "remind",
+    }
+    result = call(held, "add_wait", sent("add_wait", wait))
+    assert result["ok"], result
+    assert stage(held.doc, "bd_loi")["tasks"][1]["wait"] == {
+        "event": "landlord_signed",
+        "timeout": "P14D",
+        "on_timeout": "remind",
+    }
+    refused = call(held, "remove_event", ARGS["remove_event"])
+    assert refused["ok"] is False and "wait landlord" in str(refused)
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "landlord"}))["ok"]
+    assert call(held, "remove_event", ARGS["remove_event"])["ok"]
+    assert held.doc["events"] == []
+    both = call(held, "add_wait", sent("add_wait", {**wait, "after": "P1D"}))
+    assert both["ok"] is False and "exactly one" in str(both)
+
+
+def test_set_cleanup_with_no_steps_removes_it() -> None:
+    """Issue 247: empty steps drop the stage's cleanup; none there, nothing to do."""
+    doc = matrix_retail()
+    args = {"flow": "store_launch", "stage": "bd_loi", "draft_sha256": READ}
+    patch = tools.set_cleanup(doc, tools.CleanupIn(**args, steps=[]))
+    assert patch == []
+    stage(doc, "bd_loi")["cleanup"] = [{"id": "x"}]
+    patch = tools.set_cleanup(doc, tools.CleanupIn(**args, steps=[]))
+    assert [p["op"] for p in patch] == ["remove"] and patch[0]["path"].endswith("/cleanup")

@@ -306,6 +306,180 @@
         "title": "Asked",
         "type": "object"
       },
+      "AssistantOut": {
+        "description": "An assistant an owner approved (S3-06): it reaches `/mcp` until revoked.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "redirect_hosts": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Redirect Hosts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "redirect_hosts",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "AssistantOut",
+        "type": "object"
+      },
+      "AuthorizeIn": {
+        "properties": {
+          "approve": {
+            "title": "Approve",
+            "type": "boolean"
+          },
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "code_challenge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge"
+          },
+          "code_challenge_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Challenge Method"
+          },
+          "redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Uri"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource"
+          },
+          "response_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Type"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "required": [
+          "client_id",
+          "approve"
+        ],
+        "title": "AuthorizeIn",
+        "type": "object"
+      },
+      "AuthorizeOut": {
+        "properties": {
+          "redirect_to": {
+            "title": "Redirect To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect_to"
+        ],
+        "title": "AuthorizeOut",
+        "type": "object"
+      },
+      "AuthorizeRequestOut": {
+        "description": "What the owner is asked to approve.",
+        "properties": {
+          "client_name": {
+            "title": "Client Name",
+            "type": "string"
+          },
+          "redirect_host": {
+            "title": "Redirect Host",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_name",
+          "redirect_host"
+        ],
+        "title": "AuthorizeRequestOut",
+        "type": "object"
+      },
       "AutoStart": {
         "properties": {
           "key": {
@@ -449,6 +623,176 @@
           "block"
         ],
         "title": "BlockRef",
+        "type": "object"
+      },
+      "BrandImage": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "description": "Required: what a screen reader says for the image.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Alt",
+            "type": "string"
+          },
+          "focal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Focal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: the centre."
+          },
+          "key": {
+            "description": "What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "alt"
+        ],
+        "title": "BrandImage",
+        "type": "object"
+      },
+      "BrandImageOut": {
+        "properties": {
+          "alt": {
+            "title": "Alt",
+            "type": "string"
+          },
+          "focal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Focal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "url_small": {
+            "title": "Url Small",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "alt",
+          "focal",
+          "url",
+          "url_small"
+        ],
+        "title": "BrandImageOut",
+        "type": "object"
+      },
+      "BrandIn": {
+        "additionalProperties": false,
+        "description": "Only what is sent changes. A logo or mark is only removed here; a new one is\nuploaded. `images` replaces the list: reorder, remove, or change alt text and focal\npoints; every key must be one already uploaded.",
+        "properties": {
+          "filler_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filler Seed"
+          },
+          "images": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/BrandImage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Images"
+          },
+          "remove": {
+            "default": [],
+            "items": {
+              "enum": [
+                "logo",
+                "mark"
+              ],
+              "type": "string"
+            },
+            "title": "Remove",
+            "type": "array"
+          }
+        },
+        "title": "BrandIn",
+        "type": "object"
+      },
+      "BrandOut": {
+        "description": "The brand as the browser draws it; every link is a path on this API, signed for a while.",
+        "properties": {
+          "filler_seed": {
+            "title": "Filler Seed",
+            "type": "integer"
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/BrandImageOut"
+            },
+            "title": "Images",
+            "type": "array"
+          },
+          "logo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logo Url"
+          },
+          "mark_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mark Url"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seed",
+          "filler_seed",
+          "logo_url",
+          "mark_url",
+          "images"
+        ],
+        "title": "BrandOut",
         "type": "object"
       },
       "CancelOut": {
@@ -619,6 +963,15 @@
             "title": "Open Tasks",
             "type": "integer"
           },
+          "receivable": {
+            "default": [],
+            "description": "Events the user may mark received (issue 244): `POST /app/cases/{code}/events/{key}`. Offered\nwhile the case is open; 409 there when nothing of it waits for the event now.",
+            "items": {
+              "$ref": "#/components/schemas/ReceivableOut"
+            },
+            "title": "Receivable",
+            "type": "array"
+          },
           "release_version": {
             "description": "The release the case started on, which its start values were captured on.",
             "title": "Release Version",
@@ -673,6 +1026,7 @@
           "status": {
             "enum": [
               "open",
+              "closing",
               "completed",
               "closed",
               "withdrawn"
@@ -852,6 +1206,7 @@
           "status": {
             "enum": [
               "open",
+              "closing",
               "completed",
               "closed",
               "withdrawn"
@@ -2134,6 +2489,73 @@
         "title": "DelegationOut",
         "type": "object"
       },
+      "DeliveryOut": {
+        "properties": {
+          "case_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Code"
+          },
+          "delivery_id": {
+            "title": "Delivery Id",
+            "type": "string"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "received",
+              "matched",
+              "unmatched"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event",
+          "delivery_id",
+          "case_code",
+          "status",
+          "reason",
+          "received_at",
+          "payload"
+        ],
+        "title": "DeliveryOut",
+        "type": "object"
+      },
       "Department": {
         "additionalProperties": false,
         "properties": {
@@ -2522,6 +2944,8 @@
               "stage_started",
               "stage_done",
               "stage_closed",
+              "cleanup_started",
+              "cleanup_done",
               "submitted",
               "reassigned",
               "repaired",
@@ -3091,6 +3515,30 @@
         "title": "FlowCases",
         "type": "object"
       },
+      "Focal": {
+        "additionalProperties": false,
+        "description": "The point a crop keeps in view, as fractions of the width and height from the top left.",
+        "properties": {
+          "x": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "Focal",
+        "type": "object"
+      },
       "FollowUpIn": {
         "properties": {
           "at": {
@@ -3269,6 +3717,24 @@
           }
         },
         "title": "HoldIn",
+        "type": "object"
+      },
+      "HookOut": {
+        "properties": {
+          "status": {
+            "enum": [
+              "matched",
+              "unmatched",
+              "duplicate"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HookOut",
         "type": "object"
       },
       "ImpactOut": {
@@ -4953,6 +5419,99 @@
         "title": "ReassignOut",
         "type": "object"
       },
+      "ReceivableField": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "options": {
+            "default": [],
+            "description": "select: the values it may take.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "type": {
+            "description": "The field's type: what input to show and what value to send.",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type"
+        ],
+        "title": "ReceivableField",
+        "type": "object"
+      },
+      "ReceivableOut": {
+        "properties": {
+          "fields": {
+            "description": "The values the event fills, all optional.",
+            "items": {
+              "$ref": "#/components/schemas/ReceivableField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "fields"
+        ],
+        "title": "ReceivableOut",
+        "type": "object"
+      },
+      "ReceivedIn": {
+        "additionalProperties": false,
+        "properties": {
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "default": {},
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "title": "ReceivedIn",
+        "type": "object"
+      },
+      "ReceivedOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "event"
+        ],
+        "title": "ReceivedOut",
+        "type": "object"
+      },
       "Refused": {
         "properties": {
           "category": {
@@ -5136,6 +5695,15 @@
               "$ref": "#/components/schemas/CancelOut"
             },
             "title": "Cancels",
+            "type": "array"
+          },
+          "notes": {
+            "default": [],
+            "description": "What the repair means for the stages' cleanup (issue 247).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
             "type": "array"
           },
           "starts": {
@@ -5635,6 +6203,31 @@
         "title": "Said",
         "type": "object"
       },
+      "SecretIn": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "hmac",
+              "bearer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "secret": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Secret",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "secret"
+        ],
+        "title": "SecretIn",
+        "type": "object"
+      },
       "SectionOut": {
         "properties": {
           "fields": {
@@ -5823,9 +6416,21 @@
             "title": "Stage",
             "type": "string"
           },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A step inside the running stage that waits for its job, a rule step (issue 261): the\nstage is continuing, not moving to.",
+            "title": "Step"
+          },
           "stuck": {
             "default": false,
-            "description": "The stage's start failed every retry: it waits for the owner (issue 261).",
+            "description": "The stage's start (or `step`) failed every retry: it waits for the owner (issue 261).",
             "title": "Stuck",
             "type": "boolean"
           }
@@ -6560,6 +7165,16 @@
             ],
             "title": "Accent"
           },
+          "brand": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrandOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -6698,6 +7313,17 @@
             "title": "Department",
             "type": "string"
           },
+          "icon": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icon"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -6705,6 +7331,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "short": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short"
           },
           "sla_days": {
             "anyOf": [
@@ -7117,6 +7754,58 @@
         "title": "ValueChange",
         "type": "object"
       },
+      "WebhookOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "secret_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hmac",
+                  "bearer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Kind"
+          },
+          "secret_set_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Set At"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "path",
+          "secret_kind",
+          "secret_set_at"
+        ],
+        "title": "WebhookOut",
+        "type": "object"
+      },
       "WithdrawIn": {
         "properties": {
           "reason": {
@@ -7164,6 +7853,9 @@
             ],
             "title": "Accent"
           },
+          "brand": {
+            "$ref": "#/components/schemas/BrandOut"
+          },
           "client_name": {
             "title": "Client Name",
             "type": "string"
@@ -7176,7 +7868,8 @@
         "required": [
           "client_name",
           "theme",
-          "accent"
+          "accent",
+          "brand"
         ],
         "title": "WorkspaceOut",
         "type": "object"
@@ -7963,6 +8656,7 @@
                 {
                   "enum": [
                     "open",
+                    "closing",
                     "completed",
                     "closed",
                     "withdrawn"
@@ -8377,6 +9071,68 @@
           }
         },
         "summary": "Edit Comment",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/events/{key}": {
+      "post": {
+        "description": "Mark an event from outside received by hand (issue 244): save the values as the user's\nsubmission and move on whatever of the case waits for it. 403 unless the user is in the\ndepartment of a stage that waits for it, 422 for a value its field refuses, 409 when nothing\nwaits for it now.",
+        "operationId": "post_received_app_cases__code__events__key__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceivedIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceivedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Received",
         "tags": [
           "app"
         ]
@@ -10477,6 +11233,74 @@
         ]
       }
     },
+    "/brand/{slug}/{name}": {
+      "get": {
+        "description": "A brand asset behind a link `/auth/workspace` or `/app/ui` signed; 403 once it expired.",
+        "operationId": "brand_asset_brand__slug___name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exp",
+            "required": true,
+            "schema": {
+              "title": "Exp",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sig",
+            "required": true,
+            "schema": {
+              "title": "Sig",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {},
+              "image/svg+xml": {},
+              "image/webp": {}
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Brand Asset",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "healthz_healthz_get",
@@ -10507,6 +11331,141 @@
           }
         },
         "summary": "Healthz"
+      }
+    },
+    "/hooks/{client}/{event}": {
+      "post": {
+        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, send it again.",
+        "operationId": "receive_hooks__client___event__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "title": "Client",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event",
+            "required": true,
+            "schema": {
+              "title": "Event",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "The same delivery again: ignored"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Receive",
+        "tags": [
+          "hooks"
+        ]
+      }
+    },
+    "/owner/assistants": {
+      "get": {
+        "description": "The assistants the calling owner approved and hasn't revoked, newest first.",
+        "operationId": "list_assistants_owner_assistants_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AssistantOut"
+                  },
+                  "title": "Response List Assistants Owner Assistants Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Assistants",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/assistants/{grant_id}": {
+      "delete": {
+        "description": "Sign an assistant out: its next `/mcp` call is 401. 404 for another owner's.",
+        "operationId": "revoke_assistant_owner_assistants__grant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Revoke Assistant",
+        "tags": [
+          "owner"
+        ]
       }
     },
     "/owner/auth/login": {
@@ -11714,6 +12673,253 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/draft/brand": {
+      "get": {
+        "description": "The draft's brand, with links to every asset (the Brand panel's previews).",
+        "operationId": "get_brand_owner_clients__client_id__draft_brand_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Brand",
+        "tags": [
+          "owner"
+        ]
+      },
+      "patch": {
+        "description": "Remove the logo or mark, keep a generated mark's pattern, or edit the photos.",
+        "operationId": "set_brand_owner_clients__client_id__draft_brand_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrandIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Brand",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/brand/images": {
+      "post": {
+        "description": "Add a photo (JPEG, PNG or WebP, at most 4 MB), stored as WebP 1600 and 800 px wide.\n`alt`, what a screen reader says for it, is required. At most 12 photos.",
+        "operationId": "upload_image_owner_clients__client_id__draft_brand_images_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alt",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Alt",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Upload Image",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/brand/{slot}": {
+      "put": {
+        "description": "Upload the logo, or the square mark (the collapsed sidebar and the favicon): an SVG\nwithout scripts or outside references, or a PNG; at most 512 KB. Saved to the draft.",
+        "operationId": "upload_logo_owner_clients__client_id__draft_brand__slot__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slot",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logo",
+                "mark"
+              ],
+              "title": "Slot",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/svg+xml": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Upload Logo",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/draft/changes": {
       "get": {
         "description": "The change log, newest first.",
@@ -12147,6 +13353,237 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/events": {
+      "get": {
+        "description": "The active release's events, each with its webhook path and whether its secret is set.",
+        "operationId": "list_events_owner_clients__client_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WebhookOut"
+                  },
+                  "title": "Response List Events Owner Clients  Client Id  Events Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Events",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events/deliveries": {
+      "get": {
+        "description": "The newest deliveries, newest first: unmatched ones (to review), or all of them.",
+        "operationId": "list_deliveries_owner_clients__client_id__events_deliveries_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "unmatched",
+              "enum": [
+                "unmatched",
+                "all"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeliveryOut"
+                  },
+                  "title": "Response List Deliveries Owner Clients  Client Id  Events Deliveries Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Deliveries",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events/deliveries/{delivery}/deliver": {
+      "post": {
+        "description": "Deliver an unmatched delivery again, from its stored payload: once its case resumed, or\nreached the wait (a sender that came early). 404: no such delivery, or its event is no\nlonger in the live release; 409: it isn't unmatched (or is being delivered now).",
+        "operationId": "deliver_again_owner_clients__client_id__events_deliveries__delivery__deliver_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "delivery",
+            "required": true,
+            "schema": {
+              "title": "Delivery",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Deliver Again",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/events/{key}/secret": {
+      "put": {
+        "description": "Set (or replace) the event's secret; the sender must use the new one from now on. An\nevent's secret is kept by its key: a later release's event of the same key takes it too.",
+        "operationId": "put_secret_owner_clients__client_id__events__key__secret_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecretIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Put Secret",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/migration": {
       "get": {
         "description": "The impact screen: each older release's running cases and whether each can move to the\nactive release (nothing moves until the owner confirms with POST).",
@@ -12542,6 +13979,203 @@
           }
         },
         "summary": "Owner Me",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/oauth/authorize": {
+      "post": {
+        "description": "The owner's answer: approving makes (or keeps) the grant and a code for it, single use\nfor CODE_TTL seconds.",
+        "operationId": "decide_owner_oauth_authorize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Decide",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/oauth/request": {
+      "get": {
+        "description": "The assistant asking to sign in as the calling owner; 400 when the request is wrong.",
+        "operationId": "authorize_request_owner_oauth_request_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "redirect_uri",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Redirect Uri"
+            }
+          },
+          {
+            "in": "query",
+            "name": "response_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Response Type"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code_challenge",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code Challenge"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code_challenge_method",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code Challenge Method"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resource"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizeRequestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Authorize Request",
         "tags": [
           "owner"
         ]

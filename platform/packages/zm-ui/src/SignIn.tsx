@@ -4,15 +4,28 @@ import { useState, type ReactNode } from "react";
 import { TONE_COLORS } from "./theme";
 
 /** The centred card each sign-in step sits in, in the client app and the owner console (#22). */
-export function AuthCard({ title, description, children }: { title: ReactNode; description?: ReactNode; children: ReactNode }) {
+export function AuthCard({
+  title,
+  description,
+  brand,
+  children,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  /** The client's logo or generated mark (S3-39), once its workspace code is entered; else Z-Matrix. */
+  brand?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <Center component="main" mih="100vh" p="md" className="zm-canvas">
       <Paper withBorder radius="md" p="xl" w="100%" maw={400}>
         <Stack gap="lg">
           <Stack gap={4}>
-            <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-              Z-Matrix
-            </Text>
+            {brand ?? (
+              <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+                Z-Matrix
+              </Text>
+            )}
             <Title order={1} size="h3">
               {title}
             </Title>

@@ -268,6 +268,40 @@ def test_a_case_parked_before_a_stage_moves_with_its_main_process() -> None:
     assert found.instances == {"p1": MAIN}
 
 
+class RuleParkedOperaton(FakeOperaton):
+    """Issue 261 (261b): MX-1's legal stage waits at its rule step's job, a transition instance
+    before the `businessRuleTask`, with no task open. `kept`: v2 still has the rule step."""
+
+    def __init__(self, *, kept: bool) -> None:
+        super().__init__()
+        self.kept = kept
+
+    async def generate_migration(self, source: str, target: str) -> dict[str, Any]:
+        plan = await super().generate_migration(source, target)
+        if source.startswith(STAGE + ":") and self.kept:
+            plan["instructions"].append(
+                {"sourceActivityIds": ["legal_rule"], "targetActivityIds": ["legal_rule"]}
+            )
+        return plan
+
+    async def activity_instances(self, instance: str) -> dict[str, Any]:
+        if instance == "p1":
+            return await super().activity_instances(instance)
+        rule = {"activityId": "legal_rule", "activityType": "businessRuleTask"}
+        return {
+            **tree(),
+            "childTransitionInstances": [{**rule, "activityName": "Pick the approver"}],
+        }
+
+
+def test_a_case_parked_at_a_rule_step_moves_or_is_listed() -> None:
+    found = assess(RuleParkedOperaton(kept=True))
+    assert found.moves and found.problems == []
+    assert found.instances == {"p1": MAIN, "s1": STAGE}
+    gone = assess(RuleParkedOperaton(kept=False))
+    assert not gone.moves and gone.problems == ["Pick the approver isn't in v2"]
+
+
 def test_a_removed_step_or_stage_stops_the_case() -> None:
     assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
     stage = "Stage Legal - Due diligence isn't in v2"
@@ -525,3 +559,47 @@ def test_a_new_for_each_gets_its_count_on_the_move_and_says_so() -> None:
     found = assess(FakeOperaton(), new=release(2, doc), counts={"site_name_count": 3})
     assert found.counts == {"site_name_count": 3}
     assert any("once per item" in n and "3 now" in n for n in found.notes), found.notes
+
+
+class DoneOperaton(FakeOperaton):
+    """MX-1 finished the stages in `done` (their `m_<stage>`)."""
+
+    def __init__(self, done: set[str], status: str = "open") -> None:
+        super().__init__()
+        self.done, self.status = done, status
+
+    async def variable(self, instance: str, name: str) -> Any:
+        if instance == "p1" and name == "case_status":
+            return self.status
+        return "done" if instance == "p1" and name.removeprefix("m_") in self.done else None
+
+
+def test_a_move_that_drops_or_adds_a_done_stages_cleanup_says_so() -> None:
+    """Issue 247: a finished stage's cleanup moves only if the new release keeps it; cleanup
+    new in the target doesn't apply to a stage finished before the move."""
+    who = {"department": "bd", "level": 1}
+    old, new = live(matrix_retail()), live(matrix_retail())
+    first, second = (s for s in old["flows"][0]["stages"][:2])
+    first["cleanup"] = [{"id": "refund", "name": "Refund deposit", "performer": who}]
+    new["flows"][0]["stages"][1]["cleanup"] = [{"id": "undo", "name": "Undo", "performer": who}]
+    found = assess(DoneOperaton({first["key"], second["key"]}), release(2, new), old_doc=old)
+    assert found.moves
+    assert [n for n in found.notes if "cleanup" in n] == [
+        f"{first['name']} is done: its cleanup won't run if the case closes",
+        f"{second['name']} was done before the move: its new cleanup won't run for it",
+    ]
+    # not finished yet: the new release's cleanup applies once it is
+    found = assess(DoneOperaton(set()), release(2, new), old_doc=old)
+    assert [n for n in found.notes if "cleanup" in n] == []
+    assert migration.cleanup_changes(old["flows"][0], old["flows"][0]) == {}
+
+
+def test_a_closing_case_isnt_moved() -> None:
+    """Issue 247: a case running its cleanup has a compensation under way; it ends soon."""
+    who = {"department": "bd", "level": 1}
+    old = live(matrix_retail())
+    old["flows"][0]["stages"][0]["cleanup"] = [{"id": "refund", "name": "Refund", "performer": who}]
+    found = assess(DoneOperaton(set(), "closing:legal"), release(2, old), old_doc=old)
+    assert not found.moves
+    assert "It is closing; it ends once its cleanup is done" in found.problems
+    assert assess(DoneOperaton(set()), release(2, old), old_doc=old).moves

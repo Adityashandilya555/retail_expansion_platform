@@ -33,7 +33,7 @@ further than it needed to.
 - One codebase, one set of components and layouts for every client (D19's core, and D14's).
 - A client's look changes with a publish, never a deploy.
 - WCAG AA in every look and scheme, proven by tests, not by eye.
-- The client app's initial JS budget (300 kB gzip): a look must not ship every font.
+- The client app's initial JS budget (310 kB gzip since S3-46): a look must not ship every font.
 - An older shell must still draw a release made for a newer one (D14).
 
 ## Considered options

@@ -124,6 +124,23 @@ def test_explain_reads_decisions_lanes_and_approvals() -> None:
     )
 
 
+def test_explain_reads_a_for_each_its_order_and_its_early_stop() -> None:
+    """Issues 218 and 262."""
+    fields = {"stores": {"label": "Stores"}, "site_ok": {"label": "Site OK"}}
+    step = {"id": "t", "name": "Visit", "performer": {"department": "bd", "level": 1}}
+    each = {"key": "e", "for_each": "stores", "steps": [step]}
+    in_order = {**each, "order": "sequential", "until": {"field": "site_ok", "op": "is_true"}}
+    at_once = {**each, "until": in_order["until"]}  # refused by semantics, still read plainly
+    assert sandbox._items([each, in_order, at_once], fields, {}, "") == [
+        "- For each item of Stores, at once, then wait for all:",
+        "  - Visit: bd L1",
+        "- For each item of Stores, one at a time, in order, stopping once Site OK is ticked:",
+        "  - Visit: bd L1",
+        "- For each item of Stores, at once, until Site OK is ticked (the items still open end):",
+        "  - Visit: bd L1",
+    ]
+
+
 def test_explain_reads_run_if_and_on_reject() -> None:
     """Issue 216: a stage's run_if on its heading; what a reject does, after its approvers."""
     who = {"department": "bd", "level": 1}
@@ -160,6 +177,21 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "BD L1 (2 of 3, each a different person)" in sandbox.explain(wf, "f")
     approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3}]
     assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
+
+
+def test_explain_reads_a_stages_cleanup() -> None:
+    """Issue 247: the steps that undo a stage's work if the case closes after it."""
+    who = {"department": "bd", "level": 1}
+    refund = {"id": "refund", "name": "Refund deposit", "performer": who}
+    stage = {"key": "loi", "name": "LOI", "department": "bd", "cleanup": [refund]}
+    stage["tasks"] = [{"id": "sign", "name": "Sign", "performer": who}]
+    flow = {"key": "f", "name": "Sites", "start": {"performers": [who]}, "stages": [stage]}
+    wf = {"flows": [flow], "org": {"departments": [{"key": "bd", "name": "BD"}]}}
+    text = sandbox.explain(wf, "f")
+    assert (
+        "  If the case closes or is withdrawn after this stage, first clean up:\n"
+        "    - Refund deposit: BD L1"
+    ) in text
 
 
 class FakeEngine:
@@ -652,3 +684,22 @@ def test_explain_reads_waits_and_case_controls() -> None:
     assert "- Cooling off: waits for P2D" in text
     assert "A case may be withdrawn by " in text and " with a reason." in text
     assert "A case may be put on hold and resumed by BD L1." in text
+
+
+def test_explain_reads_a_wait_for_an_event() -> None:
+    """Issue 244: a wait for an event, plain or whichever comes first with its timeout."""
+    plain = {"id": "s", "name": "Vendor signs", "wait": {"event": "vendor_signed"}}
+    raced = {
+        "id": "s2",
+        "name": "Deposit lands",
+        "wait": {"event": "deposit", "timeout": "P14D", "on_timeout": {"to": "k"}},
+    }
+    remind = {**raced, "wait": {**raced["wait"], "on_timeout": "remind"}}
+    lines = sandbox._items([plain, raced, remind], {}, {}, "", {"k": "Check"})
+    assert lines == [
+        "- Vendor signs: waits for the event vendor_signed from outside",
+        "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
+        " P14D, then goes to Check",
+        "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
+        " P14D, then a follow-up task each time, while it still waits for the event",
+    ]

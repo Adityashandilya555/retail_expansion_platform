@@ -373,6 +373,15 @@
             "$ref": "#/$defs/Page"
           },
           "type": "array"
+        },
+        "brand": {
+          "$ref": "#/$defs/Brand",
+          "default": {
+            "logo": null,
+            "mark": null,
+            "images": [],
+            "filler_seed": 0
+          }
         }
       },
       "title": "Apps",
@@ -475,6 +484,89 @@
         "steps"
       ],
       "title": "Branch",
+      "type": "object"
+    },
+    "Brand": {
+      "additionalProperties": false,
+      "description": "The client's logo, square mark and photos (S3-39), each a key in its bucket.",
+      "properties": {
+        "logo": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the generated mark (the client's initials on a pattern seeded by its slug)."
+        },
+        "mark": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9-]{0,63}\\.(svg|png|webp)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The square mark for the collapsed sidebar and the favicon; absent: the generated one."
+        },
+        "images": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BrandImage"
+          },
+          "maxItems": 12,
+          "type": "array"
+        },
+        "filler_seed": {
+          "default": 0,
+          "description": "Which of the generated mark's patterns the owner kept.",
+          "exclusiveMaximum": 6,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "title": "Brand",
+      "type": "object"
+    },
+    "BrandImage": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "description": "What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "type": "string"
+        },
+        "alt": {
+          "description": "Required: what a screen reader says for the image.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "focal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Focal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Absent: the centre."
+        }
+      },
+      "required": [
+        "key",
+        "alt"
+      ],
+      "title": "BrandImage",
       "type": "object"
     },
     "Breach": {
@@ -843,6 +935,64 @@
         "to"
       ],
       "title": "Escalation",
+      "type": "object"
+    },
+    "EventDef": {
+      "additionalProperties": false,
+      "description": "Something another system tells the platform about a case (issue 244), by webhook\n(`POST /hooks/{client}/{key}`) or by hand (\"Mark received\"); a wait step can wait for it.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "description": "What people see, e.g. \"Vendor signed\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "case_code_from": {
+          "description": "Where the case code is in the payload.",
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "sets": {
+          "default": [],
+          "description": "Values it fills, saved as a submission by the system user.",
+          "items": {
+            "$ref": "#/$defs/EventSet"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "case_code_from"
+      ],
+      "title": "EventDef",
+      "type": "object"
+    },
+    "EventSet": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "Where the value is in the payload.",
+          "maxLength": 200,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
+          "type": "string"
+        },
+        "field": {
+          "description": "The field it fills, checked against the field's type.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "field"
+      ],
+      "title": "EventSet",
       "type": "object"
     },
     "FieldApprover": {
@@ -1680,6 +1830,28 @@
       "title": "FlowSource",
       "type": "object"
     },
+    "Focal": {
+      "additionalProperties": false,
+      "description": "The point a crop keeps in view, as fractions of the width and height from the top left.",
+      "properties": {
+        "x": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "y": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Focal",
+      "type": "object"
+    },
     "ForEach": {
       "additionalProperties": false,
       "properties": {
@@ -1706,7 +1878,7 @@
     },
     "ForEachBlock": {
       "additionalProperties": false,
-      "description": "The steps once per item of a list, every item at once (issue 218); the stage goes on once\neach item's steps are done. Its steps can't jump out of the block.",
+      "description": "The steps once per item of a list (issue 218); the stage goes on once each item's steps\nare done, or once `until` holds. Its steps can't jump out of the block.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -1744,6 +1916,58 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "order": {
+          "default": "parallel",
+          "description": "`parallel`: every item at once. `sequential` (issue 262): one item at a time, in the\norder `blocks.for_each_items` lists them, the next once the one before is done.",
+          "enum": [
+            "parallel",
+            "sequential"
+          ],
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 262, sequential only: checked after each item is done, over what the block's steps\nfill or decide; once it holds, no further item starts and the stage goes on. Each item\nstarts the fields it reads that the block fills as empty."
         }
       },
       "required": [
@@ -3270,6 +3494,66 @@
           "minLength": 1,
           "type": "string"
         },
+        "short": {
+          "anyOf": [
+            {
+              "maxLength": 12,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A short name for tight places (S3-40), e.g. \"LOI\", \"CA CODE\"; null: the name."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "badge-check",
+                "banknote",
+                "building-2",
+                "calendar",
+                "camera",
+                "clipboard-check",
+                "file-check",
+                "file-signature",
+                "file-text",
+                "flag",
+                "gavel",
+                "hammer",
+                "handshake",
+                "hard-hat",
+                "key",
+                "landmark",
+                "mail",
+                "map-pin",
+                "package",
+                "paint-roller",
+                "palette",
+                "pen-tool",
+                "phone",
+                "rocket",
+                "ruler",
+                "scale",
+                "search",
+                "shield-check",
+                "store",
+                "truck",
+                "users",
+                "wrench"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The stage's icon (S3-40), a Lucide name; null: a generic one."
+        },
         "department": {
           "type": "string"
         },
@@ -3382,6 +3666,14 @@
           "description": "Watch rules while this stage runs (issue 249).",
           "items": {
             "$ref": "#/$defs/Watch"
+          },
+          "type": "array"
+        },
+        "cleanup": {
+          "default": [],
+          "description": "Steps that undo this stage's work if the case closes (or is withdrawn) after the stage\nfinished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of\nevery finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
+          "items": {
+            "$ref": "#/$defs/Task"
           },
           "type": "array"
         }
@@ -3790,6 +4082,20 @@
       "title": "Task",
       "type": "object"
     },
+    "TimeoutTo": {
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "description": "A step of the same stage the case goes to instead.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "title": "TimeoutTo",
+      "type": "object"
+    },
     "WaitFor": {
       "additionalProperties": false,
       "properties": {
@@ -3817,6 +4123,51 @@
           ],
           "default": null,
           "description": "How long the stage waits, from when it reaches the step."
+        },
+        "event": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of `events` (issue 244): the stage waits until that event arrives for the case."
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `event`: how long to wait for it, from reaching the step; then `on_timeout`."
+        },
+        "on_timeout": {
+          "anyOf": [
+            {
+              "enum": [
+                "remind",
+                "close_case"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TimeoutTo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `timeout`: `remind` opens a follow-up task for the stage's department, then waits\nagain; `close_case` closes the case; `{to}` goes to that step."
         }
       },
       "title": "WaitFor",
@@ -3824,7 +4175,7 @@
     },
     "WaitStep": {
       "additionalProperties": false,
-      "description": "A step with no performer: the stage waits until a date, or for a while (issue 220).",
+      "description": "A step with no performer: the stage waits until a date, for a while (issue 220), or for an\nevent from outside (issue 244).",
       "properties": {
         "id": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -4059,7 +4410,13 @@
         "theme": "quartz",
         "accent": null,
         "nav": [],
-        "pages": []
+        "pages": [],
+        "brand": {
+          "filler_seed": 0,
+          "images": [],
+          "logo": null,
+          "mark": null
+        }
       }
     },
     "kpis": {
@@ -4110,6 +4467,14 @@
         }
       },
       "type": "object"
+    },
+    "events": {
+      "default": [],
+      "description": "Events from outside (issue 244): webhooks a wait step can wait for.",
+      "items": {
+        "$ref": "#/$defs/EventDef"
+      },
+      "type": "array"
     }
   },
   "required": [

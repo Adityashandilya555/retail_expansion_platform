@@ -106,8 +106,10 @@ def relative_ups(
     inside a decision block's branch (#215), which may not run."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
-        # a watch's step (issue 249) runs only if its rule ever holds: maybe
-        found = [*_tasks_maybe(stage.get("tasks")), *((t, True) for t in watch_steps(stage))]
+        # a watch's step (issue 249) runs only if its rule ever holds, a cleanup step (issue 247)
+        # only if the case closes: maybe
+        later = [*watch_steps(stage), *(stage.get("cleanup") or [])]
+        found = [*_tasks_maybe(stage.get("tasks")), *((t, True) for t in later)]
         where = {t["id"]: i for i, (t, _) in enumerate(found) if "id" in t}
         jumps = any(
             t.get("route")

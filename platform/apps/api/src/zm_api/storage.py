@@ -8,7 +8,8 @@ database; signed URLs are made per request and never stored. Each call logs `op`
 Routes as in supabase/storage `src/http/routes/object/` (read on GitHub, 2026-11-27):
 `POST /object/upload/sign/{bucket}/{key}` → `{url}`, `GET /object/authenticated/{bucket}/{key}`,
 `DELETE /object/{bucket}/{key}`, and `POST /object/sign/{bucket}/{key} {expiresIn}` →
-`{signedURL}`. Both URLs are relative to `/storage/v1`. The cleanup job (#178) lists with
+`{signedURL}`; the API's own brand assets go up with `POST /object/{bucket}/{key}` (`x-upsert`).
+Both URLs are relative to `/storage/v1`. The cleanup job (#178) lists with
 `POST /object/list-v2/{bucket} {prefix, limit, cursor}` (no delimiter: every object under the
 prefix, `{objects, hasNext, nextCursor}`) and deletes with `DELETE /object/{bucket} {prefixes}`
 (the objects it deleted; missing ones are skipped).
@@ -175,6 +176,12 @@ class Storage:
         if filename is not None:
             url += "&" + urlencode({"download": filename})
         return url, expires
+
+    async def put(self, key: str, data: bytes) -> None:
+        """Store bytes the API made itself (S3-39: brand assets), as OCTET, replacing any object
+        under the key (brand keys name their content, so a replacement is the same bytes)."""
+        headers = {"content-type": OCTET, "x-upsert": "true"}
+        await self._call("put", "POST", self._object("", key), content=data, headers=headers)
 
     async def delete(self, key: str) -> None:
         """Remove an object; one already gone is fine."""

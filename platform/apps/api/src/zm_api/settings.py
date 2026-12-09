@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlsplit
 
 
 def cors_allowed_origins() -> list[str]:
@@ -38,6 +39,26 @@ def console_base_url() -> str | None:
     """`CONSOLE_BASE_URL`: the owner console, where `/mcp`'s preview_link points (#179); None while
     it isn't set (no localhost default: that would be a wrong link in a deployed environment)."""
     return os.environ.get("CONSOLE_BASE_URL") or None
+
+
+def mcp_oauth_issuer() -> str | None:
+    """`MCP_OAUTH_ISSUER`: the API's public origin, e.g. https://api.retailexpansion.in, where
+    `/mcp`'s OAuth sign-in (S3-06) lives; None while unset (sign-in off: owner tokens only). Only
+    https, or http on a loopback host for local work."""
+    raw = (os.environ.get("MCP_OAUTH_ISSUER") or "").rstrip("/")
+    if not raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+    except ValueError:
+        raise RuntimeError("MCP_OAUTH_ISSUER must be an https origin") from None
+    # the host compared exactly: `http://localhost.evil.com` is not local
+    local = parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1"}
+    plain = not (parts.query or parts.fragment or parts.username or "\\" in raw)
+    if not (parts.scheme == "https" and parts.hostname or local) or not plain:
+        raise RuntimeError("MCP_OAUTH_ISSUER must be an https origin")
+    return raw
 
 
 def agent_model() -> str:

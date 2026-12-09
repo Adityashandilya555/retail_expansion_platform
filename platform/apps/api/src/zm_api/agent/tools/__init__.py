@@ -396,6 +396,40 @@ class FlowControlsIn(_Edit):
     """Who may put a case on hold (its tasks and timers wait) and resume it; null = nobody."""
 
 
+class EventSetIn(_Args):
+    from_: str = Field(alias="from")
+    """A dot path into the payload, e.g. `data.signed_on`; a number picks a list item."""
+    field: str
+    """The field it fills: text, textarea, number, currency, percent, date, select, yes_no or
+    rating."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+
+class NewEvent(_Edit):
+    key: str
+    """Short id, e.g. `vendor_signed`; it never changes and names the webhook."""
+    label: str
+    """What people see, e.g. "Vendor signed"."""
+    case_code_from: str
+    """A dot path to the case code in the payload, e.g. `data.case_code`."""
+    sets: list[EventSetIn]
+    """The values it fills, each into a field of the draft; [] = none."""
+
+
+class EventChanges(NewEvent):
+    """Every value is set, the key names the event."""
+
+
+class EventRef(_Edit):
+    key: str
+
+
+class WaitTimeoutTo(_Args):
+    to: str
+    """A task of the same stage."""
+
+
 class WaitIn(_Edit):
     flow: str
     stage: str
@@ -411,6 +445,14 @@ class WaitIn(_Edit):
     """A date field filled before the wait: the stage goes on on that date. Null with `after`."""
     after: str | None
     """How long to wait from reaching it, as an ISO duration (P7D, PT4H). Null with `until`."""
+    event: str | None
+    """An event's key (`add_event`): the stage waits until it arrives. Null with `until` or
+    `after`."""
+    timeout: str | None
+    """With `event`: how long to wait for it (ISO duration, e.g. P14D); null = forever."""
+    on_timeout: Literal["remind", "close_case"] | WaitTimeoutTo | None
+    """With `timeout`: `remind` (a follow-up task for the stage's department, then wait again),
+    `close_case`, or `{to: <task>}`; null without a timeout."""
 
 
 class Delegable(_Edit):
@@ -693,9 +735,17 @@ class ForEachIn(_Edit):
     """Unique among the stage's tasks and blocks: a letter, then letters, digits or `_`."""
     field: str
     """A multi_select, checklist or line_items field filled before the block: its steps run once
-    per picked option, ticked item or row, all at once."""
+    per picked option, ticked item or row."""
     steps: list[NewTask]
     """New tasks each item goes through, in order: at least one."""
+    order: Literal["parallel", "sequential"]
+    """`parallel`: every item at once. `sequential`: one item at a time, in the list's order,
+    the next once the one before is done."""
+    until: dict[str, Any] | None
+    """Stop early (sequential only): a rule as a task's skip_if, checked once each item is done,
+    reading at least one field or outcome the block's tasks fill or decide, e.g. `{"field":
+    "site_ok", "op": "is_true"}`; once it holds no further item starts and the stage goes on.
+    Null: every item runs."""
 
 
 class LaneIn(_Edit):
@@ -1027,6 +1077,12 @@ class StageChanges(_Edit):
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None
     """Days a case may spend in the stage; null keeps it."""
+    short: str | None
+    """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
+    null keeps it, "" removes it."""
+    icon: str | None
+    """A Lucide icon for the stage, one of the schema's stage icons (e.g. "scale", "rocket");
+    null keeps it, "" removes it."""
     run_if: dict[str, Any] | None
     """The stage runs only when this rule holds, else it is skipped and the stages after it go
     on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
@@ -1077,6 +1133,17 @@ class WatchRef(_Edit):
     stage: str | None
     """The stage whose watch it is; null: the flow's own."""
     key: str
+
+
+class CleanupIn(_Edit):
+    flow: str
+    """Flow key, from get_overview."""
+    stage: str
+    """A stage of the flow itself (a sub-flow's stages can't have cleanup)."""
+    steps: list[NewTask]
+    """The steps that undo the stage's work (refund a deposit, cancel a PO) if the case closes
+    or is withdrawn after the stage finished, in order; they replace any it had. Empty removes
+    them."""
 
 
 class StageRef(_Edit):
@@ -1654,14 +1721,22 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
 
 
 def _kpi_tiles(doc: Doc, key: str) -> list[str]:
-    """The pages whose kpi_strip shows the KPI."""
+    """The blocks that show the KPI, by page: a kpi_strip or welcome_hero tile, or a
+    trend_chart's `measure` (S3-40)."""
+
+    def shows(b: Doc) -> bool:
+        props = b.get("props", {})
+        if b["block"] == "trend_chart":
+            return props.get("measure", {}).get("kpi") == key
+        tiles = props.get("tiles", []) if b["block"] in ("kpi_strip", "welcome_hero") else []
+        return any(t.get("kpi") == key for t in tiles)
+
     return [
-        f"kpi_strip block on page '{page['key']}'"
+        f"{b['block']} block on page '{page['key']}'"
         for page in doc.get("apps", {}).get("pages", [])
         for blocks in page.get("regions", {}).values()
         for b in blocks
-        if b["block"] == "kpi_strip"
-        and any(t.get("kpi") == key for t in b.get("props", {}).get("tiles", []))
+        if shows(b)
     ]
 
 
@@ -1913,11 +1988,51 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
 
 
 def add_wait(doc: Doc, a: WaitIn) -> Patch:
-    if (a.until is None) == (a.after is None):
-        raise UnprocessableContent("A wait needs exactly one of `until` and `after`")
-    wait = {"until": a.until} if a.until is not None else {"after": a.after}
+    if sum(x is not None for x in (a.until, a.after, a.event)) != 1:
+        raise UnprocessableContent("A wait needs exactly one of `until`, `after` and `event`")
+    wait: Doc = (
+        {"until": a.until}
+        if a.until is not None
+        else {"after": a.after}
+        if a.after is not None
+        else {"event": a.event}
+    )
+    if a.timeout is not None or a.on_timeout is not None:
+        on = a.on_timeout.model_dump() if isinstance(a.on_timeout, WaitTimeoutTo) else a.on_timeout
+        wait |= {"timeout": a.timeout, "on_timeout": on}
     value = {"id": a.id, "name": a.name, "wait": wait}
     return _insert(_place(doc, a.flow, a.stage, a.before, a.into), value)
+
+
+def _event(doc: Doc, key: str) -> str:
+    return _ptr("events", _index(doc.get("events", []), key, "event"))
+
+
+def add_event(doc: Doc, a: NewEvent) -> Patch:
+    if any(e["key"] == a.key for e in doc.get("events", [])):
+        raise Conflict(f"An event {a.key} already exists")
+    value = a.model_dump(by_alias=True)
+    if "events" in doc:
+        return [{"op": "add", "path": "/events/-", "value": value}]
+    return [{"op": "add", "path": "/events", "value": [value]}]
+
+
+def update_event(doc: Doc, a: EventChanges) -> Patch:
+    return [{"op": "replace", "path": _event(doc, a.key), "value": a.model_dump(by_alias=True)}]
+
+
+def _event_waits(doc: Doc, key: str) -> list[str]:
+    return [
+        f"wait {t['id']}"
+        for _, t in _tasks(doc, steps=True)
+        if (t.get("wait") or {}).get("event") == key
+    ]
+
+
+def remove_event(doc: Doc, a: EventRef) -> Patch:
+    at = _event(doc, a.key)
+    _must_be_unused(_event_waits(doc, a.key), f"event {a.key}")
+    return [{"op": "remove", "path": at}]
 
 
 def set_delegable(doc: Doc, a: Delegable) -> Patch:
@@ -2176,6 +2291,10 @@ def add_for_each(doc: Doc, a: ForEachIn) -> Patch:
     if not a.steps:
         raise UnprocessableContent("A for-each needs a step")
     value = {"key": a.key, "for_each": a.field, "steps": _new(a.steps)}
+    if a.order == "sequential":  # issue 262; parallel is the default, left out
+        value["order"] = a.order
+    if a.until:
+        value["until"] = _rule(a.until)
     return _insert(_place(doc, a.flow, a.stage, a.before), value)
 
 
@@ -2280,13 +2399,17 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     if a.department is not None:
         _department(doc, a.department)
     values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
     patch: Patch = [
         {"op": "add", "path": f"{at}/{k}", "value": v} for k, v in values.items() if v is not None
     ]
-    if a.run_if == {} and "run_if" in JsonPointer(at).resolve(doc):
-        patch.append({"op": "remove", "path": f"{at}/run_if"})
+    stage = JsonPointer(at).resolve(doc)
+    cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    patch += [
+        {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
+    ]
     return patch
 
 
@@ -2328,6 +2451,15 @@ def update_watch(doc: Doc, a: WatchChanges) -> Patch:
         new.pop("repeat", None)
         new |= {"repeat": True} if a.repeat else {}
     return [{"op": "replace", "path": at, "value": new}]
+
+
+def set_cleanup(doc: Doc, a: CleanupIn) -> Patch:
+    """Issue 247: the stage's `cleanup`, replaced; no steps removes it."""
+    at = _stage(doc, a.flow, a.stage)
+    if a.steps:
+        return [{"op": "add", "path": f"{at}/cleanup", "value": _new(a.steps)}]
+    stage = JsonPointer(at).resolve(doc)
+    return [{"op": "remove", "path": f"{at}/cleanup"}] if "cleanup" in stage else []
 
 
 def remove_watch(doc: Doc, a: WatchRef) -> Patch:
@@ -2385,9 +2517,11 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
                     continue
                 named = (
                     [t.get("stage") for t in props.get("tiles", [])]
-                    if b["block"] == "kpi_strip"
+                    if b["block"] in ("kpi_strip", "welcome_hero")
                     else props.get("stages", [])
                     if b["block"] == "case_table"
+                    else [props.get("measure", {}).get("stage_done")]
+                    if b["block"] == "trend_chart"
                     else []
                 )
                 if a.stage in named:
@@ -2962,9 +3096,8 @@ def _items_brief(items: list[Doc]) -> list[Doc]:
         if "lanes" in i:
             out.append({"parallel": i["key"], "lanes": [_items_brief(x) for x in i["lanes"]]})
         elif "for_each" in i:  # issue 218
-            out.append(
-                {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
-            )
+            each = {"for_each": i["for_each"], "key": i["key"], "steps": _items_brief(i["steps"])}
+            out.append(each | {k: i[k] for k in ("order", "until") if k in i})  # issue 262
         elif "branches" in i:
             out.append(
                 {
@@ -3172,6 +3305,17 @@ def _goes_in(block: str) -> Doc:
         for name, layout in catalogue.load()["layouts"].items()
         if (found := [r["key"] for r in layout["regions"] if block in r["allowed_blocks"]])
     }
+
+
+async def list_brand_assets(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    brand = (doc.get("apps") or {}).get("brand") or {}
+    found = {
+        "logo": brand.get("logo") is not None,
+        "mark": brand.get("mark") is not None,
+        "images": [{"key": i["key"], "alt": i["alt"]} for i in brand.get("images", [])],
+    }
+    return _ok("Brand assets", found, draft_sha256=sha)
 
 
 async def list_layouts(_ctx: ClientContext, _: NoArgs) -> Result:
@@ -3541,7 +3685,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_kpi": Tool(
-        "Remove a KPI. Refused while a kpi_strip tile shows it; the refusal names the pages.",
+        "Remove a KPI. Refused while a block shows it (a kpi_strip or welcome_hero tile, a"
+        " trend_chart); the refusal names the blocks and pages.",
         KpiRef,
         edit=remove_kpi,
         summary=lambda a: f"Removed KPI: {a.key}",
@@ -3625,6 +3770,15 @@ TOOLS: dict[str, Tool] = {
         WatchRef,
         edit=remove_watch,
         summary=lambda a: f"Removed watch: {a.key}",
+        strict=False,
+    ),
+    "set_cleanup": Tool(
+        "Set the steps that clean up after a stage (issue 247) if the case closes or is"
+        " withdrawn after the stage finished, e.g. refund the deposit; empty steps removes them."
+        " A stage still running at the close gets none. Each step can't close the case.",
+        CleanupIn,
+        edit=set_cleanup,
+        summary=lambda a: f"Set cleanup: {a.stage}" if a.steps else f"Removed cleanup: {a.stage}",
         strict=False,
     ),
     "remove_stage": Tool(
@@ -3785,11 +3939,36 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_wait": Tool(
         "Add a wait to a stage: the stage pauses until a date field's date (`until`, a date"
-        " filled earlier, e.g. the contract start) or for a while (`after`, e.g. P7D), then goes"
-        " on with the next step.",
+        " filled earlier, e.g. the contract start), for a while (`after`, e.g. P7D), or for an"
+        " event from outside (`event`; with `timeout` and `on_timeout`, whichever comes first),"
+        " then goes on with the next step.",
         WaitIn,
         edit=add_wait,
         summary=lambda a: f"Added wait: {a.name}",
+        strict=False,
+    ),
+    "add_event": Tool(
+        "Add an event from outside: another system (e-sign, bank, vendor portal) posts it to the"
+        " event's webhook with the case code, filling the fields you map; a wait step can wait"
+        " for it (`add_wait` with `event`). The owner sets the webhook's secret in the console:"
+        " you never see or ask for it.",
+        NewEvent,
+        edit=add_event,
+        summary=lambda a: f"Added event: {a.key}",
+        strict=False,
+    ),
+    "update_event": Tool(
+        "Set every value of an event from outside (its key stays).",
+        EventChanges,
+        edit=update_event,
+        summary=lambda a: f"Updated event: {a.key}",
+        strict=False,
+    ),
+    "remove_event": Tool(
+        "Remove an event from outside; refused while a wait step waits for it.",
+        EventRef,
+        edit=remove_event,
+        summary=lambda a: f"Removed event: {a.key}",
         strict=False,
     ),
     "set_statuses": Tool(
@@ -3883,9 +4062,10 @@ TOOLS: dict[str, Tool] = {
     "add_for_each": Tool(
         "Add a for-each block to a stage: new tasks that run once per item of a list field"
         " (a multi_select's picked options, a checklist's ticked items, a line_items field's"
-        " rows) filled before it, every item at once; each task shows its item, and the stage"
-        " goes on once every item is done. Its tasks can't jump out of the block or end the"
-        " stage, and an approval inside has one approver per step.",
+        " rows) filled before it, every item at once or (order sequential) one at a time; each"
+        " task shows its item, and the stage goes on once every item is done, or (sequential)"
+        " once `until` holds. Its tasks can't jump out of the block or end the stage, and an"
+        " approval inside has one approver per step.",
         ForEachIn,
         edit=add_for_each,
         summary=lambda a: f"Added a for-each over {a.field}: {a.key}",
@@ -4022,6 +4202,12 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Arranged form: {a.form}",
     ),
     # pages, blocks and the menu, from the layout and block manifests
+    "list_brand_assets": Tool(
+        "The client's brand images (key and alt text) a block's `image` prop can name, and"
+        " whether a logo and mark were uploaded. Only the owner uploads them, in the console.",
+        NoArgs,
+        read=list_brand_assets,
+    ),
     "list_layouts": Tool(
         "The page layouts: their regions, the blocks each region takes (and at most how many),"
         " and what a page of the layout needs (`requires`).",

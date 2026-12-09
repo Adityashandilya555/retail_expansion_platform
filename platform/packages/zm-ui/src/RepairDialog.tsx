@@ -6,6 +6,8 @@ import { Notice } from "./Notice";
 export type RepairPreview = {
   cancels: { task_id: string; name: string; stage: string }[];
   starts: string[];
+  /** What the repair means for the stages' cleanup (issue 247). */
+  notes?: string[];
 };
 
 type Props = {
@@ -81,6 +83,15 @@ export function RepairDialog({ opened, onClose, title, stages, stage, onStage, p
                   <List.Item key={k}>{name(k)}</List.Item>
                 ))}
               </List>
+            )}
+            {!!preview.notes?.length && (
+              <Notice tone="warning" title="Cleanup">
+                {preview.notes.map((n) => (
+                  <Text key={n} size="sm">
+                    {n}
+                  </Text>
+                ))}
+              </Notice>
             )}
           </Stack>
         )}

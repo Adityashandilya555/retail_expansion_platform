@@ -86,6 +86,20 @@ def test_a_withdrawn_case_closes_the_stages_it_never_reached() -> None:
     assert cases.case_status(variables) == "withdrawn"
 
 
+def test_a_closing_case_reads_as_closed_while_its_cleanup_runs() -> None:
+    """Issue 247: `closing:<stage>` while the finished stages' cleanup runs; `closing` after a
+    withdraw."""
+    variables = {"case_status": "closing:legal", "m_bd_qualification": "done", "m_legal": "done"}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_qualification"] == "done" and found["legal"] == "closed"
+    assert found["design"] == "queued"
+    assert cases.case_status(variables) == "closing"
+    variables = {"case_status": "closing", "m_bd_qualification": "done"}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_qualification"] == "done" and found["closure"] == "closed"
+    assert cases.case_status(variables) == "closing"
+
+
 def test_a_skipped_and_a_rejected_stage_from_variables() -> None:
     """Issue 216: a stage whose run_if didn't hold reads skipped (its gateway's marker); one an
     approval ended with `on_reject: end_stage` reads rejected, and the case stays open."""
@@ -217,6 +231,26 @@ def test_events_lead_with_created_then_stage_runs_and_submissions_by_time() -> N
     ]
     assert found[2] is sent and found[3].at == datetime.fromisoformat(t(3))
     assert cases.events(created, [], []) == [created]
+
+
+def test_a_cleanup_run_is_its_own_event_and_no_stage() -> None:
+    """Issue 247: the compensation handler `cleanup-<stage>` is a call activity of the main
+    process too: it reads as the stage's cleanup, never as a stage run."""
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    t, u = "2026-10-26T10:00:00.000+0000", "2026-10-26T11:00:00.000+0000"
+    runs = [
+        call("bd_loi", t, t),
+        {"activityId": "cleanup-bd_loi", "startTime": u, "endTime": u, "canceled": False},
+    ]
+    found = cases.events(created, runs, [])
+    assert [(e.kind, e.stage) for e in found][1:] == [
+        ("stage_started", "bd_loi"),
+        ("stage_done", "bd_loi"),
+        ("cleanup_started", "bd_loi"),
+        ("cleanup_done", "bd_loi"),
+    ]
+    variables = {"case_status": "closed:legal", "m_bd_loi": "done"}
+    assert states(cases.stage_states(STAGES, variables, runs))["bd_loi"] == "done"
 
 
 def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
@@ -434,17 +468,31 @@ def test_history_is_read_in_chunks_and_a_full_page_is_an_error() -> None:
 
 
 class FakeStarting:
-    def __init__(self, tree: dict[str, Any], incidents: list[dict[str, Any]], gone: bool = False):
+    """`tree`: the main instance's; `inner`: each called instance's tree, by id, and `under` the
+    ids each instance calls; `incidents`: the main instance's, or by instance id."""
+
+    def __init__(
+        self,
+        tree: dict[str, Any],
+        incidents: list[dict[str, Any]] | dict[str, list[dict[str, Any]]],
+        gone: bool = False,
+        inner: dict[str, dict[str, Any]] | None = None,
+        under: dict[str, list[str]] | None = None,
+    ):
         self.tree, self.found, self.gone = tree, incidents, gone
+        self.inner, self.under = inner or {}, under or {}
 
     async def activity_instances(self, instance: str) -> dict[str, Any]:
         if self.gone:
             raise NotFound("Not found")  # what OperatonClient raises on a 404
-        return self.tree
+        return self.inner.get(instance, self.tree)
 
     async def incidents(self, instance: str) -> list[dict[str, Any]]:
         self.asked = True
-        return self.found
+        return self.found.get(instance, []) if isinstance(self.found, dict) else self.found
+
+    async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"id": i} for i in self.under.get(query["superProcessInstance"], [])]
 
 
 def test_a_case_between_stages_is_moving_to_the_next_and_stuck_once_retries_ran_out() -> None:
@@ -466,6 +514,50 @@ def test_a_case_between_stages_is_moving_to_the_next_and_stuck_once_retries_ran_
     assert run(FakeStarting({}, [], gone=True)) == []  # it ended meanwhile
     idle = FakeStarting({"childActivityInstances": [{"activityId": "call_legal"}]}, stuck)
     assert run(idle) == [] and not hasattr(idle, "asked")  # nothing starting: no incident call
+
+
+def test_a_stage_waiting_on_a_rule_steps_job_is_continuing_and_stuck_once_retries_ran_out() -> None:
+    """261b: a rule step is a job inside the running stage. Until it runs the case shows
+    "Continuing <stage>" (so the page keeps polling), once per step however many for-each items
+    wait at it; an incident on it is stuck. A sub-flow's stages, one level further down, count."""
+    stages = matrix_retail()["flows"][0]["stages"]
+    legal = next(s["name"] for s in stages if s["key"] == "legal")
+    main = {"childActivityInstances": [{"activityId": "call_legal"}]}
+    rule = {"activityId": "pick", "activityName": "Pick the approver"}
+    stage = {
+        "activityId": "zm_qsr__store_launch__legal:3:abc",
+        "childActivityInstances": [
+            {"activityId": "each", "childTransitionInstances": [rule, rule]}
+        ],
+    }
+
+    def run(engine: FakeStarting) -> list[cases.Starting]:
+        ctx = SimpleNamespace(operaton=engine)
+        return asyncio.run(cases.starting(ctx, "pi", stages))  # type: ignore[arg-type]
+
+    waiting = FakeStarting(main, {}, inner={"st": stage}, under={"pi": ["st"]})
+    assert run(waiting) == [cases.Starting("legal", legal, False, "Pick the approver")]
+    stuck = FakeStarting(
+        main, {"st": [{"activityId": "pick"}]}, inner={"st": stage}, under={"pi": ["st"]}
+    )
+    assert run(stuck) == [cases.Starting("legal", legal, True, "Pick the approver")]
+    # the stage under a sub-flow's process, whose key names no stage
+    sub = {
+        "activityId": "zm_qsr__sub__fitout:1:x",
+        "childActivityInstances": main["childActivityInstances"],
+    }
+    nested = FakeStarting(
+        {"childActivityInstances": [{"activityId": "call_fitout"}]},
+        {},
+        inner={"sf": sub, "st": stage},
+        under={"pi": ["sf"], "sf": ["st"]},
+    )
+    assert run(nested) == [cases.Starting("legal", legal, False, "Pick the approver")]
+    # a running stage at a task: nothing waits, and no incident call
+    idle = FakeStarting(
+        main, {}, inner={"st": {"activityId": stage["activityId"]}}, under={"pi": ["st"]}
+    )
+    assert run(idle) == [] and not hasattr(idle, "asked")
 
 
 def test_department_list_makes_one_history_call_per_501_cases(

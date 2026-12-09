@@ -3,6 +3,7 @@
 from zm_compiler.compile import (
     CompileError,
     compile,
+    event_message,
     level_groups,
     process_key,
     withdraw_message,
@@ -17,6 +18,7 @@ __all__ = [
     "Group",
     "Release",
     "compile",
+    "event_message",
     "level_groups",
     "process_key",
     "withdraw_message",

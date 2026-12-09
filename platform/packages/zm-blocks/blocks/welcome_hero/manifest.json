@@ -1,0 +1,34 @@
+{
+  "name": "welcome_hero",
+  "version": 1,
+  "description": "A greeting across the top of a page, e.g. Home: \"Good afternoon, <first name>\" (the user's local time of day), today's date, and with `summary: tasks` (the default) how many tasks wait for the user (\"Nothing is waiting for your sign-off\", \"3 tasks are waiting for you\"); `none` leaves that out. `tiles` (0 to 4) adds metric cards, counted as kpi_strip counts them over `flow`'s cases (else the release's first): `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, and `kpi` (one of the client's KPIs, named by `kpi`, with its change and a sparkline when the KPI has them); `label` replaces a tile's default label. Cards show compact figures (₹1.2Cr) and filter nothing. `image` names a brand image key; until the client has that image, the hero shows the look's pattern.",
+  "regions": ["hero"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "flow": { "type": "string" },
+      "image": { "type": "string" },
+      "summary": { "enum": ["tasks", "none"] },
+      "tiles": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["open_cases", "in_stage", "awaiting_me", "overdue", "done", "kpi"] },
+            "stage": { "type": "string" },
+            "label": { "type": "string" },
+            "kpi": { "type": "string" }
+          },
+          "allOf": [
+            { "if": { "properties": { "kind": { "const": "in_stage" } } }, "then": { "required": ["stage"] } },
+            { "if": { "properties": { "kind": { "const": "kpi" } } }, "then": { "required": ["kpi"] } }
+          ]
+        }
+      }
+    }
+  }
+}

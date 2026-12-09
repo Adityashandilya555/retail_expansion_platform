@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -72,11 +72,25 @@ from zm_schema.models import (
     Subflow,
     SubflowUse,
     Task,
+    TimeoutTo,
     WaitStep,
     Watch,
     WorkflowV1,
 )
 from zm_schema.subflows import flat_stage_models
+
+EVENT_TYPES = {
+    "text",
+    "textarea",
+    "number",
+    "currency",
+    "percent",
+    "date",
+    "select",
+    "yes_no",
+    "rating",
+}
+"""Field types an event (issue 244) may fill: one plain value each."""
 
 FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 NUMBER_TYPES = {"number", "currency", "percent", "computed"}
@@ -203,12 +217,25 @@ def duration_seconds(s: str) -> int:
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
     """(task, path, place) for every task of a stage, in order, those in blocks included, then
-    the steps its watches add (issue 249)."""
+    the steps its watches add (issue 249), then its cleanup steps (issue 247)."""
     root = join(base, "tasks")
     for item, path, place in stage_items(stage.tasks, root, Place((root,))):
         if isinstance(item, Task):
             yield item, path, place
     yield from watch_steps(stage, base)
+    yield from cleanup_steps(stage, base)
+
+
+def cleanup_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
+    """A stage's cleanup steps (issue 247): one sequence of their own, in their own process."""
+    root = join(base, "cleanup")
+    for i, t in enumerate(stage.cleanup):
+        yield t, join(root, i), Place((root,))
+
+
+def is_cleanup(path: str) -> bool:
+    """True for the path of a cleanup step (issue 247)."""
+    return ".cleanup[" in path
 
 
 def watch_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
@@ -270,11 +297,12 @@ def _case_block_stages(
 ) -> Iterator[tuple[str, str]]:
     """(path under `props`, message) for each stage a kpi_strip tile or a case_table (its `stages`
     and, from v2, its `tabs`, S3-36) names that isn't a stage of the block's flow: the shell would
-    show an empty tile, tab or table without telling why (#94). The flow is the shell's
+    show an empty tile, tab or table without telling why (#94); likewise welcome_hero's tiles and
+    trend_chart's `measure.stage_done` (S3-40). The flow is the shell's
     (cases.tsx `flowOf`): `flow`, else the first; a
     `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
     show another flow's cases)."""
-    if block not in ("kpi_strip", "case_table") or not flow_stages:
+    if block not in ("kpi_strip", "welcome_hero", "trend_chart", "case_table") or not flow_stages:
         return
     flow = props.get("flow")
     if flow is None:
@@ -282,8 +310,11 @@ def _case_block_stages(
     elif flow not in flow_stages:
         yield "flow", f"'{flow}' is not a flow"
         return
-    if block == "kpi_strip":
-        named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(props["tiles"])]
+    if block in ("kpi_strip", "welcome_hero"):
+        tiles = props.get("tiles", [])
+        named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(tiles)]
+    elif block == "trend_chart":
+        named = [(join("measure", "stage_done"), props["measure"].get("stage_done"))]
     else:
         named = [(join("stages", i), k) for i, k in enumerate(props.get("stages", []))]
         named += [
@@ -294,14 +325,35 @@ def _case_block_stages(
             yield at, f"'{stage}' is not a stage of flow '{flow}'"
 
 
-def _kpi_tiles(block: str, props: dict[str, Any], kpis: set[str]) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each `kpi` tile of a kpi_strip naming no KPI of the
-    document (S3-41)."""
-    if block != "kpi_strip":
+def _kpi_tiles(
+    block: str, props: dict[str, Any], kpis: Mapping[str, Any]
+) -> Iterator[tuple[str, str]]:
+    """(path under `props`, message) for each `kpi` tile of a kpi_strip or welcome_hero, and a
+    trend_chart's `measure.kpi`, naming no KPI of the document (S3-41, S3-40). `kpis`: the
+    document's KPIs by key. A trend charts a monthly count: adding up a series of snapshots
+    (`open`, `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI
+    without `per: month` has no monthly points."""
+    if block == "trend_chart" and "kpi" in props["measure"]:
+        key = props["measure"]["kpi"]
+        kpi = kpis.get(key)
+        if kpi is None:
+            yield join("measure", "kpi"), f"'{key}' is not a KPI"
+        elif kpi.type != "count" or kpi.per != "month":
+            yield join("measure", "kpi"), f"'{key}' is not a count per month: a trend adds it up"
+        return
+    if block not in ("kpi_strip", "welcome_hero"):
         return
     for i, t in enumerate(props.get("tiles", [])):
         if t.get("kind") == "kpi" and t.get("kpi") not in kpis:
             yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
+
+
+def _brand_image(props: dict[str, Any], images: set[str]) -> Iterator[tuple[str, str]]:
+    """A block's `image` names one of the brand's images (S3-39): the shell draws the look's
+    pattern for one that is missing, so a removed image is caught here, not on the page."""
+    key = props.get("image")
+    if isinstance(key, str) and key not in images:
+        yield "image", f"no brand image '{key}'"
 
 
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -341,6 +393,8 @@ UNREADABLE_WHY = "is an EL word or a name the engine sets"
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
+    event_keys = {e.key for e in doc.events}
+    event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}
 
     def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
         """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
@@ -1212,6 +1266,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if isinstance(item, WaitStep):  # issue 220: its id names its timer event
                     check_text(item.name, join(ip, "name"))
                     starts.add(item.id)
+                    if item.wait.event is not None and item.wait.event not in event_keys:
+                        err(join(ip, "wait.event"), f"unknown event '{item.wait.event}'")
                 if isinstance(item, Task | StartCaseStep | RuleStep | WaitStep):
                     if WATCH_PREFIX in item.id:  # a watch's node ids are `watch__<key>…`
                         err(join(ip, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
@@ -1222,7 +1278,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         )
                     else:
                         task_seen[item.id] = join(ip, "id")
-            for t, tp, _ in watch_steps(stage, sp):
+            if stage.cleanup and not isinstance(flow, Flow):
+                err(
+                    join(sp, "cleanup"),
+                    "a sub-flow's stage can't have cleanup: the engine can't undo work through "
+                    "the sub-flow's call. Add it to the flow's own stages",
+                )
+            for t, tp, _ in [*watch_steps(stage, sp), *cleanup_steps(stage, sp)]:
                 if WATCH_PREFIX in t.id:
                     err(join(tp, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
                 if t.id in task_seen:
@@ -1245,6 +1307,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             "nodes. Pick another key",
                         )
                     block_keys.setdefault(item.key, ip)
+            root = join(sp, "tasks")
+            for item, ip, place in stage_items(stage.tasks, root, Place((root,))):
+                on = item.wait.on_timeout if isinstance(item, WaitStep) else None
+                if isinstance(on, TimeoutTo):  # issue 244: as a route's `to`
+                    at = join(ip, "wait.on_timeout.to")
+                    if on.to not in in_stage:
+                        err(at, f"'{on.to}' is not a task in stage '{stage.key}'")
+                    elif not place.reaches(in_stage[on.to]):
+                        err(at, f"'{on.to}' is in another lane or branch: it can't be reached here")
             for t, tp, place in tasks:
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
@@ -1258,7 +1329,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_status(getattr(t.approval.sets_status, name), status_keys, at)
                 check_performer(t.performer, join(tp, "performer"))
                 filled = check_form(t.form, join(tp, "form"))
-                if not tp.endswith("then.add_step"):  # a watch's step may never run (issue 249)
+                # a watch's step may never run (issue 249), nor a cleanup step (issue 247)
+                if not tp.endswith("then.add_step") and not is_cleanup(tp):
                     filled_by_stage.setdefault(stage.key, set()).update(filled)
                     tasks_by_stage.setdefault(stage.key, set()).add(t.id)
 
@@ -1309,6 +1381,18 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if tp.endswith("then.add_step"):
                     if any(to == "@end" for to, _ in targets) or on_reject == "end_stage":
                         err(tp, "A watch's step can't end the stage: it runs beside it")
+                breach = [t.sla.on_breach if t.sla else None]
+                breach.append(t.approval.sla.on_breach if t.approval and t.approval.sla else None)
+                if is_cleanup(tp) and (
+                    any(to in TERMINALS for to, _ in targets)
+                    or (t.approval is not None and t.approval.allow_reject)
+                    or any(b is not None and b.do == "close_case" for b in breach)
+                ):
+                    err(
+                        tp,
+                        "A cleanup step can't close the case or end a stage: it runs as the "
+                        "case closes",
+                    )
                 for to, path in targets:
                     if to == "@end" and "outcomes" in path and place.lane > 0:
                         err(
@@ -1415,6 +1499,31 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
             return mine
 
+        def check_until(b: ForEachBlock, path: str, after_item: tuple[set[str], set[str]]) -> None:
+            """Issue 262: an early stop only one item at a time (at once it would close the other
+            items' open tasks), reading what the block fills or decides: else it never changes
+            between items."""
+            assert b.until is not None
+            check_rule(b.until, path, *after_item)
+            if b.order != "sequential":
+                err(path, "only a sequential for-each stops early: set order to sequential")
+            inside = [t for t, _, _ in stage_items(b.steps, path, Place(()))]
+            mine = {t.id for t in inside if isinstance(t, Task | StartCaseStep)}
+            mine |= {f for t in inside if isinstance(t, Task) for f in form_fields.get(t.form, ())}
+            reads = [
+                x
+                for leaf in leaves(b.until)
+                if isinstance(leaf, FieldCondition | OutcomeRule)
+                for x in (
+                    [leaf.outcome.task]
+                    if isinstance(leaf, OutcomeRule)
+                    else [leaf.field, getattr(leaf.value, "field", None)]
+                )
+            ]
+            if rules and not any(x in mine for x in reads):
+                msg = "it reads nothing the block's steps fill or decide, so it never changes"
+                err(path, msg)
+
         def walk(
             items: Iterable[object],
             base: str,
@@ -1454,8 +1563,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         if isinstance(t, Task) and t.form
                         for f in form_fields.get(t.form, set())
                     )
-                    walk(item.steps, join(ip, "steps"), before, decided)
+                    after_item = walk(item.steps, join(ip, "steps"), before, decided)
                     each_filled.clear()  # a for-each holds no for-each
+                    if item.until is not None:  # issue 262: read once an item is done
+                        check_until(item, join(ip, "until"), after_item)
                 elif isinstance(item, StartCaseStep):
                     check_start_case(item, join(ip, "start_case"), here, before, here_key)
                     decided.add(item.id)
@@ -1468,6 +1579,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     decided.add(f"rule:{item.rule}")
                 elif isinstance(item, WaitStep) and item.wait.until is not None:
                     check_wait_until(item.wait.until, join(ip, "wait.until"), before)
+                elif isinstance(item, WaitStep) and item.wait.event in event_sets:
+                    before |= event_sets[item.wait.event]  # issue 244: the event filled them
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
@@ -1483,7 +1596,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if stage.run_if is not None:  # #216: at the gateway before the stage's call
                 runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
                 check_rule(stage.run_if, join(sp, "run_if"), before, decided, runs_after)
-            walk(stage.tasks, join(sp, "tasks"), before, decided)
+            done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
+            # issue 247: cleanup runs once the stage finished: it sees what the stage did
+            walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
             for wi, w in enumerate(stage.watch):
                 wp = join(sp, "watch", wi)
                 read = check_watch(w, wp)
@@ -1711,6 +1826,20 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         check_copy(src, dst, rule.copy_fields, join(rp, "copy_fields"))
         check_automatic(dst, join(rp, "start_flow"))
 
+    # ── events from outside (issue 244) ──
+    for i, ev in enumerate(doc.events):
+        ep = join("events", i)
+        if any(e.key == ev.key for e in doc.events[:i]):
+            err(join(ep, "key"), f"duplicate event key '{ev.key}'")
+        if "__" in ev.key:  # its message is `zm_<key>`; `__` is the compiler's separator
+            err(join(ep, "key"), "an event key can't contain '__'")
+        for si, s in enumerate(ev.sets):
+            f = doc.fields.get(s.field)
+            if f is None or f.type not in EVENT_TYPES:
+                err(join(ep, "sets", si, "field"), f"'{s.field}' is not a field an event can fill")
+            elif [x.field for x in ev.sets].index(s.field) != si:
+                err(join(ep, "sets", si, "field"), f"'{s.field}' is filled twice")
+
     for i, flow in enumerate(doc.flows):
         sched = flow.schedule
         if sched is None:
@@ -1744,6 +1873,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         err("apps.theme", f"unknown theme preset '{doc.apps.theme}'")
     if doc.apps.accent is not None and doc.apps.accent not in ui["accents"]:
         err("apps.accent", f"unknown accent '{doc.apps.accent}'")
+    image_keys: set[str] = set()
+    for ii, image in enumerate(doc.apps.brand.images):
+        if image.key in image_keys:
+            err(join("apps.brand.images", ii, "key"), f"duplicate brand image key '{image.key}'")
+        image_keys.add(image.key)
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
     page_keys: set[str] = set()
@@ -1808,7 +1942,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",
                         )
-                    for at, msg in _kpi_tiles(ref.block, ref.props, {k.key for k in doc.kpis}):
+                    for at, msg in [
+                        *_kpi_tiles(ref.block, ref.props, {k.key: k for k in doc.kpis}),
+                        *_brand_image(ref.props, image_keys),
+                    ]:
                         err(
                             join(bp, "props", at),
                             f"{on}, region '{key}': block '{ref.block}': {msg}",

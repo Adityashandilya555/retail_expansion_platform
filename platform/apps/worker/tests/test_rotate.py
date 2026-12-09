@@ -450,9 +450,64 @@ def test_reseal_command_exits_1_while_a_row_doesnt_open(monkeypatch) -> None:
 
     monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: Conn())
     monkeypatch.setattr(security, "reseal", lambda conn: ["lost"])
+    monkeypatch.setattr(security, "ready_clients", lambda dsn: [])
     with pytest.raises(SystemExit) as exit:
         worker_main.main(["reseal"])
     assert exit.value.code == 1
+
+
+class FakeVault:
+    """A client's app.event_secrets for reseal_events: (event_key, sealed) rows."""
+
+    def __init__(self, rows: dict[str, bytes]) -> None:
+        self.rows, self.committed = dict(rows), dict(rows)
+
+    def __enter__(self) -> "FakeVault":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    @contextmanager
+    def transaction(self):
+        yield
+        self.committed = dict(self.rows)  # an error inside skips this: rolled back
+
+    def execute(self, query: str, params: tuple = ()) -> Any:
+        if query.startswith("select"):
+            assert "for update" in query
+            rows = list(self.rows.items())
+
+            class Rows:
+                def fetchall(_) -> list[tuple]:
+                    return rows
+
+            return Rows()
+        box, key = params
+        self.rows[key] = box
+        return None
+
+
+def test_reseal_events_moves_each_clients_webhook_secrets(monkeypatch, caplog) -> None:
+    previous = os.environ["SECRETS_ENCRYPTION_KEY"]
+    good = FakeVault({"vendor_signed": sealed.seal({"kind": "hmac", "secret": "s"})})
+    stranger = Fernet(Fernet.generate_key()).encrypt(b"{}")
+    bad = FakeVault({"x": sealed.seal({"kind": "bearer", "secret": "t"}), "y": stranger})
+    vaults = {"dsn-a": good, "dsn-b": bad}
+    clients = [
+        ("a", sealed.seal({"zm_api_dsn": "dsn-a"})),
+        ("b", sealed.seal({"zm_api_dsn": "dsn-b"})),
+        ("local", None),  # no vault in the registry: skipped
+    ]
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY_PREVIOUS", previous)
+
+    assert security.reseal_events(clients, vaults.__getitem__) == ["b"]
+
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY_PREVIOUS")
+    assert sealed.unseal(good.committed["vendor_signed"]) == {"kind": "hmac", "secret": "s"}
+    assert bad.committed["y"] == stranger  # the client's transaction rolled back
+    assert any(getattr(r, "client", None) == "b" for r in caplog.records)
 
 
 # --- which clients ----------------------------------------------------------------------------
