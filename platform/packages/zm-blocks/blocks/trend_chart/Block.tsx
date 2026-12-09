@@ -63,7 +63,10 @@ export function TrendChart({ props, ui, page }: BlockProps) {
                 { name: "done", label: kpiKey ? heading : stage ? `Through ${stage}` : "Opened", color: "var(--mantine-primary-color-filled)" },
                 ...(plannedField && !kpiKey ? [{ name: "planned", label: "Planned", color: "gray.6", strokeDasharray: "5 5" }] : []),
               ]}
-              referenceLines={[{ x: trend.today, label: "Today", color: "gray.6" }]}
+              // "Today" is often the last month: its label sits left of the line, and a right margin keeps the
+              // chart's top layer (labels, last tick) inside the card on a phone
+              areaChartProps={{ margin: { right: 16 } }}
+              referenceLines={[{ x: trend.today, label: "Today", labelPosition: "insideTopLeft", color: "gray.6" }]}
             />
           </div>
         )}

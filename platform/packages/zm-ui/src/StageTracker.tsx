@@ -60,11 +60,12 @@ export function StageTracker({ stages, compact = false, label = "Stages" }: { st
 /**
  * The stages of one case as a horizontal strip (S3-40, the case cards): each stage's own icon in
  * its state's colour, its short name, and its state in text for assistive tech and as a tooltip,
- * so colour never carries the state alone. Scrolls sideways when it doesn't fit.
+ * so colour never carries the state alone. Wraps onto more lines when it doesn't fit: a scrolling strip
+ * would need its own keyboard stop (axe scrollable-region-focusable) and a phone would scroll it sideways.
  */
 export function StageStrip({ stages, label = "Stages" }: { stages: Stage[]; label?: string }) {
   return (
-    <Group component="ol" aria-label={label} gap="xs" wrap="nowrap" m={0} p={0} style={{ listStyle: "none", overflowX: "auto" }}>
+    <Group component="ol" aria-label={label} gap="xs" wrap="wrap" m={0} p={0} style={{ listStyle: "none" }}>
       {stages.map((stage) => {
         const look = LOOK[stage.state];
         const Icon = stageIcon(stage.icon);
