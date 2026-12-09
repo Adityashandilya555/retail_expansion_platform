@@ -743,8 +743,8 @@ export interface StartCase {
   wait?: boolean;
 }
 /**
- * The steps once per item of a list, every item at once (issue 218); the stage goes on once
- * each item's steps are done. Its steps can't jump out of the block.
+ * The steps once per item of a list (issue 218); the stage goes on once each item's steps
+ * are done, or once `until` holds. Its steps can't jump out of the block.
  */
 export interface ForEachBlock {
   key: string;
@@ -760,6 +760,30 @@ export interface ForEachBlock {
     Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep,
     ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | RuleStep)[]
   ];
+  /**
+   * `parallel`: every item at once. `sequential` (issue 262): one item at a time, in the
+   * order `blocks.for_each_items` lists them, the next once the one before is done.
+   */
+  order?: "parallel" | "sequential";
+  /**
+   * Issue 262, sequential only: checked after each item is done, over what the block's steps
+   * fill or decide; once it holds, no further item starts and the stage goes on. Each item
+   * starts the fields it reads that the block fills as empty.
+   */
+  until?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
 }
 /**
  * A step with no performer: the stage waits until a date, or for a while (issue 220).

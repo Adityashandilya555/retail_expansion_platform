@@ -567,7 +567,15 @@ def _items(
         elif "for_each" in item:  # issue 218: every item at once, then wait for all
             key = item["for_each"]
             label = (fields.get(key) or {}).get("label") or key
-            out.append(f"{pad}- For each item of {label}, at once, then wait for all:")
+            until = item.get("until")  # issue 262; a draft isn't checked here
+            stop = rule_words(until, fields, names, steps) if until else ""
+            if item.get("order") == "sequential":
+                how = "one at a time, in order" + (f", stopping once {stop}" if stop else "")
+            elif stop:
+                how = f"at once, until {stop} (the items still open end)"
+            else:
+                how = "at once, then wait for all"
+            out.append(f"{pad}- For each item of {label}, {how}:")
             out += _items(item["steps"], fields, names, pad + "  ", steps, version)
         elif "wait" in item:  # issue 220: a timer
             w = item["wait"]

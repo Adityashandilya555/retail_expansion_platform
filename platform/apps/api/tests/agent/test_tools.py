@@ -573,13 +573,22 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "before": "nso_launch_ready",
             "key": "per_store",
             "field": "stores",
-            "steps": [new("nso_store")],
+            "steps": [{**new("nso_store"), "form": "nso_readiness"}],
+            "order": "sequential",
+            "until": {"field": "pos_ready", "op": "is_true"},
         },
         lambda d: (
             blk(d, "per_store")["for_each"],
             [t["id"] for t in blk(d, "per_store")["steps"]],
+            blk(d, "per_store")["order"],
+            blk(d, "per_store")["until"],
         ),
-        ("stores", ["nso_store"]),
+        (
+            "stores",
+            ["nso_store"],
+            "sequential",
+            {"field": "pos_ready", "op": "is_true"},
+        ),
     ),
     (
         "remove_step_block",  # the block goes, its tasks stay in its place
