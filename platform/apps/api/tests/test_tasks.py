@@ -1489,7 +1489,7 @@ def test_lookups_pick_a_list_row_or_a_case_and_copy_its_values(world: World, mx1
     fills are copied at start as a snapshot, and "Current values" shows the row as it is now."""
     ops = _row("cost_centres", {"name": "CC-104 Bengaluru Ops", "owner": "Priya"})
     old = _row("cost_centres", {"name": "CC-090 Closed", "owner": "Ravi"}, active=False)
-    mysuru = _row("cities", {"name": "Mysuru"})
+    _row("cities", {"name": "Mysuru"})
     get = lambda path, **q: world.http.get(path, params=q, headers=world.auth("bd1"))  # noqa: E731
 
     picks = get("/app/lookups/start:audit/audit_cc").json()
@@ -1516,7 +1516,7 @@ def test_lookups_pick_a_list_row_or_a_case_and_copy_its_values(world: World, mx1
         "audit_store": "typed over",
         "audit_cc": {"id": ops, "label": "forged"},
         "audit_site": {"id": mx1["code"]},
-        "audit_city": mysuru,
+        "audit_city": "Mysuru",
     }
     started = world.start("bd1", "audit", values)
     assert started.status_code == 201, started.text
@@ -1536,11 +1536,11 @@ def test_lookups_pick_a_list_row_or_a_case_and_copy_its_values(world: World, mx1
     }
     assert stored["audit_cc_owner"] == "Priya"
     assert stored["audit_store"] == START["site_name"]  # the site's name, not what was typed
-    assert stored["audit_site"]["label"] == START["site_name"] and stored["audit_city"] == mysuru
+    assert stored["audit_site"]["label"] == START["site_name"] and stored["audit_city"] == "Mysuru"
 
     for wrong in (
         {"audit_cc": {"id": old}},
-        {"audit_city": str(uuid.uuid4())},
+        {"audit_city": "Atlantis"},
         {"audit_site": {"id": "MX-9999"}},
     ):
         bad = world.start("bd1", "audit", {"audit_store": "x", **wrong})

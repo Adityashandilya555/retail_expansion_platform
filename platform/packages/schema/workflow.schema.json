@@ -2237,7 +2237,7 @@
           "type": "string"
         },
         "label": {
-          "description": "The column shown as each option's label; the option's id is the row's id.",
+          "description": "The column each option shows; it is also what the field stores (a snapshot, as a fixed\noption's id), and the API checks it against the list's active rows at submit.",
           "type": "string"
         }
       },

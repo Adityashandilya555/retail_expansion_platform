@@ -9,8 +9,8 @@ lists or a case of another flow, and copies some of its values into the form.
   each `fills` value into its target field when the sender's form shows that field (#56). The
   copies are ordinary case values: a snapshot, so a case keeps the bank account it was approved
   with. A pick the case already holds is kept even after its row is deactivated.
-- A `select` or `multi_select` with `options_from` offers a list's active rows: the same route
-  answers them, and the submit checks the ids the same way.
+- A `select` or `multi_select` with `options_from` offers a list's active rows by their label
+  column, which is what it stores: the same route answers them, and the submit checks them.
 """
 
 import base64
@@ -279,7 +279,10 @@ async def search(
             raise NotFound("This field picks from nothing")
         after = _after(cursor)
         limit = OPTIONS if src.kind == "list" and _is_select(release.workflow, field) else PICK
-        if src.kind == "list":
+        if src.kind == "list" and limit == OPTIONS:  # a select's options: its label is its value
+            rows = await list_rows(conn, src.key, q=q, after=after, limit=limit + 1)
+            items = [_option(r, src) for r in rows]
+        elif src.kind == "list":
             rows = await list_rows(conn, src.key, q=q, after=after, limit=limit + 1)
             items = [_found(r["id"], r["values"], src.show, r["label"].lower()) for r in rows]
         else:
@@ -290,6 +293,19 @@ async def search(
         items=[Pick(id=i.id, label=i.label, columns=i.columns) for i in items],
         next_cursor=_cursor(items[-1].sort, items[-1].id) if more else None,
     )
+
+
+def _option(row: Mapping[str, Any], src: Source) -> Found:
+    """A list row as a select's option: its label column is both its id and its label."""
+    found = _found(row["id"], row["values"], src.show, row["label"].lower())
+    return Found(found.label, found.label, found.columns, found.values, found.sort)
+
+
+async def _options(conn: AsyncConnection, src: Source, wanted: list[str]) -> set[str]:
+    """Which of `wanted` a list-backed select offers now: its active rows' labels."""
+    rows = await list_rows(conn, src.key, limit=OPTIONS)
+    offered = {_option(r, src).id for r in rows}
+    return {w for w in wanted if w in offered}
 
 
 def _is_select(workflow: Mapping[str, Any], field: str) -> bool:
@@ -345,7 +361,10 @@ async def apply(
             ids = _ids(values.get(field), select)
             if not ids:
                 continue
-            found = await _records(conn, src, workflow, ids)
+            if select:
+                found: Mapping[str, Any] = dict.fromkeys(await _options(conn, src, ids))
+            else:
+                found = await _records(conn, src, workflow, ids)
             kept = set(_ids(held.get(field), select))
             missing = [i for i in ids if i not in found and i not in kept]
             if missing:

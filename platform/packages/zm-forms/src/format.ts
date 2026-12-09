@@ -77,6 +77,8 @@ export function typedText(field: FieldSchema | undefined, value: unknown): strin
       return isObject(value) ? rangeText(value) : null;
     case "address":
       return isObject(value) ? addressText(value as Address) : null;
+    case "lookup": // a pick (S3-56): its label, else its id
+      return isObject(value) ? String(value.label || value.id || "") || null : null;
     case "multi_select":
       return Array.isArray(value) ? value.map((id) => label(id) ?? String(id)).join(", ") : null;
     default:

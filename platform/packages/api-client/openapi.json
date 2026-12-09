@@ -1211,7 +1211,8 @@
                 "line_items",
                 "computed",
                 "document",
-                "info"
+                "info",
+                "lookup"
               ],
               "type": "string"
             },
@@ -1554,6 +1555,29 @@
         "title": "ClientOverview",
         "type": "object"
       },
+      "ColumnOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type"
+        ],
+        "title": "ColumnOut",
+        "type": "object"
+      },
       "CommentEdit": {
         "properties": {
           "body": {
@@ -1886,6 +1910,62 @@
           "warning"
         ],
         "title": "CorrectionPreviewOut",
+        "type": "object"
+      },
+      "Count": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "Count",
+        "type": "object"
+      },
+      "Current": {
+        "properties": {
+          "columns": {
+            "additionalProperties": true,
+            "title": "Columns",
+            "type": "object"
+          },
+          "may_open": {
+            "title": "May Open",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "columns",
+          "may_open"
+        ],
+        "title": "Current",
+        "type": "object"
+      },
+      "Deactivate": {
+        "properties": {
+          "active": {
+            "default": false,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "Deactivate",
         "type": "object"
       },
       "DecisionOut": {
@@ -3643,6 +3723,37 @@
         "title": "LinkedCase",
         "type": "object"
       },
+      "ListOut": {
+        "properties": {
+          "active_rows": {
+            "title": "Active Rows",
+            "type": "integer"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ColumnOut"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "columns",
+          "active_rows"
+        ],
+        "title": "ListOut",
+        "type": "object"
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -3973,7 +4084,8 @@
               "line_items",
               "computed",
               "document",
-              "info"
+              "info",
+              "lookup"
             ],
             "title": "Type",
             "type": "string"
@@ -4377,6 +4489,58 @@
           "name"
         ],
         "title": "PersonRef",
+        "type": "object"
+      },
+      "Pick": {
+        "properties": {
+          "columns": {
+            "additionalProperties": true,
+            "title": "Columns",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "columns"
+        ],
+        "title": "Pick",
+        "type": "object"
+      },
+      "Picks": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Pick"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Picks",
         "type": "object"
       },
       "Preferences": {
@@ -5286,6 +5450,111 @@
           "name"
         ],
         "title": "Role",
+        "type": "object"
+      },
+      "RowIn": {
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "title": "RowIn",
+        "type": "object"
+      },
+      "RowOut": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "values": {
+            "additionalProperties": true,
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "values",
+          "active",
+          "updated_at"
+        ],
+        "title": "RowOut",
+        "type": "object"
+      },
+      "RowPatch": {
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active"
+          },
+          "values": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Values"
+          }
+        },
+        "title": "RowPatch",
+        "type": "object"
+      },
+      "RowsOut": {
+        "properties": {
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/RowOut"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "title": "RowsOut",
         "type": "object"
       },
       "RunningOut": {
@@ -7195,6 +7464,282 @@
         ]
       }
     },
+    "/app/admin/lists": {
+      "get": {
+        "description": "The active release's lists, with how many rows each offers.",
+        "operationId": "get_lists_app_admin_lists_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ListOut"
+                  },
+                  "title": "Response Get Lists App Admin Lists Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Lists",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/lists/{key}/deactivate": {
+      "post": {
+        "description": "Deactivate the rows picked on the Lists page together (or, with `active`, bring them\nback): exactly those of this list, never another's.",
+        "operationId": "deactivate_app_admin_lists__key__deactivate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Deactivate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Count"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Deactivate",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/lists/{key}/rows": {
+      "get": {
+        "description": "A page of the list's rows (50), in label order: its active rows, or its deactivated ones.",
+        "operationId": "get_rows_app_admin_lists__key__rows_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "inactive",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Inactive",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Rows",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "operationId": "add_row_app_admin_lists__key__rows_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Add Row",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/lists/{key}/rows/{row_id}": {
+      "patch": {
+        "description": "Change a row's values (every value, replaced) or bring it back. A case that picked it keeps\nthe values it copied then; \"Current values\" on the case shows the new ones.",
+        "operationId": "update_row_app_admin_lists__key__rows__row_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "row_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Row Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RowPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RowOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Update Row",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/admin/roles": {
       "get": {
         "description": "What `roles` may name: the active release's roles.",
@@ -8692,6 +9237,136 @@
           }
         },
         "summary": "Get Kpis",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/lookups/{field}/current/{record_id}": {
+      "get": {
+        "description": "A picked record as it is now, beside the case's snapshot.",
+        "operationId": "get_current_app_lookups__field__current__record_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "title": "Record Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Current"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Current",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/lookups/{form_key}/{field}": {
+      "get": {
+        "description": "What a lookup (or a list-backed select) on the form may pick: its `show` columns only.",
+        "operationId": "get_picks_app_lookups__form_key___field__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "form_key",
+            "required": true,
+            "schema": {
+              "title": "Form Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field",
+            "required": true,
+            "schema": {
+              "title": "Field",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Picks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Picks",
         "tags": [
           "app"
         ]

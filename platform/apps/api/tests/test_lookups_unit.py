@@ -115,14 +115,14 @@ def test_a_pick_gets_its_label_from_the_source_and_fills_only_shown_fields(ctx: 
         "cc": {"id": ROW, "label": "forged"},
         "vendor": {"id": "VN-0012"},
         "owner": "typed",
-        "city": "c1",
-        "towns": ["c1"],
+        "city": "Mysuru",
+        "towns": ["Mysuru"],
     }
     out = asyncio.run(lookups.apply(ctx, WORKFLOW, PROPS, sent))
     assert out["cc"] == {"source": "list:cost_centres", "id": ROW, "label": "CC-104 Ops"}
     assert out["owner"] == "Priya" and "hidden_budget" not in out  # not on the sender's form
     assert out["vendor"] == {"source": "flow:vendor", "id": "VN-0012", "label": "Acme"}
-    assert out["gstin"] == "29ABCDE1234F1Z5" and out["city"] == "c1"
+    assert out["gstin"] == "29ABCDE1234F1Z5" and out["city"] == "Mysuru"
 
 
 def test_a_pick_the_source_doesnt_offer_is_refused_unless_the_case_holds_it(ctx: Any) -> None:

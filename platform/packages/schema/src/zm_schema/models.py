@@ -1069,7 +1069,8 @@ class OptionsFrom(_Model):
 
     list: str
     label: str
-    """The column shown as each option's label; the option's id is the row's id."""
+    """The column each option shows; it is also what the field stores (a snapshot, as a fixed
+    option's id), and the API checks it against the list's active rows at submit."""
 
 
 class FieldDef(_Model):
