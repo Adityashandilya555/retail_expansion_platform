@@ -225,7 +225,7 @@ def test_sign_in_look_falls_back_when_the_vault_is_unreachable(rows: dict[str, C
         finally:
             await resolver.aclose()
 
-    assert asyncio.run(go()) == ("quartz", None)
+    assert asyncio.run(go()) == ("quartz", None, {})
 
 
 def test_sign_in_look_reads_the_active_release(
@@ -246,13 +246,17 @@ def test_sign_in_look_reads_the_active_release(
         return type("R", (), {"ui": {"theme": "quartz", "accent": "copper"}})()
 
     monkeypatch.setattr(releases, "active_release", active)
-    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == ("quartz", "copper")  # type: ignore[arg-type]
+    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == (
+        "quartz",
+        "copper",
+        {"theme": "quartz", "accent": "copper"},
+    )  # type: ignore[arg-type]
 
     async def none(_conn: Any) -> None:
         return None
 
     monkeypatch.setattr(releases, "active_release", none)
-    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == ("quartz", None)  # type: ignore[arg-type]
+    assert asyncio.run(auth._look(OneClient(), rows["pilot-local"])) == ("quartz", None, {})  # type: ignore[arg-type]
 
 
 BASE = "http://operaton.test/engine-rest"

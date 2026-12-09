@@ -625,6 +625,176 @@
         "title": "BlockRef",
         "type": "object"
       },
+      "BrandImage": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "description": "Required: what a screen reader says for the image.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Alt",
+            "type": "string"
+          },
+          "focal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Focal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: the centre."
+          },
+          "key": {
+            "description": "What a block's `image` prop names; stored as `<key>-1600.webp` and `<key>-800.webp`.",
+            "pattern": "^[a-z][a-z0-9-]{0,63}$",
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "alt"
+        ],
+        "title": "BrandImage",
+        "type": "object"
+      },
+      "BrandImageOut": {
+        "properties": {
+          "alt": {
+            "title": "Alt",
+            "type": "string"
+          },
+          "focal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Focal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "url_small": {
+            "title": "Url Small",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "alt",
+          "focal",
+          "url",
+          "url_small"
+        ],
+        "title": "BrandImageOut",
+        "type": "object"
+      },
+      "BrandIn": {
+        "additionalProperties": false,
+        "description": "Only what is sent changes. A logo or mark is only removed here; a new one is\nuploaded. `images` replaces the list: reorder, remove, or change alt text and focal\npoints; every key must be one already uploaded.",
+        "properties": {
+          "filler_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filler Seed"
+          },
+          "images": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/BrandImage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Images"
+          },
+          "remove": {
+            "default": [],
+            "items": {
+              "enum": [
+                "logo",
+                "mark"
+              ],
+              "type": "string"
+            },
+            "title": "Remove",
+            "type": "array"
+          }
+        },
+        "title": "BrandIn",
+        "type": "object"
+      },
+      "BrandOut": {
+        "description": "The brand as the browser draws it; every link is a path on this API, signed for a while.",
+        "properties": {
+          "filler_seed": {
+            "title": "Filler Seed",
+            "type": "integer"
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/BrandImageOut"
+            },
+            "title": "Images",
+            "type": "array"
+          },
+          "logo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logo Url"
+          },
+          "mark_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mark Url"
+          },
+          "seed": {
+            "title": "Seed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seed",
+          "filler_seed",
+          "logo_url",
+          "mark_url",
+          "images"
+        ],
+        "title": "BrandOut",
+        "type": "object"
+      },
       "CancelOut": {
         "properties": {
           "name": {
@@ -3183,6 +3353,30 @@
           "count"
         ],
         "title": "FlowCases",
+        "type": "object"
+      },
+      "Focal": {
+        "additionalProperties": false,
+        "description": "The point a crop keeps in view, as fractions of the width and height from the top left.",
+        "properties": {
+          "x": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "Focal",
         "type": "object"
       },
       "FollowUpIn": {
@@ -6465,6 +6659,16 @@
             ],
             "title": "Accent"
           },
+          "brand": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrandOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -7069,6 +7273,9 @@
             ],
             "title": "Accent"
           },
+          "brand": {
+            "$ref": "#/components/schemas/BrandOut"
+          },
           "client_name": {
             "title": "Client Name",
             "type": "string"
@@ -7081,7 +7288,8 @@
         "required": [
           "client_name",
           "theme",
-          "accent"
+          "accent",
+          "brand"
         ],
         "title": "WorkspaceOut",
         "type": "object"
@@ -9976,6 +10184,74 @@
         ]
       }
     },
+    "/brand/{slug}/{name}": {
+      "get": {
+        "description": "A brand asset behind a link `/auth/workspace` or `/app/ui` signed; 403 once it expired.",
+        "operationId": "brand_asset_brand__slug___name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "title": "Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exp",
+            "required": true,
+            "schema": {
+              "title": "Exp",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sig",
+            "required": true,
+            "schema": {
+              "title": "Sig",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {},
+              "image/svg+xml": {},
+              "image/webp": {}
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Brand Asset",
+        "tags": [
+          "brand"
+        ]
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "healthz_healthz_get",
@@ -11281,6 +11557,253 @@
           }
         },
         "summary": "Get Draft",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/brand": {
+      "get": {
+        "description": "The draft's brand, with links to every asset (the Brand panel's previews).",
+        "operationId": "get_brand_owner_clients__client_id__draft_brand_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrandOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Brand",
+        "tags": [
+          "owner"
+        ]
+      },
+      "patch": {
+        "description": "Remove the logo or mark, keep a generated mark's pattern, or edit the photos.",
+        "operationId": "set_brand_owner_clients__client_id__draft_brand_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrandIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Brand",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/brand/images": {
+      "post": {
+        "description": "Add a photo (JPEG, PNG or WebP, at most 4 MB), stored as WebP 1600 and 800 px wide.\n`alt`, what a screen reader says for it, is required. At most 12 photos.",
+        "operationId": "upload_image_owner_clients__client_id__draft_brand_images_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "alt",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Alt",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Upload Image",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/brand/{slot}": {
+      "put": {
+        "description": "Upload the logo, or the square mark (the collapsed sidebar and the favicon): an SVG\nwithout scripts or outside references, or a PNG; at most 512 KB. Saved to the draft.",
+        "operationId": "upload_logo_owner_clients__client_id__draft_brand__slot__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slot",
+            "required": true,
+            "schema": {
+              "enum": [
+                "logo",
+                "mark"
+              ],
+              "title": "Slot",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/svg+xml": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Upload Logo",
         "tags": [
           "owner"
         ]

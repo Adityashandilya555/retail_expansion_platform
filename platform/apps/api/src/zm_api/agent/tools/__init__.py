@@ -3103,6 +3103,17 @@ def _goes_in(block: str) -> Doc:
     }
 
 
+async def list_brand_assets(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    brand = (doc.get("apps") or {}).get("brand") or {}
+    found = {
+        "logo": brand.get("logo") is not None,
+        "mark": brand.get("mark") is not None,
+        "images": [{"key": i["key"], "alt": i["alt"]} for i in brand.get("images", [])],
+    }
+    return _ok("Brand assets", found, draft_sha256=sha)
+
+
 async def list_layouts(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Layouts", list(catalogue.load()["layouts"].values()))
 
@@ -3935,6 +3946,12 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Arranged form: {a.form}",
     ),
     # pages, blocks and the menu, from the layout and block manifests
+    "list_brand_assets": Tool(
+        "The client's brand images (key and alt text) a block's `image` prop can name, and"
+        " whether a logo and mark were uploaded. Only the owner uploads them, in the console.",
+        NoArgs,
+        read=list_brand_assets,
+    ),
     "list_layouts": Tool(
         "The page layouts: their regions, the blocks each region takes (and at most how many),"
         " and what a page of the layout needs (`requires`).",
