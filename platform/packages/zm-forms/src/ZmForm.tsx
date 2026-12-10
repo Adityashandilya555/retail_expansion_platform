@@ -5,6 +5,7 @@ import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { addressText, rangeText, type Address } from "./format";
 import { Guidance } from "./Guidance";
+import { ListSelectField, LookupField, type LoadPicks } from "./LookupField";
 // date, date range (@mantine/dates), address and rating load with the first form that places one (S3-55): the client
 // app's initial JS stays within its budget (apps/web check-build)
 const more = () => import("./MoreFieldTypes");
@@ -14,7 +15,7 @@ const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })))
 const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
-import { dateBounds, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
+import { dateBounds, fillTargets, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
 
@@ -37,6 +38,9 @@ export type ZmFormProps = {
   files?: FileApi;
   /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
   loadPeople?: (field: string) => Promise<People>;
+  /** What a `lookup` field (or a select whose options come from a list) may pick on this form (`GET
+   * /app/lookups/{form}/{field}`, S3-56); keep it stable (useCallback). Without it those fields can't search. */
+  loadPicks?: LoadPicks;
   /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
   submitLabel?: string;
 };
@@ -63,6 +67,7 @@ function display(v: unknown): string {
   if (typeof v !== "object") return String(v);
   const o = v as Record<string, unknown>;
   if (typeof o.name === "string") return o.name;
+  if (typeof o.id === "string" && "label" in o) return typeof o.label === "string" && o.label ? o.label : o.id; // a lookup's pick (S3-56)
   if (typeof o.text === "string") return addressText(o as Address);
   if (typeof o.label === "string") return `${o.label}: ${display(o.amount)}`;
   if (typeof o.from === "string" && typeof o.to === "string") return rangeText(o);
@@ -218,7 +223,7 @@ function FileList({ name, label, rule, value, onChange, error, required, readOnl
 /** The types whose input announces its help as its description (aria-describedby); the others draw it under the field. */
 const DESCRIBED = new Set(["text", "date", "date_range", "rating", "address", "textarea", "number", "currency", "percent", "select", "multi_select", "yes_no"]);
 
-function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; derived?: Values }) {
+function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, loadPicks, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; loadPicks?: LoadPicks; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
@@ -230,9 +235,14 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
     ? { description, descriptionProps: { component: "div" }, inputWrapperOrder: ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[] }
     : {};
   const text = typeof value === "string" ? value : "";
+  if ((type === "select" || type === "multi_select") && field["x-zm-options-from"]) {
+    return <ListSelectField {...common} {...described} name={name} multiple={type === "multi_select"} load={readOnly ? undefined : loadPicks} editable={!readOnly} value={value} onChange={onChange} />;
+  }
   switch (type) {
     case "text":
       return <TextInput {...common} {...described} value={text} onChange={onChange} />;
+    case "lookup":
+      return <LookupField {...common} {...described} name={name} load={readOnly ? undefined : loadPicks} editable={!readOnly} value={value} onChange={onChange} />;
     case "date":
       return (
         <Suspense fallback={<Skeleton h={36} />}>
@@ -340,7 +350,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, approval, submitLabel = "Submit" }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, loadPicks, approval, submitLabel = "Submit" }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -385,6 +395,8 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   // issue 221: what the form's rules hide and require as it stands (the API checks the same on submit)
   const hidden = hiddenFields(schema, form.getValues());
   const needed = requiredNow(schema, form.getValues(), hidden);
+  // a lookup's fill targets (S3-56 review): the API copies the pick's values into them, so they are read-only here
+  const filled = fillTargets(schema);
 
   function showErrors(errors: FieldError[]) {
     const byField: Record<string, string> = {};
@@ -487,7 +499,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       );
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={required.has(cell.field) || needed.has(cell.field)} readOnly={readOnly} files={files} onUploading={onUploading} loadPeople={loadPeople} derived={derived} />
+                        <Field name={cell.field} field={field} form={form} required={!filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field)} files={files} onUploading={onUploading} loadPeople={loadPeople} loadPicks={loadPicks} derived={derived} />
                         {typeof field.description === "string" && field.description && !DESCRIBED.has(field["x-zm-type"] ?? "text") && (
                           <Box mt={4}>
                             <Guidance text={field.description} />

@@ -124,6 +124,10 @@ def sample(field: Mapping[str, Any], n: int) -> Any:
         return {"text": text, "line1": line1, "city": city, "state": state, "pin": pin}
     if kind == "yes_no":
         return True
+    if kind == "lookup":  # a made-up pick (S3-56): its label only, no source record
+        return {"id": f"SAMPLE-{n}", "label": f"{field['label']} {n}"}
+    if kind in {"select", "multi_select"} and field.get("options_from"):  # a list row's text
+        return f"{field['label']} {n}" if kind == "select" else [f"{field['label']} {n}"]
     options = field.get("options") or []
     if kind == "select" and options:
         return options[0]["id"]

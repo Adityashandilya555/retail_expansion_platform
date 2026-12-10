@@ -284,3 +284,54 @@ def test_help_is_the_field_s_description_and_an_info_field_s_body() -> None:
             "description": "Meet the landlord before the LOI.",
         },
     }
+
+
+def test_a_lookup_takes_a_pick_and_names_its_source_columns_and_fills() -> None:
+    f = FieldDef.model_validate(
+        {
+            "type": "lookup",
+            "label": "Vendor",
+            "required": True,
+            "source": {"flow": "vendor", "status": ["completed"]},
+            "show": ["vendor_name", "code"],
+            "fills": [{"from": "gstin", "to": "vendor_gstin"}],
+        }
+    )
+    s = field_schema("vendor", f)
+    assert s is not None
+    assert s["x-zm-lookup"] == {
+        "source": "flow:vendor",
+        "show": ["vendor_name", "code"],
+        "fills": ["vendor_gstin"],
+    }
+    check = Draft202012Validator(s)
+    assert check.is_valid({"source": "flow:vendor", "id": "VN-0012", "label": "Acme"})
+    assert check.is_valid({"id": "VN-0012"})
+    assert not check.is_valid({"id": ""}) and not check.is_valid({"id": "VN-1", "bank": "x"})
+    lst = FieldDef.model_validate(
+        {"type": "lookup", "label": "CC", "source": {"list": "cost_centres"}, "show": ["name"]}
+    )
+    assert field_schema("cc", lst)["x-zm-lookup"]["source"] == "list:cost_centres"  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("ftype", "value"), [("select", "row-1"), ("multi_select", ["row-1", "row-2"])]
+)
+def test_options_from_a_list_take_any_row_id_for_the_api_to_check(ftype: str, value: Any) -> None:
+    f = FieldDef.model_validate(
+        {
+            "type": ftype,
+            "label": "City",
+            "required": True,
+            "options_from": {"list": "cities", "label": "name"},
+        }
+    )
+    s = field_schema("city", f)
+    assert (
+        s is not None
+        and "enum" not in s
+        and s["x-zm-options-from"] == {"list": "cities", "label": "name"}
+    )
+    assert Draft202012Validator(s).is_valid(value)
+    if ftype == "multi_select":
+        assert not Draft202012Validator(s).is_valid([])

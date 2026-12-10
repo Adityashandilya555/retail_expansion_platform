@@ -70,3 +70,40 @@ test.each(["light", "dark"] as const)("passes axe in %s", async (scheme) => {
   );
   await expectNoAxeViolations();
 });
+
+// S3-56: rows picked with checkboxes, and pages of a longer list
+test("picks rows with their checkboxes and the header's, without opening them", async () => {
+  const user = userEvent.setup();
+  const onRowClick = vi.fn();
+  const onChange = vi.fn();
+  const { rerender } = renderWithZm(
+    <DataTable caption="Sites" columns={columns} rows={rows} rowKey={(r) => r.code} onRowClick={onRowClick} selection={{ selected: [], onChange, label: (r) => (r as Site).city }} />,
+  );
+  await user.click(screen.getByRole("checkbox", { name: "Select Pune" }));
+  expect(onChange).toHaveBeenLastCalledWith(["MX-0002"]);
+  expect(onRowClick).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("checkbox", { name: "Select all rows shown" }));
+  expect(onChange).toHaveBeenLastCalledWith(["MX-0002", "MX-0001", "MX-0003"]);
+  rerender(<DataTable caption="Sites" columns={columns} rows={rows} rowKey={(r) => r.code} selection={{ selected: ["MX-0001", "MX-0002", "MX-0003", "MX-9"], onChange }} />);
+  expect((screen.getByRole("checkbox", { name: "Select all rows shown" }) as HTMLInputElement).checked).toBe(true);
+  await user.click(screen.getByRole("checkbox", { name: "Select all rows shown" }));
+  expect(onChange).toHaveBeenLastCalledWith(["MX-9"]); // a row on another page stays picked
+  await user.click(screen.getByRole("checkbox", { name: "Select MX-0001" }));
+  expect(onChange).toHaveBeenLastCalledWith(["MX-0002", "MX-0003", "MX-9"]);
+});
+
+test("shows where a page sits in the list and moves between pages", async () => {
+  const user = userEvent.setup();
+  const onPageChange = vi.fn();
+  const { container } = renderWithZm(<DataTable caption="Sites" columns={columns} rows={rows} rowKey={(r) => r.code} paging={{ page: 2, total: 53, perPage: 50, onPageChange }} />);
+  expect(screen.getByText("51–53 of 53")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Previous page" }));
+  expect(onPageChange).toHaveBeenCalledWith(1);
+  expect((screen.getByRole("button", { name: "Next page" }) as HTMLButtonElement).disabled).toBe(true);
+  await expectNoAxeViolations(container);
+});
+
+test("one page needs no pager", () => {
+  renderWithZm(<DataTable caption="Sites" columns={columns} rows={rows} rowKey={(r) => r.code} paging={{ page: 1, total: 3, perPage: 50, onPageChange: () => undefined }} />);
+  expect(screen.queryByText(/of 3/)).toBeNull();
+});

@@ -1,4 +1,4 @@
-import { Alert, Box, Button, Group, Skeleton, Table, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
+import { Alert, Box, Button, Checkbox, Group, Skeleton, Stack, Table, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useViewTransition } from "./motion";
@@ -38,7 +38,14 @@ export type Column<T> = {
 
 type Sort = { key: string; dir: "ascending" | "descending" } | null;
 
-/** A thin Mantine Table: sortable columns, clickable rows, loading/empty/error states. */
+/** Rows picked with a checkbox each (S3-56), by `rowKey`; the header's checkbox picks the rows shown. */
+export type Selection = { selected: string[]; onChange: (keys: string[]) => void; label?: (row: unknown) => string };
+
+/** Pages the server sends (S3-56): `page` of `total` rows, `perPage` a page. */
+export type Paging = { page: number; total: number; perPage: number; onPageChange: (page: number) => void };
+
+/** A thin Mantine Table: sortable columns, clickable rows, loading/empty/error states; optionally rows picked with
+ * checkboxes and pages of a longer list. */
 export function DataTable<T>({
   caption,
   columns,
@@ -49,6 +56,8 @@ export function DataTable<T>({
   error = null,
   onRetry,
   emptyText = "Nothing here yet",
+  selection,
+  paging,
 }: {
   /** Names the table; e.g. a group header (code and stage pill) in task_inbox. */
   caption: ReactNode;
@@ -60,6 +69,10 @@ export function DataTable<T>({
   error?: string | null;
   onRetry?: () => void;
   emptyText?: string;
+  /** Checkboxes to pick rows, e.g. to deactivate several at once. */
+  selection?: Selection;
+  /** Server pages: the rows are one page of `paging.total`. */
+  paging?: Paging;
 }) {
   const [sort, setSort] = useState<Sort>(null);
   const arrived = useArrived(loading || error ? null : rows.map(rowKey));
@@ -89,18 +102,32 @@ export function DataTable<T>({
     }
   };
 
+  const width = columns.length + (selection ? 1 : 0);
   const fullRow = (content: ReactNode) => (
     <Table.Tr>
-      <Table.Td colSpan={columns.length}>{content}</Table.Td>
+      <Table.Td colSpan={width}>{content}</Table.Td>
     </Table.Tr>
   );
+  const shownKeys = sorted.map(rowKey);
+  const picked = new Set(selection?.selected ?? []);
+  const allPicked = shownKeys.length > 0 && shownKeys.every((k) => picked.has(k));
+  const somePicked = shownKeys.some((k) => picked.has(k));
+  const pickAll = () =>
+    selection?.onChange(allPicked ? [...picked].filter((k) => !shownKeys.includes(k)) : [...new Set([...picked, ...shownKeys])]);
+  const pickOne = (key: string) => selection?.onChange(picked.has(key) ? [...picked].filter((k) => k !== key) : [...picked, key]);
+  const pages = paging ? Math.max(1, Math.ceil(paging.total / paging.perPage)) : 1;
 
-  return (
+  const table = (
     <Table.ScrollContainer minWidth={480}>
       <Table captionSide="top">
         <Table.Caption>{caption}</Table.Caption>
         <Table.Thead>
           <Table.Tr>
+            {selection && (
+              <Table.Th w={40}>
+                <Checkbox aria-label="Select all rows shown" checked={allPicked} indeterminate={somePicked && !allPicked} onChange={pickAll} disabled={loading || !!error} />
+              </Table.Th>
+            )}
             {columns.map((c) => {
               const dir = sort?.key === c.key ? sort.dir : undefined;
               const SortIcon = dir === "ascending" ? ArrowUp : dir === "descending" ? ArrowDown : ArrowUpDown;
@@ -126,6 +153,7 @@ export function DataTable<T>({
             ? // rows shaped like the table's own, announced once
               Array.from({ length: SKELETON_ROWS }, (_, i) => (
                 <Table.Tr key={i}>
+                  {selection && <Table.Td />}
                   {columns.map((c, j) => (
                     <Table.Td key={c.key} ta={c.align}>
                       <Box role={i + j === 0 ? "status" : undefined}>
@@ -165,6 +193,12 @@ export function DataTable<T>({
                       tabIndex={onRowClick ? 0 : undefined}
                       style={onRowClick ? { cursor: "pointer" } : undefined}
                     >
+                      {selection && (
+                        // a click on the checkbox picks the row; it doesn't open it
+                        <Table.Td onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                          <Checkbox aria-label={`Select ${selection.label?.(row) ?? rowKey(row)}`} checked={picked.has(rowKey(row))} onChange={() => pickOne(rowKey(row))} />
+                        </Table.Td>
+                      )}
                       {columns.map((c) => (
                         <Table.Td key={c.key} ta={c.align}>
                           {c.render ? c.render(row) : String((row as Record<string, unknown>)[c.key] ?? "")}
@@ -175,5 +209,28 @@ export function DataTable<T>({
         </Table.Tbody>
       </Table>
     </Table.ScrollContainer>
+  );
+  if (!paging) return table;
+  // the same tree with one page or many, so the table isn't remounted (its sort kept) when a pager appears
+  return (
+    <Stack gap="sm">
+      {table}
+      {pages > 1 && (
+      <Group justify="space-between" gap="sm">
+        <Text size="sm" c="dimmed">
+          {`${(paging.page - 1) * paging.perPage + 1}–${Math.min(paging.page * paging.perPage, paging.total)} of ${paging.total}`}
+        </Text>
+        <Group gap="xs">
+            {/* Previous and Next, not Mantine's Pagination: its page buttons would cost the app's JS budget */}
+            <Button variant="default" size="xs" disabled={paging.page <= 1} onClick={() => paging.onPageChange(paging.page - 1)}>
+              Previous page
+            </Button>
+            <Button variant="default" size="xs" disabled={paging.page >= pages} onClick={() => paging.onPageChange(paging.page + 1)}>
+              Next page
+            </Button>
+          </Group>
+      </Group>
+      )}
+    </Stack>
   );
 }

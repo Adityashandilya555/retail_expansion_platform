@@ -5,7 +5,7 @@ import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
-import { fileApi, peopleLoader, useBlocksApi } from "../../src/api";
+import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
@@ -230,6 +230,9 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   });
   const code = task.data?.case.code;
   const files = useMemo(() => fileApi(api, { task_id: id }, code), [api, id, code]);
+  // the release's form key is the task's: Operaton's `zm:<task id>` without its prefix (S3-56)
+  const formKey = (task.data?.task.form_key ?? "").replace(/^zm:/, "");
+  const loadPicks = useMemo(() => picksLoader(api, formKey, id), [api, formKey, id]);
   if (task.isPending) return <Loading />;
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 
@@ -273,6 +276,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
         onSubmit={submit}
         files={files}
         loadPeople={loadPeople}
+        loadPicks={loadPicks}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}
       />
     </Stack>

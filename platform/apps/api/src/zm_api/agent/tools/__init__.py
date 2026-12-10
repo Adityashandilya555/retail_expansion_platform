@@ -906,6 +906,31 @@ class NewField(_Edit):
     is cleared. Null = always shown."""
     required_if: dict[str, Any] | None
     """Required when this rule holds over fields of the same form; null = as `required` says."""
+    lookup: dict[str, Any] | None
+    """lookup (S3-56): `{"source": {"list": <list>} | {"flow": <flow>, "status": ["open",
+    "completed", "closed", "withdrawn"], "where": <rule over its fields> | null}, "show":
+    [<columns or fields, "code" for the case code; the first is the label>], "fills": [{"from":
+    <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for any
+    other type. The client admin keeps the list's rows; you never read or edit them."""
+    options_from: dict[str, Any] | None
+    """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
+    `options`, so the options change with the list, with no publish; null = none."""
+
+
+class ListColumnIn(_Args):
+    key: str
+    label: str
+    type: Literal["text", "number", "currency", "date", "select", "yes_no", "user"]
+
+
+class NewList(_Edit):
+    key: str
+    """Short id, e.g. `cost_centres`; it never changes."""
+    label: str
+    """What the client admin's Lists page calls it, e.g. "Cost centres"."""
+    columns: list[ListColumnIn]
+    """Its columns, the first usually the name a picker shows, e.g. `[{"key": "name", "label":
+    "Name", "type": "text"}, {"key": "owner", "label": "Budget owner", "type": "user"}]`."""
 
 
 class FieldChanges(_Edit):
@@ -939,6 +964,15 @@ class FieldChanges(_Edit):
     is cleared. Null = always shown."""
     required_if: dict[str, Any] | None
     """Required when this rule holds over fields of the same form; null = as `required` says."""
+    lookup: dict[str, Any] | None
+    """lookup (S3-56): `{"source": {"list": <list>} | {"flow": <flow>, "status": ["open",
+    "completed", "closed", "withdrawn"], "where": <rule over its fields> | null}, "show":
+    [<columns or fields, "code" for the case code; the first is the label>], "fills": [{"from":
+    <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for any
+    other type. The client admin keeps the list's rows; you never read or edit them."""
+    options_from: dict[str, Any] | None
+    """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
+    `options`, so the options change with the list, with no publish; null = none."""
 
 
 class FieldRef(_Edit):
@@ -2805,20 +2839,56 @@ def _field_rules(a: NewField | FieldChanges) -> Doc:
     }
 
 
+LOOKUP_KEYS = ("source", "show", "fills", "allow_self")
+
+
+def _picks_from(a: NewField | FieldChanges) -> Doc:
+    """A field's lookup and list options (S3-56) as the draft holds them; unset ones as None."""
+    lookup = a.lookup or {}
+    out: Doc = {k: lookup.get(k) or None for k in LOOKUP_KEYS}
+    out["options_from"] = a.options_from or None
+    return out
+
+
 def add_field(doc: Doc, a: NewField) -> Patch:
-    field = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if"})
+    field = a.model_dump(
+        exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
+    )
     field |= _field_rules(a)
+    # S3-56: checked by the draft's validation; unset ones not written
+    field |= {k: v for k, v in _picks_from(a).items() if v is not None}
     for empty in ("options", "template_rows", "seed_from", "formula", "help", *_field_rules(a)):
         if not field[empty]:
             del field[empty]
     return _new_field(doc, a.key, field)
 
 
+def _list(doc: Doc, key: str) -> str:
+    return _ptr("lists", _index(doc.get("lists", []), key, "List"))
+
+
+def add_list(doc: Doc, a: NewList) -> Patch:
+    """A data list (S3-56): its columns; its rows are the client admin's to keep."""
+    if any(x["key"] == a.key for x in doc.get("lists", [])):
+        raise Conflict(f"List '{a.key}' already exists")
+    value = a.model_dump(mode="json")
+    if "lists" in doc:
+        return [{"op": "add", "path": "/lists/-", "value": value}]
+    return [{"op": "add", "path": "/lists", "value": [value]}]
+
+
+def update_list(doc: Doc, a: NewList) -> Patch:
+    """A list's label and columns, all of them; its rows keep their values."""
+    return [{"op": "replace", "path": _list(doc, a.key), "value": a.model_dump(mode="json")}]
+
+
 def update_field(doc: Doc, a: FieldChanges) -> Patch:
-    values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if"})
+    values = a.model_dump(
+        exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
+    )
     for unset in ("seed_from", "formula", "help"):  # "" = none: removed, never stored empty
         values[unset] = values[unset] or None
-    return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a))
+    return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
@@ -2933,6 +3003,7 @@ def overview(doc: Doc) -> Doc:
         "nav": doc.get("apps", {}).get("nav", []),
         "kpis": doc.get("kpis", []),
         "kpi_scope": doc.get("kpi_scope", "viewer"),
+        "lists": doc.get("lists", []),
         "departments": [
             {"key": d["key"], "name": d["name"], "levels": [lv["name"] for lv in d["levels"]]}
             for d in doc["org"]["departments"]
@@ -4083,6 +4154,22 @@ TOOLS: dict[str, Tool] = {
         edit=add_field,
         summary=lambda a: f"Added: {a.label}",
         strict=False,  # free-form rules: checked by the draft's validation
+    ),
+    "add_list": Tool(
+        "Add a data list (master data such as cost centres, cities or projects): its columns."
+        " The client admin keeps its rows on the Lists page, so a new row needs no publish. A"
+        " lookup field picks one of its rows (and fills fields from it); a select or"
+        " multi_select takes its options from it with options_from.",
+        NewList,
+        edit=add_list,
+        summary=lambda a: f"Added list: {a.label}",
+    ),
+    "update_list": Tool(
+        "Set a data list's label and columns, all of them (start from get_overview). Its rows"
+        " are the client admin's: you never read or change them.",
+        NewList,
+        edit=update_list,
+        summary=lambda a: f"Changed list: {a.label}",
     ),
     "update_field": Tool(
         "Set a field's label, options, whether it is required, its checks (validate) and when it"

@@ -70,3 +70,15 @@ export function peopleLoader(api: ApiClient, slot: { task_id: string } | { flow:
     return data;
   };
 }
+
+/** What a lookup (or a list-backed select) may pick on one form (S3-56): `start:<flow>`, or a task's form key with the
+ * task's id (the API answers only for a task the user may submit, by its own release: S3-56 review). */
+export function picksLoader(api: ApiClient, formKey: string, taskId?: string): NonNullable<ZmFormProps["loadPicks"]> {
+  return async (field, q, cursor) => {
+    const { data, response } = await api.GET("/app/lookups/{form_key}/{field}", {
+      params: { path: { form_key: formKey, field }, query: { q, ...(cursor ? { cursor } : {}), ...(taskId ? { task_id: taskId } : {}) } },
+    });
+    if (!data) throw new Error(`GET /app/lookups/${formKey}/${field} answered ${response.status}`);
+    return data;
+  };
+}

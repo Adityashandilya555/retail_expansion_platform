@@ -226,9 +226,11 @@ def leaves(cond: Condition) -> list[Condition]:
     return [cond]
 
 
-def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | None:
+def value_problem(c: FieldCondition, ftype: str, options: list[str] | None) -> str | None:
     """Why `c.value` doesn't suit op `c.op` on a field of type `ftype`, or None. A `{field}`
-    value is checked by the caller (it needs the other field)."""
+    value is checked by the caller (it needs the other field). `options` None: a select whose
+    options come from a data list (`options_from`, S3-56 review), which change with no publish,
+    so any text is a possible option."""
     op, x = c.op, c.value
     if op in NO_VALUE:
         return None if x is None else f"'{op}' takes no value"
@@ -259,7 +261,7 @@ def value_problem(c: FieldCondition, ftype: str, options: list[str]) -> str | No
     if op in CHOICES and (not isinstance(x, list) or not x):
         return f"'{op}' needs a list of options"
     for w in wanted:
-        if not isinstance(w, str) or w not in options:
+        if not isinstance(w, str) or (options is not None and w not in options):
             return f"{w!r} is not an option of this field"
     return None
 

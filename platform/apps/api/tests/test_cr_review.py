@@ -251,6 +251,8 @@ def applies_state_and_district() -> tuple[Any, ...]:
         "validate": None,
         "visible_if": None,
         "required_if": None,
+        "lookup": None,
+        "options_from": None,
         "formula": "",
         "help": "",
     }

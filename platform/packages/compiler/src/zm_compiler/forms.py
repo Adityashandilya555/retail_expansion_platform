@@ -5,7 +5,7 @@
 from typing import Any
 
 from zm_compiler.release import FormSpec
-from zm_schema.models import FieldDef, Form, Outcome, WorkflowV1
+from zm_schema.models import FieldDef, Form, ListSource, Outcome, WorkflowV1
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _DATE = {"type": "string", "format": "date"}
@@ -65,8 +65,14 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
             "required": ["from", "to"],
             "additionalProperties": False,
         }
+    elif t == "select" and f.options_from:  # a list's rows: the API checks the id (S3-56)
+        s = {"type": "string"}
     elif t == "select":
         s = {"type": "string", "enum": opts}
+    elif t == "multi_select" and f.options_from:
+        s = {"type": "array", "items": {"type": "string"}, "uniqueItems": True}
+        if f.required:
+            s["minItems"] = 1
     elif t == "multi_select":
         s = {"type": "array", "items": {"enum": opts}, "uniqueItems": True}
         if f.required:  # a choice, not just the field present (S3-55)
@@ -113,6 +119,19 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         }
         if f.required:  # a required list has a row, not just the field present (#53 review)
             s["minItems"] = 1
+    elif t == "lookup":
+        # the pick (S3-56): `source` is `list:<key>` or `flow:<key>`, `id` a row id or a case code;
+        # the API checks it against the source and sets `label` and the fills itself
+        s = {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "id": {"type": "string", "minLength": 1},
+                "label": {"type": "string"},
+            },
+            "required": ["id"],
+            "additionalProperties": False,
+        }
     elif t == "document":
         s = {
             "type": "object",
@@ -143,6 +162,14 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         s["x-zm-formula"] = f.formula
     if f.options:
         s["x-zm-options"] = [o.model_dump(mode="json") for o in f.options]
+    if f.options_from:
+        s["x-zm-options-from"] = f.options_from.model_dump(mode="json")
+    if t == "lookup" and f.source is not None:
+        s["x-zm-lookup"] = {
+            "source": lookup_source(f),
+            "show": list(f.show),
+            "fills": [x.to for x in f.fills],
+        }
     # #221: checked by @zm/forms and the API (zm_schema.forms.rule_errors), not by the schema
     checks = f.validate_.model_dump(mode="json", exclude_none=True) if f.validate_ else None
     if t == "percent":
@@ -157,6 +184,12 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         if rule is not None:
             s[f"x-zm-{name}"] = rule.model_dump(mode="json", by_alias=True, exclude_none=True)
     return s
+
+
+def lookup_source(f: FieldDef) -> str:
+    """A lookup's source as its value names it: `list:<key>` or `flow:<key>` (S3-56)."""
+    src = f.source
+    return f"list:{src.list}" if isinstance(src, ListSource) else f"flow:{src.flow}"  # type: ignore[union-attr]
 
 
 def many_files(f: FieldDef) -> bool:

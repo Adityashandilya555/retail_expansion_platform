@@ -7,7 +7,7 @@ import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { notifyError, notifyInfo } from "@zm/ui";
 import { useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { fileApi, peopleLoader, useBlocksApi } from "./api";
+import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "./api";
 import type { AppUi } from "./registry";
 
 /** Extra `ZmForm` props are forwarded to the form over its own `files` and `loadPeople`. */
@@ -50,6 +50,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
   const fullScreen = useMatches({ base: true, sm: false });
   const files = useMemo(() => fileApi(api, { flow: flow.key }), [api, flow.key]); // no case yet: no versions
   const loadPeople = useMemo(() => peopleLoader(api, { flow: flow.key }), [api, flow.key]);
+  const loadPicks = useMemo(() => picksLoader(api, `start:${flow.key}`), [api, flow.key]);
   const start = flow.start_form;
   // the whole start form (fields and layout), not just its property names: a type, label or layout
   // change is a different form, and what was typed against the old one is not kept
@@ -124,6 +125,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
           caseLabel={flow.case_label}
           files={files}
           loadPeople={loadPeople}
+          loadPicks={loadPicks}
           {...form}
           schema={start.schema as FormSchema}
           layout={start.layout as ZmFormProps["layout"]}

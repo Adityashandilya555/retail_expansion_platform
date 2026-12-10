@@ -339,6 +339,16 @@ def test_sample_values_follow_the_field_types() -> None:
     assert preview.sample({"type": "number", "label": "Rent"}, 3) == 3
     assert preview.sample({"type": "text", "label": "City"}, 3) == "City 3"
     assert preview.sample({"type": "yes_no", "label": "Ok"}, 3) is True
+    # S3-56: a made-up pick, and a list-backed select's row text
+    assert preview.sample({"type": "lookup", "label": "Vendor"}, 2) == {
+        "id": "SAMPLE-2",
+        "label": "Vendor 2",
+    }
+    of = {"list": "cities", "label": "name"}
+    assert preview.sample({"type": "select", "label": "City", "options_from": of}, 2) == "City 2"
+    assert preview.sample({"type": "multi_select", "label": "Towns", "options_from": of}, 2) == [
+        "Towns 2"
+    ]
     options = [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
     assert preview.sample({"type": "select", "label": "S", "options": options}, 1) == "a"
     assert preview.sample({"type": "multi_select", "label": "S", "options": options}, 1) == ["a"]

@@ -61,6 +61,7 @@ FieldType = Literal[
     "computed",
     "document",
     "info",
+    "lookup",
 ]
 
 
@@ -1091,6 +1092,64 @@ class PickFrom(_Model):
     or_above: bool = True
 
 
+# ── data lists and lookups (S3-56) ──────────────────────────────────────────
+
+ListColumnType = Literal["text", "number", "currency", "date", "select", "yes_no", "user"]
+
+
+class ListColumn(_Model):
+    key: Id
+    label: Text
+    type: ListColumnType = "text"
+
+
+class DataList(_Model):
+    """Master data the client keeps (S3-56): its columns are config here, its rows are data in
+    `app.list_rows`, edited by the client admin on the Lists page, so a new row needs no publish."""
+
+    key: Id
+    label: Text
+    columns: list[ListColumn] = Field(min_length=1)
+
+
+class ListSource(_Model):
+    list: str
+    """A `lists` key: the pick is one of its active rows."""
+
+
+CaseState = Literal["open", "completed", "closed", "withdrawn"]
+"""A case's state as its `case_status` says, as the cases list reads it (S3-56 review): `open`
+while it runs (on hold too), `completed` once its last stage is done, `closed` when a stage or an
+approval closed it (`@close`, a rejection), `withdrawn` when its initiator withdrew it (its own
+state, as on the cases list: a lookup to onboarded vendors asks for `completed` only)."""
+
+
+class FlowSource(_Model):
+    flow: str
+    """A flow key: the pick is one of its cases."""
+    status: list[CaseState] = Field(default=["open", "completed"], min_length=1)
+    """The states a picked case may be in (`CaseState`); open and completed by default."""
+    where: Condition | None = None
+    """Only cases whose values pass this (the source flow's fields)."""
+
+
+class Fill(_Model):
+    from_: str = Field(alias="from")
+    """A column of the list, or a field of the flow (`code` for the case code)."""
+    to: str
+    """A field of this form: the picked record's value is copied into it at submit."""
+
+
+class OptionsFrom(_Model):
+    """A `select` or `multi_select` whose options are a list's active rows (S3-56): they change
+    with the list, with no publish."""
+
+    list: str
+    label: str
+    """The column each option shows; it is also what the field stores (a snapshot, as a fixed
+    option's id), and the API checks it against the list's active rows at submit."""
+
+
 class FieldDef(_Model):
     type: FieldType
     label: Text
@@ -1125,6 +1184,18 @@ class FieldDef(_Model):
     help: HelpText | None = None
     """Guidance shown under the field's input; an `info` field's body (S3-55). Light formatting:
     paragraphs (a blank line), `**bold**`, `[links](https://...)` and `- ` bullets."""
+    source: ListSource | FlowSource | None = None
+    """lookup: where the pick comes from, a list's rows or a flow's cases (S3-56)."""
+    show: list[str] = []
+    """lookup: the picker's columns (list columns or flow fields, `code` for the case code); the
+    first is the pick's label."""
+    fills: list[Fill] = []
+    """lookup: values copied from the picked record into this form's fields at submit: a
+    snapshot, so the case keeps what it was decided with."""
+    allow_self: bool = False
+    """lookup: may pick a case of the flow the field is used in."""
+    options_from: OptionsFrom | None = None
+    """select, multi_select: options from a list's active rows instead of `options` (S3-56)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -1329,6 +1400,8 @@ class WorkflowV1(_Model):
     """Over whose cases the client's KPIs are counted (S3-41); absent: `viewer`. A KPI's own
     `scope` wins."""
     date_rules: list[DateRule] = []
+    lists: list[DataList] = []
+    """Master data lists (S3-56): their columns; their rows are the client's data."""
     rules: dict[Id, RuleTable] = {}
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
     events: list[EventDef] = []

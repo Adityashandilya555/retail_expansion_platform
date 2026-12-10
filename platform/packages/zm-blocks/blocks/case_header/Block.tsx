@@ -350,7 +350,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                     </Text>
                     <Group component="dd" gap={4} m={0} wrap="nowrap">
                       <Text size="sm" component="div">
-                        <FieldValue flow={flow} field={key} value={c.fields[key]} />
+                        <FieldValue flow={flow} field={key} value={c.fields[key]} caseCode={c.code} />
                       </Text>
                       <FieldHistory code={c.code} field={key} label={label} flow={flow} />
                     </Group>

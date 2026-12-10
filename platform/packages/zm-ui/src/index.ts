@@ -4,7 +4,7 @@
 export { AppFrame, type NavItem } from "./AppFrame";
 export { AccentSwatches, AppearanceMenu, accentLabel } from "./AppearanceMenu";
 export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
-export { DataTable, type Column } from "./DataTable";
+export { DataTable, type Column, type Paging, type Selection } from "./DataTable";
 export { InviteLink } from "./InviteLink";
 export { BrandImage, BrandMark, FILLER_SEEDS, Monogram, initials, type BrandLook } from "./Monogram";
 export { MotionScope, motionOff, prefersReducedMotion, useMotionLevel, useViewTransition } from "./motion";

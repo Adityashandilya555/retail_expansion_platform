@@ -161,7 +161,7 @@ def _cell_problem(
     if cell.op == "any":
         return None if cell.value is None else "'any' takes no value"
     f = fields[key]
-    options = [o.id for o in f.options or []]
+    options = None if f.options_from is not None else [o.id for o in f.options or []]
     c = FieldCondition(field=key, op=cell.op, value=cell.value)
     if bad := value_problem(c, ftype, options):
         return bad

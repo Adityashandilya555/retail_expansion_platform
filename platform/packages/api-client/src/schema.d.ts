@@ -110,6 +110,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/lists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Lists
+         * @description The active release's lists, with how many rows each offers.
+         */
+        get: operations["get_lists_app_admin_lists_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/lists/{key}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deactivate
+         * @description Deactivate the rows picked on the Lists page together (or, with `active`, bring them
+         *     back): exactly those of this list, never another's.
+         */
+        post: operations["deactivate_app_admin_lists__key__deactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/lists/{key}/rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Rows
+         * @description A page of the list's rows (50), in label order: its active rows, or its deactivated ones.
+         */
+        get: operations["get_rows_app_admin_lists__key__rows_get"];
+        put?: never;
+        /** Add Row */
+        post: operations["add_row_app_admin_lists__key__rows_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/lists/{key}/rows/{row_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Row
+         * @description Change a row's values (every value, replaced) or bring it back. A case that picked it keeps
+         *     the values it copied then; "Current values" on the case shows the new ones.
+         */
+        patch: operations["update_row_app_admin_lists__key__rows__row_id__patch"];
+        trace?: never;
+    };
     "/app/admin/roles": {
         parameters: {
             query?: never;
@@ -614,6 +697,49 @@ export interface paths {
          *     as its case list is.
          */
         get: operations["get_kpis_app_kpis_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/lookups/{field}/current/{record_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Current
+         * @description A picked record as it is now, beside the snapshot of the case `case` (its code), which
+         *     must hold this pick and be one the user may see.
+         */
+        get: operations["get_current_app_lookups__field__current__record_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/lookups/{form_key}/{field}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Picks
+         * @description What a lookup (or a list-backed select) on the form may pick: its `show` columns only.
+         *     A start form (`start:<flow>`) of a flow the user may start, or the form of the open task
+         *     `task_id` they may submit; 404 for any other form, and for a field hidden from them.
+         */
+        get: operations["get_picks_app_lookups__form_key___field__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2874,7 +3000,7 @@ export interface components {
         /** ChangeTargets */
         ChangeTargets: {
             /** Field Types */
-            field_types: ("text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info")[];
+            field_types: ("text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info" | "lookup")[];
             /** Forms */
             forms: components["schemas"]["TargetForm"][];
         };
@@ -2992,6 +3118,15 @@ export interface components {
              */
             status: "new" | "provisioning" | "ready" | "failed" | "suspended";
             users: components["schemas"]["UserCounts"] | null;
+        };
+        /** ColumnOut */
+        ColumnOut: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Type */
+            type: string;
         };
         /** CommentEdit */
         CommentEdit: {
@@ -3132,6 +3267,30 @@ export interface components {
              * @description Set when `already_ran` isn't empty.
              */
             warning: string | null;
+        };
+        /** Count */
+        Count: {
+            /** Count */
+            count: number;
+        };
+        /** Current */
+        Current: {
+            /** Columns */
+            columns: {
+                [key: string]: unknown;
+            };
+            /** May Open */
+            may_open: boolean;
+        };
+        /** Deactivate */
+        Deactivate: {
+            /**
+             * Active
+             * @default false
+             */
+            active: boolean;
+            /** Ids */
+            ids: string[];
         };
         /** DecisionOut */
         DecisionOut: {
@@ -3863,6 +4022,17 @@ export interface components {
              */
             step: string;
         };
+        /** ListOut */
+        ListOut: {
+            /** Active Rows */
+            active_rows: number;
+            /** Columns */
+            columns: components["schemas"]["ColumnOut"][];
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -3993,7 +4163,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info";
+            type: "text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info" | "lookup";
         };
         /** NewOwnerToken */
         NewOwnerToken: {
@@ -4168,6 +4338,24 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /** Pick */
+        Pick: {
+            /** Columns */
+            columns: {
+                [key: string]: unknown;
+            };
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+        };
+        /** Picks */
+        Picks: {
+            /** Items */
+            items: components["schemas"]["Pick"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /**
          * Preferences
@@ -4576,6 +4764,52 @@ export interface components {
             key: string;
             /** Name */
             name: string;
+        };
+        /** RowIn */
+        RowIn: {
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /** RowOut */
+        RowOut: {
+            /** Active */
+            active: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Values */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /** RowPatch */
+        RowPatch: {
+            /** Active */
+            active?: boolean | null;
+            /** Values */
+            values?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** RowsOut */
+        RowsOut: {
+            /** Page */
+            page: number;
+            /** Per Page */
+            per_page: number;
+            /** Rows */
+            rows: components["schemas"]["RowOut"][];
+            /** Total */
+            total: number;
         };
         /** RunningOut */
         RunningOut: {
@@ -5438,6 +5672,176 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Department"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_lists_app_admin_lists_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deactivate_app_admin_lists__key__deactivate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Deactivate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Count"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_rows_app_admin_lists__key__rows_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                q?: string;
+                inactive?: boolean;
+            };
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowsOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_row_app_admin_lists__key__rows_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RowIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_row_app_admin_lists__key__rows__row_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RowPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -6330,6 +6734,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KpiValue"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_current_app_lookups__field__current__record_id__get: {
+        parameters: {
+            query: {
+                case: string;
+            };
+            header?: never;
+            path: {
+                field: string;
+                record_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Current"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_picks_app_lookups__form_key___field__get: {
+        parameters: {
+            query?: {
+                q?: string;
+                cursor?: string | null;
+                task_id?: string | null;
+            };
+            header?: never;
+            path: {
+                form_key: string;
+                field: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Picks"];
                 };
             };
             /** @description Problem details (RFC 9457) */
