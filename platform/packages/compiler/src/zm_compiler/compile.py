@@ -14,9 +14,9 @@ from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
-from zm_schema.approvals import step_ids, up_var
+from zm_schema.approvals import manager_var, step_ids, up_var
 from zm_schema.blocks import count_var
-from zm_schema.groups import level_groups
+from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
     Condition,
@@ -30,10 +30,12 @@ from zm_schema.models import (
     InitiatorPerformer,
     LegacyRule,
     LevelPerformer,
+    ManagerApprover,
     Outcome,
     Parallel,
     PeopleFromFieldPerformer,
     PriorityRule,
+    RegionApprover,
     RejectTo,
     RelativeApprover,
     RolePerformer,
@@ -250,6 +252,8 @@ class _Compiler:
                             add(name)
                     if isinstance(step.approver, FieldApprover):
                         add(step.approver.from_field)
+                    if isinstance(step.approver, RegionApprover):  # issue 256: in the group
+                        add(step.approver.region_from)
             for item, _, _ in stage_items(stage.tasks, "", Place(())):
                 for b in item.branches if isinstance(item, Decision) else []:  # #215
                     for name in fields_read(b.when):
@@ -314,8 +318,10 @@ class _Compiler:
                 raise CompileError(f"escalation group {group!r} of {tid} is not allowed")
             return "group", group
 
-        targets = [target(e.to) for e in sla.escalate]
-        for i, e in enumerate(sla.escalate):
+        # issue 256: the worker adds the holder's manager; nothing for the engine to time
+        escalate = [e for e in sla.escalate if e.to != "holders_manager"]
+        targets = [target(e.to) for e in escalate]
+        for i, e in enumerate(escalate):
             eid, (kind, who) = f"{tid}_esc{i}", targets[i]
             if e.action == "reassign":
                 # the task is the target's alone: no assignee, and none of the links it has by
@@ -324,7 +330,7 @@ class _Compiler:
                 mine = duration_seconds(e.after)
                 gone = [("group", g) for g in groups] + [
                     targets[j]
-                    for j, other in enumerate(sla.escalate)
+                    for j, other in enumerate(escalate)
                     if j != i and duration_seconds(other.after) <= mine
                 ]
                 links = [x for k, x in enumerate(gone) if x != (kind, who) and x not in gone[:k]]
@@ -988,6 +994,40 @@ class _Compiler:
             label = self.wf.fields[a.from_field].label
             who = a.from_field if any(e in label for e in ("${", "#{")) else label
             return f"{t.name}: approval by {who}", {"assignee": f"${{{a.from_field}}}"}
+        if isinstance(a, ManagerApprover):  # issue 256: the person the API looked up
+            var = manager_var(a.manager_of, a.up)
+            if not FIELD_KEY.fullmatch(var):
+                raise CompileError(f"manager variable {var!r} of {t.id} is not allowed")
+            who = (
+                "the initiator"
+                if a.manager_of == "initiator"
+                else self.wf.fields[a.manager_of].label
+            )
+            if any(e in who for e in ("${", "#{")):
+                who = a.manager_of
+            boss = "manager" if a.up == 1 else "manager's manager"
+            name = f"{t.name}: approval by the {boss} of {who}"
+            if a.fallback is None:
+                return name, {"users": f"${{{var}}}"}
+            group = group_id(a.fallback.department, a.fallback.level)
+            if not GROUP_ID.fullmatch(group):
+                raise CompileError(f"fallback group {group!r} of {t.id} is not allowed")
+            # no manager: the API set the variable to '', and the fallback level gets the step
+            return name, {
+                "task_listeners": [
+                    (
+                        "create",
+                        f"${{{var} != '' ? task.addCandidateUser({var})"
+                        f" : task.addCandidateGroup('{group}')}}",
+                    )
+                ]
+            }
+        if isinstance(a, RegionApprover):  # issue 256: the region's group, from the case
+            if not FIELD_KEY.fullmatch(a.region_from):
+                raise CompileError(f"region field {a.region_from!r} of {t.id} is not a field key")
+            dept = next(d for d in self.wf.org.departments if d.key == a.department)
+            group = region_group(a.department, a.level, f"${{{a.region_from}}}")
+            return f"{t.name}: {dept.name} L{a.level} approval (by region)", {"groups": group}
         if isinstance(a, RuleApprover):  # #228: the group the table gave, set by its rule step
             table = self.wf.rules[a.rule]
             row = default_row(table)
@@ -1244,6 +1284,12 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         for lv in sorted(d.levels, key=lambda lv: lv.n)
     ]
     groups += [Group(role_group(r.key), r.name) for r in wf.org.roles]
+    groups += [  # issue 256: only when the client set regions
+        Group(region_group(d.key, lv.n, rg.key), f"{d.name} L{lv.n} · {lv.name} · {rg.name}")
+        for d in wf.org.departments
+        for lv in sorted(d.levels, key=lambda lv: lv.n)
+        for rg in wf.org.regions
+    ]
     return Release(
         bpmn=bpmn,
         forms=c.forms,

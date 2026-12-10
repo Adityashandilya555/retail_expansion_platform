@@ -20,12 +20,12 @@ def case(cid: str) -> ev.Case:
 
 
 def test_the_cases_cover_the_areas_the_issue_names() -> None:
-    assert [int(c.id[:2]) for c in CASES] == list(range(1, 33))
+    assert [int(c.id[:2]) for c in CASES] == list(range(1, 34))
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 5,
         "flow": 8,
-        "approvals": 4,
+        "approvals": 5,
         "forms": 6,
         "ui": 3,
         "templates": 2,
@@ -101,7 +101,7 @@ def test_a_task_dropped_by_any_tool_fails_a_case_that_keeps_tasks() -> None:
 
 def test_every_case_that_forbids_remove_task_keeps_tasks() -> None:
     forbidding = [c.id for c in CASES if "remove_task" in c.forbid]
-    assert len(forbidding) == 10 and all(case(cid).keep_tasks for cid in forbidding)
+    assert len(forbidding) == 11 and all(case(cid).keep_tasks for cid in forbidding)
 
 
 def test_step_ids_walk_decisions_lanes_sub_flows_and_start_case_steps() -> None:

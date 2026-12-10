@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import delegation, releases, secrets
+from zm_api import approvals, delegation, releases, secrets
 from zm_api.auth import Membership, _sha
 from zm_api.context import (
     ClientContext,
@@ -40,7 +40,8 @@ from zm_api.context import (
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_api.users import sync_user
-from zm_schema.models import Department, Role
+from zm_schema import approvals as policy
+from zm_schema.models import Department, Region, Role
 
 Status = Literal["invited", "active", "deactivated"]
 Email = Annotated[
@@ -64,6 +65,8 @@ class UserPatch(BaseModel):
     """Replaces every membership; leave out to keep them."""
     roles: list[str] | None = None
     """Replaces the roles held (keys of the active release's `org.roles`); leave out to keep."""
+    reports_to: UUID | None = None
+    """Issue 256: the person's reporting manager; null clears it, leave out to keep."""
     status: Literal["active", "deactivated"] | None = None
     open_steps: Literal["group"] | UUID | None = None
     """Deactivating: where the person's open steps go, back to their group (`group`, the default)
@@ -79,6 +82,8 @@ class UserOut(BaseModel):
     is_client_admin: bool
     memberships: list[Membership]
     roles: list[str]
+    reports_to: UUID | None = None
+    """Issue 256: their reporting manager, or null."""
     created_at: datetime
 
 
@@ -98,9 +103,10 @@ NO_STORE: dict[int | str, dict[str, Any]] = {
 
 
 _USERS = (
-    "select u.id, u.email, u.name, u.status, u.is_client_admin, u.created_at,"
+    "select u.id, u.email, u.name, u.status, u.is_client_admin, u.created_at, u.reports_to,"
     " coalesce(jsonb_agg(jsonb_build_object('department', m.department, 'level', m.level,"
-    " 'scope', m.scope) order by m.department) filter (where m.user_id is not null), '[]')"
+    " 'scope', m.scope, 'region', m.region) order by m.department)"
+    " filter (where m.user_id is not null), '[]')"
     " as memberships, coalesce((select array_agg(h.role order by h.role) from app.role_holders h"
     " where h.user_id = u.id), '{}') as roles"
     " from app.users u left join app.memberships m on m.user_id = u.id"
@@ -130,10 +136,21 @@ async def departments(conn: AsyncConnection) -> list[Department]:
     return [Department.model_validate(d) for d in org]
 
 
-def membership_errors(org: list[Department], memberships: list[Membership]) -> list[FieldError]:
+def membership_errors(
+    org: list[Department], memberships: list[Membership], regions: list[Region] | None = None
+) -> list[FieldError]:
     levels = {d.key: {lv.n for lv in d.levels} for d in org}
+    keys = {r.key for r in regions or []}
     errors, seen = [], set()
     for i, m in enumerate(memberships):
+        if m.region is not None and m.region not in keys:  # issue 256
+            message = (
+                f"{m.region} isn't a region in the published release"
+                if keys
+                else "This client has no regions"
+            )
+            errors.append(FieldError(path=f"/memberships/{i}/region", message=message))
+            continue
         if m.department not in levels:
             message = f"{m.department} isn't a department in the published release"
         elif m.level not in levels[m.department]:
@@ -147,19 +164,65 @@ def membership_errors(org: list[Department], memberships: list[Membership]) -> l
     return errors
 
 
+async def regions_of_release(conn: AsyncConnection) -> list[Region]:
+    """Issue 256: the active release's regions; none unless the client set them."""
+    release = await releases.active_release(conn)
+    org = release.workflow["org"].get("regions", []) if release else []
+    return [Region.model_validate(r) for r in org]
+
+
 async def _set_memberships(conn: AsyncConnection, user_id: UUID, ms: list[Membership]) -> None:
-    errors = membership_errors(await departments(conn), ms)
+    errors = membership_errors(await departments(conn), ms, await regions_of_release(conn))
     if errors:
         raise UnprocessableContent("Some memberships are not valid", errors=errors)
     await conn.execute(text("delete from app.memberships where user_id = :id"), {"id": user_id})
     for m in ms:
         await conn.execute(
             text(
-                "insert into app.memberships (user_id, department, level, scope)"
-                " values (:id, :d, :l, :s)"
+                "insert into app.memberships (user_id, department, level, scope, region)"
+                " values (:id, :d, :l, :s, :r)"
             ),
-            {"id": user_id, "d": m.department, "l": m.level, "s": m.scope},
+            {"id": user_id, "d": m.department, "l": m.level, "s": m.scope, "r": m.region},
         )
+
+
+NOT_OWN_MANAGER = "Someone can't be their own manager"
+
+
+async def _set_manager(conn: AsyncConnection, user_id: UUID, manager: UUID | None) -> None:
+    """Issue 256: one of the client's people, never the person, and no loop back to them."""
+    path = "/reports_to"
+    if manager is not None:
+        if manager == user_id:
+            raise UnprocessableContent(
+                NOT_OWN_MANAGER, errors=[FieldError(path=path, message=NOT_OWN_MANAGER)]
+            )
+        # the manager's own chain upward: it must not come back to the person
+        chain = (
+            (
+                await conn.execute(
+                    text(
+                        "with recursive up(id, reports_to, depth) as ("
+                        " select id, reports_to, 0 from app.users where id = :m and not is_system"
+                        " union all select u.id, u.reports_to, up.depth + 1 from app.users u"
+                        " join up on u.id = up.reports_to where up.depth < 50)"
+                        " select id from up"
+                    ),
+                    {"m": manager},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not chain:
+            msg = "No such person"
+            raise UnprocessableContent(msg, errors=[FieldError(path=path, message=msg)])
+        if user_id in chain:
+            msg = "That manager reports to this person: managers can't go round in a loop"
+            raise UnprocessableContent(msg, errors=[FieldError(path=path, message=msg)])
+    await conn.execute(
+        text("update app.users set reports_to = :m where id = :id"), {"m": manager, "id": user_id}
+    )
 
 
 async def roles_of_release(conn: AsyncConnection) -> list[Role]:
@@ -346,6 +409,8 @@ async def update_user(
             await _set_memberships(conn, user_id, body.memberships)
         if body.roles is not None:
             await _set_roles(conn, user_id, body.roles)
+        if "reports_to" in body.model_fields_set:
+            await _set_manager(conn, user_id, body.reports_to)
         if body.status == "deactivated":
             await conn.execute(
                 text("update app.users set status = 'deactivated' where id = :id"), {"id": user_id}
@@ -386,6 +451,44 @@ async def list_roles(ctx: ClientCtx) -> list[Role]:
     """What `roles` may name: the active release's roles."""
     async with ctx.db.connect() as conn:
         return await roles_of_release(conn)
+
+
+class PeopleSettings(BaseModel):
+    """Issue 256: what People shows beyond departments and roles."""
+
+    regions: list[Region]
+    """The published `org.regions`: the Region column shows only when there are some."""
+    uses_managers: bool
+    """A published flow has a `manager_of` approver."""
+    without_manager: int
+    """Active people with no manager set, counted only when `uses_managers`."""
+
+
+def uses_managers(workflow: Any) -> bool:
+    return any(
+        "manager_of" in policy.approver(link)
+        for t, _ in approvals._tasks(workflow)
+        for link in (t.get("approval") or {}).get("chain", [])
+    )
+
+
+@routes.get("/people-settings")
+async def people_settings(ctx: ClientCtx) -> PeopleSettings:
+    async with ctx.db.connect() as conn:
+        release = await releases.active_release(conn)
+        regions = await regions_of_release(conn)
+        used = release is not None and uses_managers(release.workflow)
+        count = 0
+        if used:
+            count = (
+                await conn.execute(
+                    text(
+                        "select count(*) from app.users where status = 'active'"
+                        " and not is_system and reports_to is null"
+                    )
+                )
+            ).scalar_one()
+    return PeopleSettings(regions=regions, uses_managers=used, without_manager=count)
 
 
 # --- out of office: /app/people/{id}/away ------------------------------------------------------

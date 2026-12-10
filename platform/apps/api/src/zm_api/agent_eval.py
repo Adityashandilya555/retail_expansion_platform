@@ -269,6 +269,12 @@ def _approver(link: Doc) -> str:
         return f"{a['relative']}+{a.get('up')}"
     if "from_field" in a:
         return f"field:{a['from_field']}"
+    if "rule" in a:  # issue 256's region recipe: a rule table picks the role
+        return "rule"
+    if "manager_of" in a:  # issue 256
+        return f"manager:{a['manager_of']}+{a.get('up', 1)}"
+    if "region_from" in a:  # issue 256
+        return f"{a.get('department')}:{a.get('level')}@{a['region_from']}"
     return f"{a.get('department')}:{a.get('level')}"
 
 

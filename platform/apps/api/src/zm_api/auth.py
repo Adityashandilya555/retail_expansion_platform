@@ -136,6 +136,8 @@ class Membership(BaseModel):
     department: str
     level: int
     scope: Literal["own", "department", "all"]
+    region: str | None = None
+    """Issue 256: a key of the published `org.regions`; only when the client set regions."""
 
 
 class ClientInfo(BaseModel):

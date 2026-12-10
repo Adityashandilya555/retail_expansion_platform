@@ -13,6 +13,10 @@ import zm_worker.__main__ as worker_main
 from zm_worker import reconcile, storage_cleanup
 
 
+async def _no_escalations(ctx: object) -> Counter[str]:
+    return Counter()  # issue 256's manager escalation has its own tests
+
+
 @pytest.fixture
 def ticks(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     calls: list[float] = []
@@ -123,6 +127,7 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(reconcile.notify, "send", fake_notify)
     monkeypatch.setattr(reconcile.reminders, "send", fake_reminders)
+    monkeypatch.setattr(reconcile.reminders, "escalate_to_managers", _no_escalations)
     return seen
 
 
@@ -207,6 +212,7 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
         return Counter()  # reminders have their own tests
 
     monkeypatch.setattr(reconcile.reminders, "send", no_reminders)
+    monkeypatch.setattr(reconcile.reminders, "escalate_to_managers", _no_escalations)
 
     out = asyncio.run(reconcile.reconcile_all())
     assert out == {"pilot": Counter(sent=2), "qsr": Counter(mirrored=1)}

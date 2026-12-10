@@ -125,6 +125,16 @@ def approver_name(
     rules: Mapping[str, str] | None = None,
 ) -> str:
     a = policy.approver(link)
+    if "manager_of" in a:  # issue 256
+        whose = (
+            "the initiator"
+            if a["manager_of"] == "initiator"
+            else fields.get(a["manager_of"], a["manager_of"])
+        )
+        return f"Manager of {whose}" if a.get("up", 1) == 1 else f"Manager's manager of {whose}"
+    if "region_from" in a:  # issue 256
+        name = names.get(a["department"], a["department"])
+        return f"{name} L{a['level']} of the {fields.get(a['region_from'], a['region_from'])}"
     if "department" in a:
         return f"{names.get(a['department'], a['department'])} L{a['level']}"
     if "relative" in a:
