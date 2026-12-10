@@ -30,6 +30,7 @@ from zm_api import approvals, hooks, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
 from zm_schema.blocks import stage_steps, tasks_in
 
@@ -222,7 +223,10 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         for t in tasks._flow_tasks(flow):
             if t["id"] == task_def_key:
                 return t["name"]
-    return task_def_key
+        for b in flow.get("broadcasts") or []:  # issue 248
+            if b["step"]["id"] == task_def_key:
+                return str(b["step"]["name"])
+    return "Escalation" if task_def_key == ESCALATION_TASK else task_def_key
 
 
 # --- reads -----------------------------------------------------------------------------------
@@ -861,6 +865,8 @@ class OpenTask:
     can_reassign: bool = False
     item: str | None = None
     """Inside a for-each block, the item it is for (issue 218)."""
+    can_escalate: bool = False
+    """The flow lets its steps be escalated by hand and the case is open (issue 248)."""
 
 
 @dataclass
@@ -894,6 +900,8 @@ EventKind = Literal[
     "withdrawn",
     "held",
     "resumed",
+    "escalated",
+    "broadcast",
 ]
 
 
@@ -924,6 +932,8 @@ class Event:
     new: Any = None
     outcome: str | None = None
     """`sla_breach` (#219): what the breach did: `approve`, `reject`, `send_back`, `close_case`."""
+    # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason;
+    # `broadcast` names the broadcast in `label` and the stage it opened in
 
 
 def events(
@@ -1349,6 +1359,27 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        escalations = (
+            await conn.execute(
+                text(
+                    "select e.stage, e.task_def_key, e.target_label, e.reason, e.by_user, e.at,"
+                    " b.name as by_name from app.case_escalations e"
+                    " left join app.users b on b.id = e.by_user"
+                    " where e.case_id = :c order by e.at, e.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
+        broadcasts = (
+            await conn.execute(
+                text(
+                    "select r.label, r.stage, r.by_user, r.by_kind, r.at, b.name as by_name"
+                    " from app.case_broadcasts r left join app.users b on b.id = r.by_user"
+                    " where r.case_id = :c order by r.at, r.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         repairs = (
             await conn.execute(
                 text(
@@ -1441,6 +1472,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
             and _assigned_from(flow_def, t) not in hidden,
             t.item,
+            row.status == "open"
+            and not row.on_hold
+            and bool(flow_def.get("escalate_to"))
+            and (t.form_key or "") != f"zm:{ESCALATION_TASK}",
         )
         for t in seen.values()
     ]
@@ -1531,6 +1566,31 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=c.reason,
                 )
                 for c in controls
+            ]
+            + [
+                Event(
+                    "escalated",
+                    e.at,
+                    stage=e.stage,
+                    task=e.task_def_key,
+                    task_name=task_name(workflow, e.task_def_key),
+                    by=e.by_user,
+                    by_name=e.by_name,
+                    reason=e.reason,
+                    to_name=e.target_label,
+                )
+                for e in escalations
+            ]
+            + [
+                Event(
+                    "broadcast",
+                    b.at,
+                    stage=b.stage,
+                    by=b.by_user,
+                    by_name=b.by_name or ("Owner" if b.by_kind == "owner" else None),
+                    label=b.label,
+                )
+                for b in broadcasts
             ]
             + [
                 Event(

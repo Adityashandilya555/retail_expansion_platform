@@ -363,6 +363,9 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
                 return stage
             if wait != task_def_key and any(i.get("id") == wait for i in steps_in(stage["tasks"])):
                 return stage
+        for b in flow.get("broadcasts") or []:  # issue 248: its step, in the first listed stage
+            if b["step"]["id"] == task_id:
+                return next((s for s in flow["stages"] if s["key"] in b["stages"]), None)
     return None
 
 

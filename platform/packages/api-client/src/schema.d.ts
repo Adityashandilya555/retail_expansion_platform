@@ -4,6 +4,109 @@
  */
 
 export interface paths {
+    "/app/admin/broadcasts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Broadcasts
+         * @description The live release's broadcasts.
+         */
+        get: operations["get_broadcasts_app_admin_broadcasts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/broadcasts/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Broadcast
+         * @description Send broadcast `key` of the filter's flow: its step opens in each selected case that is in
+         *     one of its stages. No stage and no fields: every such case.
+         */
+        post: operations["post_broadcast_app_admin_broadcasts__key__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/bulk/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Bulk Hold
+         * @description Put every case the filter selects on hold, with the reason each case shows (issue 248).
+         *     Their tasks can't be submitted until resumed. Client admins only.
+         */
+        post: operations["post_bulk_hold_app_admin_bulk_hold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/bulk/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Bulk Resume
+         * @description Resume every held case the filter selects, with a reason. Client admins only.
+         */
+        post: operations["post_bulk_resume_app_admin_bulk_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/bulk/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Select
+         * @description The cases a filter selects by flow and start fields (the stage is applied when acting):
+         *     what the client admin checks before a bulk action. 422 at an unknown stage or field.
+         */
+        post: operations["post_select_app_admin_bulk_select_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/change-requests": {
         parameters: {
             query?: never;
@@ -1020,6 +1123,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/tasks/{task_id}/escalate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Targets
+         * @description Who the open step may be escalated to (issue 248). 403 when its flow allows none.
+         */
+        get: operations["get_targets_app_tasks__task_id__escalate_get"];
+        put?: never;
+        /**
+         * Post Escalate
+         * @description Escalate the open step with a reason: the target gets an "Escalation" task, and the step
+         *     stays open with its assignee. 403 when the flow allows no escalation, 422 at `target` for a
+         *     target the flow doesn't list (or `next_level` with no level above), 409 when the case is on
+         *     hold or the step's stage takes no escalation.
+         */
+        post: operations["post_escalate_app_tasks__task_id__escalate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/{task_id}/escalation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Escalation
+         * @description An escalation task's context: the step, who raised it and why. 404 for another task.
+         */
+        get: operations["get_escalation_app_tasks__task_id__escalation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/tasks/{task_id}/follow-up": {
         parameters: {
             query?: never;
@@ -1580,6 +1730,46 @@ export interface paths {
          *     `error {message}` events, then `done {usage}`.
          */
         post: operations["send_message_owner_clients__client_id__agent_conversations__conversation_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/broadcasts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Owner Broadcasts
+         * @description The client's live release's broadcasts (the console).
+         */
+        get: operations["owner_broadcasts_owner_clients__client_id__broadcasts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/broadcasts/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Broadcast
+         * @description Send a broadcast from the console; each case's activity names the owner.
+         */
+        post: operations["owner_broadcast_owner_clients__client_id__broadcasts__key__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2608,6 +2798,59 @@ export interface components {
             /** Seed */
             seed: string;
         };
+        /** BroadcastDef */
+        BroadcastDef: {
+            /** Flow */
+            flow: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Stages */
+            stages: string[];
+        };
+        /** BroadcastOut */
+        BroadcastOut: {
+            /** Broadcast */
+            broadcast: string;
+            /**
+             * Cases
+             * @description The cases whose stage took the step.
+             */
+            cases: string[];
+        };
+        /** BulkIn */
+        BulkIn: {
+            filter: components["schemas"]["CaseFilter"];
+            /**
+             * Reason
+             * @description Each case's activity shows it.
+             */
+            reason: string;
+        };
+        /** BulkOut */
+        BulkOut: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "hold" | "resume";
+            /**
+             * Batch Id
+             * @description The engine's batch: the cases change once its jobs ran.
+             */
+            batch_id?: string | null;
+            /**
+             * Cases
+             * @description The cases held (or resumed).
+             */
+            cases: string[];
+            /**
+             * Skipped
+             * @default []
+             */
+            skipped: components["schemas"]["Skipped"][];
+        };
         /** CancelOut */
         CancelOut: {
             /** Name */
@@ -2781,6 +3024,24 @@ export interface components {
              * @default false
              */
             withdraw_reason_required: boolean;
+        };
+        /** CaseFilter */
+        CaseFilter: {
+            /**
+             * Fields
+             * @description Start-form field → the value the case recorded, e.g. `{"city": "Bengaluru"}`.
+             * @default {}
+             */
+            fields: {
+                [key: string]: string | number | boolean;
+            };
+            /** Flow */
+            flow: string;
+            /**
+             * Stage
+             * @description One of the flow's own stages: only cases in it now.
+             */
+            stage?: string | null;
         };
         /** CaseIn */
         CaseIn: {
@@ -3495,6 +3756,63 @@ export interface components {
              */
             resource: string;
         };
+        /** EscalateIn */
+        EscalateIn: {
+            /**
+             * Reason
+             * @description Why: the target sees it on the escalation task, and the case's activity shows it.
+             */
+            reason: string;
+            /**
+             * Target
+             * @description One of the flow's `escalate_to` entries: `next_level`, a department level, or a role.
+             */
+            target: "next_level" | components["schemas"]["LevelTarget"] | components["schemas"]["RoleTarget"];
+        };
+        /** EscalateOut */
+        EscalateOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Target Label */
+            target_label: string;
+            /**
+             * Task Id
+             * @description The escalation task the target got; null if the engine didn't list it yet.
+             */
+            task_id: string | null;
+        };
+        /**
+         * EscalationOut
+         * @description An escalation task's context: the step it was raised on, by whom and why.
+         */
+        EscalationOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /** Case Code */
+            case_code: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Step
+             * @description The escalated step's name.
+             */
+            step: string;
+            /** Target Label */
+            target_label: string;
+        };
         /** EventOut */
         EventOut: {
             /**
@@ -3529,7 +3847,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -4002,6 +4320,13 @@ export interface components {
              */
             scope: "own" | "department" | "all";
         };
+        /** LevelTarget */
+        LevelTarget: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+        };
         /** LinkedCase */
         LinkedCase: {
             /** Code */
@@ -4214,6 +4539,12 @@ export interface components {
              * @description The user may submit it (else they see it as their department's lead).
              */
             can_act: boolean;
+            /**
+             * Can Escalate
+             * @description The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`.
+             * @default false
+             */
+            can_escalate: boolean;
             /**
              * Can Reassign
              * @description The user may hand it to someone else (S3-12): it is assigned from a person field, and they
@@ -4765,6 +5096,11 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** RoleTarget */
+        RoleTarget: {
+            /** Role */
+            role: string;
+        };
         /** RowIn */
         RowIn: {
             /** Values */
@@ -4869,6 +5205,14 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** SelectedOut */
+        SelectedOut: {
+            /**
+             * Cases
+             * @description The codes the filter selects, newest first, at most 500.
+             */
+            cases: string[];
+        };
         /** SendBackTargetOut */
         SendBackTargetOut: {
             /** Name */
@@ -4898,6 +5242,13 @@ export interface components {
             expires_at: string;
             /** Url */
             url: string;
+        };
+        /** Skipped */
+        Skipped: {
+            /** Code */
+            code: string;
+            /** Why */
+            why: string;
         };
         /** StageOut */
         StageOut: {
@@ -5019,6 +5370,16 @@ export interface components {
             id: string;
             /** Title */
             title: string;
+        };
+        /** TargetOut */
+        TargetOut: {
+            /**
+             * Label
+             * @description What the person picks from, e.g. "Next level up (Legal L2)", "Legal L3", "CFO".
+             */
+            label: string;
+            /** Target */
+            target: "next_level" | components["schemas"]["LevelTarget"] | components["schemas"]["RoleTarget"];
         };
         /** TaskDetail */
         TaskDetail: {
@@ -5496,6 +5857,169 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_broadcasts_app_admin_broadcasts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastDef"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_broadcast_app_admin_broadcasts__key__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaseFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_bulk_hold_app_admin_bulk_hold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_bulk_resume_app_admin_bulk_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_select_app_admin_bulk_select_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaseFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelectedOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_change_requests_app_admin_change_requests_get: {
         parameters: {
             query?: {
@@ -7292,6 +7816,103 @@ export interface operations {
             };
         };
     };
+    get_targets_app_tasks__task_id__escalate_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_escalate_app_tasks__task_id__escalate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EscalateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalateOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_escalation_app_tasks__task_id__escalation_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     set_follow_up_app_tasks__task_id__follow_up_put: {
         parameters: {
             query?: never;
@@ -8251,6 +8872,73 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_broadcasts_owner_clients__client_id__broadcasts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastDef"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_broadcast_owner_clients__client_id__broadcasts__key__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaseFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BroadcastOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

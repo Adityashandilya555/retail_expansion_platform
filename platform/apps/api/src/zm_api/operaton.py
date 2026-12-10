@@ -314,6 +314,15 @@ class OperatonClient:
         path = f"process-instance/{_id(instance_id)}/suspended"
         await self._call("suspend", "PUT", path, json={"suspended": suspended})
 
+    async def suspend_async(self, instance_ids: list[str], suspended: bool) -> Json:
+        """`PUT /process-instance/suspended-async` (ProcessInstanceRestService.java:90-93 at
+        v2.2.2): a batch that suspends (or activates) every listed instance; its jobs run on the
+        job executor, so the instances change seconds later (issue 248: many cases at once)."""
+        body = {"processInstanceIds": instance_ids, "suspended": suspended}
+        return await self._call(
+            "suspend_async", "PUT", "process-instance/suspended-async", json=body
+        )
+
     async def count_instances(self, key: str) -> int:
         """Running instances of every version of process `key` (`GET /process-instance/count`,
         ProcessInstanceRestService.java:84-87 at v2.1.5)."""
@@ -551,6 +560,17 @@ class OperatonClient:
         }
         found = await self._call("correlate_all", "POST", "message", json=body)
         return len(found) if isinstance(found, list) else 0
+
+    async def correlate_everywhere(self, message: str) -> list[str]:
+        """`POST /message` with `all` and no business key or instance (issue 248): every active
+        execution waiting for it takes it, as a signal would reach every subscription
+        (DefaultCorrelationHandler: active executions only, so a held case is left out). Returns
+        the process instance ids that took it."""
+        body = {"messageName": message, "all": True, "resultEnabled": True}
+        found = await self._call("correlate_everywhere", "POST", "message", json=body)
+        results = found if isinstance(found, list) else []
+        executions = [r.get("execution") for r in results if isinstance(r, dict)]
+        return [str(e["processInstanceId"]) for e in executions if isinstance(e, dict)]
 
     async def history_instance(self, instance_id: str) -> Json:
         """`GET /history/process-instance/{id}`: its `state` (ACTIVE, COMPLETED,

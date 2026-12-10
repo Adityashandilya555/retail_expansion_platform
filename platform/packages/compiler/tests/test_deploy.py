@@ -1591,3 +1591,158 @@ def test_a_moved_case_keeps_its_cleanup_and_gets_none_new_for_done_stages(rest, 
     complete(rest, business_key, "design_review", design_review_outcome="reject")
     found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
     assert found == ["refund_deposit"]
+
+
+def _bd_done_case(rest: httpx.Client, release: Release) -> tuple[str, str]:
+    """Issue 248: a case of the two-stage flow with BD done: Legal's review is open."""
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {"initiator_groups": {"value": ",bd__L1,", "type": "String"}},
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    review = eventually(
+        lambda: rest.get(
+            "/task",
+            params={
+                "processInstanceBusinessKey": business_key,
+                "taskDefinitionKey": "legal_review",
+            },
+        ).json()
+    )
+    assert len(review) == 1
+    return business_key, review[0]["processInstanceId"]
+
+
+def test_an_escalation_opens_a_task_for_the_target_and_the_step_stays_open(rest, deploy) -> None:
+    """Issue 248, acceptance 1 on the engine: `zm_escalate` to Legal's stage instance opens an
+    "Escalation" task for Legal L2 (named, with the reason), and the review stays open with its
+    assignee; answering the escalation leaves the review as it was."""
+    from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK
+
+    from .test_escalate_broadcast import opted
+
+    release = compile(doc(opted(escalate_to=["next_level"])), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "escalate-test")
+    business_key, legal = _bd_done_case(rest, release)
+    (review,) = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "legal_review"},
+    ).json()
+    assert rest.post(f"/task/{review['id']}/claim", json={"userId": "asha"}).status_code == 204
+    values = {
+        "zm_esc_groups": "legal__L2",
+        "zm_esc_name": f"Escalation: Legal review on {business_key}",
+        "zm_esc_reason": "Landlord silent",
+        "zm_esc_id": "esc-1",
+    }
+    body = {
+        "messageName": ESCALATE_MESSAGE,
+        "processInstanceId": legal,
+        "processVariables": {k: {"value": v, "type": "String"} for k, v in values.items()},
+    }
+    assert rest.post("/message", json=body).status_code == 204
+    query = {"processInstanceId": legal, "taskDefinitionKey": ESCALATION_TASK}
+    (esc,) = rest.get("/task", params=query).json()
+    assert esc["name"] == f"Escalation: Legal review on {business_key}"
+    assert esc["description"] == "Landlord silent"
+    links = rest.get(f"/task/{esc['id']}/identity-links", params={"type": "candidate"}).json()
+    assert [link["groupId"] for link in links] == ["legal__L2"]
+    found = rest.post(
+        "/task",
+        json={
+            **query,
+            "taskVariables": [{"name": "zm_escalation", "operator": "eq", "value": "esc-1"}],
+        },
+    ).json()
+    assert [t["id"] for t in found] == [esc["id"]]
+    (still,) = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "legal_review"},
+    ).json()
+    assert still["id"] == review["id"] and still["assignee"] == "asha"
+    assert rest.post(f"/task/{esc['id']}/complete", json={"variables": {}}).status_code == 204
+    assert rest.get(f"/task/{review['id']}").json()["assignee"] == "asha"
+
+
+def test_a_filtered_broadcast_reaches_only_the_case_it_is_sent_to(rest, deploy) -> None:
+    """Issue 248, acceptance 2 on the engine: the broadcast's message by one case's code opens the
+    step in that case's Legal only; a case still in BD can't take it; with no business key every
+    case waiting in Legal takes it."""
+    from zm_compiler import broadcast_message
+
+    from .test_escalate_broadcast import RECHECK, opted
+
+    release = compile(doc(opted(broadcasts=[RECHECK])), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "broadcast-test")
+    a, _ = _bd_done_case(rest, release)
+    b, _ = _bd_done_case(rest, release)
+    message = broadcast_message("store_launch", "fssai", "legal")
+    sent = rest.post(
+        "/message",
+        json={"messageName": message, "businessKey": a, "all": True, "resultEnabled": True},
+    )
+    assert sent.status_code == 200 and len(sent.json()) == 1, sent.text
+
+    def rechecks(key: str) -> list[Any]:
+        query = {"processInstanceBusinessKey": key, "taskDefinitionKey": "fssai_recheck"}
+        return rest.get("/task", params=query).json()
+
+    assert len(rechecks(a)) == 1 and rechecks(b) == []
+    everywhere = rest.post(
+        "/message", json={"messageName": message, "all": True, "resultEnabled": True}
+    )
+    assert everywhere.status_code == 200
+    assert len(rechecks(a)) == 2 and len(rechecks(b)) == 1
+
+
+def test_a_bulk_hold_batch_blocks_completes_until_resumed(rest, deploy) -> None:
+    """Issue 248, acceptance 3 on the engine: one suspended-async batch with each case's main and
+    stage instances; once its jobs ran no task of those cases completes, and after the resume
+    batch they do."""
+    release = compile(doc(TWO_STAGE), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "bulk-hold-test")
+    keys = [_bd_done_case(rest, release)[0] for _ in range(5)]
+    ids = [
+        i["id"]
+        for k in keys
+        for i in rest.get("/process-instance", params={"businessKey": k}).json()
+    ]
+    assert len(ids) == 10  # each case's main and Legal instance
+
+    def batch(suspended: bool) -> None:
+        put = rest.put(
+            "/process-instance/suspended-async",
+            json={"processInstanceIds": ids, "suspended": suspended},
+        )
+        assert put.status_code == 200, put.text
+        eventually(
+            lambda: rest.get(
+                "/process-instance", params={"processInstanceIds": ",".join(ids)}
+            ).json(),
+            lambda found: len(found) == 10 and all(i["suspended"] is suspended for i in found),
+            wait=60,
+        )
+
+    batch(True)
+    tasks = [
+        t for k in keys for t in rest.get("/task", params={"processInstanceBusinessKey": k}).json()
+    ]
+    assert len(tasks) == 5 and all(t["suspended"] for t in tasks)
+    for t in tasks:
+        refused = rest.post(
+            f"/task/{t['id']}/complete",
+            json={"variables": {"legal_review_outcome": {"value": "approve", "type": "String"}}},
+        )
+        assert refused.status_code >= 400
+    batch(False)
+    for t in tasks:
+        done = rest.post(
+            f"/task/{t['id']}/complete",
+            json={"variables": {"legal_review_outcome": {"value": "approve", "type": "String"}}},
+        )
+        assert done.status_code == 204, done.text

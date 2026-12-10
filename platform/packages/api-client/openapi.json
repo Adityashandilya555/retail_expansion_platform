@@ -795,6 +795,129 @@
         "title": "BrandOut",
         "type": "object"
       },
+      "BroadcastDef": {
+        "additionalProperties": false,
+        "properties": {
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "flow",
+          "key",
+          "label",
+          "stages"
+        ],
+        "title": "BroadcastDef",
+        "type": "object"
+      },
+      "BroadcastOut": {
+        "additionalProperties": false,
+        "properties": {
+          "broadcast": {
+            "title": "Broadcast",
+            "type": "string"
+          },
+          "cases": {
+            "description": "The cases whose stage took the step.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cases",
+            "type": "array"
+          }
+        },
+        "required": [
+          "broadcast",
+          "cases"
+        ],
+        "title": "BroadcastOut",
+        "type": "object"
+      },
+      "BulkIn": {
+        "additionalProperties": false,
+        "properties": {
+          "filter": {
+            "$ref": "#/components/schemas/CaseFilter"
+          },
+          "reason": {
+            "description": "Each case's activity shows it.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filter",
+          "reason"
+        ],
+        "title": "BulkIn",
+        "type": "object"
+      },
+      "BulkOut": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "hold",
+              "resume"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine's batch: the cases change once its jobs ran.",
+            "title": "Batch Id"
+          },
+          "cases": {
+            "description": "The cases held (or resumed).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "skipped": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Skipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "cases"
+        ],
+        "title": "BulkOut",
+        "type": "object"
+      },
       "CancelOut": {
         "properties": {
           "name": {
@@ -1092,6 +1215,54 @@
           "events"
         ],
         "title": "CaseDetail",
+        "type": "object"
+      },
+      "CaseFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "default": {},
+            "description": "Start-form field \u2192 the value the case recorded, e.g. `{\"city\": \"Bengaluru\"}`.",
+            "title": "Fields",
+            "type": "object"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the flow's own stages: only cases in it now.",
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "flow"
+        ],
+        "title": "CaseFilter",
         "type": "object"
       },
       "CaseIn": {
@@ -2865,6 +3036,128 @@
         "title": "EngineMessage",
         "type": "object"
       },
+      "EscalateIn": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Why: the target sees it on the escalation task, and the case's activity shows it.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "const": "next_level",
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/LevelTarget"
+              },
+              {
+                "$ref": "#/components/schemas/RoleTarget"
+              }
+            ],
+            "description": "One of the flow's `escalate_to` entries: `next_level`, a department level, or a role.",
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target",
+          "reason"
+        ],
+        "title": "EscalateIn",
+        "type": "object"
+      },
+      "EscalateOut": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "target_label": {
+            "title": "Target Label",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The escalation task the target got; null if the engine didn't list it yet.",
+            "title": "Task Id"
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "target_label"
+        ],
+        "title": "EscalateOut",
+        "type": "object"
+      },
+      "EscalationOut": {
+        "additionalProperties": false,
+        "description": "An escalation task's context: the step it was raised on, by whom and why.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "step": {
+            "description": "The escalated step's name.",
+            "title": "Step",
+            "type": "string"
+          },
+          "target_label": {
+            "title": "Target Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "case_code",
+          "step",
+          "target_label",
+          "reason",
+          "by_name",
+          "at"
+        ],
+        "title": "EscalationOut",
+        "type": "object"
+      },
       "EventOut": {
         "properties": {
           "action": {
@@ -2953,7 +3246,9 @@
               "sla_breach",
               "withdrawn",
               "held",
-              "resumed"
+              "resumed",
+              "escalated",
+              "broadcast"
             ],
             "title": "Kind",
             "type": "string"
@@ -4147,6 +4442,26 @@
         "title": "Level",
         "type": "object"
       },
+      "LevelTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "minimum": 1.0,
+            "title": "Level",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "department",
+          "level"
+        ],
+        "title": "LevelTarget",
+        "type": "object"
+      },
       "LinkedCase": {
         "properties": {
           "code": {
@@ -4663,6 +4978,12 @@
           "can_act": {
             "description": "The user may submit it (else they see it as their department's lead).",
             "title": "Can Act",
+            "type": "boolean"
+          },
+          "can_escalate": {
+            "default": false,
+            "description": "The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`.",
+            "title": "Can Escalate",
             "type": "boolean"
           },
           "can_reassign": {
@@ -6020,6 +6341,20 @@
         "title": "Role",
         "type": "object"
       },
+      "RoleTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "RoleTarget",
+        "type": "object"
+      },
       "RowIn": {
         "properties": {
           "values": {
@@ -6254,6 +6589,24 @@
         "title": "SectionOut",
         "type": "object"
       },
+      "SelectedOut": {
+        "additionalProperties": false,
+        "properties": {
+          "cases": {
+            "description": "The codes the filter selects, newest first, at most 500.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cases",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cases"
+        ],
+        "title": "SelectedOut",
+        "type": "object"
+      },
       "SendBackTargetOut": {
         "properties": {
           "name": {
@@ -6317,6 +6670,25 @@
           "expires_at"
         ],
         "title": "SignedUrl",
+        "type": "object"
+      },
+      "Skipped": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "why"
+        ],
+        "title": "Skipped",
         "type": "object"
       },
       "StageOut": {
@@ -6626,6 +6998,37 @@
           "fields"
         ],
         "title": "TargetForm",
+        "type": "object"
+      },
+      "TargetOut": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "What the person picks from, e.g. \"Next level up (Legal L2)\", \"Legal L3\", \"CFO\".",
+            "title": "Label",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "const": "next_level",
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/LevelTarget"
+              },
+              {
+                "$ref": "#/components/schemas/RoleTarget"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target",
+          "label"
+        ],
+        "title": "TargetOut",
         "type": "object"
       },
       "TaskDetail": {
@@ -7882,6 +8285,221 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/app/admin/broadcasts": {
+      "get": {
+        "description": "The live release's broadcasts.",
+        "operationId": "get_broadcasts_app_admin_broadcasts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BroadcastDef"
+                  },
+                  "title": "Response Get Broadcasts App Admin Broadcasts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Broadcasts",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/broadcasts/{key}": {
+      "post": {
+        "description": "Send broadcast `key` of the filter's flow: its step opens in each selected case that is in\none of its stages. No stage and no fields: every such case.",
+        "operationId": "post_broadcast_app_admin_broadcasts__key__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaseFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BroadcastOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Broadcast",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/bulk/hold": {
+      "post": {
+        "description": "Put every case the filter selects on hold, with the reason each case shows (issue 248).\nTheir tasks can't be submitted until resumed. Client admins only.",
+        "operationId": "post_bulk_hold_app_admin_bulk_hold_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Bulk Hold",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/bulk/resume": {
+      "post": {
+        "description": "Resume every held case the filter selects, with a reason. Client admins only.",
+        "operationId": "post_bulk_resume_app_admin_bulk_resume_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Bulk Resume",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/bulk/select": {
+      "post": {
+        "description": "The cases a filter selects by flow and start fields (the stage is applied when acting):\nwhat the client admin checks before a bulk action. 422 at an unknown stage or field.",
+        "operationId": "post_select_app_admin_bulk_select_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaseFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelectedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Select",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/admin/change-requests": {
       "get": {
         "description": "The client's requests, newest first, `limit` at a time; fewer than `limit` is the end.",
@@ -10845,6 +11463,147 @@
         ]
       }
     },
+    "/app/tasks/{task_id}/escalate": {
+      "get": {
+        "description": "Who the open step may be escalated to (issue 248). 403 when its flow allows none.",
+        "operationId": "get_targets_app_tasks__task_id__escalate_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TargetOut"
+                  },
+                  "title": "Response Get Targets App Tasks  Task Id  Escalate Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Targets",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Escalate the open step with a reason: the target gets an \"Escalation\" task, and the step\nstays open with its assignee. 403 when the flow allows no escalation, 422 at `target` for a\ntarget the flow doesn't list (or `next_level` with no level above), 409 when the case is on\nhold or the step's stage takes no escalation.",
+        "operationId": "post_escalate_app_tasks__task_id__escalate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscalateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EscalateOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Escalate",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/escalation": {
+      "get": {
+        "description": "An escalation task's context: the step, who raised it and why. 404 for another task.",
+        "operationId": "get_escalation_app_tasks__task_id__escalation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EscalationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Escalation",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/tasks/{task_id}/follow-up": {
       "put": {
         "description": "Put a step I hold aside until `at` (or back with null). 409 \"Take it first\" when nobody\nholds it and \"With <name>\" for another person's; 422 for a time that isn't in the future.",
@@ -12232,6 +12991,117 @@
           }
         },
         "summary": "Send Message",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/broadcasts": {
+      "get": {
+        "description": "The client's live release's broadcasts (the console).",
+        "operationId": "owner_broadcasts_owner_clients__client_id__broadcasts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BroadcastDef"
+                  },
+                  "title": "Response Owner Broadcasts Owner Clients  Client Id  Broadcasts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Broadcasts",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/broadcasts/{key}": {
+      "post": {
+        "description": "Send a broadcast from the console; each case's activity names the owner.",
+        "operationId": "owner_broadcast_owner_clients__client_id__broadcasts__key__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaseFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BroadcastOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Broadcast",
         "tags": [
           "owner"
         ]
