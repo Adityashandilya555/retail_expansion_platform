@@ -483,8 +483,10 @@ async def people_settings(ctx: ClientCtx) -> PeopleSettings:
             count = (
                 await conn.execute(
                     text(
-                        "select count(*) from app.users where status = 'active'"
-                        " and not is_system and reports_to is null"
+                        # a deactivated manager is no manager (tasks.managers): count them too
+                        "select count(*) from app.users u where u.status = 'active'"
+                        " and not u.is_system and not exists (select 1 from app.users m"
+                        " where m.id = u.reports_to and m.status = 'active')"
                     )
                 )
             ).scalar_one()

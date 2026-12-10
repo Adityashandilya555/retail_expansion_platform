@@ -601,7 +601,7 @@ def test_person_groups_include_held_roles() -> None:
         async def execute(self, statement: Any, _params: Any) -> Any:
             if "app.role_holders" in str(statement):
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: self.roles))
-            row = SimpleNamespace(status="active", department="bd", level=1)
+            row = SimpleNamespace(status="active", department="bd", level=1, region=None)
             return SimpleNamespace(all=lambda: [row])
 
     who = uuid.uuid4()

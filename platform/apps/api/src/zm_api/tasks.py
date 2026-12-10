@@ -20,6 +20,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from dataclasses import field as dc_field
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -58,6 +59,7 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.conditions import engine_value
+from zm_schema.groups import region_group
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -77,12 +79,20 @@ class Person:
     """Department → the user's level in it."""
     roles: frozenset[str] = frozenset()
     """The `org.roles` keys the user holds."""
+    regions: Mapping[str, str] = dc_field(default_factory=dict)
+    """Department → the membership's region (issue 256, opt-in): empty unless regions are set."""
 
     @property
     def groups(self) -> set[str]:
-        return {group_id(d, n) for d, n in self.levels.items()} | {
-            role_group(r) for r in self.roles
-        }
+        return (
+            {group_id(d, n) for d, n in self.levels.items()}
+            | {
+                region_group(d, self.levels[d], r)
+                for d, r in self.regions.items()
+                if d in self.levels
+            }
+            | {role_group(r) for r in self.roles}
+        )
 
 
 async def person(conn: AsyncConnection, user_id: UUID) -> Person:
@@ -90,7 +100,7 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     rows = (
         await conn.execute(
             text(
-                "select u.status, m.department, m.level from app.users u"
+                "select u.status, m.department, m.level, m.region from app.users u"
                 " left join app.memberships m on m.user_id = u.id where u.id = :id"
             ),
             {"id": user_id},
@@ -114,6 +124,7 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
         user_id,
         {r.department: r.level for r in rows if r.department is not None},
         frozenset(held.all()),
+        {r.department: r.region for r in rows if r.department is not None and r.region},
     )
 
 

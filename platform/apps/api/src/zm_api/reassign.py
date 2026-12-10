@@ -171,16 +171,18 @@ async def groups_of(ctx: ClientContext, task_id: str) -> list[str]:
     return sorted({link["groupId"] for link in links if link.get("groupId")})
 
 
-Everyone = dict[UUID, tuple[tasks.Candidate, dict[str, int], set[str]]]
+Everyone = dict[UUID, tuple[tasks.Candidate, dict[str, int], set[str], dict[str, str]]]
+"""Each active person: who, their levels, their roles and their regions by department."""
 
 
 async def people(ctx: ClientContext) -> Everyone:
-    """Every active person with their levels and roles, by name."""
+    """Every active person with their levels, roles and regions (issue 256), by name."""
     async with ctx.db.connect() as conn:
         rows = (
             await conn.execute(
                 text(
-                    "select u.id, u.name, u.email, m.department, m.level, h.role from app.users u"
+                    "select u.id, u.name, u.email, m.department, m.level, m.region, h.role"
+                    " from app.users u"
                     " left join app.memberships m on m.user_id = u.id"
                     " left join app.role_holders h on h.user_id = u.id"
                     " where u.status = 'active' and not u.is_system order by u.name, u.email"
@@ -189,11 +191,13 @@ async def people(ctx: ClientContext) -> Everyone:
         ).all()
     found: Everyone = {}
     for r in rows:
-        _, levels, roles = found.setdefault(
-            r.id, (tasks.Candidate(str(r.id), r.name, str(r.email)), {}, set())
+        _, levels, roles, regions = found.setdefault(
+            r.id, (tasks.Candidate(str(r.id), r.name, str(r.email)), {}, set(), {})
         )
         if r.department is not None:
             levels[r.department] = r.level
+            if r.region:
+                regions[r.department] = r.region
         if r.role is not None:
             roles.add(r.role)
     return found
@@ -208,8 +212,8 @@ async def eligible(
     groups = set(await groups_of(ctx, task_id))
     return [
         who
-        for uid, (who, levels, roles) in (await people(ctx)).items()
-        if (tasks.Person(uid, levels, frozenset(roles)).groups & groups)
+        for uid, (who, levels, roles, regions) in (await people(ctx)).items()
+        if (tasks.Person(uid, levels, frozenset(roles), regions).groups & groups)
         or (not groups and department in levels)
     ]
 

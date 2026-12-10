@@ -15,6 +15,7 @@ definition key, and the task must belong to the case.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
@@ -140,6 +141,8 @@ class Member:
     levels: dict[str, int]
     roles: frozenset[str]
     admin: bool
+    regions: dict[str, str] = dc_field(default_factory=dict)
+    """Department → region (issue 256, opt-in)."""
 
 
 @dataclass(frozen=True)
@@ -156,16 +159,21 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
-                "select u.id, u.name, u.is_client_admin, m.department, m.level from app.users u"
+                "select u.id, u.name, u.is_client_admin, m.department, m.level, m.region"
+                " from app.users u"
                 " left join app.memberships m on m.user_id = u.id where u.status = 'active'"
                 " order by u.name, u.email"
             )
         )
-        found: dict[UUID, tuple[str, bool, dict[str, int]]] = {}
+        found: dict[UUID, tuple[str, bool, dict[str, int], dict[str, str]]] = {}
         for r in rows:
-            _, _, levels = found.setdefault(r.id, (r.name, bool(r.is_client_admin), {}))
+            _, _, levels, regions = found.setdefault(
+                r.id, (r.name, bool(r.is_client_admin), {}, {})
+            )
             if r.department is not None:
                 levels[r.department] = r.level
+                if r.region:
+                    regions[r.department] = r.region
         roles: dict[UUID, set[str]] = {}
         for r in await conn.execute(text("select user_id, role from app.role_holders")):
             roles.setdefault(r.user_id, set()).add(r.role)
@@ -179,8 +187,8 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
         involved = frozenset(r.u for r in took_part)
         release = await releases.active_release(conn)
     people = {
-        i: Member(name, levels, frozenset(roles.get(i, ())), admin)
-        for i, (name, admin, levels) in found.items()
+        i: Member(name, levels, frozenset(roles.get(i, ())), admin, regions)
+        for i, (name, admin, levels, regions) in found.items()
     }
     return Directory(people, involved, release.workflow if release else None)
 
@@ -231,7 +239,7 @@ async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, s
     out: dict[UUID, str] = {}
     for i, m in directory.people.items():
         sc, per = scopes[i]
-        held = tasks.Person(i, m.levels, m.roles).groups & groups
+        held = tasks.Person(i, m.levels, m.roles, m.regions).groups & groups
         if (
             sc == "all"
             or i in directory.involved
