@@ -115,7 +115,7 @@ test("the API's 422 shows on the field", async () => {
 });
 
 test("tasks the user can only read aren't listed; no history says so", async () => {
-  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: null, can_act: false, can_reassign: false };
+  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: null, can_act: false, can_reassign: false, can_escalate: false };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
     routes: { "GET /app/cases/MX-0001": () => sampleCase({ tasks: [lead], history: [] }) },
@@ -126,7 +126,7 @@ test("tasks the user can only read aren't listed; no history says so", async () 
 });
 
 test("a teammate's task opened from the team inbox (?task=) shows read-only", async () => {
-  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: "u-l2b", can_act: false, can_reassign: false };
+  const lead = { id: "t-v", name: "Finalise DD verdict", stage: "legal", assignee: "u-l2b", can_act: false, can_reassign: false, can_escalate: false };
   const readOnly = { ...sampleTask, editable: false, task: { ...sampleTask.task, id: "t-v", name: "Finalise DD verdict" } };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-v`,
@@ -225,7 +225,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   const calls = drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-alloc`,
     routes: {
-      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true, can_reassign: false }] }),
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-alloc", name: "Allocate design executive", stage: "design", assignee: null, can_act: true, can_reassign: false, can_escalate: false }] }),
       "GET /app/tasks/t-alloc": () => allocate,
       "GET /app/fields/design_exec/people": () => ({
         department: "Design",
@@ -261,7 +261,7 @@ test.each(["light", "dark"] as const)("axe passes in %s with a form open", async
 });
 
 test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can't", async () => {
-  const recce = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true };
+  const recce = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
   let state = sampleCase({ tasks: [recce] });
   let sent: unknown;
   const people = {
@@ -298,7 +298,7 @@ test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can'
 });
 
 test("the dialog names a deactivated holder, and says when only this step moves", async () => {
-  const actuals = { id: "t-fc", name: "FC actuals", stage: "closure", assignee: "u-left", can_act: false, can_reassign: true };
+  const actuals = { id: "t-fc", name: "FC actuals", stage: "closure", assignee: "u-left", can_act: false, can_reassign: true, can_escalate: false };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
     routes: {
@@ -343,7 +343,7 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
       send_back_targets: [{ task_id: "qsr_licences", name: "Statutory licences" }],
     },
   };
-  const tasks = [{ id: "t-ap", name: appr.task.name, stage: "legal", assignee: null, can_act: true, can_reassign: false }];
+  const tasks = [{ id: "t-ap", name: appr.task.name, stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false }];
   let sent: unknown;
   const rejected = {
     ...done,
@@ -420,7 +420,7 @@ test("a step held by someone else reads With <name>, with no actions", async () 
   drawPage(tasksPage, {
     path: open,
     routes: {
-      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: "u-a", can_act: false, can_reassign: false }] }),
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: "u-a", can_act: false, can_reassign: false, can_escalate: false }] }),
       "GET /app/tasks/t-dd": () => dd({ editable: false }, { assignee: "u-a", assignee_name: "Asha Rao" }),
     },
   });
@@ -434,7 +434,7 @@ test("a step barred by separation of duties reads its reason, with no actions", 
   drawPage(tasksPage, {
     path: open,
     routes: {
-      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: false, can_reassign: false }] }),
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: false, can_reassign: false, can_escalate: false }] }),
       "GET /app/tasks/t-dd": () => dd({ editable: false, read_only_reason: reason }),
     },
   });
@@ -533,7 +533,7 @@ test("the owner is told a colleague answered", async () => {
 });
 
 test("reassigning needs the reason the flow asks for, and a group step can go back to its group", async () => {
-  const step = { id: "t-g", name: "Check invoice", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true };
+  const step = { id: "t-g", name: "Check invoice", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
   const sent: unknown[] = [];
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
@@ -562,4 +562,43 @@ test("reassigning needs the reason the flow asks for, and a group step can go ba
   await user.click(within(dialog).getByRole("button", { name: "Back to its group" }));
   await waitFor(() => expect(sent).toEqual([{ to_group: true, reason: "Asha is out" }]));
   expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
+});
+
+test("issue 248: escalating the open DD checklist to Legal L3 sends the target and the reason", async () => {
+  const base = sampleCase();
+  const state = sampleCase({ tasks: base.tasks.map((t) => (t.id === "t-dd" ? { ...t, can_escalate: true } : t)) });
+  let sent: unknown;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-dd`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-dd": () => sampleTask,
+      "GET /app/tasks/t-dd/escalate": () => [
+        { target: "next_level", label: "Next level up (Legal L2)" },
+        { target: { department: "legal", level: 3 }, label: "Legal L3" },
+      ],
+      "POST /app/tasks/t-dd/escalate": async (r) => {
+        sent = await r.json();
+        return { id: "e-1", task_id: "t-esc", target_label: "Legal L3" };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Escalate Fill DD checklist" }));
+  const dialog = await screen.findByRole("dialog", { name: "Escalate Fill DD checklist" });
+  await user.click(within(dialog).getByRole("combobox", { name: "Escalate to" }));
+  await user.click(await screen.findByRole("option", { name: "Legal L3" }));
+  await user.type(within(dialog).getByRole("textbox", { name: /Why/ }), "Landlord silent");
+  await user.click(within(dialog).getByRole("button", { name: "Escalate" }));
+  await waitFor(() => expect(sent).toEqual({ target: { department: "legal", level: 3 }, reason: "Landlord silent" }));
+  expect(await screen.findByText(/Legal L3 got an escalation of Fill DD checklist/)).toBeDefined();
+});
+
+test("issue 248: a step whose flow allows no escalation shows no Escalate", async () => {
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-dd`,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => sampleTask },
+  });
+  await screen.findByRole("group", { name: "Fill DD checklist" });
+  expect(screen.queryByRole("button", { name: /^Escalate/ })).toBeNull();
 });

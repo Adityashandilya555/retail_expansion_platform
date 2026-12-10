@@ -61,6 +61,9 @@ export function CaseActivity({ ui, page }: BlockProps) {
     }
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 248: an escalation by hand (the step stays open) and a broadcast step
+    if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes
     if (e.kind === "cleanup_started" || e.kind === "cleanup_done") return `Cleanup of ${stageName(e.stage)} ${e.kind === "cleanup_done" ? "done" : "started"}`;
     return `${stageName(e.stage)} ${ENDS[e.kind]}`;

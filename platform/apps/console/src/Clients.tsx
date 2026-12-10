@@ -23,6 +23,7 @@ import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
+import { Broadcasts } from "./Broadcasts";
 import { Events } from "./Events";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
@@ -554,6 +555,9 @@ export function ClientPage() {
 
             {/* webhooks of the live release's events (issue 244): the owner sets their secrets */}
             {c.status === "ready" && c.releases.length > 0 && <Events clientId={id} />}
+
+            {/* broadcast steps of the live release (issue 248): sent to many running cases */}
+            {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
             {c.status === "ready" && <ClientAdmin clientId={id} />}
           </Stack>
