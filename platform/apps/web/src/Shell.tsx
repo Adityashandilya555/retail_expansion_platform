@@ -5,15 +5,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
 import { Bell, FilePen, Layers, ListTree, LogOut, UsersRound, Users } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
 import { Lists } from "./Lists";
 import { Team } from "./Team";
+import { Bulk } from "./Bulk";
 
-// issue 248: loaded only when a client admin opens it
-const Bulk = lazy(() => import("./Bulk").then((m) => ({ default: m.Bulk })));
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, brandLook, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
 
@@ -249,9 +248,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         ) : admin && path === LISTS ? (
           <Lists />
         ) : admin && path === BULK && release ? (
-          <Suspense fallback={<Loader aria-label="Loading" />}>
-            <Bulk ui={release} />
-          </Suspense>
+          <Bulk ui={release} />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
         ) : ui.isError ? (
