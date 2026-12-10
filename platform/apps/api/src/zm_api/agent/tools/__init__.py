@@ -199,6 +199,18 @@ class RoleRef(_Edit):
     role: str
 
 
+class RegionIn(_Args):
+    key: str
+    """Lowercase letters and digits, starting with a letter (e.g. `west`); it names the Operaton
+    groups `<dept>__L<n>__r_<key>`, so keep it once people are placed in it."""
+    name: str
+
+
+class Regions(_Edit):
+    regions: list[RegionIn]
+    """Every region, replacing the list; [] turns regions off."""
+
+
 class NewDateRule(_Edit):
     key: str
     """Short id, e.g. `renewal`; it never changes."""
@@ -1674,6 +1686,37 @@ def remove_role(doc: Doc, a: RoleRef) -> Patch:
     if used := _role_uses(doc).get(a.role):
         raise Conflict(f"Role '{a.role}' is used by: {', '.join(used)}")
     return [{"op": "remove", "path": at}]
+
+
+def set_regions(doc: Doc, a: Regions) -> Patch:
+    """Issue 256: `org.regions`, opt-in; none removes the key, so the draft is as before."""
+    value = [r.model_dump() for r in a.regions]
+    if len({r["key"] for r in value}) != len(value):
+        raise UnprocessableContent("Each region needs its own key")
+    if not value:
+        return [{"op": "remove", "path": "/org/regions"}] if "regions" in doc["org"] else []
+    return [{"op": "add", "path": "/org/regions", "value": value}]
+
+
+def explain_regions(doc: Doc, a: Regions) -> str:
+    """The `region_from` fields whose options would no longer be the region keys."""
+    keys = [r.key for r in a.regions]
+    used = sorted(
+        {
+            str(policy.approver(c)["region_from"])
+            for _, t in _tasks(doc)
+            for c in (t.get("approval") or {}).get("chain", [])
+            if "region_from" in policy.approver(c)
+        }
+    )
+    broken = []
+    for key in used:
+        ids = [o.get("id") for o in (doc.get("fields", {}).get(key) or {}).get("options") or []]
+        if not keys or sorted(ids) != sorted(keys):
+            broken.append(key)
+    if not broken:
+        return ""
+    return "breaks region_from field(s) " + ", ".join(broken) + ": set their options to the keys"
 
 
 def add_date_rule(doc: Doc, a: NewDateRule) -> Patch:
@@ -3665,6 +3708,19 @@ TOOLS: dict[str, Tool] = {
         RoleRef,
         edit=remove_role,
         summary=lambda a: f"Removed role: {a.role}",
+        strict=False,
+    ),
+    "set_regions": Tool(
+        "Set the client's regions (opt-in, issue 256), e.g. West and East: only for region-wise"
+        " groups, when several people per region per level approve. Approval steps then take"
+        " `{department, level, region_from: <select field>}`, the field's option ids being the"
+        " region keys. Most clients need none: a region select field with a rule table or a"
+        " conditional step picking a role does region routing without them. [] turns them off."
+        " People are placed in regions on People, never here.",
+        Regions,
+        edit=set_regions,
+        summary=lambda a: "Set regions: " + (", ".join(r.name for r in a.regions) or "none"),
+        explain=explain_regions,
         strict=False,
     ),
     "add_date_rule": Tool(

@@ -313,6 +313,8 @@ class Proc:
                 else f" operaton:candidateUsers={quoteattr(n['users'])}"
                 if n.get("users")
                 else f' operaton:candidateGroups="{n["groups"]}"'
+                if "groups" in n
+                else ""  # issue 256: a manager step with a fallback adds its own, on create
             )
             due = f" operaton:dueDate={quoteattr(n['due'])}" if n.get("due") else ""
             prio = f" operaton:priority={quoteattr(n['priority'])}" if n.get("priority") else ""

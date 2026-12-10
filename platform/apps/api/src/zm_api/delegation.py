@@ -163,7 +163,7 @@ async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, 
     if step is None:
         return None
     link = step.approval["chain"][step.ids.index(key)]
-    if {"relative", "rule"} & set(policy.approver(link)):
+    if {"relative", "rule", "region_from"} & set(policy.approver(link)):  # issue 256: region too
         for g in await reassign.groups_of(ctx, view.task["id"]):
             dept, sep, n = g.rpartition("__L")
             if sep and n.isdigit():

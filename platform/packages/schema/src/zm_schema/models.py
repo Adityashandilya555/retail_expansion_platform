@@ -97,9 +97,18 @@ class Role(_Model):
     """Display only: the department it sits in, if any."""
 
 
+class Region(_Model):
+    key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]{0,29}$")]
+    """Operaton groups `<dept>__L<n>__r_<key>` (issue 256)."""
+    name: Text
+
+
 class Org(_Model):
     departments: list[Department] = Field(min_length=1)
     roles: list[Role] = []
+    regions: list[Region] = []
+    """Issue 256, opt-in: set only for region-wise groups (`region_from` approvers); none, and
+    no region group, column or approver exists."""
 
 
 class DeptLevel(_Model):
@@ -442,7 +451,7 @@ class DueField(_SlaModel):
 
 
 def _escalate_tag(v: Any) -> str | None:
-    if v in ("next_level", "initiator"):
+    if v in ("next_level", "initiator", "holders_manager"):
         return v
     keys = (
         set(v)
@@ -463,6 +472,7 @@ def _escalate_tag(v: Any) -> str | None:
 EscalateTo = Annotated[
     Annotated[Literal["next_level"], Tag("next_level")]
     | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[Literal["holders_manager"], Tag("holders_manager")]
     | Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")],
@@ -470,8 +480,8 @@ EscalateTo = Annotated[
         _escalate_tag,
         custom_error_type="escalate_to",
         custom_error_message=(
-            'escalate to "next_level", "initiator", {department, level}, {role: <key>} '
-            "or {from_field: <user field>}"
+            'escalate to "next_level", "initiator", "holders_manager", {department, level}, '
+            "{role: <key>} or {from_field: <user field>}"
         ),
     ),
 ]
@@ -481,7 +491,9 @@ class Escalation(_SlaModel):
     after: Duration
     """Time since the task was created."""
     to: EscalateTo
-    """`next_level`: the level above the performer's (each chain link's, for an approval)."""
+    """`next_level`: the level above the performer's (each chain link's, for an approval).
+    `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
+    the worker."""
     action: Literal["add", "reassign"] = "add"
     """`add`: the target may also do the task. `reassign`: only the target may."""
 
@@ -524,6 +536,23 @@ class FieldApprover(_Model):
     """A `user`-type field filled by the approved task or earlier."""
 
 
+class ManagerApprover(_Model):
+    manager_of: str
+    """Issue 256: whose reporting manager approves, the initiator's or a `user` field's person."""
+    up: Literal[1, 2] = 1
+    """1: their manager; 2: their manager's manager."""
+    fallback: DeptLevel | None = None
+    """Who gets the step when there's no such manager; null: the start or submit is refused."""
+
+
+class RegionApprover(_Model):
+    department: str
+    level: LevelNo
+    region_from: str
+    """Issue 256: a `select` field whose option ids are the `org.regions` keys; the step goes to
+    `<dept>__L<n>__r_<region>`, that level's members in the case's region."""
+
+
 class RuleApprover(_Model):
     rule: str
     """A `rules` table whose `rule` step runs before the approval (#228)."""
@@ -541,6 +570,10 @@ def _approver_tag(v: Any) -> str | None:
     )
     if "relative" in keys:
         return "RelativeApprover"
+    if "manager_of" in keys:
+        return "ManagerApprover"
+    if "region_from" in keys:
+        return "RegionApprover"
     if "from_field" in keys:
         return "FieldApprover"
     if "rule" in keys:
@@ -554,13 +587,15 @@ Approver = Annotated[
     Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RelativeApprover, Tag("RelativeApprover")]
     | Annotated[FieldApprover, Tag("FieldApprover")]
-    | Annotated[RuleApprover, Tag("RuleApprover")],
+    | Annotated[RuleApprover, Tag("RuleApprover")]
+    | Annotated[ManagerApprover, Tag("ManagerApprover")]
+    | Annotated[RegionApprover, Tag("RegionApprover")],
     Discriminator(
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
-            "approver must be {department, level}, {relative: initiator, up}, {from_field} or "
-            "{rule, output}"
+            "approver must be {department, level}, {relative: initiator, up}, {from_field}, "
+            "{rule, output}, {manager_of, up, fallback} or {department, level, region_from}"
         ),
     ),
 ]

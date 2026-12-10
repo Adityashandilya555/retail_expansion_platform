@@ -22,9 +22,12 @@ def approver(link: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
-    """`{department, level}` of a fixed level approver; None for a relative, field or rule one."""
+    """`{department, level}` of a fixed level approver; None for a relative, field, rule,
+    manager or region one (issue 256: a region step's group is the case's, like a relative's)."""
     a = approver(link)
-    return {"department": a["department"], "level": a["level"]} if "department" in a else None
+    if "department" not in a or "region_from" in a:
+        return None
+    return {"department": a["department"], "level": a["level"]}
 
 
 def mode(link: Mapping[str, Any]) -> str:
@@ -44,7 +47,17 @@ def up_var(n: int) -> str:
     return f"initiator_up_{n}"
 
 
+def manager_var(who: str, up: int) -> str:
+    """Issue 256: the case variable holding the user id of `who`'s manager `up` levels up, set by
+    the API when the case starts (`initiator`) or the user field `who` is submitted."""
+    return f"{who}_manager_{up}"
+
+
 def _key(a: Mapping[str, Any]) -> str:
+    if "manager_of" in a:
+        return f"mgr_{a['manager_of']}_{a.get('up', 1)}"
+    if "region_from" in a:
+        return f"{a['department']}_L{a['level']}_r_{a['region_from']}"
     if "department" in a:
         return f"{a['department']}_L{a['level']}"
     if "relative" in a:

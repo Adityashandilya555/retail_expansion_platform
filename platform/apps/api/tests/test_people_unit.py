@@ -318,3 +318,72 @@ def test_the_system_user_is_not_listed_or_pickable() -> None:
     asyncio.run(reassign.people(ctx))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]
     assert "not is_system" in str(clients._USERS)
+
+
+# --- issue 256: reporting managers and opt-in regions ---
+
+
+def test_a_membership_region_must_be_one_of_the_releases_regions() -> None:
+    from zm_schema.models import Region
+
+    west = Membership(department="legal", level=2, scope="own", region="west")
+    assert membership_errors(ORG, [west], [Region(key="west", name="West")]) == []
+    (no_regions,) = membership_errors(ORG, [west], [])
+    assert (no_regions.path, no_regions.message) == (
+        "/memberships/0/region",
+        "This client has no regions",
+    )
+    (unknown,) = membership_errors(ORG, [west], [Region(key="east", name="East")])
+    assert unknown.message == "west isn't a region in the published release"
+
+
+def test_mirror_adds_region_groups_and_drops_old_ones() -> None:
+    import asyncio
+
+    import respx
+
+    from zm_api.operaton import OperatonClient
+    from zm_api.users import mirror
+
+    base = "http://operaton.test:8080/engine-rest"
+    uid = uuid.uuid4()
+    op = OperatonClient(base, auth=("zm-service", "pw"), client="pilot-local")
+    with respx.mock:
+        respx.get(f"{base}/user/{uid}/profile").respond(200, json={"id": str(uid)})
+        current = [{"id": "legal__L2"}, {"id": "legal__L2__r_east"}]
+        respx.get(f"{base}/group", params={"member": str(uid)}).respond(200, json=current)
+        respx.get(f"{base}/group/legal__L2__r_west").respond(200, json={"id": "x"})
+        add = respx.put(f"{base}/group/legal__L2__r_west/members/{uid}").respond(204)
+        drop = respx.delete(f"{base}/group/legal__L2__r_east/members/{uid}").respond(204)
+        asyncio.run(
+            mirror(op, uid, name="Ana", email="a@x", groups={"legal__L2", "legal__L2__r_west"})
+        )
+        assert add.called and drop.called
+    asyncio.run(op.aclose())
+
+
+def test_uses_managers_reads_the_published_flows() -> None:
+    wf = {
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {
+                        "key": "s",
+                        "tasks": [
+                            {
+                                "id": "t",
+                                "performer": {"initiator": True},
+                                "approval": {"chain": [{"approver": {"manager_of": "initiator"}}]},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    assert people.uses_managers(wf)
+    wf["flows"][0]["stages"][0]["tasks"][0]["approval"]["chain"] = [
+        {"approver": {"department": "legal", "level": 2}}
+    ]
+    assert not people.uses_managers(wf)

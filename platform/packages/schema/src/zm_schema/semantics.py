@@ -53,11 +53,13 @@ from zm_schema.models import (
     LegacyRule,
     LevelPerformer,
     ListSource,
+    ManagerApprover,
     NotOf,
     OutcomeRule,
     Parallel,
     PeopleFromFieldPerformer,
     PriorityRule,
+    RegionApprover,
     RejectTo,
     RelativeApprover,
     RolePerformer,
@@ -108,6 +110,10 @@ names) as an expression, with no sandbox: authors' text must never contain one (
 # Exactly the ids `group_id` makes for a valid org: a department key Operaton accepts (1-40 chars)
 # and a level from 1. `zm_api.users.mirror` manages only these, never other groups a user holds.
 LEVEL_GROUP = re.compile(r"^[a-zA-Z0-9_-]{1,40}__L[1-9][0-9]*$")
+
+
+# issue 256: `<dept>__L<n>__r_<region>`, a region key being lowercase letters and digits.
+REGION_GROUP = re.compile(r"^[a-zA-Z0-9_-]{1,40}__L[1-9][0-9]*__r_[a-z][a-z0-9]{0,29}$")
 
 
 # `role__<key>`: the key is lowercase, so a role group never matches LEVEL_GROUP (`__L<n>`).
@@ -470,6 +476,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if r.department is not None and r.department not in levels:
             err(join(p, "department"), f"unknown department '{r.department}'")
 
+    region_keys: list[str] = []  # issue 256: opt-in region groups
+    for i, rg in enumerate(doc.org.regions):
+        p = join("org.regions", i)
+        check_text(rg.name, join(p, "name"))
+        if rg.key in region_keys:
+            err(join(p, "key"), f"duplicate region key '{rg.key}'")
+        region_keys.append(rg.key)
+
     def check_dept_level(dl: DeptLevel | LevelPerformer, path: str) -> None:
         if dl.department not in levels:
             err(join(path, "department"), f"unknown department '{dl.department}'")
@@ -505,6 +519,18 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "from_field"), msg)
         elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
             check_relative(a, path, unit)
+        elif isinstance(a, ManagerApprover):  # issue 256
+            if a.manager_of != "initiator":
+                f = doc.fields.get(a.manager_of)
+                if f is None or f.type != "user" or f.multiple:
+                    msg = f"'{a.manager_of}' is not \"initiator\" or a one-person user field"
+                    err(join(path, "manager_of"), msg)
+            if a.fallback is not None:
+                check_dept_level(a.fallback, join(path, "fallback"))
+        elif isinstance(a, RegionApprover):  # issue 256
+            check_dept_level(a, path)
+            for problem in region_field_problems(a.region_from):
+                err(join(path, "region_from"), problem)
         elif isinstance(a, RuleApprover):
             table = doc.rules.get(a.rule)
             out = next((o for o in table.outputs if o.key == a.output), None) if table else None
@@ -517,6 +543,25 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 # migrated case falls back to the default row's group
                 msg = f"'{a.rule}' picks an approver: give it a default row, every cell 'any'"
                 err(join(path, "rule"), msg)
+
+    def region_field_problems(key: str) -> list[str]:
+        """Issue 256: a `region_from` field is a `select` whose option ids are the region keys."""
+        if not region_keys:
+            return ["Set regions first: org.regions is empty (set_regions)"]
+        f = doc.fields.get(key)
+        if f is None or f.type != "select" or f.multiple or f.options_from is not None:
+            return [f"'{key}' is not a select field with its own options"]
+        if rules and key in unreadable:
+            return [f"'{key}' {UNREADABLE_WHY}: rename the field to route by it"]
+        ids = [o.id for o in f.options or []]
+        missing = [k for k in region_keys if k not in ids]
+        extra = [o for o in ids if o not in region_keys]
+        out = []
+        if missing:
+            out.append(f"'{key}' lacks the region option(s) {', '.join(missing)}")
+        if extra:
+            out.append(f"'{key}' has option(s) {', '.join(extra)} that are not regions")
+        return out
 
     def check_mode(step: ApprovalStep, path: str) -> None:
         """Issue 218: `of` and `k` fit the step's mode, and several people can be asked."""
@@ -536,6 +581,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "k"), f"k ({step.k}) is more than of ({step.of})")
         if isinstance(step.approver, FieldApprover):
             err(join(path, "mode"), "a field names one person: only mode one fits it")
+        if isinstance(step.approver, ManagerApprover):  # issue 256
+            err(join(path, "mode"), "a manager is one person: only mode one fits it")
 
     def check_for_each(b: ForEachBlock, path: str, before: set[str]) -> None:
         """Issue 218: a list field filled before the block; inside, nothing the engine would share
@@ -789,6 +836,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     join(path, "escalate", ei, "action"),
                     "a task done by people_from_field can't be reassigned: use add",
                 )
+            if to == "holders_manager":  # issue 256: the worker adds them, it never takes it away
+                if e.action != "add":
+                    err(join(path, "escalate", ei, "action"), "holders_manager takes add only")
+                continue
             if to == "next_level":
                 links = (
                     # only a fixed-level step has a level above it (not a relative or by-field one)
@@ -997,18 +1048,31 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
     # a field that assigns a step (a performer's or an approver's from_field) is required
     # wherever it shows: one a visible_if hides could never be filled, and the form never sent
-    assigners = {
-        who.from_field
-        for st in real_stages
-        for t, _, _ in stage_tasks(st, "")
-        for who in [t.performer, *(x.approver for x in (t.approval.chain if t.approval else []))]
-        if isinstance(who, FieldPerformer | FieldApprover)
-    } | {  # people_from_field (#250) assigns a step too
-        t.performer.people_from_field
-        for st in real_stages
-        for t, _, _ in stage_tasks(st, "")
-        if isinstance(t.performer, PeopleFromFieldPerformer)
-    }
+    assigners = (
+        {
+            who.from_field
+            for st in real_stages
+            for t, _, _ in stage_tasks(st, "")
+            for who in [
+                t.performer,
+                *(x.approver for x in (t.approval.chain if t.approval else [])),
+            ]
+            if isinstance(who, FieldPerformer | FieldApprover)
+        }
+        | {  # issue 256: a manager's person and a region pick a step's people too
+            who.manager_of if isinstance(who, ManagerApprover) else who.region_from
+            for st in real_stages
+            for t, _, _ in stage_tasks(st, "")
+            for who in (x.approver for x in (t.approval.chain if t.approval else []))
+            if isinstance(who, ManagerApprover | RegionApprover)
+        }
+        | {  # people_from_field (#250) assigns a step too
+            t.performer.people_from_field
+            for st in real_stages
+            for t, _, _ in stage_tasks(st, "")
+            if isinstance(t.performer, PeopleFromFieldPerformer)
+        }
+    )
     for key in sorted(assigners & doc.fields.keys()):
         if doc.fields[key].visible_if is not None:
             msg = f"'{key}' assigns a step, so it always shows: it takes no visible_if"
@@ -1569,6 +1633,21 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         join(at, "approver.from_field"),
                         f"field '{a.from_field}' is not filled by this or an earlier step",
                     )
+                # issue 256: the manager is looked up, and the region read, by then
+                read, attr = (
+                    (a.manager_of, "manager_of")
+                    if isinstance(a, ManagerApprover)
+                    else (a.region_from, "region_from")
+                    if isinstance(a, RegionApprover)
+                    else (None, "")
+                )
+                if rules and read in doc.fields and read not in before | mine:
+                    err(
+                        join(at, "approver", attr),
+                        f"field '{read}' is not filled by this or an earlier step",
+                    )
+                if rules and read in each_filled:
+                    err(join(at, "approver", attr), f"'{read}' {EACH_WHY}: it can't pick a step")
             if isinstance(t.priority, PriorityRule):  # read when the task is created
                 check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
             return mine

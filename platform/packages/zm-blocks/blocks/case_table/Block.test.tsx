@@ -418,3 +418,30 @@ test("S3-55: a percent column sorts by number and a date range by its start, not
   await user.click(within(table).getByRole("button", { name: /Lock-in/ }));
   expect(codes(table)).toEqual(["MX-0003", "MX-0002", "MX-0001"]); // none, 3 Jan 2027, 1 Apr 2030
 });
+
+test("filters (v4, issue 256): a City dropdown of the cities its sites hold; picking one keeps it in the URL and lists only its sites", async () => {
+  drawPage(sitesPage({ ...SITES, filters: ["city", "not_a_start_field"] }), { path: "/app/sites", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  const user = userEvent.setup();
+  await user.click(screen.getByPlaceholderText("Any city"));
+  expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Bengaluru", "Mumbai"]);
+  await user.click(screen.getByRole("option", { name: "Mumbai" }));
+  expect(location()).toBe("/app/sites?f_city=Mumbai");
+  expect(codes(table)).toEqual(["MX-0003"]);
+  expect(screen.queryByPlaceholderText("Any not_a_start_field")).toBeNull();
+  await expectNoAxeViolations();
+});
+
+test("a filter in the URL applies on arrival, with the stage filter", async () => {
+  drawPage(sitesPage({ ...SITES, filters: ["city"] }), { path: "/app/sites?f_city=Bengaluru&stage=legal", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(codes(table)).toEqual(["MX-0001"]);
+});
+
+test("without filters there is no field dropdown (v1 to v3 pages draw as before)", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes });
+  await within(await screen.findByRole("table", { name: "Sites" })).findByText("Indiranagar");
+  expect(screen.queryByPlaceholderText("Any city")).toBeNull();
+});

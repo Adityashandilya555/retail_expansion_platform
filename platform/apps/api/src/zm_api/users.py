@@ -22,15 +22,16 @@ from zm_api.context import ClientContext, PlatformRegistry
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonClient
 from zm_schema import group_id, role_group
-from zm_schema.semantics import LEVEL_GROUP, ROLE_GROUP
+from zm_schema.groups import region_group
+from zm_schema.semantics import LEVEL_GROUP, REGION_GROUP, ROLE_GROUP
 
 _log = logging.getLogger("zm_api.users")
 
 
 def _ours(group: str) -> bool:
-    """Exactly the `<dept>__L<n>` and `role__<key>` groups we manage; anything else
-    (operaton-admin, audit__Legacy, legal__L0) is left alone."""
-    return LEVEL_GROUP.fullmatch(group) is not None or ROLE_GROUP.fullmatch(group) is not None
+    """Exactly the `<dept>__L<n>`, `<dept>__L<n>__r_<region>` (issue 256) and `role__<key>`
+    groups we manage; anything else (operaton-admin, audit__Legacy, legal__L0) is left alone."""
+    return any(p.fullmatch(group) for p in (LEVEL_GROUP, REGION_GROUP, ROLE_GROUP))
 
 
 async def mirror(
@@ -60,6 +61,10 @@ async def mirror(
         except NotFound:  # publishing (#23) normally creates the groups; seeding may come first
             if ROLE_GROUP.fullmatch(group):
                 await op.create_group(group, group.removeprefix("role__"))
+            elif REGION_GROUP.fullmatch(group):
+                level, _, region = group.partition("__r_")
+                dept, _, n = level.partition("__L")
+                await op.create_group(group, f"{dept} L{n} {region}")
             else:
                 dept, _, level = group.partition("__L")
                 await op.create_group(group, f"{dept} L{level}")
@@ -87,7 +92,7 @@ async def sync_user(ctx: ClientContext, user_id: UUID, conn: AsyncConnection | N
             .one()
         )
         rows = await db.execute(
-            text("select department, level from app.memberships where user_id = :id"),
+            text("select department, level, region from app.memberships where user_id = :id"),
             {"id": user_id},
         )
         levels = rows.all()
@@ -101,7 +106,9 @@ async def sync_user(ctx: ClientContext, user_id: UUID, conn: AsyncConnection | N
             .all()
         )
     groups = (
-        {group_id(d, n) for d, n in levels} | {role_group(r) for r in roles}
+        {group_id(d, n) for d, n, _ in levels}
+        | {region_group(d, n, r) for d, n, r in levels if r}  # issue 256: opt-in regions
+        | {role_group(r) for r in roles}
         if user["status"] == "active"
         else set()
     )

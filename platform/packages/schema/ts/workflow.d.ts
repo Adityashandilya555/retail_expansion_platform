@@ -48,6 +48,11 @@ export interface Org {
    */
   departments: [Department, ...Department[]];
   roles?: Role[];
+  /**
+   * Issue 256, opt-in: set only for region-wise groups (`region_from` approvers); none, and
+   * no region group, column or approver exists.
+   */
+  regions?: Region[];
 }
 export interface Department {
   /**
@@ -82,6 +87,13 @@ export interface Role {
    * Display only: the department it sits in, if any.
    */
   department?: string | null;
+}
+export interface Region {
+  /**
+   * Operaton groups `<dept>__L<n>__r_<key>` (issue 256).
+   */
+  key: string;
+  name: string;
 }
 export interface Flow {
   key: string;
@@ -377,7 +389,7 @@ export interface Approval {
   sets_status?: ApprovalStatuses | null;
 }
 export interface ApprovalStep {
-  approver: DeptLevel | RelativeApprover | FieldApprover | RuleApprover;
+  approver: DeptLevel | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover;
   /**
    * The step runs only when this holds (#217); null: always.
    */
@@ -436,6 +448,29 @@ export interface RuleApprover {
    * Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to.
    */
   output: string;
+}
+export interface ManagerApprover {
+  /**
+   * Issue 256: whose reporting manager approves, the initiator's or a `user` field's person.
+   */
+  manager_of: string;
+  /**
+   * 1: their manager; 2: their manager's manager.
+   */
+  up?: 1 | 2;
+  /**
+   * Who gets the step when there's no such manager; null: the start or submit is refused.
+   */
+  fallback?: DeptLevel | null;
+}
+export interface RegionApprover {
+  department: string;
+  level: number;
+  /**
+   * Issue 256: a `select` field whose option ids are the `org.regions` keys; the step goes to
+   * `<dept>__L<n>__r_<region>`, that level's members in the case's region.
+   */
+  region_from: string;
 }
 export interface FieldCondition {
   field: string;
@@ -629,8 +664,10 @@ export interface Escalation {
   after: string;
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
+   * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
+   * the worker.
    */
-  to: "next_level" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "next_level" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   /**
    * `add`: the target may also do the task. `reassign`: only the target may.
    */

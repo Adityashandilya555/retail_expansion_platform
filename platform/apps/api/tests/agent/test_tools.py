@@ -232,6 +232,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda d: d["org"]["roles"],
         [{"key": "cfo", "name": "CFO", "department": "bd"}],
     ),
+    (  # issue 256: opt-in regions
+        "set_regions",
+        {"regions": [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]},
+        lambda d: d["org"]["regions"],
+        [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}],
+    ),
     (
         "set_rule_table",
         {"key": "rent_matrix", "table": RENT_TABLE},
@@ -3966,3 +3972,33 @@ def test_set_cleanup_with_no_steps_removes_it() -> None:
     stage(doc, "bd_loi")["cleanup"] = [{"id": "x"}]
     patch = tools.set_cleanup(doc, tools.CleanupIn(**args, steps=[]))
     assert [p["op"] for p in patch] == ["remove"] and patch[0]["path"].endswith("/cleanup")
+
+
+def test_set_regions_lists_the_fields_a_change_breaks_and_empty_turns_them_off(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 256: a region_from field's options must be the region keys; set_regions names a
+    field the change would break, and [] removes `org.regions` again."""
+    regions = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
+    assert call(held, "set_regions", sent("set_regions", {"regions": regions}))["ok"]
+    held.doc["fields"]["site_region"] = {
+        "type": "select",
+        "label": "Region",
+        "options": [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}],
+    }
+    review = task(held.doc, "bd_review_draft")
+    review["approval"] = {
+        "chain": [{"approver": {"department": "legal", "level": 2, "region_from": "site_region"}}]
+    }
+    only_west = {"regions": regions[:1]}
+    explained = tools.explain_regions(held.doc, tools.Regions(**sent("set_regions", only_west)))
+    assert explained == "breaks region_from field(s) site_region: set their options to the keys"
+    same = tools.explain_regions(
+        held.doc, tools.Regions(**sent("set_regions", {"regions": regions}))
+    )
+    assert same == ""
+    del review["approval"]
+    off = call(held, "set_regions", sent("set_regions", {"regions": []}))
+    assert off["ok"] and "regions" not in held.doc["org"]
+    dup = call(held, "set_regions", sent("set_regions", {"regions": [regions[0], regions[0]]}))
+    assert dup["ok"] is False

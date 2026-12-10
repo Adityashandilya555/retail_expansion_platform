@@ -22,7 +22,13 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import _Compiler
 from zm_schema import WorkflowV1
-from zm_schema.semantics import LEVEL_GROUP, ROLE_GROUP, duration_seconds, stage_tasks
+from zm_schema.semantics import (
+    LEVEL_GROUP,
+    REGION_GROUP,
+    ROLE_GROUP,
+    duration_seconds,
+    stage_tasks,
+)
 from zm_schema.subflows import flat_stage_models
 from zm_schema.versioning import upgrade
 from zm_worker import invites
@@ -64,6 +70,8 @@ async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[
             f"{join} and m.level = :b",
             {"a": target["department"], "b": target["level"]},
         )
+        if target.get("region"):  # issue 256: the level's members in one region
+            where, params = f"{where} and m.region = :c", params | {"c": target["region"]}
     elif "role" in target:
         join = "join app.role_holders h on h.user_id = u.id where h.role = :a"
         where, params = join, {"a": target["role"]}
@@ -75,7 +83,12 @@ async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[
 
 
 def group_target(group: str) -> dict[str, Any] | None:
-    """The target an Operaton candidate group stands for (`<dept>__L<n>`, `role__<key>`)."""
+    """The target an Operaton candidate group stands for (`<dept>__L<n>`, `role__<key>`,
+    `<dept>__L<n>__r_<region>`)."""
+    if REGION_GROUP.fullmatch(group):  # issue 256
+        level, _, region = group.partition("__r_")
+        dept, _, n = level.rpartition("__L")
+        return {"department": dept, "level": int(n), "region": region}
     if LEVEL_GROUP.fullmatch(group):
         dept, _, level = group.rpartition("__L")
         return {"department": dept, "level": int(level)}
@@ -207,6 +220,127 @@ async def send(
                 out["remind_failed"] += 1
                 continue
             out["reminded"] += 1
+    return out
+
+
+def manager_escalations(wf: WorkflowV1) -> dict[str, list[tuple[int, int]]]:
+    """Issue 256: task definition key -> (index in its SLA's `escalate`, seconds after creation)
+    of each `to: holders_manager` escalation (an approval's for each of its steps)."""
+    out: dict[str, list[tuple[int, int]]] = {}
+
+    def found(sla: Any) -> list[tuple[int, int]]:
+        return [
+            (i, duration_seconds(e.after))
+            for i, e in enumerate(sla.escalate if sla else [])
+            if e.to == "holders_manager"
+        ]
+
+    for flow in wf.flows:
+        for stage in flat_stage_models(wf, flow):
+            for t, _, _ in stage_tasks(stage, ""):
+                if mine := found(t.sla):
+                    out[t.id] = mine
+                if t.approval and (mine := found(t.approval.sla)):
+                    for aid in _Compiler.approval_ids(t):
+                        out[aid] = mine
+    return out
+
+
+def _time(value: str) -> datetime:
+    """An Operaton time (`2026-12-05T10:00:00.000+0000`) as an aware datetime."""
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+
+
+async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) -> Counter[str]:
+    """Issue 256: when a `holders_manager` escalation of a held task comes due, its holder's
+    reporting manager may do it too (`POST /task/{id}/identity-links`, candidate) and hears of it
+    (an `escalated` event). Once per (task, escalation), claimed in `app.sla_notices` like a
+    reminder; a failed call drops the claim for the next pass. An unheld task waits until someone
+    holds it; a holder with no (active) manager is claimed and counted, nothing more. Counts
+    `escalated_to_manager`, `no_manager`, `escalate_failed`."""
+    now = now or datetime.now(UTC)
+    out: Counter[str] = Counter()
+    of_release: dict[int, dict[str, list[tuple[int, int]]]] = {}
+    release_of: dict[str, int | None] = {}
+
+    async def due_for(task: dict[str, Any]) -> list[tuple[int, int]]:
+        definition = task.get("processDefinitionId") or ""
+        if definition not in release_of:
+            try:
+                release = await releases.release_for_task(ctx, definition)
+            except NotFound:
+                release_of[definition] = None
+            else:
+                release_of[definition] = release.version
+                if release.version not in of_release:
+                    doc = WorkflowV1.model_validate(
+                        upgrade(dict(release.workflow)), context={"structural_only": True}
+                    )
+                    of_release[release.version] = manager_escalations(doc)
+        version = release_of[definition]
+        return [] if version is None else of_release[version].get(task["taskDefinitionKey"], [])
+
+    found = await ctx.operaton.all_tasks({"assigned": "true", "active": "true"})
+    cases: dict[str, Any] | None = None
+    for task in found:
+        if not task.get("created") or not task.get("assignee"):
+            continue
+        for i, after in await due_for(task):
+            if _time(task["created"]) + timedelta(seconds=after) > now:
+                continue
+            kind = f"escalate_manager:{i}"
+            async with ctx.db.begin() as conn:
+                claimed = (
+                    await conn.execute(
+                        text(
+                            "insert into app.sla_notices (operaton_task_id, kind)"
+                            " values (:t, :k) on conflict do nothing returning 1"
+                        ),
+                        {"t": task["id"], "k": kind},
+                    )
+                ).first()
+                if claimed is None:
+                    continue
+                manager = (
+                    await conn.execute(
+                        text(
+                            "select m.id::text from app.users u join app.users m"
+                            " on m.id = u.reports_to and m.status = 'active'"
+                            " where u.id::text = :a"
+                        ),
+                        {"a": task["assignee"]},
+                    )
+                ).scalar_one_or_none()
+            if manager is None:
+                out["no_manager"] += 1
+                continue
+            try:
+                await ctx.operaton.add_candidate_user(task["id"], manager)
+            except Exception:  # engine down: the next pass tries again
+                log.warning("manager escalation not added", extra={"client": ctx.client.slug})
+                async with ctx.db.begin() as conn:
+                    await conn.execute(
+                        text(
+                            "delete from app.sla_notices where operaton_task_id = :t and kind = :k"
+                        ),
+                        {"t": task["id"], "k": kind},
+                    )
+                out["escalate_failed"] += 1
+                continue
+            if cases is None:
+                cases = await _cases_of(ctx, found)
+            if (case := cases.get(task["id"])) is not None:
+                async with ctx.db.begin() as conn:
+                    await notifications.emit(
+                        conn,
+                        "escalated",
+                        case.id,
+                        f"escalated:{task['id']}:{kind}",
+                        task_id=task["id"],
+                        task_key=task["taskDefinitionKey"],
+                        payload={"user": manager, "name": task["name"]},
+                    )
+            out["escalated_to_manager"] += 1
     return out
 
 

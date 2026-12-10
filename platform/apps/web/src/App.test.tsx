@@ -669,6 +669,55 @@ test("a held role the release no longer has shows as removed and can be cleared,
   expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: [] }]);
 });
 
+// --- reporting managers and opt-in regions (issue 256) --------------------------------------------
+
+const RAVI = { ...PRIYA, id: "0b4c6f2e-1111-4a2b-9c3d-0000000000cc", email: "ravi@pilot.demo", name: "Ravi", memberships: [] };
+const NO_REGIONS = { regions: [], uses_managers: false, without_manager: 0 };
+
+test("People has a Manager column and sets Priya's manager in her PATCH, with no Region column without regions", async () => {
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([PRIYA, { ...RAVI, reports_to: PRIYA.id }]),
+    "GET /app/admin/people-settings": () => json(NO_REGIONS),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const table = await screen.findByRole("table", { name: "People" });
+  expect(within(table).getByRole("columnheader", { name: /Manager/ })).toBeDefined();
+  expect(within(table).queryByRole("columnheader", { name: /Region/ })).toBeNull();
+  expect(screen.queryByText(/no manager$/)).toBeNull();
+  const user = userEvent.setup();
+  const named = await within(table).findAllByText("Priya"); // her row, and Ravi's manager
+  expect(named).toHaveLength(2);
+  await user.click(named[0] as HTMLElement);
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  expect(drawer.queryByLabelText(/Region in/)).toBeNull();
+  await user.click(drawer.getByLabelText("Manager"));
+  await user.click(await screen.findByRole("option", { name: "Ravi", hidden: true }));
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], reports_to: RAVI.id }]);
+});
+
+test("with regions, People shows a Region column and per-membership region, and warns of people with no manager", async () => {
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, memberships: [{ department: "legal", level: 1, scope: "own", region: "west" }] }]),
+    "GET /app/admin/people-settings": () => json({ regions: [{ key: "west", name: "West" }, { key: "east", name: "East" }], uses_managers: true, without_manager: 3 }),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  expect(await screen.findByText("3 people have no manager")).toBeDefined();
+  const table = await screen.findByRole("table", { name: "People" });
+  expect(await within(table).findByRole("columnheader", { name: /Region/ })).toBeDefined();
+  expect(within(table).getByText("West")).toBeDefined();
+  const user = userEvent.setup();
+  await user.click(within(table).getByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await user.selectOptions(drawer.getByLabelText("Region in Legal"), "east");
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own", region: "east" }] }]);
+});
+
 test("without roles in the release, the person editor has no Roles field", async () => {
   adminApi({ "GET /app/admin/roles": () => json([]) });
   renderAt("/app/admin/people");

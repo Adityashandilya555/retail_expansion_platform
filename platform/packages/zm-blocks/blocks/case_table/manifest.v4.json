@@ -1,0 +1,90 @@
+{
+  "name": "case_table",
+  "version": 4,
+  "description": "The cases of a flow, e.g. the Sites list: tabs with counts, a stage filter, search, status, days in the current stage and a mini stage tracker. `tabs` (1 to 6; default Active = `open_cases`, Completed = `done`, Closed = `closed`) split the cases the way kpi_strip tiles count them: `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, and `closed` (cases closed early; with `stage`, the closed cases closed in that stage, not a stage an approval rejected with `on_reject: end_stage`, since the case goes on); two tabs may not share a kind and stage; each shows its count, `label` replaces the default label, and the picked tab is kept in the URL as `?tab=`. The stage filter, kept in the URL as `?stage=`, is chips with counts when the flow (after `stages`) has 5 stages or fewer, else a searchable Stage dropdown listing only the stages that hold cases in the picked tab, with their counts, in flow order. A case counts and filters under every stage it is open in, so with parallel stages the stage counts can add up to more than the tab's. `columns` picks from code, title, the flow's start field keys, stage, status, age, open_tasks, my_tasks and status_label (the business status); `stages` keeps only cases currently in those stages. Status shows Overdue in <stage> for a case longer in an open stage than its `sla_days`, and days in stage then counts that stage. A kpi_strip tile picked on the page shows the cases it counts instead of the tabs and the stage filter (`stages` still applies); picking a tab clears it. A row opens the case page. A user who may start the flow gets a New <case label> button that opens its start form and, once submitted, the new case's page. A Status filter lists the business statuses its cases hold, kept in the URL as `?status=`. `view` (v3) draws the cases as a table (the default) or as cards: each card shows the code, the title, `subtitle_fields` (start field keys, e.g. city) joined, \"At <stage>\", a stage strip with each stage's short name and icon in its state colour, and History and Open actions. `filters` (v4) lists start field keys (a select or a lookup, e.g. region, city, format or brand): each gets a dropdown of the values its cases hold, next to the stage filter, kept in the URL as `?f_<key>=`; picking Pune lists only Pune's cases.",
+  "regions": [
+    "main"
+  ],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "flow": {
+        "type": "string"
+      },
+      "columns": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "stages": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "tabs": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 6,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "open_cases",
+                "in_stage",
+                "awaiting_me",
+                "overdue",
+                "done",
+                "closed"
+              ]
+            },
+            "stage": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "in_stage"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "stage"
+            ]
+          }
+        }
+      },
+      "view": {
+        "enum": [
+          "table",
+          "cards"
+        ]
+      },
+      "subtitle_fields": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "filters": {
+        "type": "array",
+        "maxItems": 4,
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
