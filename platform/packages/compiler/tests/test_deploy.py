@@ -1715,11 +1715,11 @@ def test_a_bulk_hold_batch_blocks_completes_until_resumed(rest, deploy) -> None:
     assert len(ids) == 10  # each case's main and Legal instance
 
     def batch(suspended: bool) -> None:
-        put = rest.put(
+        sent = rest.post(
             "/process-instance/suspended-async",
             json={"processInstanceIds": ids, "suspended": suspended},
         )
-        assert put.status_code == 200, put.text
+        assert sent.status_code == 200, sent.text
         eventually(
             lambda: rest.get(
                 "/process-instance", params={"processInstanceIds": ",".join(ids)}

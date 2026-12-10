@@ -8,7 +8,7 @@ is in it while that stage's process instance runs).
 
 Bulk hold builds on issue 220's single hold: each case's main and stage instances are found by its
 code (`case_controls._running`; suspending the main instance doesn't suspend the stages it
-called), `case_on_hold` is set on each main instance, and one `PUT
+called), `case_on_hold` is set on each main instance, and one `POST
 /process-instance/suspended-async` batch suspends them all; resume activates them the same way.
 The batch runs on the job executor, so the cases change seconds later. Each case gets an
 `app.case_controls` row with the reason and who did it, which its activity shows like a single
