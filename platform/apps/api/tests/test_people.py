@@ -639,7 +639,9 @@ def test_managers_and_regions_on_people_and_at_case_start(world: World) -> None:
     assert started.status_code == 201, started.text
     code = started.json()["code"]
     with engine_client("pilot") as op:
-        (instance,) = op.get("process-instance", params={"businessKey": code}).json()
+        (instance,) = op.get(
+            "process-instance", params={"businessKey": code, "rootProcessInstances": "true"}
+        ).json()
         var = op.get(f"process-instance/{instance['id']}/variables/initiator_manager_1").json()
     assert var["value"] == world.ids[ADMIN]
 

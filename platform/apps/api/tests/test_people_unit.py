@@ -387,3 +387,13 @@ def test_uses_managers_reads_the_published_flows() -> None:
         {"approver": {"department": "legal", "level": 2}}
     ]
     assert not people.uses_managers(wf)
+
+
+def test_a_membership_without_a_region_serialises_exactly_as_before() -> None:
+    """Issue 256: a client without regions sees memberships unchanged; the key shows once set."""
+    from zm_api.auth import Membership
+
+    plain = Membership(department="legal", level=1, scope="own")
+    assert plain.model_dump(mode="json") == {"department": "legal", "level": 1, "scope": "own"}
+    west = Membership(department="legal", level=1, scope="own", region="west")
+    assert west.model_dump(mode="json")["region"] == "west"
