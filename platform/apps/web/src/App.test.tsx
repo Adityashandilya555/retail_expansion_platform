@@ -1315,7 +1315,7 @@ test("issue 248: Bulk actions holds every Bengaluru case in Legal with a reason,
   const seen = adminApi({
     "GET /app/admin/broadcasts": () => json([{ flow: "store_launch", key: "fssai", label: "Re-check FSSAI", stages: ["legal"] }]),
     "POST /app/admin/bulk/select": () => json({ cases: ["MX-0001", "MX-0002"] }),
-    "POST /app/admin/bulk/hold": () => json({ action: "hold", cases: ["MX-0001", "MX-0002"], skipped: [], batch_id: "b-1" }),
+    "POST /app/admin/bulk/hold": () => json({ action: "hold", cases: ["MX-0001", "MX-0002"], skipped: [] }),
     "POST /app/admin/broadcasts/fssai": () => json({ broadcast: "fssai", cases: ["MX-0001"] }),
   });
   renderAt("/app/admin/bulk");

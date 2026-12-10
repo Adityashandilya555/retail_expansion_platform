@@ -314,15 +314,6 @@ class OperatonClient:
         path = f"process-instance/{_id(instance_id)}/suspended"
         await self._call("suspend", "PUT", path, json={"suspended": suspended})
 
-    async def suspend_async(self, instance_ids: list[str], suspended: bool) -> Json:
-        """`POST /process-instance/suspended-async` (ProcessInstanceRestService.java:90-93 at
-        v2.2.2): a batch that suspends (or activates) every listed instance; its jobs run on the
-        job executor, so the instances change seconds later (issue 248: many cases at once)."""
-        body = {"processInstanceIds": instance_ids, "suspended": suspended}
-        return await self._call(
-            "suspend_async", "POST", "process-instance/suspended-async", json=body
-        )
-
     async def count_instances(self, key: str) -> int:
         """Running instances of every version of process `key` (`GET /process-instance/count`,
         ProcessInstanceRestService.java:84-87 at v2.1.5)."""

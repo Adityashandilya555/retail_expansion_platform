@@ -2853,11 +2853,6 @@ export interface components {
              */
             action: "hold" | "resume";
             /**
-             * Batch Id
-             * @description The engine's batch: the cases change once its jobs ran.
-             */
-            batch_id?: string | null;
-            /**
              * Cases
              * @description The cases held (or resumed).
              */

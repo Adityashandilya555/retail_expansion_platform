@@ -6,13 +6,15 @@ fields (e.g. `city = Bengaluru`). The API selects the cases from its own tables:
 flow, then each field's latest value in `app.case_values`; the stage is the engine's to say (a case
 is in it while that stage's process instance runs).
 
-Bulk hold builds on issue 220's single hold: each case's main and stage instances are found by its
-code (`case_controls._running`; suspending the main instance doesn't suspend the stages it
-called), `case_on_hold` is set on each main instance, and one `POST
-/process-instance/suspended-async` batch suspends them all; resume activates them the same way.
-The batch runs on the job executor, so the cases change seconds later. Each case gets an
-`app.case_controls` row with the reason and who did it, which its activity shows like a single
-hold. A case already held (or not held, for resume), ended or closing is skipped and said why.
+Bulk hold is issue 220's single hold for each selected case, `AT_ONCE` at a time: its main and
+stage instances are found by its code and suspended (suspending the main instance doesn't suspend
+the stages it called), listed again for a stage that started meanwhile, and put back if any call
+fails; `case_on_hold` is set on the main instance and an `app.case_controls` row records the
+reason and who, which the activity shows. Resume is the single resume, the same way. Each case is
+done (or not) when the call answers, so the response is exact: a case already held (or not held,
+for resume), ended, closing or refused by the engine is in `skipped`, with why. (One
+`suspended-async` batch would answer before its jobs ran, and a job failing later, for a stage
+that ended or started meanwhile, would leave a case held or reported held wrongly.)
 
 A broadcast opens the flow's broadcast step in each case that is in one of its stages. With no
 filter it is one `POST /message` with `all` per stage (as a signal, it reaches every waiting
@@ -22,6 +24,8 @@ by its code. Each case reached gets an `app.case_broadcasts` row with the actor:
 or the owner from the console.
 """
 
+import asyncio
+import logging
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -32,15 +36,19 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls, cases, releases, tasks
+from zm_api import case_controls, releases, tasks
 from zm_api.context import ClientContext, ClientCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.people import client_admin
 from zm_compiler import broadcast_message, process_key
 
+_log = logging.getLogger("zm_api.bulk")
+
 MAX_CASES = 500
 """Cases one bulk action selects at most (shortcut, as the case list's 500)."""
+AT_ONCE = 8
+"""Cases a bulk hold or resume works on at the same time."""
 
 Value = StrictStr | StrictInt | StrictFloat | StrictBool
 
@@ -73,8 +81,6 @@ class BulkOut(_Model):
     cases: list[str]
     """The cases held (or resumed)."""
     skipped: list[Skipped] = []
-    batch_id: str | None = None
-    """The engine's batch: the cases change once its jobs ran."""
 
 
 class SelectedOut(_Model):
@@ -132,7 +138,38 @@ def check_filter(workflow: Mapping[str, Any], f: CaseFilter) -> dict[str, Any]:
                 "Filter by the start form's fields",
                 errors=[FieldError(path=f"/filter/fields/{key}", message="Not a start field")],
             )
+    types = {k: (workflow.get("fields", {}).get(k) or {}).get("type") for k in f.fields}
+    f.fields = {k: typed(types[k], v, f"/filter/fields/{k}") for k, v in f.fields.items()}
     return flow
+
+
+_NUMBERS = frozenset({"number", "percent", "rating"})
+_YES = {"true": True, "yes": True, "false": False, "no": False}
+
+
+def typed(kind: str | None, value: Value, path: str) -> Value:
+    """A filter value as `app.case_values` holds it for a field of `kind`: the forms send text
+    ("2", "true"), and a number or yes/no field stores a JSON number or boolean, which a string
+    never equals. 422 at `path` for text that isn't one."""
+    if not isinstance(value, str):
+        return value
+    if kind in _NUMBERS:
+        try:
+            number = float(value)
+        except ValueError:
+            number = None
+        if number is None or number != number or number in (float("inf"), float("-inf")):
+            raise UnprocessableContent(
+                "Not a number", errors=[FieldError(path=path, message="Enter a number")]
+            )
+        return int(number) if number.is_integer() else number
+    if kind == "yes_no":
+        if value.strip().lower() not in _YES:
+            raise UnprocessableContent(
+                "Not yes or no", errors=[FieldError(path=path, message="Pick yes or no")]
+            )
+        return _YES[value.strip().lower()]
+    return value
 
 
 async def select(conn: AsyncConnection, f: CaseFilter) -> list[tasks.Case]:
@@ -184,62 +221,37 @@ def in_stage(
 
 
 async def bulk_hold(ctx: ClientContext, user_id: UUID, body: BulkIn, hold: bool) -> BulkOut:
-    """Hold (or resume) every case the filter selects, in one engine batch; see the module."""
+    """Hold (or resume) every case the filter selects, each through issue 220's single-case
+    hold or resume, a few at a time; see the module. `cases` are the ones that changed, and each
+    other selected case is in `skipped` with why."""
     action: Literal["hold", "resume"] = "hold" if hold else "resume"
     found = await selected(ctx, body.filter)
-    targets: list[tuple[tasks.Case, list[dict[str, Any]]]] = []
-    skipped: list[Skipped] = []
-    for case in found:
-        try:
-            instances = await case_controls._running(ctx, case)
-        except Conflict:
-            skipped.append(Skipped(code=case.code, why="The case has ended"))
-            continue
-        if body.filter.stage and not in_stage(ctx, case, instances, body.filter.stage):
-            continue  # not in the stage: not selected
-        if bool(instances[0].get("suspended")) == hold:
-            why = "Already on hold" if hold else "Not on hold"
-            skipped.append(Skipped(code=case.code, why=why))
-            continue
-        if hold and await cases.status_of(ctx, case) == "closing":  # as `_not_closing`
-            skipped.append(Skipped(code=case.code, why="The case is closing"))
-            continue
-        targets.append((case, instances))
-    if not targets:
-        return BulkOut(action=action, cases=[], skipped=skipped)
-    flagged: list[tasks.Case] = []
-    try:
-        for case, _ in targets:
-            await ctx.operaton.set_variables(
-                case.process_instance_id, {case_controls.ON_HOLD: hold}
-            )
-            flagged.append(case)
-        ids = [i["id"] for _, instances in targets for i in instances]
-        batch = await ctx.operaton.suspend_async(ids, hold)
-    except BaseException:
-        for case in flagged:  # the flag back, as a single hold puts it back
+    gate = asyncio.Semaphore(AT_ONCE)
+
+    async def one(case: tasks.Case) -> str | Skipped | None:
+        async with gate:
+            if body.filter.stage:
+                try:
+                    instances = await case_controls._running(ctx, case)
+                except Conflict:
+                    return Skipped(code=case.code, why="The case has ended")
+                if not in_stage(ctx, case, instances, body.filter.stage):
+                    return None  # not in the stage: not selected
+            act = case_controls.hold_case if hold else case_controls.resume_case
             try:
-                await ctx.operaton.set_variables(
-                    case.process_instance_id, {case_controls.ON_HOLD: not hold}
-                )
-            except ApiError:
-                pass
-        raise
-    async with ctx.db.begin() as conn:
-        for case, _ in targets:
-            await conn.execute(
-                text(
-                    "insert into app.case_controls (case_id, action, reason, by_user)"
-                    " values (:c, :a, :r, :u)"
-                ),
-                {"c": case.id, "a": action, "r": body.reason, "u": user_id},
-            )
-    batch_id = batch.get("id") if isinstance(batch, dict) else None
+                await act(ctx, case, body.reason, user_id)
+            except Conflict as e:  # ended, closing, already held, not held
+                return Skipped(code=case.code, why=e.detail or "Not changed")
+            except ApiError:  # the engine refused: the case was put back as it was
+                _log.exception("bulk %s: case %s not changed", action, case.code)
+                return Skipped(code=case.code, why="The engine refused: try again")
+            return case.code
+
+    results = await asyncio.gather(*(one(c) for c in found))
     return BulkOut(
         action=action,
-        cases=[c.code for c, _ in targets],
-        skipped=skipped,
-        batch_id=str(batch_id) if batch_id else None,
+        cases=[r for r in results if isinstance(r, str)],
+        skipped=[r for r in results if isinstance(r, Skipped)],
     )
 
 

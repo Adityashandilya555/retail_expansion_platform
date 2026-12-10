@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from zm_api import bulk, case_controls, cases, escalate, tasks
-from zm_api.errors import Conflict, Forbidden, UnprocessableContent
+from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, broadcast_message
 
 ASHA = uuid.uuid4()
@@ -297,22 +297,31 @@ def test_select_reads_each_fields_latest_value_with_bound_parameters() -> None:
 
 
 class BulkEngine:
+    """Each case `MX-000n` runs `main-n` and a stage instance `stage-n`; `suspend` changes them."""
+
     def __init__(self, held: set[str] = set(), stage: str = "legal") -> None:  # noqa: B006
-        self.held = held
         self.stage = stage
+        self.suspended = {
+            f"{kind}-{code.split('-')[1].lstrip('0')}"
+            for code in held
+            for kind in ("main", "stage")
+        }
+        self.refuse: set[str] = set()
         self.calls: list[tuple[Any, ...]] = []
 
     async def find_instances(self, query: dict) -> list[dict]:
-        code = query["businessKey"]
-        n = int(code.split("-")[1])
-        suspended = code in self.held
+        n = int(query["businessKey"].split("-")[1])
         return [
             {
                 "id": f"stage-{n}",
                 "definitionKey": f"zm_acme__launch__{self.stage}",
-                "suspended": suspended,
+                "suspended": f"stage-{n}" in self.suspended,
             },
-            {"id": f"main-{n}", "definitionKey": "zm_acme__launch", "suspended": suspended},
+            {
+                "id": f"main-{n}",
+                "definitionKey": "zm_acme__launch",
+                "suspended": f"main-{n}" in self.suspended,
+            },
         ]
 
     async def history_variables(self, ids: list[str], names: list[str]) -> list[dict]:
@@ -321,9 +330,11 @@ class BulkEngine:
     async def set_variables(self, instance: str, values: dict) -> None:
         self.calls.append(("vars", instance, values))
 
-    async def suspend_async(self, ids: list[str], suspended: bool) -> dict:
-        self.calls.append(("batch", ids, suspended))
-        return {"id": "batch-1"}
+    async def suspend(self, instance: str, suspended: bool) -> None:
+        if instance in self.refuse:
+            raise ApiError("engine said no")
+        self.calls.append(("suspend", instance, suspended))
+        (self.suspended.add if suspended else self.suspended.discard)(instance)
 
 
 def bulk_world(monkeypatch: pytest.MonkeyPatch, found: list[tasks.Case], engine: BulkEngine) -> Any:
@@ -334,32 +345,28 @@ def bulk_world(monkeypatch: pytest.MonkeyPatch, found: list[tasks.Case], engine:
     return SimpleNamespace(db=FakeDb(), operaton=engine, client=SimpleNamespace(slug="acme"))
 
 
-def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance_in_one_batch(
+def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Acceptance 3 (the API's half): one suspended-async batch with each case's main and stage
-    instances (so their tasks refuse a submit, issue 220's check), the flag on each main one, and
-    each case's hold recorded with the reason."""
+    """Acceptance 3 (the API's half): each case's main and stage instances are suspended (so
+    their tasks refuse a submit, issue 220's check), the flag set on each main one, and each
+    case's hold recorded with the reason, by the single hold."""
     five = [case(n) for n in range(1, 6)]
     ctx = bulk_world(monkeypatch, five, BulkEngine())
     body = bulk.BulkIn(
         filter=bulk.CaseFilter(flow="launch", fields={"city": "Pune"}), reason="City launch freeze"
     )
     out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, True))
-    assert out.cases == [c.code for c in five] and out.batch_id == "batch-1" and not out.skipped
-    batches = [c for c in ctx.operaton.calls if c[0] == "batch"]
-    assert len(batches) == 1
-    _, ids, suspended = batches[0]
-    assert suspended is True
-    assert sorted(ids) == sorted(
-        [f"main-{n}" for n in range(1, 6)] + [f"stage-{n}" for n in range(1, 6)]
-    )
-    flags = [c for c in ctx.operaton.calls if c[0] == "vars"]
+    assert out.cases == [c.code for c in five] and not out.skipped
+    assert ctx.operaton.suspended == {f"{k}-{n}" for n in range(1, 6) for k in ("main", "stage")}
+    flags = sorted(c for c in ctx.operaton.calls if c[0] == "vars")
     assert flags == [("vars", f"main-{n}", {case_controls.ON_HOLD: True}) for n in range(1, 6)]
-    assert len(ctx.db.writes) == 5
-    for (sql, row), c in zip(ctx.db.writes, five, strict=True):
-        assert "app.case_controls" in sql
-        assert row == {"c": c.id, "a": "hold", "r": "City launch freeze", "u": ASHA}
+    rows = sorted((row for _, row in ctx.db.writes), key=lambda r: str(r["c"]))
+    assert len(rows) == 5 and all("app.case_controls" in sql for sql, _ in ctx.db.writes)
+    assert rows == sorted(
+        ({"c": c.id, "a": "hold", "r": "City launch freeze", "u": ASHA} for c in five),
+        key=lambda r: str(r["c"]),
+    )
 
 
 def test_bulk_resume_skips_cases_not_on_hold_and_activates_the_rest(
@@ -369,9 +376,10 @@ def test_bulk_resume_skips_cases_not_on_hold_and_activates_the_rest(
     ctx = bulk_world(monkeypatch, two, BulkEngine(held={"MX-0001"}))
     body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="Freeze over")
     out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, False))
-    assert out.cases == ["MX-0001"] and [s.code for s in out.skipped] == ["MX-0002"]
-    assert ("batch", ["main-1", "stage-1"], False) in ctx.operaton.calls  # main first
-    assert ctx.db.writes[0][1]["a"] == "resume"
+    assert out.cases == ["MX-0001"]
+    assert [(s.code, s.why) for s in out.skipped] == [("MX-0002", "The case isn't on hold")]
+    assert ctx.operaton.suspended == set()
+    assert [row["a"] for _, row in ctx.db.writes] == ["resume"]
 
 
 def test_a_stage_filter_acts_only_on_cases_in_that_stage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,22 +389,41 @@ def test_a_stage_filter_acts_only_on_cases_in_that_stage(monkeypatch: pytest.Mon
     assert out.cases == [] and ctx.operaton.calls == [] and ctx.db.writes == []
 
 
-def test_a_failed_batch_puts_the_flags_back(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_case_the_engine_refuses_is_put_back_and_reported_not_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex review: the response says exactly what changed. A case whose suspension fails is
+    put back (instances active, flag off), isn't recorded, and is in `skipped`; the rest hold."""
     engine = BulkEngine()
+    engine.refuse = {"main-2"}  # stage-2 suspends first, then main-2 fails
+    one, two = case(1), case(2)
+    ctx = bulk_world(monkeypatch, [one, two], engine)
+    body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="x")
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, True))
+    assert out.cases == ["MX-0001"]
+    assert [(s.code, s.why) for s in out.skipped] == [("MX-0002", "The engine refused: try again")]
+    assert engine.suspended == {"main-1", "stage-1"}  # stage-2 was put back
+    flags = [c for c in engine.calls if c[0] == "vars" and c[1] == "main-2"]
+    assert flags == [
+        ("vars", "main-2", {case_controls.ON_HOLD: True}),
+        ("vars", "main-2", {case_controls.ON_HOLD: False}),
+    ]
+    assert [row["c"] for _, row in ctx.db.writes] == [one.id]
 
-    async def refuse(ids: list[str], suspended: bool) -> dict:
-        raise Conflict("engine said no")
 
-    engine.suspend_async = refuse  # type: ignore[method-assign]
-    ctx = bulk_world(monkeypatch, [case(1)], engine)
-    with pytest.raises(Conflict):
-        asyncio.run(
-            bulk.bulk_hold(
-                ctx, ASHA, bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="x"), True
-            )
-        )
-    assert engine.calls[-1] == ("vars", "main-1", {case_controls.ON_HOLD: False})
-    assert ctx.db.writes == []
+def test_bulk_filter_values_take_their_fields_types() -> None:
+    """Codex review: the forms send "2" and "true"; `app.case_values` holds a number field's
+    JSON number and a yes/no field's boolean, so the filter compares those."""
+    assert bulk.typed("number", "2", "/p") == 2
+    assert bulk.typed("percent", "12.5", "/p") == 12.5
+    assert bulk.typed("yes_no", "true", "/p") is True
+    assert bulk.typed("yes_no", "No", "/p") is False
+    assert bulk.typed("text", "2", "/p") == "2"
+    assert bulk.typed("number", 3, "/p") == 3
+    for kind, bad in (("number", "two"), ("number", "nan"), ("yes_no", "maybe")):
+        with pytest.raises(UnprocessableContent) as refused:
+            bulk.typed(kind, bad, "/filter/fields/x")
+        assert refused.value.errors and refused.value.errors[0].path == "/filter/fields/x"
 
 
 # --- broadcasts ---------------------------------------------------------------------------------

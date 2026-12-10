@@ -882,18 +882,6 @@
             "title": "Action",
             "type": "string"
           },
-          "batch_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The engine's batch: the cases change once its jobs ran.",
-            "title": "Batch Id"
-          },
           "cases": {
             "description": "The cases held (or resumed).",
             "items": {

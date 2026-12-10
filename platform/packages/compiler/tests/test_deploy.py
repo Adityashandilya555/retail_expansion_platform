@@ -1700,10 +1700,10 @@ def test_a_filtered_broadcast_reaches_only_the_case_it_is_sent_to(rest, deploy) 
     assert len(rechecks(a)) == 2 and len(rechecks(b)) == 1
 
 
-def test_a_bulk_hold_batch_blocks_completes_until_resumed(rest, deploy) -> None:
-    """Issue 248, acceptance 3 on the engine: one suspended-async batch with each case's main and
-    stage instances; once its jobs ran no task of those cases completes, and after the resume
-    batch they do."""
+def test_a_bulk_hold_blocks_completes_until_resumed(rest, deploy) -> None:
+    """Issue 248, acceptance 3 on the engine: bulk hold suspends each case's main and stage
+    instance (`PUT /process-instance/{id}/suspended`, issue 220's single hold per case); then no
+    task of those cases completes, and after the resume they do."""
     release = compile(doc(TWO_STAGE), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "bulk-hold-test")
     keys = [_bd_done_case(rest, release)[0] for _ in range(5)]
@@ -1715,18 +1715,13 @@ def test_a_bulk_hold_batch_blocks_completes_until_resumed(rest, deploy) -> None:
     assert len(ids) == 10  # each case's main and Legal instance
 
     def batch(suspended: bool) -> None:
-        sent = rest.post(
-            "/process-instance/suspended-async",
-            json={"processInstanceIds": ids, "suspended": suspended},
-        )
-        assert sent.status_code == 200, sent.text
-        eventually(
-            lambda: rest.get(
-                "/process-instance", params={"processInstanceIds": ",".join(ids)}
-            ).json(),
-            lambda found: len(found) == 10 and all(i["suspended"] is suspended for i in found),
-            wait=60,
-        )
+        for instance_id in ids:
+            sent = rest.put(
+                f"/process-instance/{instance_id}/suspended", json={"suspended": suspended}
+            )
+            assert sent.status_code == 204, sent.text
+        found = rest.get("/process-instance", params={"processInstanceIds": ",".join(ids)}).json()
+        assert len(found) == 10 and all(i["suspended"] is suspended for i in found)
 
     batch(True)
     tasks = [

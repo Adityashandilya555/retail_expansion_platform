@@ -51,8 +51,8 @@ export function Bulk({ ui }: { ui: AppUi }) {
     setBusy(null);
     if (!data) return notifyError(message(error, "Couldn't do that."));
     const done = action === "hold" ? "put on hold" : "resumed";
-    const skipped = data.skipped.length ? ` ${data.skipped.length} skipped (${data.skipped.map((s) => `${s.code}: ${s.why}`).join("; ")}).` : "";
-    notifyInfo(`${data.cases.length} cases ${done}`, `It takes a few seconds to apply.${skipped}`);
+    const skipped = data.skipped.length ? `${data.skipped.length} skipped (${data.skipped.map((s) => `${s.code}: ${s.why}`).join("; ")}).` : "Nothing skipped.";
+    notifyInfo(`${data.cases.length} cases ${done}`, skipped);
   }
 
   async function send() {
