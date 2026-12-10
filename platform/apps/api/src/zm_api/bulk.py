@@ -26,6 +26,7 @@ or the owner from the console.
 
 import asyncio
 import logging
+import math
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -158,7 +159,7 @@ def typed(kind: str | None, value: Value, path: str) -> Value:
             number = float(value)
         except ValueError:
             number = None
-        if number is None or number != number or number in (float("inf"), float("-inf")):
+        if number is None or not math.isfinite(number):  # "nan" and "inf" parse as floats
             raise UnprocessableContent(
                 "Not a number", errors=[FieldError(path=path, message="Enter a number")]
             )

@@ -519,3 +519,9 @@ def test_the_activity_shows_escalations_and_broadcasts() -> None:
     assert cases.task_name(workflow(), ESCALATION_TASK) == "Escalation"
     assert cases.task_name(workflow(), "fssai_recheck") == "Re-check FSSAI"
     assert tasks.stage_of(workflow(), "fssai_recheck")["key"] == "legal"  # type: ignore[index]
+
+
+def test_a_number_filter_refuses_infinity() -> None:
+    for bad in ("inf", "-Infinity"):
+        with pytest.raises(UnprocessableContent):
+            bulk.typed("number", bad, "/filter/fields/x")
