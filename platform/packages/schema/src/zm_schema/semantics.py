@@ -136,6 +136,24 @@ class Place:
 
 RESERVED_BLOCK_KEYS = {"start", "done"}
 RESERVED_KEY_ENDS = ("_gw", "_skip", "_wait")
+ESCALATE_MESSAGE = "zm_escalate"
+"""Issue 248: the message the API correlates to a stage's instance to escalate one of its steps by
+hand; caught by a non-interrupting event subprocess of each stage of a flow with `escalate_to`."""
+ESCALATE_NODE = "zm_escalate"
+ESCALATION_TASK = "zm_escalate__task"
+"""The escalation's user task (and form) id in every stage process of such a flow."""
+BROADCAST_PREFIX = "zm_bc__"
+"""Issue 248: the start of a broadcast's event subprocess ids, reserved in step ids."""
+RESERVED_EVENTS = ("escalate",)
+"""Event keys (issue 244) whose message (`zm_<key>`) the escalation uses."""
+
+
+def broadcast_message(flow_key: str, key: str, stage_key: str) -> str:
+    """Issue 248: the message that opens broadcast `key`'s step in one stage of a flow; one name
+    per stage, so a broadcast filtered to a stage reaches only that stage's instance."""
+    return f"zm_broadcast__{flow_key}__{key}__{stage_key}"
+
+
 WATCH_PREFIX = "watch__"
 """The start of a watch's BPMN node ids (issue 249), reserved in step ids and block keys."""
 RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b", "__fe_", WATCH_PREFIX)
@@ -1147,6 +1165,53 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if missing:
             err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
 
+    def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
+        """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its
+        own: it reads only the start form's fields, and it can't jump, route, skip or need an
+        approval."""
+        keys: set[str] = set()
+        for bi, b in enumerate(flow.broadcasts):
+            bp = join(fp, "broadcasts", bi)
+            check_text(b.label, join(bp, "label"))
+            if b.key in keys:
+                err(join(bp, "key"), f"broadcast key '{b.key}' already used in this flow")
+            keys.add(b.key)
+            for si, st in enumerate(b.stages):
+                if st not in own:
+                    err(join(bp, "stages", si), f"'{st}' is not one of the flow's own stages")
+                elif st in b.stages[:si]:
+                    err(join(bp, "stages", si), "listed twice")
+            t, tp = b.step, join(bp, "step")
+            check_text(t.name, join(tp, "name"))
+            if not isinstance(t.performer, LevelPerformer | RolePerformer):
+                err(
+                    join(tp, "performer"),
+                    "a broadcast step is done by a department level or a role",
+                )
+            else:
+                check_performer(t.performer, join(tp, "performer"))
+            check_form(t.form, join(tp, "form"))
+            for name in ("approval", "skip_if", "sla", "sets_status"):
+                if getattr(t, name) is not None:
+                    err(join(tp, name), f"a broadcast step takes no {name}")
+            if t.route:
+                err(join(tp, "route"), "a broadcast step takes no route")
+            for oi, o in enumerate(t.outcomes):
+                if o.to is not None or o.sets_status is not None:
+                    err(
+                        join(tp, "outcomes", oi),
+                        "a broadcast step's outcome can't jump or set a status",
+                    )
+            for shi, key in enumerate(t.show):
+                if key not in start_fields:
+                    err(join(tp, "show", shi), f"field '{key}' is not on the start form")
+            if t.id.startswith(BROADCAST_PREFIX) or t.id.startswith(ESCALATE_NODE):
+                err(join(tp, "id"), "'zm_bc__' and 'zm_escalate' are reserved")
+            if t.id in task_seen:
+                err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
+            else:
+                task_seen[t.id] = join(tp, "id")
+
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
@@ -1176,6 +1241,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             ):
                 for wi, perf in enumerate(control.who if control else []):
                     check_performer(perf, join(fp, "controls", kind, "who", wi))
+            for ei, to in enumerate(flow.escalate_to or []):  # issue 248
+                if isinstance(to, DeptLevel):
+                    check_dept_level(to, join(fp, "escalate_to", ei))
+                elif isinstance(to, RolePerformer):
+                    check_performer(to, join(fp, "escalate_to", ei))
+                if to in (flow.escalate_to or [])[:ei]:
+                    err(join(fp, "escalate_to", ei), "listed twice")
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:
@@ -1619,6 +1691,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     join(wp, "then.add_step"),
                     "a flow's watch only notifies: add a step from a stage's watch",
                 )
+        if isinstance(flow, Flow):
+            check_broadcasts(flow, fp, real_keys, start_fields)
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
@@ -1835,6 +1909,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(ep, "key"), f"duplicate event key '{ev.key}'")
         if "__" in ev.key:  # its message is `zm_<key>`; `__` is the compiler's separator
             err(join(ep, "key"), "an event key can't contain '__'")
+        if ev.key in RESERVED_EVENTS and any(f.escalate_to for f in doc.flows):
+            # issue 248: its message would be the escalation's
+            err(join(ep, "key"), f"'{ev.key}' is reserved while a flow sets escalate_to")
         for si, s in enumerate(ev.sets):
             f = doc.fields.get(s.field)
             if f is None or f.type not in EVENT_TYPES:

@@ -211,6 +211,25 @@ class FlowControls(_Model):
     """Pauses the case (its tasks can't be done and its timers wait) until resumed."""
 
 
+def _escalate_target_tag(v: Any) -> str | None:
+    tag = _escalate_tag(v)
+    return tag if tag in ("next_level", "DeptLevel", "RolePerformer") else None
+
+
+ManualEscalateTo = Annotated[
+    Annotated[Literal["next_level"], Tag("next_level")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")],
+    Discriminator(
+        _escalate_target_tag,
+        custom_error_type="escalate_to",
+        custom_error_message=('escalate to "next_level", {department, level} or {role: <key>}'),
+    ),
+]
+"""Who a step may be escalated to by hand (issue 248): the level above the step's, a level of a
+department (that level and above), or a role's holders."""
+
+
 class ReassignPolicy(_Model):
     by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
     reason_required: bool = True
@@ -1014,6 +1033,20 @@ class NotifyRule(_Model):
     channel: Literal["email", "in_app"]
 
 
+class Broadcast(_Model):
+    """A step sent to many running cases at once (issue 248), e.g. "Re-check FSSAI" on every open
+    due diligence. Compiled as a non-interrupting message event subprocess of each listed stage's
+    process; the step opens in each case that is in one of those stages when it is sent."""
+
+    key: Id
+    label: Text
+    """What the console and the client admin see, e.g. "Re-check FSSAI"."""
+    stages: list[str] = Field(min_length=1)
+    """Keys of the flow's own stages (not a sub-flow's) the step opens in."""
+    step: Task
+    """Done by a department level or a role; no approval, routes, skip rule or jump."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -1043,6 +1076,12 @@ class Flow(_Model):
     watch: list[Watch] = []
     """Watch rules over the whole flow (issue 249): each runs in the stages that can change a
     field it reads. Notify only: a step needs a stage's watch."""
+    escalate_to: list[ManualEscalateTo] | None = Field(default=None, min_length=1)
+    """Who a person may escalate an open step of this flow to, by hand (issue 248): the step
+    stays open and the target gets an "Escalation" task with the reason. Unset: steps can't be
+    escalated by hand (and the flow's stage processes compile without the escalation event)."""
+    broadcasts: list[Broadcast] = []
+    """Steps the console or a client admin may send to many running cases at once (issue 248)."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
