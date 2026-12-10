@@ -105,3 +105,31 @@ def test_a_submitted_user_field_sets_its_managers_and_is_required() -> None:
 def test_a_region_field_is_required_where_it_shows() -> None:
     f = flow({"approver": {"department": "legal", "level": 2, "region_from": "site_region"}})
     assert "site_region" in tasks.assignee_fields(f)
+
+
+def test_a_region_membership_puts_the_person_in_its_region_group_too() -> None:
+    """Issue 256 (Codex review): the API's own groups hold `<dept>__L<n>__r_<region>`, as the
+    engine's mirror does, so a West L2 member lists, opens and claims a West approval."""
+    from uuid import uuid4
+
+    from zm_api.tasks import Person
+
+    west = Person(uuid4(), {"legal": 2, "bd": 1}, frozenset(), {"legal": "west"})
+    assert west.groups == {"legal__L2", "bd__L1", "legal__L2__r_west"}
+    assert Person(uuid4(), {"legal": 2}).groups == {"legal__L2"}  # no regions: as before
+
+
+def test_a_region_approval_is_delegated_only_within_its_department_level_and_region() -> None:
+    """Issue 256 (Codex review): asking a colleague about `legal__L2__r_west` needs Legal L2+
+    in West; a level approval still needs only the level."""
+    from zm_api.delegation import _could_approve
+
+    west = {"department": "legal", "level": 2, "region": "west"}
+    assert _could_approve(west, {"legal": 2}, {"legal": "west"})
+    assert _could_approve(west, {"legal": 3}, {"legal": "west"})
+    assert not _could_approve(west, {"legal": 2}, {"legal": "east"})
+    assert not _could_approve(west, {"legal": 2}, {})
+    assert not _could_approve(west, {"legal": 1}, {"legal": "west"})
+    level = {"department": "legal", "level": 2}
+    assert _could_approve(level, {"legal": 2}, {})
+    assert _could_approve(None, {}, {})
