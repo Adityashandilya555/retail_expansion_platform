@@ -1,7 +1,7 @@
 // `/app/admin/people` (S2-23): the client admin invites people, sets their department and level and
 // deactivates them. A fixed route of the shell for client admins, not an agent-configured page (D19).
 // An invite answers its one-time link (#169), shown once to copy: email may not be set up.
-import { ActionIcon, Button, Drawer, Group, Modal, MultiSelect, NativeSelect, SegmentedControl, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Alert, Button, Drawer, Group, Modal, MultiSelect, NativeSelect, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { DataTable, InviteLink, notifyError, PageHeader, StatusPill, TONE_COLORS, type StatusTone } from "@zm/ui";
@@ -13,6 +13,8 @@ type UserOut = components["schemas"]["UserOut"];
 type InviteOut = components["schemas"]["InviteOut"];
 type Membership = components["schemas"]["Membership"];
 type Department = components["schemas"]["Department"];
+type Region = components["schemas"]["Region"];
+type PeopleSettings = components["schemas"]["PeopleSettings"];
 type Filter = UserOut["status"] | "all";
 /** JSON Pointer → message, from the API's 409 or 422 (`/email`, `/memberships/0`, …). */
 export type Errors = Record<string, string>;
@@ -48,14 +50,17 @@ export async function save(call: Promise<{ data?: unknown; error?: Problem }>): 
   return {};
 }
 
-/** One department and level per row, from the published org. */
+/** One department and level per row, from the published org; a region too when the client set
+ * regions (issue 256). */
 function MembershipsInput({
   departments,
+  regions = [],
   value,
   onChange,
   errors,
 }: {
   departments: Department[];
+  regions?: Region[];
   value: Membership[];
   onChange: (value: Membership[]) => void;
   errors: Errors;
@@ -93,6 +98,15 @@ function MembershipsInput({
               onChange={(e) => set(i, { level: Number(e.currentTarget.value) })}
               data={dept?.levels.map((l) => ({ value: String(l.n), label: `L${l.n} · ${l.name}` })) ?? [{ value: String(m.level), label: `L${m.level}` }]}
             />
+            {regions.length > 0 && (
+              <NativeSelect
+                aria-label={`Region in ${label}`}
+                value={m.region ?? ""}
+                onChange={(e) => set(i, { region: e.currentTarget.value || null })}
+                error={errors[`/memberships/${i}/region`]}
+                data={[{ value: "", label: "No region" }, ...regions.map((r) => ({ value: r.key, label: r.name }))]}
+              />
+            )}
             <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`Remove ${label}`} onClick={() => onChange(value.filter((_, j) => j !== i))}>
               <X size={16} strokeWidth={1.5} aria-hidden />
             </ActionIcon>
@@ -167,17 +181,24 @@ function InviteForm({ departments, onInvited, onDone }: { departments: Departmen
 function EditPerson({
   user,
   departments,
+  regions,
+  people,
   selfId,
   onInvited,
   onDone,
 }: {
   user: UserOut;
   departments: Department[];
+  regions: Region[];
+  /** Who may be their manager: everyone else not deactivated (issue 256). */
+  people: UserOut[];
   selfId: string;
   onInvited: () => void;
   onDone: () => void;
 }) {
   const [memberships, setMemberships] = useState(user.memberships);
+  const [manager, setManager] = useState<string | null>(user.reports_to ?? null);
+  const managers = people.filter((p) => p.id !== user.id && (p.status !== "deactivated" || p.id === user.reports_to)).map((p) => ({ value: p.id, label: p.name }));
   const [roles, setRoles] = useState(user.roles);
   const released = useQuery({ queryKey: ["roles"], queryFn: () => must(api.GET("/app/admin/roles")) }).data ?? [];
   // roles held but gone from the release stay selectable, so they can be cleared
@@ -224,7 +245,18 @@ function EditPerson({
         <StatusPill tone={STATUS[user.status][0]}>{STATUS[user.status][1]}</StatusPill>
       </Group>
       {sent && <SentLink invite={sent} />}
-      <MembershipsInput departments={departments} value={memberships} onChange={setMemberships} errors={errors} />
+      <MembershipsInput departments={departments} regions={regions} value={memberships} onChange={setMemberships} errors={errors} />
+      <Select
+        label="Manager"
+        description="Who approves when a step goes to their manager."
+        placeholder="No manager"
+        searchable
+        clearable
+        data={managers}
+        value={manager}
+        onChange={setManager}
+        error={errors["/reports_to"]}
+      />
       {available.length > 0 && (
         <MultiSelect
           label="Roles"
@@ -252,7 +284,18 @@ function EditPerson({
             Resend invite
           </Button>
         )}
-        <Button ml="auto" loading={pending} onClick={() => void patch(available.length > 0 ? { memberships, roles } : { memberships })}>
+        <Button
+          ml="auto"
+          loading={pending}
+          onClick={() =>
+            void patch({
+              memberships,
+              ...(available.length > 0 ? { roles } : {}),
+              // only a change: leaving it out keeps the manager
+              ...(manager !== (user.reports_to ?? null) ? { reports_to: manager } : {}),
+            })
+          }
+        >
           Save
         </Button>
       </Group>
@@ -283,9 +326,19 @@ export function People({ selfId }: { selfId: string }) {
     queryFn: () => must(api.GET("/app/admin/users", { params: { query: filter === "all" ? {} : { status: filter } } })),
   });
   const departments = useQuery({ queryKey: ["departments"], queryFn: () => must(api.GET("/app/admin/departments")) });
+  // issue 256: everyone, for manager names whatever the filter, and the regions and warning
+  const everyone = useQuery({ queryKey: ["people", "all"], queryFn: () => must(api.GET("/app/admin/users", { params: { query: {} } })) });
+  const settings = useQuery<PeopleSettings>({ queryKey: ["people-settings"], queryFn: () => must(api.GET("/app/admin/people-settings")) });
+  const regions = settings.data?.regions ?? [];
+  const missing = settings.data?.uses_managers ? settings.data.without_manager : 0;
+  const nameOf = new Map((everyone.data ?? []).map((u) => [u.id, u.name]));
+  const regionName = new Map(regions.map((r) => [r.key, r.name]));
   const org = departments.data ?? [];
   const names = new Map(org.map((d) => [d.key, d.name]));
-  const refresh = () => void queries.invalidateQueries({ queryKey: ["people"] });
+  const refresh = () => {
+    void queries.invalidateQueries({ queryKey: ["people"] });
+    void queries.invalidateQueries({ queryKey: ["people-settings"] });
+  };
   const done = () => {
     setInviting(false);
     setEditing(null);
@@ -299,6 +352,11 @@ export function People({ selfId }: { selfId: string }) {
         description="Invite people, set their department and level, and deactivate them."
         actions={<Button onClick={() => setInviting(true)}>Invite person</Button>}
       />
+      {missing > 0 && (
+        <Alert mb="md" color={TONE_COLORS.warning} title={missing === 1 ? "1 person has no manager" : `${missing} people have no manager`}>
+          A published flow sends approvals to people's managers. Set each person's manager below.
+        </Alert>
+      )}
       <SegmentedControl mb="md" aria-label="Status" value={filter} onChange={(v) => setFilter(v as Filter)} data={FILTERS} />
       <DataTable
         caption="People"
@@ -317,6 +375,17 @@ export function People({ selfId }: { selfId: string }) {
             header: "Department and level",
             render: (u) => u.memberships.map((m) => `${names.get(m.department) ?? m.department} L${m.level}`).join(", ") || "—",
           },
+          ...(regions.length > 0
+            ? [
+                {
+                  key: "region",
+                  header: "Region",
+                  render: (u: UserOut) =>
+                    [...new Set(u.memberships.flatMap((m) => (m.region ? [regionName.get(m.region) ?? m.region] : [])))].join(", ") || "—",
+                },
+              ]
+            : []),
+          { key: "manager", header: "Manager", render: (u) => (u.reports_to ? (nameOf.get(u.reports_to) ?? "—") : "—") },
           { key: "status", header: "Status", render: (u) => <StatusPill tone={STATUS[u.status][0]}>{STATUS[u.status][1]}</StatusPill> },
         ]}
       />
@@ -324,7 +393,18 @@ export function People({ selfId }: { selfId: string }) {
         <InviteForm departments={org} onInvited={refresh} onDone={() => setInviting(false)} />
       </Modal>
       <Drawer opened={editing !== null} onClose={() => setEditing(null)} position="right" title={editing?.name}>
-        {editing && <EditPerson key={editing.id} user={editing} departments={org} selfId={selfId} onInvited={refresh} onDone={done} />}
+        {editing && (
+          <EditPerson
+            key={editing.id}
+            user={editing}
+            departments={org}
+            regions={regions}
+            people={everyone.data ?? []}
+            selfId={selfId}
+            onInvited={refresh}
+            onDone={done}
+          />
+        )}
       </Drawer>
     </>
   );
