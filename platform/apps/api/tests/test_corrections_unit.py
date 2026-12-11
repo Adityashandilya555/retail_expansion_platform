@@ -538,6 +538,8 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "value_corrections": fixes,
         "case_repairs": [],
         "case_controls": [],
+        "case_escalations": [],
+        "case_broadcasts": [],
         "from app.submissions": [],
         "task_reassignments": [],
         "from app.cases c": [SimpleNamespace(created_by=ASHA, name="Asha")],

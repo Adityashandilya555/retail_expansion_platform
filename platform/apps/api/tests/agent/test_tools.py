@@ -148,6 +148,13 @@ REFUND_STEP = {
     "form": None,
     "show": [],
 }
+RECHECK_STEP = {  # issue 248: a broadcast's step
+    "id": "legal_recheck",
+    "name": "Re-check licences",
+    "performer": MANAGER,
+    "form": None,
+    "show": [],
+}
 WATCH = {
     "key": "civil_high",
     "when": CIVIL_HIGH,
@@ -457,6 +464,15 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: d["flows"][0]["reassign"],
         {"by": "same_or_above", "reason_required": False},
+    ),
+    (
+        "set_flow_policy",  # issue 248: who a step may be escalated to by hand
+        {
+            "flow": "store_launch",
+            "escalate_to": ["next_level", {"department": "legal", "level": 2}],
+        },
+        lambda d: d["flows"][0]["escalate_to"],
+        ["next_level", {"department": "legal", "level": 2}],
     ),
     (
         "set_delegable",
@@ -858,6 +874,24 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
         lambda d: d["flows"][0]["controls"],
         {"withdraw": {"who": [{"initiator": True}], "reason_required": True}},
+    ),
+    (
+        "set_broadcasts",  # issue 248
+        {
+            "flow": "store_launch",
+            "broadcasts": [
+                {"key": "recheck", "label": "Re-check", "stages": ["legal"], "step": RECHECK_STEP}
+            ],
+        },
+        lambda d: d["flows"][0]["broadcasts"],
+        [
+            {
+                "key": "recheck",
+                "label": "Re-check",
+                "stages": ["legal"],
+                "step": {k: v for k, v in RECHECK_STEP.items() if v is not None},
+            }
+        ],
     ),
     (
         "set_cleanup",  # issue 247
@@ -1955,6 +1989,7 @@ NEW_TOOLS = [
     "update_kpi",
     "remove_kpi",
     "set_kpi_scope",
+    "set_broadcasts",
 ]
 
 

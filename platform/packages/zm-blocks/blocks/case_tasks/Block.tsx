@@ -3,12 +3,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+
+// issue 248: loaded with the first open step that offers it, outside the initial bundle
+const Escalate = lazy(() => import("./Escalate").then((m) => ({ default: m.Escalate })));
+const EscalationNote = lazy(() => import("./Escalate").then((m) => ({ default: m.EscalationNote })));
 
 type Decision = CaseDetail["history"][number];
 type OpenTask = CaseDetail["tasks"][number];
@@ -373,6 +377,14 @@ export function CaseTasks({ ui, page }: BlockProps) {
                       <Accordion.Panel>
                         {open === t.id && (
                           <Stack gap="lg">
+                            <Suspense fallback={null}>
+                              {t.name.startsWith("Escalation:") && <EscalationNote taskId={t.id} />}
+                              {t.can_escalate && (
+                                <Group justify="flex-end">
+                                  <Escalate task={t} />
+                                </Group>
+                              )}
+                            </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
                             <CommentThread code={c.code} taskId={t.id} title="Task comments" />
                             <TaskForm id={t.id} caseLabel={label} />

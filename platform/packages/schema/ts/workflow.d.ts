@@ -145,6 +145,16 @@ export interface Flow {
    * field it reads. Notify only: a step needs a stage's watch.
    */
   watch?: Watch[];
+  /**
+   * Who a person may escalate an open step of this flow to, by hand (issue 248): the step
+   * stays open and the target gets an "Escalation" task with the reason. Unset: steps can't be
+   * escalated by hand (and the flow's stage processes compile without the escalation event).
+   */
+  escalate_to?: ["next_level" | DeptLevel | RolePerformer, ...("next_level" | DeptLevel | RolePerformer)[]] | null;
+  /**
+   * Steps the console or a client admin may send to many running cases at once (issue 248).
+   */
+  broadcasts?: Broadcast[];
 }
 export interface CaseCode {
   /**
@@ -1030,6 +1040,71 @@ export interface NotifyRule {
   on: string;
   to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
+}
+/**
+ * A step sent to many running cases at once (issue 248), e.g. "Re-check FSSAI" on every open
+ * due diligence. Compiled as a non-interrupting message event subprocess of each listed stage's
+ * process; the step opens in each case that is in one of those stages when it is sent.
+ */
+export interface Broadcast {
+  key: string;
+  /**
+   * What the console and the client admin see, e.g. "Re-check FSSAI".
+   */
+  label: string;
+  /**
+   * Keys of the flow's own stages (not a sub-flow's) the step opens in.
+   *
+   * @minItems 1
+   */
+  stages: [string, ...string[]];
+  step: Task1;
+}
+/**
+ * Done by a department level or a role; no approval, routes, skip rule or jump.
+ */
+export interface Task1 {
+  id: string;
+  name: string;
+  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
+  form?: string | null;
+  /**
+   * Read-only fields from earlier steps shown on this task.
+   */
+  show?: string[];
+  outcomes?: Outcome[];
+  approval?: Approval | null;
+  skip_if?:
+    | (
+        | FieldCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+  route?: Route[];
+  /**
+   * Due date, reminders, escalation and breach of the performer's step (#219).
+   */
+  sla?: Sla | null;
+  /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
+  /**
+   * False: nobody may ask a colleague to help with this step (#232).
+   */
+  delegable?: boolean;
+  /**
+   * A key of the flow's `statuses`: the case shows it once the task completes (#231).
+   */
+  sets_status?: string | null;
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.

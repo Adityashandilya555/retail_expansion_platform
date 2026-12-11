@@ -249,9 +249,16 @@ async def hold(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> Co
 
 
 async def resume(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
-    """Go on with a held case. 409 when it isn't on hold. The flag goes first (as hold sets it
-    first), and comes back if activating fails."""
+    """Go on with a held case. 409 when it isn't on hold."""
     case, _ = await _load(ctx, user_id, code, "hold")
+    return await resume_case(ctx, case, body.reason, user_id)
+
+
+async def resume_case(
+    ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
+) -> ControlOut:
+    """Go on with a held case, without a permission check. 409 when it isn't on hold or has
+    ended. The flag goes first (as hold sets it first), and comes back if activating fails."""
     instances = await _running(ctx, case)
     if not instances[0].get("suspended"):
         raise Conflict("The case isn't on hold")
@@ -261,5 +268,5 @@ async def resume(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> 
     except BaseException:
         await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})
         raise
-    await _record(ctx, case, "resume", body.reason, user_id)
-    return ControlOut(code=code, status="open")
+    await _record(ctx, case, "resume", reason, by)
+    return ControlOut(code=case.code, status="open")

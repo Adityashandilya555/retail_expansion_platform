@@ -558,6 +558,17 @@ class OperatonClient:
         found = await self._call("correlate_all", "POST", "message", json=body)
         return len(found) if isinstance(found, list) else 0
 
+    async def correlate_everywhere(self, message: str) -> list[str]:
+        """`POST /message` with `all` and no business key or instance (issue 248): every active
+        execution waiting for it takes it, as a signal would reach every subscription
+        (DefaultCorrelationHandler: active executions only, so a held case is left out). Returns
+        the process instance ids that took it."""
+        body = {"messageName": message, "all": True, "resultEnabled": True}
+        found = await self._call("correlate_everywhere", "POST", "message", json=body)
+        results = found if isinstance(found, list) else []
+        executions = [r.get("execution") for r in results if isinstance(r, dict)]
+        return [str(e["processInstanceId"]) for e in executions if isinstance(e, dict)]
+
     async def history_instance(self, instance_id: str) -> Json:
         """`GET /history/process-instance/{id}`: its `state` (ACTIVE, COMPLETED,
         EXTERNALLY_TERMINATED, ...) and `endTime`."""

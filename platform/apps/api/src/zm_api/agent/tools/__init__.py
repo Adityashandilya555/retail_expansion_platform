@@ -376,6 +376,12 @@ class ReassignPolicy(_Args):
     reason_required: bool
 
 
+class EscalateLevel(_Args):
+    department: str
+    level: int
+    """That level and the ones above it get the escalation."""
+
+
 class FlowPolicy(_Edit):
     """Only the keys you give change; a key given as null is removed (back to its default)."""
 
@@ -387,6 +393,9 @@ class FlowPolicy(_Edit):
     """Who may reassign or delegate its steps; unset: `level_above`, with a reason."""
     correct_by: list[LevelPerformer | RolePerformer] | None = None
     """Who may correct a submitted value; unset: client admins only."""
+    escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
+    """Who a person may escalate an open step to by hand, with a reason (the step stays open):
+    `next_level` (the level above the step's), a department level, or a role; unset: nobody."""
 
 
 class WithdrawControl(_Args):
@@ -513,6 +522,23 @@ class NewTask(_Args):
     """Key of the form it fills; null = none."""
     show: list[str]
     """Fields filled by earlier steps, shown read-only; empty = none."""
+
+
+class BroadcastIn(_Args):
+    key: str
+    """Unique in the flow: a letter, then letters, digits or `_`."""
+    label: str
+    """What the console and the client admin see, e.g. "Re-check FSSAI"."""
+    stages: list[str]
+    """Keys of the flow's own stages the step opens in."""
+    step: NewTask
+    """Done by a department level or a role; it shows only start-form fields."""
+
+
+class BroadcastsIn(_Edit):
+    flow: str
+    broadcasts: list[BroadcastIn]
+    """Every broadcast of the flow; empty removes them."""
 
 
 class NewStage(_Edit):
@@ -2008,7 +2034,7 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
             dumped = (
                 value.model_dump()
                 if isinstance(value, BaseModel)
-                else [v.model_dump() for v in value]
+                else [v if isinstance(v, str) else v.model_dump() for v in value]
             )
             patch.append({"op": "add", "path": f"{at}/{key}", "value": dumped})
         elif key in current:
@@ -2028,6 +2054,19 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     if value:
         return [{"op": "add", "path": at, "value": value}]
     return [{"op": "remove", "path": at}] if "controls" in doc["flows"][fi] else []
+
+
+def set_broadcasts(doc: Doc, a: BroadcastsIn) -> Patch:
+    """The flow's `broadcasts`, replaced; an empty list removes them."""
+    fi = _flow(doc, a.flow)
+    at = f"{_ptr('flows', fi)}/broadcasts"
+    value = [
+        {"key": b.key, "label": b.label, "stages": b.stages, "step": _new([b.step])[0]}
+        for b in a.broadcasts
+    ]
+    if value:
+        return [{"op": "add", "path": at, "value": value}]
+    return [{"op": "remove", "path": at}] if "broadcasts" in doc["flows"][fi] else []
 
 
 def add_wait(doc: Doc, a: WaitIn) -> Patch:
@@ -3968,8 +4007,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), reassign or delegate its steps"
-        " (reassign) and correct submitted values (correct_by). Give only the keys to change; a"
-        " key given as null is removed (its default applies).",
+        " (reassign), correct submitted values (correct_by) and receive a step escalated by hand"
+        " (escalate_to). Give only the keys to change; a key given as null is removed (its"
+        " default applies).",
         FlowPolicy,
         edit=set_flow_policy,
         summary=lambda a: (
@@ -3990,6 +4030,18 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: (
             f"Case controls of {a.flow}: "
             + (", ".join(k for k in ("withdraw", "hold") if getattr(a, k) is not None) or "none")
+        ),
+        strict=False,
+    ),
+    "set_broadcasts": Tool(
+        "Set the steps the console or a client admin may send to many running cases at once"
+        ' (a broadcast, e.g. "Re-check FSSAI" on every open Legal stage, optionally only the'
+        " cases of a city): each opens its step in the listed stages of the cases it is sent"
+        " to. Replaces the flow's broadcasts; empty removes them.",
+        BroadcastsIn,
+        edit=set_broadcasts,
+        summary=lambda a: (
+            f"Broadcasts of {a.flow}: " + (", ".join(b.key for b in a.broadcasts) or "none")
         ),
         strict=False,
     ),

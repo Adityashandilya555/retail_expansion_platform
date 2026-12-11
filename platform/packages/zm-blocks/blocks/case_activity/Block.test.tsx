@@ -155,3 +155,21 @@ test("SLA: an SLA breach reads what it did: Auto-rejected after SLA, or Closed a
   });
   expect(titles(await items())).toEqual(["Site created", "Auto-rejected after SLA: Legal approval", "Closed after SLA: Legal review"]);
 });
+
+test("issue 248: an escalation names its step, target, actor and reason; a broadcast its step and stage", async () => {
+  const raised = sampleCase({
+    events: [
+      { kind: "created", at: "2026-10-18T09:00:00Z", by: "u-bd2", by_name: null },
+      { kind: "escalated", at: "2026-10-19T09:00:00Z", stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist", by: "u-l1", by_name: "Legal Executive", to_name: "Legal L3", reason: "Landlord silent" },
+      { kind: "broadcast", at: "2026-10-19T10:00:00Z", stage: "legal", by_name: "Owner", label: "Re-check FSSAI" },
+      { kind: "held", at: "2026-10-19T11:00:00Z", by: "u-a", by_name: "Admin", reason: "City freeze" },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => raised } });
+  expect(titles(await items())).toEqual([
+    "Site created",
+    "Fill DD checklist escalated to Legal L3 by Legal Executive: Landlord silent",
+    "Re-check FSSAI sent to Legal by Owner",
+    "Put on hold: City freeze",
+  ]);
+});

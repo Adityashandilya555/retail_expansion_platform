@@ -143,8 +143,10 @@ class Proc:
                 )
         errors = sorted({n["error"] for n in self.nodes.values() if n.get("error")})
         body = [f'<bpmn:error id="Error_{c}" name="{c}" errorCode="{c}" />' for c in errors]
-        messages = {
-            n["message"] for n in self.nodes.values() if n.get("message") and n["kind"] == "message"
+        messages = {  # a catch's, or an event subprocess's message start (issue 248)
+            n["message"]
+            for n in self.nodes.values()
+            if n.get("message") and n["kind"] in ("message", "start")
         }
         body += [f'<bpmn:message id="{msg_id(m)}" name={quoteattr(m)} />' for m in sorted(messages)]
         body += [  # issue 220: a withdrawable flow's message
@@ -272,7 +274,14 @@ class Proc:
                 f"{escape(n['condition'])}</bpmn:condition>"
                 "</bpmn:conditionalEventDefinition></bpmn:startEvent>"
             )
-        if k == "watch":  # issue 249: a non-interrupting event subprocess
+        if k == "start" and n.get("message"):  # issue 248: a message event subprocess's start
+            # isInterrupting is read as TRUE.equalsIgnoreCase: always written out
+            return (
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="false">{ext}'
+                f'<bpmn:messageEventDefinition messageRef="{msg_id(n["message"])}" />'
+                "</bpmn:startEvent>"
+            )
+        if k == "watch":  # issue 249 (and 248): a non-interrupting event subprocess
             inner = "\n".join(self._scope_xml(id_))
             return (
                 f'<bpmn:subProcess id="{id_}"{name} triggeredByEvent="true">{ext}\n'

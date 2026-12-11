@@ -111,6 +111,8 @@ class OpenTaskOut(_Model):
     are level 2 in its stage's department. `POST /app/tasks/{id}/assignee`."""
     item: str | None = None
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
+    can_escalate: bool = False
+    """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
 
 
 class DecisionOut(_Model):

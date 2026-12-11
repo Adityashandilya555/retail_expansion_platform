@@ -19,6 +19,7 @@ from zm_schema.blocks import count_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
+    Broadcast,
     Condition,
     Decision,
     DeptLevel,
@@ -53,9 +54,14 @@ from zm_schema.models import (
 from zm_schema.rules import default_row
 from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
+    BROADCAST_PREFIX,
+    ESCALATE_MESSAGE,
+    ESCALATE_NODE,
+    ESCALATION_TASK,
     FIELD_KEY,
     GROUP_ID,
     Place,
+    broadcast_message,
     duration_seconds,
     stage_fills,
     stage_items,
@@ -594,7 +600,77 @@ class _Compiler:
         self.seq(p, stage.tasks, "done", rule_fields, skips)
         for w in self.watches(flow, stage):
             self.watch(p, w, rule_fields, skips)
+        if self.escalates(flow):  # issue 248: only a flow that opts in, so others stay identical
+            self.escalation(p)
+        if isinstance(flow, Flow):
+            for b in flow.broadcasts:
+                if stage.key in b.stages:
+                    self.broadcast(p, flow, b, stage, rule_fields, skips)
         return p
+
+    def escalates(self, flow: Flow | str) -> bool:
+        """Issue 248: the flow (or a flow using the sub-flow) lets steps be escalated by hand."""
+        if isinstance(flow, Flow):
+            return flow.escalate_to is not None
+        return any(
+            f.escalate_to is not None and any(_uses(e, flow) for e in f.stages)
+            for f in self.wf.flows
+        )
+
+    def escalation(self, p: Proc) -> None:
+        """Issue 248: a non-interrupting message event subprocess (`zm_escalate`) that opens an
+        "Escalation" task beside the stage's own steps, which carry on. The API correlates the
+        message to the stage's instance with the target's candidate groups (`zm_esc_groups`), the
+        task's name (`zm_esc_name`), the reason (`zm_esc_reason`, the task's description) and the
+        escalation's id (`zm_esc_id`, kept on the task); the correlation creates the task in the
+        same transaction, so a later escalation's values can't reach it. Each value is the API's
+        data, read as a variable: never an expression built from it."""
+        p.node(ESCALATE_NODE, "watch", "Escalation")
+        outer, p.scope = p.scope, ESCALATE_NODE
+        start = p.node(f"{ESCALATE_NODE}__start", "start", "Escalated", message=ESCALATE_MESSAGE)
+        p.node(
+            ESCALATION_TASK,
+            "task",
+            "Escalation",
+            form=form_key(ESCALATION_TASK),
+            groups="${zm_esc_groups}",
+            task_listeners=[
+                ("create", "${task.setName(zm_esc_name)}"),
+                ("create", "${task.setDescription(zm_esc_reason)}"),
+                ("create", "${task.setVariableLocal('zm_escalation', zm_esc_id)}"),
+            ],
+        )
+        p.flow(start, ESCALATION_TASK)
+        p.flow(ESCALATION_TASK, End("Answered"), hint=ESCALATE_NODE)
+        p.scope = outer
+        self.forms[ESCALATION_TASK] = build_form(
+            self.wf, None, outcome_var=None, outcomes=[], show=[]
+        )
+        self.routing[ESCALATION_TASK] = []
+
+    def broadcast(
+        self,
+        p: Proc,
+        flow: Flow,
+        b: Broadcast,
+        stage: Stage,
+        rule_fields: list[str],
+        skips: set[str],
+    ) -> None:
+        """Issue 248: a non-interrupting message event subprocess that opens the broadcast's step
+        beside the stage's own; the stage waits for it too. One message per stage
+        (`broadcast_message`): the API sends it to every waiting instance (no filter) or to each
+        selected case by its business key."""
+        sid = f"{BROADCAST_PREFIX}{b.key}"
+        p.node(sid, "watch", b.label)
+        outer, p.scope = p.scope, sid
+        start = p.node(
+            f"{sid}__start", "start", b.label, message=broadcast_message(flow.key, b.key, stage.key)
+        )
+        end = p.node(f"{sid}__end", "end", "Done")
+        p.flow(start, self.entry(b.step))
+        self.task(p, b.step, end, rule_fields, skips)
+        p.scope = outer
 
     def watches(self, flow: Flow | str, stage: Stage) -> list[Watch]:
         """The stage's own watches, then the flow's that read a field the stage's forms fill."""

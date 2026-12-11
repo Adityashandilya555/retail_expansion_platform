@@ -4,13 +4,15 @@ import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loade
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, Notice, ZmProvider } from "@zm/ui";
-import { Bell, FilePen, ListTree, LogOut, UsersRound, Users } from "lucide-react";
+import { Bell, FilePen, Layers, ListTree, LogOut, UsersRound, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
 import { Lists } from "./Lists";
 import { Team } from "./Team";
+import { Bulk } from "./Bulk";
+
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, brandLook, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
 
@@ -18,12 +20,14 @@ import { api, brandLook, currentUser, forget, loadUi, signOut, type AppUi, type 
 const PEOPLE = "admin/people";
 const CHANGES = "admin/change-requests";
 const LISTS = "admin/lists";
+const BULK = "admin/bulk";
 // the lead's page (S3-34): level 2 and above anywhere
 const TEAM = "team";
 const TEAM_NAV = { key: TEAM, label: "Team", icon: UsersRound };
 const ADMIN_NAV = [
   { key: PEOPLE, label: "People", icon: Users },
   { key: LISTS, label: "Lists", icon: ListTree },
+  { key: BULK, label: "Bulk actions", icon: Layers },
   { key: CHANGES, label: "Change requests", icon: FilePen },
 ];
 
@@ -207,7 +211,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         clientName={release?.client.name ?? me.data.client.name}
         brand={brand ?? { seed: me.data.client.slug }}
         nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(admin ? ADMIN_NAV : [])]}
-        activeKey={path === PEOPLE || path === CHANGES || path === TEAM ? path : (section ?? home)}
+        activeKey={path === PEOPLE || path === CHANGES || path === TEAM || path === BULK ? path : (section ?? home)}
         onNavigate={(key) => navigate(`/app/${key}`)}
         user={{ name: me.data.name, email: me.data.email }}
         notifications={me.data.preview ? undefined : <NotificationsBell me={me.data} />}
@@ -243,6 +247,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <People selfId={me.data.id} />
         ) : admin && path === LISTS ? (
           <Lists />
+        ) : admin && path === BULK && release ? (
+          <Bulk ui={release} />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
         ) : ui.isError ? (

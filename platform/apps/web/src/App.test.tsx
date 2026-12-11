@@ -1310,3 +1310,30 @@ test("a row opens to edit, and deactivated rows can be shown and brought back", 
   await user.click(screen.getByRole("button", { name: "Reactivate 1" }));
   await vi.waitFor(async () => expect((await bodies(seen, "POST")).at(-1)).toEqual({ ids: ["row-4"], active: true }));
 });
+
+test("issue 248: Bulk actions holds every Bengaluru case in Legal with a reason, and sends a broadcast step to them", async () => {
+  const seen = adminApi({
+    "GET /app/admin/broadcasts": () => json([{ flow: "store_launch", key: "fssai", label: "Re-check FSSAI", stages: ["legal"] }]),
+    "POST /app/admin/bulk/select": () => json({ cases: ["MX-0001", "MX-0002"] }),
+    "POST /app/admin/bulk/hold": () => json({ action: "hold", cases: ["MX-0001", "MX-0002"], skipped: [] }),
+    "POST /app/admin/broadcasts/fssai": () => json({ broadcast: "fssai", cases: ["MX-0001"] }),
+  });
+  renderAt("/app/admin/bulk");
+  const user = userEvent.setup();
+  expect(await screen.findByRole("heading", { name: "Bulk actions" })).toBeDefined();
+  await user.click(screen.getByRole("combobox", { name: "Stage (optional)" }));
+  await user.click(await screen.findByRole("option", { name: "Legal", hidden: true }));
+  await user.type(screen.getByRole("textbox", { name: "City (optional)" }), "Bengaluru");
+  await user.click(screen.getByRole("button", { name: "Show matching cases" }));
+  expect(await screen.findByText(/2 cases match/)).toBeDefined();
+  await user.type(screen.getByRole("textbox", { name: /Why/ }), "City launch freeze");
+  await user.click(screen.getByRole("button", { name: "Put on hold" }));
+  expect(await screen.findByText("2 cases put on hold")).toBeDefined();
+  await user.click(screen.getByRole("combobox", { name: "Step" }));
+  await user.click(await screen.findByRole("option", { name: "Re-check FSSAI", hidden: true }));
+  await user.click(screen.getByRole("button", { name: "Send to the matching cases" }));
+  expect(await screen.findByText("The step opened in MX-0001.")).toBeDefined();
+  const filter = { flow: "store_launch", stage: "legal", fields: { city: "Bengaluru" } };
+  const posts = await bodies(seen, "POST");
+  expect(posts).toEqual([filter, { filter, reason: "City launch freeze" }, filter]);
+});
