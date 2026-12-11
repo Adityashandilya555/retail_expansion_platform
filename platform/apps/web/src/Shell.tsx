@@ -3,9 +3,9 @@
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
-import { AppFrame, Notice, ZmProvider } from "@zm/ui";
+import { AppFrame, ZmProvider } from "@zm/ui";
 import { Bell, FilePen, Layers, ListTree, LogOut, UsersRound, Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ChangeRequests } from "./ChangeRequests";
 import { People } from "./People";
@@ -14,7 +14,9 @@ import { Team } from "./Team";
 import { Bulk } from "./Bulk";
 
 import { applyPreferences, savePreferences } from "./preferences";
-import { api, brandLook, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
+import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
+
+const PreviewBanner = lazy(() => import("./PreviewBanner"));
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const PEOPLE = "admin/people";
@@ -168,6 +170,8 @@ function useFavicon(href: string | null | undefined) {
 export function Shell({ workspace }: { workspace: Workspace | null }) {
   const navigate = useNavigate();
   const queries = useQueryClient();
+  // the preview studio's look (S3-42): this preview's only, never saved
+  const [previewLook, setPreviewLook] = useState(() => previewAsked().look);
   const me = useQuery({ queryKey: ["me"], queryFn: () => currentUser().then((user) => (user?.preview ? user : applyPreferences(user))) });
   const ui = useQuery({ queryKey: ["ui"], queryFn: loadUi, enabled: Boolean(me.data) });
   // the nav's count badges (#94); the same request as a `mine` task_inbox, so Home shares it
@@ -231,12 +235,21 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           </Menu.Item>
         }
       >
-        {me.data.preview && (
+        {me.data.preview_as && (
           // the page's own heading starts below the banner, not against it (design QA, S2-19)
           <Box mb="lg">
-            <Notice tone="warning" title={`Preview — draft of ${me.data.client.name} as ${me.data.name}`}>
-              <Text size="sm">Sample sites and tasks from the draft. Nothing here is live, and nothing can be changed.</Text>
-            </Notice>
+            <Suspense fallback={null}>
+              <PreviewBanner
+                studio={me.data.preview_as}
+                clientName={me.data.client.name}
+                look={previewLook}
+                onLook={setPreviewLook}
+                onAsk={(change) => {
+                  askPreview(change);
+                  void queries.resetQueries(); // every read again, as the new persona or release
+                }}
+              />
+            </Suspense>
           </Box>
         )}
         {lead && path === TEAM ? (
@@ -275,6 +288,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   return (
     <ZmProvider
       client={look}
+      look={me.data?.preview ? previewLook : undefined}
       userId={userId}
       onAppearanceChange={userId ? (change) => void savePreferences(userId, change) : undefined}
     >
