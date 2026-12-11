@@ -20,6 +20,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from dataclasses import field as dc_field
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -58,6 +59,7 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.conditions import engine_value
+from zm_schema.groups import region_group
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -77,12 +79,20 @@ class Person:
     """Department → the user's level in it."""
     roles: frozenset[str] = frozenset()
     """The `org.roles` keys the user holds."""
+    regions: Mapping[str, str] = dc_field(default_factory=dict)
+    """Department → the membership's region (issue 256, opt-in): empty unless regions are set."""
 
     @property
     def groups(self) -> set[str]:
-        return {group_id(d, n) for d, n in self.levels.items()} | {
-            role_group(r) for r in self.roles
-        }
+        return (
+            {group_id(d, n) for d, n in self.levels.items()}
+            | {
+                region_group(d, self.levels[d], r)
+                for d, r in self.regions.items()
+                if d in self.levels
+            }
+            | {role_group(r) for r in self.roles}
+        )
 
 
 async def person(conn: AsyncConnection, user_id: UUID) -> Person:
@@ -90,7 +100,7 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     rows = (
         await conn.execute(
             text(
-                "select u.status, m.department, m.level from app.users u"
+                "select u.status, m.department, m.level, m.region from app.users u"
                 " left join app.memberships m on m.user_id = u.id where u.id = :id"
             ),
             {"id": user_id},
@@ -114,6 +124,7 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
         user_id,
         {r.department: r.level for r in rows if r.department is not None},
         frozenset(held.all()),
+        {r.department: r.region for r in rows if r.department is not None and r.region},
     )
 
 
@@ -141,6 +152,85 @@ def initiator_up(
             if up in sure or not found:
                 raise UnprocessableContent(f"This case needs an approver above you: {e}") from None
             out[policy.up_var(up)] = policy.top_group(found[0])  # the initiator is barred (#217)
+    return out
+
+
+def manager_steps(flow: Mapping[str, Any]) -> dict[str, dict[int, bool]]:
+    """Issue 256: whose managers the flow's `manager_of` approvers name (`initiator` or a user
+    field), each `up` → whether a fallback covers a missing one (every such step has one)."""
+    out: dict[str, dict[int, bool]] = {}
+    for t in _flow_tasks(flow):
+        for link in (t.get("approval") or {}).get("chain", []):
+            a = policy.approver(link)
+            if "manager_of" in a:
+                ups = out.setdefault(str(a["manager_of"]), {})
+                up = int(a.get("up") or 1)
+                ups[up] = ups.get(up, True) and a.get("fallback") is not None
+    return out
+
+
+NO_MANAGER = "{name} has no manager set; ask your client admin"
+
+
+async def managers(
+    ctx: ClientContext, flow: Mapping[str, Any], who: str, person_id: UUID | str | None
+) -> dict[str, str]:
+    """Issue 256: `<who>_manager_<n>` → the user id of `person_id`'s manager n levels up, for
+    each `up` the flow's `manager_of: who` steps name; `''` when there's none and a fallback
+    takes the step; 422 "<name> has no manager set" when none does. Empty when the flow names
+    no such step, so a flow without them starts and submits as before. A deactivated manager is
+    no manager. Resolved now: a later change on People doesn't move the case's open tasks."""
+    ups = manager_steps(flow).get(who)
+    if not ups:
+        return {}
+    chain: list[tuple[str, str | None]] = []  # (name, their manager's id) going up
+    async with ctx.db.connect() as conn:
+        at = str(person_id) if person_id else None
+        for _ in range(max(ups)):
+            row = (
+                (
+                    await conn.execute(
+                        text(
+                            "select u.name, m.id::text as manager from app.users u left join"
+                            " app.users m on m.id = u.reports_to and m.status = 'active'"
+                            " where u.id::text = :id"
+                        ),
+                        {"id": at},
+                    )
+                )
+                .mappings()
+                .one_or_none()
+                if at
+                else None
+            )
+            if row is None:
+                break
+            chain.append((row["name"], row["manager"]))
+            at = row["manager"]
+            if at is None:
+                break
+    out: dict[str, str] = {}
+    for up, covered in sorted(ups.items()):
+        found = chain[up - 1][1] if len(chain) >= up else None
+        if found is None and not covered:
+            lacking = chain[-1][0] if chain else "This person"
+            message = NO_MANAGER.format(name=lacking)
+            path = "" if who == "initiator" else f"/{who}"
+            raise UnprocessableContent(
+                message, errors=[FieldError(path=path, message=message)] if path else None
+            )
+        out[policy.manager_var(who, up)] = found or ""
+    return out
+
+
+async def field_managers(
+    ctx: ClientContext, flow: Mapping[str, Any], values: Mapping[str, Any]
+) -> dict[str, str]:
+    """Issue 256: the manager variables of every `manager_of` user field in `values`."""
+    out: dict[str, str] = {}
+    for who in manager_steps(flow):
+        if who != "initiator" and values.get(who):
+            out |= await managers(ctx, flow, who, values[who])
     return out
 
 
@@ -233,13 +323,18 @@ def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
         for key in ("from_field", "people_from_field")
         if key in t["performer"]
     }
-    # and the approvers named by a field (#217)
-    return performers | {
-        a["from_field"]
-        for t in _flow_tasks(flow)
-        for link in (t.get("approval") or {}).get("chain", [])
-        if "from_field" in (a := policy.approver(link))
-    }
+    # and the approvers named by a field (#217), and issue 256's manager and region fields
+    return (
+        performers
+        | {
+            a[key]
+            for t in _flow_tasks(flow)
+            for link in (t.get("approval") or {}).get("chain", [])
+            for key in ("from_field", "region_from")
+            if key in (a := policy.approver(link))
+        }
+        | {who for who in manager_steps(flow) if who != "initiator"}
+    )
 
 
 SELF_APPROVER = "You can't approve your own task: pick someone else"
@@ -924,6 +1019,9 @@ async def _start_case(
     # computed after validation, over the release's whole form: a computed field in a section
     # hidden from this user is still the case's when its inputs are what they sent (#53)
     values = with_computed(release.forms[key], values, form["schema"].get("properties", {}))
+    # issue 256: before the case number is taken, a missing manager refuses the start
+    bosses = await managers(ctx, flow, "initiator", user_id)
+    bosses |= await field_managers(ctx, flow, values)
 
     pattern = flow["case_code"]["pattern"]
     code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
@@ -939,6 +1037,7 @@ async def _start_case(
         "initiator": str(user_id),
         "initiator_groups": initiator_groups(me.groups),
         **ups,
+        **bosses,
     }
     # the active release's own definition, not the latest by key: a deploy whose release
     # wasn't recorded (a publish that failed halfway) must not get cases
@@ -1782,6 +1881,8 @@ async def submit(
         ctx, view, user_id, values, outcome, comment, reason
     )
     await refuse_self_approval(ctx, view, user_id)
+    flow = _flow(view.release.workflow, view.case.flow)
+    bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
 
     try:
         async with ctx.db.begin() as conn:
@@ -1831,6 +1932,8 @@ async def submit(
 
     claimed = False
     try:
+        if bosses:  # on the task's instance, before the step that reads them is created
+            await ctx.operaton.set_variables(view.task["processInstanceId"], bosses)
         if view.task.get("assignee") is None:
             await ctx.operaton.claim(task_id, str(user_id))
             claimed = True

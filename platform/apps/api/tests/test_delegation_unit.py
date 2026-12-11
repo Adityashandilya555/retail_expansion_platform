@@ -751,9 +751,9 @@ def test_a_holder_may_ask_the_people_who_could_do_the_step(
 ) -> None:
     """Everyone else, active; an approval step only those at its level (no one else's sight)."""
     everyone = {
-        ASHA: (tasks.Candidate(str(ASHA), "Asha", "a@x"), {"finance": 3}, set()),
-        BOB: (tasks.Candidate(str(BOB), "Bob", "b@x"), {"finance": 1}, set()),
-        CAT: (tasks.Candidate(str(CAT), "Cat", "c@x"), {"finance": 2}, set()),
+        ASHA: (tasks.Candidate(str(ASHA), "Asha", "a@x"), {"finance": 3}, set(), {}),
+        BOB: (tasks.Candidate(str(BOB), "Bob", "b@x"), {"finance": 1}, set(), {}),
+        CAT: (tasks.Candidate(str(CAT), "Cat", "c@x"), {"finance": 2}, set(), {}),
     }
 
     async def found(ctx: Any) -> dict:

@@ -46,6 +46,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                         out[row.slug] += await invites.send(ctx, mail)
                     # due_soon events are emitted every pass; the reminder email only with mail
                     out[row.slug] += await reminders.send(ctx, mail)
+                    # issue 256: a held task's holder's manager, when its escalation is due
+                    out[row.slug] += await reminders.escalate_to_managers(ctx)
                     # the bell fills without mail; mail rows wait until there is a sender (#231)
                     out[row.slug] += await notify.send(ctx, mail)
                     await migration.settle(ctx)

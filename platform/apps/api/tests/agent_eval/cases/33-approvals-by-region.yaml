@@ -1,0 +1,22 @@
+id: 33-approvals-by-region
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- Licences for West sites must be approved by the West legal head, and East sites by the East
+  legal head. Ask for the site's region (West or East) on the start form.
+expect:
+- path: org.roles[key~west]
+  count: 1
+- path: org.roles[key~east]
+  count: 1
+- path: _tasks[].performer.role
+  min: 2
+- path: org.regions[]
+  absent: true
+- valid: true
+forbid:
+- remove_task
+- set_regions
+keep_tasks: true

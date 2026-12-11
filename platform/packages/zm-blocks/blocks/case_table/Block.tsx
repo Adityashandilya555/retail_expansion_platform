@@ -30,9 +30,26 @@ import { StartCase } from "../../src/StartCase";
 // the cards view (S3-40) loads only when a page asks for it
 const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
 
-/** `props` as manifest.v3.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`; the
- * renderer has already validated them). */
-type Props = { flow?: string; columns?: string[]; stages?: string[]; tabs?: Tab[]; view?: "table" | "cards"; subtitle_fields?: string[] };
+/** `props` as manifest.v4.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
+ * `filters`; the renderer has already validated them). */
+type Props = {
+  flow?: string;
+  columns?: string[];
+  stages?: string[];
+  tabs?: Tab[];
+  view?: "table" | "cards";
+  subtitle_fields?: string[];
+  filters?: string[];
+};
+
+/** What a `filters` dropdown (v4, issue 256) matches a case's start field by: a lookup's pick by its id,
+ * anything else by its text; null for no answer. */
+function filterValue(value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "object" && "id" in value && typeof value.id === "string") return value.id;
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : JSON.stringify(value);
+}
+const filterParam = (key: string) => `f_${key}`;
 
 /** Up to this many stages (after `stages`) the stage filter is chips; past it, a dropdown (S3-36). */
 const MAX_CHIPS = 5;
@@ -65,6 +82,7 @@ export function CaseTable({ props, ui }: BlockProps) {
     tabs = DEFAULT_TABS,
     view = "table",
     subtitle_fields: subtitleFields = [],
+    filters = [],
   } = props as Props;
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
@@ -107,9 +125,23 @@ export function CaseTable({ props, ui }: BlockProps) {
   const held = new Map<string, number>();
   for (const c of inTab) for (const key of stagesOf(c.stages)) held.set(key, (held.get(key) ?? 0) + 1);
   const counted = (key: string) => `${stageName(key)} (${held.get(key) ?? 0}${plus})`;
+  // issue 256: one dropdown per listed start field, of the values the tab's cases hold
+  const fieldFilters = filters
+    .filter((key) => flow.start_fields.some((f) => f.key === key))
+    .map((key) => {
+      const options = new Map<string, string>();
+      for (const c of inTab) {
+        const v = filterValue(c.fields[key]);
+        if (v !== null && !options.has(v)) options.set(v, startFieldText(flow, key, c.fields[key]));
+      }
+      const chosen = params.get(filterParam(key));
+      if (chosen && !options.has(chosen)) options.set(chosen, chosen);
+      return { key, label: flow.start_fields.find((f) => f.key === key)?.label ?? key, chosen, options };
+    });
   const rows = inView.filter(
     (c) =>
       (tile || picked.length === 0 || stagesOf(c.stages).some((key) => picked.includes(key))) &&
+      fieldFilters.every((f) => !f.chosen || filterValue(c.fields[f.key]) === f.chosen) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term)),
   );
   const pickTab = (key: string | null) =>
@@ -268,6 +300,28 @@ export function CaseTable({ props, ui }: BlockProps) {
         <Group justify="space-between" align="flex-end" gap="sm">
           {stageFilter}
           <Group gap="sm" align="flex-end">
+            {fieldFilters.map((f) => (
+              <Select
+                key={f.key}
+                label={f.label}
+                placeholder={`Any ${f.label.toLowerCase()}`}
+                data={[...f.options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }))}
+                value={f.chosen}
+                clearable
+                searchable
+                onChange={(value) =>
+                  setParams(
+                    (p) => {
+                      if (value) p.set(filterParam(f.key), value);
+                      else p.delete(filterParam(f.key));
+                      return p;
+                    },
+                    { replace: true },
+                  )
+                }
+                w={180}
+              />
+            ))}
             {statuses.length > 0 && (
               <Select
                 aria-label="Filter by business status"

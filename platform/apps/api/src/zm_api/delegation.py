@@ -42,6 +42,7 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_schema import approvals as policy
+from zm_schema.groups import REGION_SEP
 
 _log = logging.getLogger(__name__)
 
@@ -156,19 +157,34 @@ def _task_def(view: tasks.TaskView) -> dict[str, Any]:
 
 async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, Any] | None:
     """The `{department, level}` an approval step is for: a relative approver's (#217) from the
-    group the case resolved it to, as a rule approver's (issue 228). None for any other step, and
+    group the case resolved it to, as a rule approver's (issue 228); a region approver's (issue
+    256) with its `region` too, from `<dept>__L<n>__r_<region>`. None for any other step, and
     for a field approver, which any colleague may be asked about like a field step."""
     key = view.task["taskDefinitionKey"]
     step = approvals.step_of(view.release.workflow, key)
     if step is None:
         return None
     link = step.approval["chain"][step.ids.index(key)]
-    if {"relative", "rule"} & set(policy.approver(link)):
+    if {"relative", "rule", "region_from"} & set(policy.approver(link)):  # issue 256: region too
         for g in await reassign.groups_of(ctx, view.task["id"]):
-            dept, sep, n = g.rpartition("__L")
+            base, rsep, region = g.partition(REGION_SEP)
+            dept, sep, n = base.rpartition("__L")
             if sep and n.isdigit():
-                return {"department": dept, "level": int(n)}
+                found: dict[str, Any] = {"department": dept, "level": int(n)}
+                return found | {"region": region} if rsep else found
     return policy.dept_level(link)
+
+
+def _could_approve(
+    link: dict[str, Any] | None, levels: Mapping[str, int], regions: Mapping[str, str]
+) -> bool:
+    """Whether someone with these levels (and regions) could do the approval `link` is for: its
+    level or above in its department, and in its region when it has one (issue 256)."""
+    if link is None:
+        return True
+    if levels.get(link["department"], 0) < link["level"]:
+        return False
+    return "region" not in link or regions.get(link["department"]) == link["region"]
 
 
 def _cannot(message: str, path: str = "/to") -> UnprocessableContent:
@@ -201,7 +217,7 @@ async def delegate(
     link = await _approval_link(ctx, view)
     if to in await tasks.barred_approvers(ctx, view):  # separation of duties (#217)
         raise _cannot(tasks.SELF_APPROVAL)
-    if link is not None and colleague.levels.get(link["department"], 0) < link["level"]:
+    if not _could_approve(link, colleague.levels, colleague.regions):
         raise _cannot("This approval goes only to someone who could approve it")
     await ctx.operaton.delegate(task_id, str(to))
     try:
@@ -226,9 +242,8 @@ async def colleagues(ctx: ClientContext, user_id: UUID, task_id: str) -> list[ta
     barred = await tasks.barred_approvers(ctx, view) | {user_id}
     return [
         who
-        for uid, (who, levels, _) in (await reassign.people(ctx)).items()
-        if uid not in barred
-        and (link is None or levels.get(link["department"], 0) >= link["level"])
+        for uid, (who, levels, _, regions) in (await reassign.people(ctx)).items()
+        if uid not in barred and _could_approve(link, levels, regions)
     ]
 
 

@@ -9,6 +9,15 @@ def group_id(department: str, level: int) -> str:
     return f"{department}__L{level}"
 
 
+REGION_SEP = "__r_"
+"""Issue 256: `<dept>__L<n>__r_<region>`, a level's members in one region (opt-in)."""
+
+
+def region_group(department: str, level: int, region: str) -> str:
+    """Operaton candidate group for a department level in a region, e.g. `legal__L2__r_west`."""
+    return f"{group_id(department, level)}{REGION_SEP}{region}"
+
+
 def level_groups(
     levels: Mapping[str, Iterable[int]], department: str, level: int, or_above: bool
 ) -> list[str]:

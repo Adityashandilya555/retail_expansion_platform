@@ -136,6 +136,9 @@ class Membership(BaseModel):
     department: str
     level: int
     scope: Literal["own", "department", "all"]
+    region: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """Issue 256: a key of the published `org.regions`; only when the client set regions. Left
+    out when unset, so a client without regions sees memberships exactly as before."""
 
 
 class ClientInfo(BaseModel):

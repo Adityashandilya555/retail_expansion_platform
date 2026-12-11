@@ -364,6 +364,12 @@ class OperatonClient:
         path = f"task/{_id(task_id)}/identity-links"
         return await self._call("identity_links", "GET", path, params={"type": "candidate"})
 
+    async def add_candidate_user(self, task_id: str, user_id: str) -> None:
+        """`POST /task/{id}/identity-links` (TaskResource.java): `user_id` may do the task too."""
+        path = f"task/{_id(task_id)}/identity-links"
+        body = {"userId": user_id, "type": "candidate"}
+        await self._call("add_candidate_user", "POST", path, json=body)
+
     async def claim(self, task_id: str, user_id: str) -> None:
         await self._call("claim", "POST", f"task/{_id(task_id)}/claim", json={"userId": user_id})
 

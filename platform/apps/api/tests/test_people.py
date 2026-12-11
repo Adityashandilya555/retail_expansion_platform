@@ -590,6 +590,70 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     assert [t["form_key"] for t in cfo_tasks].count("zm:ppl_cfo") == 2
 
 
+def test_managers_and_regions_on_people_and_at_case_start(world: World) -> None:
+    """Issue 256: with no regions and no manager_of, People shows neither; a published
+    `manager_of` flow refuses a start by someone with no manager (422, no case), and starts
+    with the manager's id once the admin sets one. With `org.regions`, publish creates the
+    `__r_` groups and a membership's region mirrors into its own."""
+    admin = world.admin()
+    plain = world.http.get("/app/admin/people-settings", headers=admin).json()
+    assert plain == {"regions": [], "uses_managers": False, "without_manager": 0}
+    assert not any("__r_" in g for g in world.groups(ADMIN))
+
+    async def publish_managers() -> None:
+        doc = workflow()
+        doc["org"]["regions"] = [{"key": "west", "name": "West"}]
+        lane = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"][0][0]
+        lane["approval"] = {"chain": [{"approver": {"manager_of": "initiator"}}]}
+        vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+        async with Stack() as stack:
+            await publish(await stack.ctx(world.slug), stack.registry.engine(), None)
+
+    asyncio.run(publish_managers())
+    cache_clear()
+    settings = world.http.get("/app/admin/people-settings", headers=admin).json()
+    assert settings["regions"] == [{"key": "west", "name": "West"}]
+    assert settings["uses_managers"] and settings["without_manager"] >= 1
+    with engine_client("pilot") as op:
+        assert op.get("group/legal__L2__r_west").status_code == 200
+
+    priya = f"/app/admin/users/{world.ids[PRIYA]}"
+    assert (
+        world.http.patch(priya, json={"reports_to": world.ids[PRIYA]}, headers=admin).status_code
+        == 422
+    )
+    start = {"flow": "store_launch", "values": {"store_name": "Kothrud", "city": "Pune"}}
+    before = vault_sql("pilot", "select count(*) from app.cases")[0][0]
+    refused = world.http.post("/app/cases", json=start, headers=world.access[PRIYA])
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"].endswith("has no manager set; ask your client admin")
+    assert vault_sql("pilot", "select count(*) from app.cases")[0][0] == before
+
+    set_boss = world.http.patch(priya, json={"reports_to": world.ids[ADMIN]}, headers=admin)
+    assert set_boss.status_code == 200 and set_boss.json()["reports_to"] == world.ids[ADMIN]
+    loop = world.http.patch(
+        f"/app/admin/users/{world.ids[ADMIN]}", json={"reports_to": world.ids[PRIYA]}, headers=admin
+    )
+    assert loop.status_code == 422
+    started = world.http.post("/app/cases", json=start, headers=world.access[PRIYA])
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    with engine_client("pilot") as op:
+        (instance,) = op.get(
+            "process-instance", params={"businessKey": code, "rootProcessInstances": "true"}
+        ).json()
+        var = op.get(f"process-instance/{instance['id']}/variables/initiator_manager_1").json()
+    assert var["value"] == world.ids[ADMIN]
+
+    member = {"department": "legal", "level": 2, "scope": "own", "region": "west"}
+    moved = world.http.patch(priya, json={"memberships": [member]}, headers=admin)
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["memberships"][0]["region"] == "west"
+    assert {"legal__L2", "legal__L2__r_west"} <= world.groups(PRIYA)
+    bad = {**member, "region": "north"}
+    assert world.http.patch(priya, json={"memberships": [bad]}, headers=admin).status_code == 422
+
+
 def test_the_owner_hands_ana_the_link_the_invite_answered_and_it_works_once(world: World) -> None:
     """No worker runs here: the link needs no email. Runs last, because Ana becomes one more
     active client admin, which would let both deactivations in the test above pass."""

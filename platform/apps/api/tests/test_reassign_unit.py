@@ -656,9 +656,15 @@ def test_a_group_step_lists_the_people_in_its_candidate_groups() -> None:
     none (the initiator's) takes its stage's department."""
     ana, ben, cat = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     rows = [
-        SimpleNamespace(id=ana, name="Ana", email="a@x", department="finance", level=1, role=None),
-        SimpleNamespace(id=ben, name="Ben", email="b@x", department="finance", level=2, role=None),
-        SimpleNamespace(id=cat, name="Cat", email="c@x", department=None, level=None, role="cfo"),
+        SimpleNamespace(
+            id=ana, name="Ana", email="a@x", department="finance", level=1, region=None, role=None
+        ),
+        SimpleNamespace(
+            id=ben, name="Ben", email="b@x", department="finance", level=2, region=None, role=None
+        ),
+        SimpleNamespace(
+            id=cat, name="Cat", email="c@x", department=None, level=None, region=None, role="cfo"
+        ),
     ]
 
     def listed(groups: list[dict]) -> list[str]:

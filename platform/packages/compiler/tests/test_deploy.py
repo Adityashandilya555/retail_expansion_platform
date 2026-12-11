@@ -1591,3 +1591,104 @@ def test_a_moved_case_keeps_its_cleanup_and_gets_none_new_for_done_stages(rest, 
     complete(rest, business_key, "design_review", design_review_outcome="reject")
     found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
     assert found == ["refund_deposit"]
+
+
+# --- issue 256: reporting managers and region groups ---------------------------------------------
+
+
+def _manager_chain(**extra: Any) -> dict[str, Any]:
+    """BD's task approved by the initiator's manager, then their manager's manager, then (by
+    region, when regions are set) Legal L2 of the site's region."""
+    wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 4
+    wf["fields"]["site_region"] = {
+        "type": "select",
+        "label": "Site region",
+        "options": [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}],
+    }
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "site_region"}])
+    chain: list[dict[str, Any]] = [
+        {"approver": {"manager_of": "initiator", "up": 1}},
+        {"approver": {"manager_of": "initiator", "up": 2}},
+    ]
+    if extra.get("regions"):
+        wf["org"]["regions"] = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
+        chain.append(
+            {"approver": {"department": "legal", "level": 2, "region_from": "site_region"}}
+        )
+    if extra.get("fallback"):
+        chain[0]["approver"]["fallback"] = {"department": "bd", "level": 2}
+    wf["flows"][0]["stages"][0]["tasks"][0]["approval"] = {"chain": chain}
+    return wf
+
+
+def _links(rest: httpx.Client, task_id: str) -> set[tuple[str | None, str | None]]:
+    links = rest.get(f"/task/{task_id}/identity-links").json()
+    return {(x.get("userId"), x.get("groupId")) for x in links if x["type"] == "candidate"}
+
+
+def _step(rest: httpx.Client, business_key: str, key: str) -> dict[str, Any]:
+    found = eventually(
+        lambda: rest.get(
+            "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": key}
+        ).json()
+    )
+    assert len(found) == 1, (key, found)
+    return found[0]
+
+
+def _start_capex(rest: httpx.Client, release: Release, **variables: str) -> str:
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                **{k: {"value": v, "type": "String"} for k, v in variables.items()},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key
+
+
+def test_ravi_approves_first_then_meera_then_the_west_legal_l2_group(rest, deploy) -> None:
+    """Asha's manager Ravi, then his manager Meera (the API set both at start), then Legal L2 of
+    the site's region: `candidateGroups="legal__L2__r_${site_region}"`, evaluated by the engine."""
+    release = compile(doc(_manager_chain(regions=True)), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "manager-chain-test")
+    key = _start_capex(
+        rest,
+        release,
+        initiator_manager_1="ravi",
+        initiator_manager_2="meera",
+        site_region="west",
+    )
+    complete(rest, key, "bd_task")
+    first = _step(rest, key, "bd_task__appr_mgr_initiator_1")
+    assert _links(rest, first["id"]) == {("ravi", None)}
+    complete(
+        rest, key, "bd_task__appr_mgr_initiator_1", bd_task__appr_mgr_initiator_1_outcome="approve"
+    )
+    second = _step(rest, key, "bd_task__appr_mgr_initiator_2")
+    assert _links(rest, second["id"]) == {("meera", None)}
+    complete(
+        rest, key, "bd_task__appr_mgr_initiator_2", bd_task__appr_mgr_initiator_2_outcome="approve"
+    )
+    legal = _step(rest, key, "bd_task__appr_legal_L2_r_site_region")
+    assert _links(rest, legal["id"]) == {(None, "legal__L2__r_west")}
+
+
+def test_a_fallback_sends_the_step_to_its_level_when_there_is_no_manager(rest, deploy) -> None:
+    release = compile(doc(_manager_chain(fallback=True)), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "manager-fallback-test")
+    key = _start_capex(rest, release, initiator_manager_1="", initiator_manager_2="meera")
+    complete(rest, key, "bd_task")
+    first = _step(rest, key, "bd_task__appr_mgr_initiator_1")
+    assert _links(rest, first["id"]) == {(None, "bd__L2")}
+    again = _start_capex(rest, release, initiator_manager_1="ravi", initiator_manager_2="meera")
+    complete(rest, again, "bd_task")
+    assert _links(rest, _step(rest, again, "bd_task__appr_mgr_initiator_1")["id"]) == {
+        ("ravi", None)
+    }

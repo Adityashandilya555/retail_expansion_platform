@@ -193,6 +193,23 @@ export interface paths {
         patch: operations["update_row_app_admin_lists__key__rows__row_id__patch"];
         trace?: never;
     };
+    "/app/admin/people-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** People Settings */
+        get: operations["people_settings_app_admin_people_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/roles": {
         parameters: {
             query?: never;
@@ -3859,6 +3876,8 @@ export interface components {
             memberships: components["schemas"]["Membership"][];
             /** Name */
             name: string;
+            /** Reports To */
+            reports_to?: string | null;
             /** Roles */
             roles: string[];
             /**
@@ -4071,6 +4090,8 @@ export interface components {
             department: string;
             /** Level */
             level: number;
+            /** Region */
+            region?: string | null;
             /**
              * Scope
              * @enum {string}
@@ -4313,6 +4334,18 @@ export interface components {
              * @description By name.
              */
             people: components["schemas"]["PersonOut"][];
+        };
+        /**
+         * PeopleSettings
+         * @description Issue 256: what People shows beyond departments and roles.
+         */
+        PeopleSettings: {
+            /** Regions */
+            regions: components["schemas"]["Region"][];
+            /** Uses Managers */
+            uses_managers: boolean;
+            /** Without Manager */
+            without_manager: number;
         };
         /** PersonOut */
         PersonOut: {
@@ -4558,6 +4591,16 @@ export interface components {
              * @constant
              */
             kind: "refusal";
+        };
+        /** Region */
+        Region: {
+            /**
+             * Key
+             * @description Operaton groups `<dept>__L<n>__r_<key>` (issue 256).
+             */
+            key: string;
+            /** Name */
+            name: string;
         };
         /** RejectIn */
         RejectIn: {
@@ -5428,6 +5471,8 @@ export interface components {
             memberships: components["schemas"]["Membership"][];
             /** Name */
             name: string;
+            /** Reports To */
+            reports_to?: string | null;
             /** Roles */
             roles: string[];
             /**
@@ -5442,6 +5487,8 @@ export interface components {
             memberships?: components["schemas"]["Membership"][] | null;
             /** Open Steps */
             open_steps?: "group" | string | null;
+            /** Reports To */
+            reports_to?: string | null;
             /** Roles */
             roles?: string[] | null;
             /** Status */
@@ -5842,6 +5889,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RowOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    people_settings_app_admin_people_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeopleSettings"];
                 };
             };
             /** @description Problem details (RFC 9457) */

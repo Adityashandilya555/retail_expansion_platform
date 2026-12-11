@@ -531,6 +531,19 @@ def _approver(link: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping
         return f"{a['up']} level{'s' if a['up'] > 1 else ''} above the initiator"
     if "rule" in a:
         return f"the {a['output']} rule table {a['rule']} gives"
+    if "manager_of" in a:  # issue 256
+        whose = a["manager_of"]
+        whose = (
+            "the initiator"
+            if whose == "initiator"
+            else f"the person in {(fields.get(whose) or {}).get('label') or whose}"
+        )
+        boss = "manager" if a.get("up", 1) == 1 else "manager's manager"
+        return f"the {boss} of {whose}"
+    if "region_from" in a:  # issue 256
+        key = a["region_from"]
+        label = (fields.get(key) or {}).get("label") or key
+        return f"{_who(a, fields, names)} of the region in {label}"
     return _who(a, fields, names)
 
 
