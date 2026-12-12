@@ -12,6 +12,7 @@ import { People } from "./People";
 import { Lists } from "./Lists";
 import { Team } from "./Team";
 import { Bulk } from "./Bulk";
+import { Import } from "./Import";
 
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, brandLook, currentUser, forget, loadUi, signOut, type AppUi, type Me, type Workspace } from "./session";
@@ -21,6 +22,7 @@ const PEOPLE = "admin/people";
 const CHANGES = "admin/change-requests";
 const LISTS = "admin/lists";
 const BULK = "admin/bulk";
+const IMPORT = "admin/import";
 // the lead's page (S3-34): level 2 and above anywhere
 const TEAM = "team";
 const TEAM_NAV = { key: TEAM, label: "Team", icon: UsersRound };
@@ -28,6 +30,7 @@ const ADMIN_NAV = [
   { key: PEOPLE, label: "People", icon: Users },
   { key: LISTS, label: "Lists", icon: ListTree },
   { key: BULK, label: "Bulk actions", icon: Layers },
+  { key: IMPORT, label: "Import", icon: ListTree },
   { key: CHANGES, label: "Change requests", icon: FilePen },
 ];
 
@@ -249,6 +252,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Lists />
         ) : admin && path === BULK && release ? (
           <Bulk ui={release} />
+        ) : admin && path === IMPORT ? (
+          <Import ui={release ?? null} />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
         ) : ui.isError ? (
