@@ -5,18 +5,30 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider } from "@zm/ui";
 import { Bell, FilePen, Layers, ListTree, LogOut, UsersRound, Users } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
-import { ChangeRequests } from "./ChangeRequests";
-import { People } from "./People";
-import { Lists } from "./Lists";
 import { Team } from "./Team";
-import { Bulk } from "./Bulk";
 
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
 
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
+
+/** One of the client admin's pages: they share a chunk, loaded when one opens, since most people have none of them. */
+function adminPage<P extends object>(pick: (pages: typeof import("./admin")) => ComponentType<P>): ComponentType<P> {
+  const Page: ComponentType<P> = lazy(() => import("./admin").then((pages) => ({ default: pick(pages) })));
+  return function AdminPage(props: P) {
+    return (
+      <Suspense fallback={<Loader aria-label="Loading the page" />}>
+        <Page {...props} />
+      </Suspense>
+    );
+  };
+}
+const Bulk = adminPage((pages) => pages.Bulk);
+const ChangeRequests = adminPage((pages) => pages.ChangeRequests);
+const Lists = adminPage((pages) => pages.Lists);
+const People = adminPage((pages) => pages.People);
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const PEOPLE = "admin/people";

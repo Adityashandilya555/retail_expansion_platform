@@ -75,7 +75,8 @@ export default function PreviewBanner({
           </Button>
         </Group>
         {studio.placeholder_brand && (
-          <Text size="xs" c="dimmed">
+          // not dimmed: on the notice's tint, the dimmed grey falls below 4.5:1
+          <Text size="xs">
             Logo: placeholder. The client has no logo yet, so a generated mark stands in.
           </Text>
         )}
