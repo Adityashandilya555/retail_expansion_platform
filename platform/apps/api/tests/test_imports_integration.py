@@ -220,7 +220,10 @@ def test_loi_signed_sites_have_open_legal_tasks(world: World, imported: dict[str
     case = world.get("bd1", f"/app/cases/{code}")
     states = {s["key"]: s["state"] for s in case["stages"]}
     assert states["bd_loi"] == "done" and states["legal"] == states["finance"] == "open"
-    assert case["fields"]["monthly_rent"] == 220000
+    # the case page's fields are the start form's; a later stage's value is in the field's history
+    assert case["fields"]["city"] == "Bengaluru"
+    rent = world.get("bd1", f"/app/cases/{code}/history", field="monthly_rent")["entries"]
+    assert [e["new"] for e in rent] == [220000]
 
 
 def test_launched_sites_are_completed_and_counted_in_their_launch_month(

@@ -1,4 +1,4 @@
--- 0034: imports from a sheet (S3-59). A client brings its work in progress: sites placed at their
+-- 0035: imports from a sheet (S3-59). A client brings its work in progress: sites placed at their
 -- real stage, people invited, list rows loaded. The sheet's parsed rows are kept on the import until
 -- it runs, in batches, so a long sheet never runs in one request.
 create table app.imports (
