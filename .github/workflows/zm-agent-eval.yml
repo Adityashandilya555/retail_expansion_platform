@@ -54,11 +54,11 @@ jobs:
         with:
           persist-credentials: false
       # no cache: this job holds a secret, so it restores nothing another workflow wrote
-      - uses: astral-sh/setup-uv@f0ec1fc3b38f5e7cd731bb6ce540c5af426746bb # v6.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: steps.configured.outputs.ok == 'true'
         with:
           enable-cache: false
-      - uses: supabase/setup-cli@45a513f8c64c0bc8e0e3dfe572b5c95be85f6359 # v3.0.1
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         if: steps.configured.outputs.ok == 'true'
         with:
           version: 2.120.0
