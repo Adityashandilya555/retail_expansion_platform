@@ -177,8 +177,11 @@ def run_all(w: World, import_id: str) -> dict[str, Any]:
 
 
 def site_mapping(found: dict[str, Any]) -> dict[str, Any]:
+    """What the admin confirms: the suggested columns, the two headers too short to suggest a
+    field for ("Rent" could be Monthly rent or Rent terms), the statuses and the dates."""
     return {
         **found["mapping"],
+        "columns": {**found["mapping"]["columns"], "Site": "site_name", "Rent": "monthly_rent"},
         "statuses": STATUSES,
         "dates": {"bd_loi": {"ended": "LOI date"}, "launch": {"ended": "Launch date"}},
     }
@@ -221,7 +224,7 @@ def test_loi_signed_sites_have_open_legal_tasks(world: World, imported: dict[str
     states = {s["key"]: s["state"] for s in case["stages"]}
     assert states["bd_loi"] == "done" and states["legal"] == states["finance"] == "open"
     # the case page's fields are the start form's; a later stage's value is in the field's history
-    assert case["fields"]["city"] == "Bengaluru"
+    assert (case["fields"]["site_name"], case["fields"]["city"]) == ("Site 1", "Bengaluru")
     rent = world.get("bd1", f"/app/cases/{code}/history", field="monthly_rent")["entries"]
     assert [e["new"] for e in rent] == [220000]
 
