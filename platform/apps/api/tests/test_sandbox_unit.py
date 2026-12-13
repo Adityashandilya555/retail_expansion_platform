@@ -124,6 +124,10 @@ def test_explain_reads_decisions_lanes_and_approvals() -> None:
     assert sandbox.rule_words(rule, fields, names) == (
         "the initiator is at least Business development L2"
     )
+    total = {"sum": "amount", "op": "gt", "value": 10}
+    assert sandbox.rule_words(total, fields) == "the total of Amount is more than 10"
+    rows = {"count": "amount", "op": "lt", "value": 3}
+    assert sandbox.rule_words(rows, fields) == "the number of rows in Amount is less than 3"
 
 
 def test_explain_reads_a_for_each_its_order_and_its_early_stop() -> None:

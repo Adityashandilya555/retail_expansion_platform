@@ -327,6 +327,8 @@ export interface Stage {
   run_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -367,6 +369,8 @@ export interface Task {
   skip_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -450,6 +454,8 @@ export interface ApprovalStep {
   when?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -562,6 +568,22 @@ export interface FieldRef {
    */
   field: string;
 }
+/**
+ * The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.
+ */
+export interface SumCondition {
+  sum: string;
+  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
+  value: number | number[] | FieldRef;
+}
+/**
+ * How many rows a line_items field has (0 until it is filled): `{count, op, value}`.
+ */
+export interface CountCondition {
+  count: string;
+  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
+  value: number | number[] | FieldRef;
+}
 export interface AllOf {
   /**
    * @minItems 1
@@ -569,6 +591,8 @@ export interface AllOf {
   all: [
     (
       | FieldCondition
+      | SumCondition
+      | CountCondition
       | AllOf
       | AnyOf
       | NotOf
@@ -581,6 +605,8 @@ export interface AllOf {
     ),
     ...(
       | FieldCondition
+      | SumCondition
+      | CountCondition
       | AllOf
       | AnyOf
       | NotOf
@@ -600,6 +626,8 @@ export interface AnyOf {
   any: [
     (
       | FieldCondition
+      | SumCondition
+      | CountCondition
       | AllOf
       | AnyOf
       | NotOf
@@ -612,6 +640,8 @@ export interface AnyOf {
     ),
     ...(
       | FieldCondition
+      | SumCondition
+      | CountCondition
       | AllOf
       | AnyOf
       | NotOf
@@ -627,6 +657,8 @@ export interface AnyOf {
 export interface NotOf {
   not:
     | FieldCondition
+    | SumCondition
+    | CountCondition
     | AllOf
     | AnyOf
     | NotOf
@@ -753,6 +785,8 @@ export interface ApprovalStatuses {
 export interface Route {
   when:
     | FieldCondition
+    | SumCondition
+    | CountCondition
     | AllOf
     | AnyOf
     | NotOf
@@ -768,6 +802,8 @@ export interface Route {
 export interface PriorityRule {
   when:
     | FieldCondition
+    | SumCondition
+    | CountCondition
     | AllOf
     | AnyOf
     | NotOf
@@ -824,6 +860,8 @@ export interface Branch {
   label: string;
   when:
     | FieldCondition
+    | SumCondition
+    | CountCondition
     | AllOf
     | AnyOf
     | NotOf
@@ -896,6 +934,8 @@ export interface ForEachBlock {
   until?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -1021,6 +1061,8 @@ export interface Watch {
    */
   when:
     | FieldCondition
+    | SumCondition
+    | CountCondition
     | AllOf
     | AnyOf
     | NotOf
@@ -1181,6 +1223,8 @@ export interface Task1 {
   skip_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -1261,8 +1305,7 @@ export interface FieldDef {
   seed_from?: string | null;
   /**
    * computed: arithmetic over this form's number, currency, percent and computed fields and
-   * `sum(<line_items field>)` or `count(<line_items field>)` (zm_schema.formula); the API computes
-   * it on start and submit.
+   * `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit.
    */
   formula?: string | null;
   /**
@@ -1286,6 +1329,8 @@ export interface FieldDef {
   visible_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -1303,6 +1348,8 @@ export interface FieldDef {
   required_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -1429,6 +1476,8 @@ export interface FlowSource {
   where?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -1488,6 +1537,8 @@ export interface Section {
   visible_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf
@@ -1505,6 +1556,8 @@ export interface Section {
   required_if?:
     | (
         | FieldCondition
+        | SumCondition
+        | CountCondition
         | AllOf
         | AnyOf
         | NotOf

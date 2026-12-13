@@ -111,7 +111,7 @@ HEAD = {"department": "finance", "level": 3}  # named: the Head's own step has n
 GOODS = rule("category", "eq", "goods")
 
 SOLUTIONS: dict[str, Calls] = {
-    "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "skip_if": SMALL})],
+    "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "condition": SMALL})],
     "38-flow-decision-first": [
         (
             "add_decision",
@@ -393,7 +393,7 @@ SOLUTIONS: dict[str, Calls] = {
                 ],
             },
         ),
-        ("set_skip_if", {"task_id": "give_laptop", "skip_if": rule("needs_laptop", "is_false")}),
+        ("set_skip_if", {"task_id": "give_laptop", "condition": rule("needs_laptop", "is_false")}),
         slot("offer_letter", "offer_file", "Signed offer letter", section="details"),
         approve("offer_letter", by("hr", 2)),
     ),

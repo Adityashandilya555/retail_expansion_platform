@@ -41,25 +41,29 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_compiler import process_key
-from zm_schema import SchemaVersionError, audience, catalogue, conditions, flat_stages, migrate
+from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
+from zm_schema.conditions import (
+    FieldLeaf,
+    evaluate,
+    fields_of,
+    leaves,
+    op_problem,
+    tested,
+    value_problem,
+)
 from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
 from zm_schema.models import (
     Approver,
     Condition,
-    FieldCondition,
     FieldDef,
     FieldType,
     Id,
-    LegacyRule,
     NotifyRule,
-    OutcomeRule,
-    RuleOutputRule,
     RuleTable,
-    StageRule,
     StatusDef,
 )
 
@@ -352,15 +356,6 @@ class RuleTableTry(_Args):
     key: str
     values: dict[str, Any]
     """The table's inputs by field key, as a form fills them."""
-
-
-class ConditionTry(_Args):
-    condition: dict[str, Any]
-    """A rule, as `set_skip_if` takes it."""
-    values: dict[str, Any]
-    """Made-up values by field key, as a form fills them. An outcome is `<task>_outcome`, a stage's
-    result `<stage>_result`, a rule table's output `<rule>__<output>`, and the starter's levels
-    `initiator_groups`, e.g. `["legal__L2"]`. A field left out counts as not filled."""
 
 
 class LevelIn(_Args):
@@ -747,8 +742,9 @@ class BranchIn(_Args):
     label: str
     when: dict[str, Any]
     """The rule, as a task's skip_if: e.g. `{"field": "spend", "op": "gt", "value": 1000000}`,
-    `{"outcome": {"task": "review", "is": "approve"}}`, `{"all": [...]}`. It reads only fields
-    filled earlier."""
+    `{"outcome": {"task": "review", "is": "approve"}}`, `{"all": [...]}`; a line_items field by its
+    total or rows, `{"sum": "capex", "op": "gt", "value": 5000000}`, `{"count": "quotes", ...}`. It
+    reads only fields filled earlier."""
     steps: list[NewTask]
     """The branch's new tasks, in order: at least one."""
 
@@ -860,6 +856,36 @@ class Outcomes(_Edit):
     task_id: str
     outcomes: list[OutcomeIn]
     """The task's decision buttons, replacing any it has; empty = a plain submit."""
+
+
+class SkipIf(_Edit):
+    task_id: str
+    condition: dict[str, Any] | None
+    """The rule, as in a decision's branch `when`; null removes it."""
+
+
+class RouteIn(_Args):
+    when: dict[str, Any]
+    """The rule, as a task's skip_if; it may also read the fields of the task's own form."""
+    to: str
+    """A task of the same stage, `@close` (ends the case) or `@end` (ends the stage)."""
+    label: str
+
+
+class Routes(_Edit):
+    task_id: str
+    routes: list[RouteIn]
+    """Every route, in order, replacing any it has: the first whose rule holds wins, else the
+    next step. Empty removes them."""
+
+
+class ConditionTry(_Args):
+    condition: dict[str, Any]
+    """The rule, as a task's skip_if."""
+    values: dict[str, Any]
+    """Sample values by field key, as forms hold them (a line_items field: `[{"label", "amount"}]`);
+    for the other leaves `initiator_groups` (`["bd__L2"]`), `<task>_outcome`, `<stage>_result` and
+    `<rule>__<output>`. One left out is not filled yet."""
 
 
 class DeptLevel(_Args):
@@ -984,8 +1010,7 @@ class NewField(_Edit):
     """line_items: an earlier line_items field whose rows a new list starts with; "" = none."""
     formula: str
     """computed: arithmetic over this form's number, currency, percent and computed fields, and
-    `sum(<line_items field>)` or `count(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`;
-    "" for any other type."""
+    `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
     help: str
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
@@ -1250,30 +1275,6 @@ class StageRef(_Edit):
 class DepartmentRef(_Edit):
     key: str
     """Department key, from get_overview."""
-
-
-class SkipIn(_Edit):
-    task_id: str
-    skip_if: dict[str, Any] | None
-    """The task is skipped when this rule holds as the case reaches it, e.g. `{"field": "spend",
-    "op": "lte", "value": 1000000}`, `{"outcome": {"task": "review", "is": "approve"}}`,
-    `{"initiator_at_least": {"department": "legal", "level": 2}}`, `{"all": [...]}`, `{"any":
-    [...]}`, `{"not": {...}}`. It reads only fields filled earlier. Null = never skipped."""
-
-
-class RouteIn(_Args):
-    label: str
-    when: dict[str, Any]
-    """A rule as a task's skip_if; it may also read this task's own form."""
-    to: str
-    """A task of the same stage, `@close` (ends the case) or `@end` (ends the stage)."""
-
-
-class RoutesIn(_Edit):
-    task_id: str
-    routes: list[RouteIn]
-    """Where the case goes once the task is done: the first rule that holds, else the next step.
-    Replaces any the task has; empty = always the next step."""
 
 
 class ShowIn(_Edit):
@@ -1609,6 +1610,19 @@ def _rule_groups(doc: Doc) -> Iterator[tuple[Doc, str, str]]:
                 yield node, "is", f"a condition on rule table {node['rule']}"
 
 
+def _initiator_levels(node: Any) -> Iterator[Doc]:
+    """Every `initiator_at_least` level of the rules in `node`, however nested (#214)."""
+    stack = [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            if isinstance(x.get("initiator_at_least"), dict):
+                yield x["initiator_at_least"]
+            stack += x.values()
+        elif isinstance(x, list):
+            stack += x
+
+
 def _level_of(group: Any, key: str) -> int | None:
     """n of a `<key>__L<n>` group, else None."""
     n = group.removeprefix(f"{key}__L") if isinstance(group, str) else ""
@@ -1635,27 +1649,11 @@ def _escalations(t: Doc) -> Iterator[tuple[Doc, Doc]]:
                 yield e, e["to"]
 
 
-def _rule_levels(node: Any) -> Iterator[Doc]:
-    """The `{department, level}` of every `initiator_at_least` rule under `node`, however deep."""
-    if isinstance(node, dict):
-        if isinstance(at := node.get("initiator_at_least"), dict):
-            yield at
-    for child in (
-        node.values() if isinstance(node, dict) else node if isinstance(node, list) else []
-    ):
-        yield from _rule_levels(child)
-
-
 def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     """Everything in the draft that names department `key` (its level `n`, when given), each as
-    a phrase the agent can read out: performers, approval chains, rules, section and page
+    a phrase the agent can read out: performers, approval chains, skip rules, section and page
     and menu audiences; with no level also each stage and page of the department."""
     uses: list[str] = []
-
-    def ruled(node: Any, phrase: str) -> None:
-        if any(_hit(at["department"], at["level"], key, n) for at in _rule_levels(node)):
-            uses.append(phrase)
-
     for flow in doc["flows"]:
         for p in flow["start"]["performers"]:
             if _hit(p.get("department"), p.get("level"), key, n):
@@ -1678,14 +1676,19 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             uses.append(f"approval chain of {t['id']}")
         if any(_hit(to.get("department"), to.get("level"), key, n) for _, to in _escalations(t)):
             uses.append(f"escalation of {t['id']}")
-        ruled(t.get("skip_if"), f"skip rule of {t['id']}")
-        ruled({k: v for k, v in t.items() if k != "skip_if"}, f"rule of {t['id']}")
+        for rule, what in ((t.get("skip_if"), "skip rule"), (t.get("route"), "route")):
+            if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rule)):
+                uses.append(f"{what} of {t['id']}")
+        rest = {k: v for k, v in t.items() if k not in ("skip_if", "route")}
+        if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rest)):
+            uses.append(f"a rule of {t['id']}")
     for holder in [*doc["flows"], *doc.get("subflows", {}).values()]:
         for st in holder["stages"]:
-            ruled({k: v for k, v in st.items() if k != "tasks"}, f"rule of stage '{st['key']}'")
+            rules = [{k: v for k, v in st.items() if k != "tasks"}]
             for b in blocks_in(st.get("tasks", [])):
-                rules = [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
-                ruled(rules, f"rule of '{b['key']}'")
+                rules += [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
+            if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rules)):
+                uses.append(f"a rule of stage '{st['key']}'")
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
             below = sec.get("hidden_below_level")
@@ -2730,25 +2733,6 @@ def set_show(doc: Doc, a: ShowIn) -> Patch:
     return _set(at, task, {"show": a.show})
 
 
-def set_skip_if(doc: Doc, a: SkipIn) -> Patch:
-    at, task = _task(doc, a.task_id)
-    return _set(at, task, {"skip_if": _rule(a.skip_if) if a.skip_if is not None else None})
-
-
-def set_routes(doc: Doc, a: RoutesIn) -> Patch:
-    at, task = _task(doc, a.task_id)
-    if a.routes and task.get("outcomes"):  # the compiler follows the buttons and drops the routes
-        raise UnprocessableContent(
-            f"{a.task_id} has outcomes, which already say where each button leads: set their `to`"
-            " with set_outcomes, or remove the outcomes first"
-        )
-    return _set(
-        at,
-        task,
-        {"route": [{"when": _rule(r.when), "to": r.to, "label": r.label} for r in a.routes]},
-    )
-
-
 def set_performer(doc: Doc, a: PerformerIn) -> Patch:
     at, _ = _task(doc, a.task_id)
     return [{"op": "add", "path": f"{at}/performer", "value": a.performer.model_dump()}]
@@ -2803,8 +2787,7 @@ def _threshold_uses(doc: Doc, key: str) -> list[str]:
         if has(n["visible_to"])
     ]
     found += [f"KPI '{k['key']}'" for k in doc.get("kpis", []) if has(k.get("visible_to"))]
-    ruled = _rule_levels([doc["flows"], doc.get("subflows", {})])
-    if any(at["department"] == key for at in ruled):
+    if any(at["department"] == key for at in _initiator_levels(doc)):
         found.append("a rule on the level of whoever started the case")
     return found
 
@@ -2841,7 +2824,7 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
             level(policy.approver(c))
         for _, to in _escalations(t):
             level(to)
-    for at in _rule_levels([doc["flows"], doc.get("subflows", {})]):
+    for at in _initiator_levels(doc):
         level(at)
     for form in doc.get("forms", {}).values():
         for sec in form["sections"]:
@@ -2894,8 +2877,29 @@ def explain_levels(doc: Doc, a: Levels) -> str:
     return "; ".join(parts)
 
 
+def set_skip_if(doc: Doc, a: SkipIf) -> Patch:
+    at, task = _task(doc, a.task_id)
+    return _set(at, task, {"skip_if": None if a.condition is None else _rule(a.condition)})
+
+
+def set_routes(doc: Doc, a: Routes) -> Patch:
+    at, task = _task(doc, a.task_id)
+    if a.routes and task.get("outcomes"):  # the compiler follows the outcomes, never both
+        raise UnprocessableContent(
+            f"{a.task_id} has decision buttons, which say where it goes: set each one's `to` with"
+            " set_outcomes, or clear them first"
+        )
+    routes = [{"when": _rule(r.when), "to": r.to, "label": r.label} for r in a.routes]
+    return _set(at, task, {"route": routes})
+
+
 def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
     at, task = _task(doc, a.task_id)
+    if a.outcomes and task.get("route"):  # they would be ignored from now on (set_routes)
+        raise UnprocessableContent(
+            f"{a.task_id} has routes, which decision buttons would switch off: clear them first"
+            " with set_routes"
+        )
     value = a.model_dump(exclude_none=True)["outcomes"]
     kept = {o["id"]: o["sets_status"] for o in task.get("outcomes", []) if o.get("sets_status")}
     for o in value:  # an outcome that stays keeps the status it sets (#231)
@@ -3651,75 +3655,40 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     return _ok(f"{said} in rule table '{a.key}'", found)
 
 
-def _rule_problem(cond: Condition, fields: Doc) -> str | None:
-    """Why `cond` can't be tried on the draft's fields. Where in the flow each is filled is
-    validate_draft's to check: a rule tried here has no place yet."""
-    for c in conditions.leaves(cond):
-        if isinstance(c, LegacyRule):
-            return "a v1 text rule runs only in the engine: write it as a condition"
-        if not isinstance(c, FieldCondition):
-            continue
-        f = fields.get(c.field)
-        if f is None:
-            return f"no field '{c.field}' in the draft"
-        ops = conditions.OPS.get(f["type"], ())
-        if c.op not in ops:
-            return f"'{c.op}' doesn't suit '{c.field}', a {f['type']} field: " + (
-                f"use {', '.join(ops)}" if ops else "no rule can test one"
-            )
-        listed = None if f.get("options_from") else [o["id"] for o in f.get("options") or []]
-        if problem := conditions.value_problem(c, f["type"], listed):
-            return f"{c.field}: {problem}"
-    return None
-
-
-def _rule_reads(c: Condition) -> set[str]:
-    """The names one leaf of a rule looks up in a case's values."""
-    if isinstance(c, FieldCondition):
-        return {k for k in (c.field, getattr(c.value, "field", None)) if k}
-    if isinstance(c, OutcomeRule):
-        return {f"{c.outcome.task}_outcome", f"{c.outcome.task}_result"}
-    if isinstance(c, StageRule):
-        return {f"{c.stage}_result"}
-    if isinstance(c, RuleOutputRule):
-        return {f"{c.rule}__{c.output}"}
-    return {"initiator_groups"}
-
-
 async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
+    """#214: what a rule says on sample values, and each of its leaves' answer as the reason."""
     doc = (await _draft(ctx))[0]
-    rule, fields = _rule(a.condition), doc.get("fields", {})
-    cond = TypeAdapter(Condition).validate_python(rule)
-    if problem := _rule_problem(cond, fields):
-        raise UnprocessableContent(f"Can't try this rule: {problem}")
-    reads = {k for c in conditions.leaves(cond) for k in _rule_reads(c)}
-    if unknown := sorted(a.values.keys() - fields.keys() - reads):
-        raise UnprocessableContent(
-            f"Can't try this rule: it reads no value '{unknown[0]}', and no field has that key"
-        )
-    depts = doc["org"]["departments"]
+    fields = doc.get("fields", {})
+    rule = TypeAdapter(Condition).validate_python(_rule(a.condition))
+    for leaf in leaves(rule):
+        for name in fields_of(leaf):
+            _field(doc, name)
+        if isinstance(leaf, FieldLeaf):
+            key, name = tested(leaf)
+            f = fields[name]
+            ids = None if f.get("options_from") else [o["id"] for o in f.get("options") or []]
+            bad = op_problem(leaf, f["type"]) or (
+                "value",
+                value_problem(leaf, f["type"] if key == "field" else "number", ids),
+            )
+            if bad[1]:
+                raise UnprocessableContent(f"Not a rule on '{name}': {bad[1]}")
+    values = {"initiator_groups": [], **a.values}
+    types = {k: f["type"] for k, f in fields.items()}
+    levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}
+    names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
+    why = []
     try:
-        holds = conditions.evaluate(
-            cond,
-            a.values,
-            {k: f["type"] for k, f in fields.items()},
-            {d["key"]: [lv["n"] for lv in d["levels"]] for d in depts},
-        )
-    except TypeError:  # text where the rule compares a number
-        raise UnprocessableContent(
-            "Can't try this rule: a value isn't of its field's type"
-        ) from None
-    said = sandbox.rule_words(
-        rule,
-        fields,
-        {d["key"]: d["name"] for d in depts},
-        {t["id"]: t["name"] for _, t in _tasks(doc)},
-    )
-    blank = sorted(k for k in reads & fields.keys() if a.values.get(k) in (None, "", []))
-    why = f"{'Holds' if holds else 'Does not hold'}: {said}"
-    if blank:
-        why += f" (not filled: {', '.join(blank)})"
-    return _ok(why, {"holds": holds})
+        result = evaluate(rule, values, types, levels)
+        for leaf in leaves(rule):
+            words = sandbox.rule_words(leaf.model_dump(mode="json", by_alias=True), fields, names)
+            empty = [n for n in fields_of(leaf) if values.get(n) in (None, "", [])]
+            note = f" ({', '.join(empty)} not filled)" if empty else ""
+            why.append(f"{words}: {'yes' if evaluate(leaf, values, types, levels) else 'no'}{note}")
+    except (TypeError, ValueError, AttributeError) as e:
+        raise UnprocessableContent(f"The values don't fit the rule: {e}") from None
+    said = "The rule holds" if result else "The rule doesn't hold"
+    return _ok(said, {"result": result, "reason": "; ".join(why)})
 
 
 async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
@@ -4244,26 +4213,6 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
         strict=False,
     ),
-    "set_skip_if": Tool(
-        "Skip a task when a rule holds as the case reaches it; null = never. Nothing else changes."
-        " To choose between several steps use add_decision. Try the rule with test_condition.",
-        SkipIn,
-        edit=set_skip_if,
-        summary=lambda a: (
-            f"{a.task_id}: " + ("skipped by a rule" if a.skip_if else "never skipped")
-        ),
-        strict=False,  # the rule is free-form
-    ),
-    "set_routes": Tool(
-        "Where the case goes after a task by rule, not by button: the first that holds, else the"
-        " next step. Refused on a task with outcomes: those lead by their own `to`.",
-        RoutesIn,
-        edit=set_routes,
-        summary=lambda a: (
-            f"Routes of {a.task_id}: " + (", ".join(r.label for r in a.routes) or "none")
-        ),
-        strict=False,  # the rules are free-form
-    ),
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), reassign or delegate its steps"
         " (reassign), correct submitted values (correct_by) and receive a step escalated by hand"
@@ -4469,6 +4418,26 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: (
             f"Outcomes of {a.task_id}: " + (", ".join(o.label for o in a.outcomes) or "submit")
         ),
+    ),
+    "set_skip_if": Tool(
+        "Skip a task when a rule holds (the case goes on with the next step), or clear its rule"
+        " (condition null). The rule reads what is filled or decided before the task.",
+        SkipIf,
+        edit=set_skip_if,
+        summary=lambda a: f"Skip rule of {a.task_id}: " + ("set" if a.condition else "none"),
+        strict=False,
+    ),
+    "set_routes": Tool(
+        "Set where a task leads by rules, after it is submitted: each route jumps to a step that"
+        " already exists in the stage, closes the case or ends the stage; when no rule holds the"
+        " next step follows. Not for a task with decision buttons (set_outcomes says where those"
+        " lead), and steps that run only in some cases are a decision (add_decision).",
+        Routes,
+        edit=set_routes,
+        summary=lambda a: (
+            f"Routes of {a.task_id}: " + (", ".join(r.label for r in a.routes) or "none")
+        ),
+        strict=False,
     ),
     "set_approval_chain": Tool(
         "Set the levels that approve a task, in order; each can approve, reject or send back."
@@ -4714,13 +4683,6 @@ TOOLS: dict[str, Tool] = {
         read=simulate_case,
         strict=False,  # the form values are free-form
     ),
-    "test_condition": Tool(
-        "Try a rule on made-up values before you use it: whether it holds, and why in words. It"
-        " answers as the process engine would. Changes nothing.",
-        ConditionTry,
-        read=test_condition,
-        strict=False,  # the rule and the values are free-form
-    ),
     "test_rule_table": Tool(
         "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
         " you give (its inputs by field key) and answers the row that matched (from 1, null for"
@@ -4728,6 +4690,13 @@ TOOLS: dict[str, Tool] = {
         RuleTableTry,
         read=test_rule_table,
         strict=False,  # the values are free-form
+    ),
+    "test_condition": Tool(
+        "Evaluates a rule (a skip_if, a route's or a branch's when) on sample values: whether it"
+        " holds, and why. Changes nothing, and needs no sandbox.",
+        ConditionTry,
+        read=test_condition,
+        strict=False,  # the rule and the values are free-form
     ),
     "explain_flow": Tool(
         "The flow in plain words: who starts it, each stage and what it waits for, each step and"

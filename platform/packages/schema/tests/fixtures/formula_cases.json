@@ -17,8 +17,7 @@
     ],
     "none": [],
     "huge": 1e+308,
-    "blank": "",
-    "count": 7
+    "blank": ""
   },
   "cases": [
     {
@@ -48,26 +47,6 @@
     {
       "formula": "sum(none)",
       "value": 0
-    },
-    {
-      "formula": "count(items)",
-      "value": 2
-    },
-    {
-      "formula": "count(none)",
-      "value": 0
-    },
-    {
-      "formula": "count(missing)",
-      "value": null
-    },
-    {
-      "formula": "count + 1",
-      "value": 8
-    },
-    {
-      "formula": "count(items",
-      "error": "expected )"
     },
     {
       "formula": "-rent + 10",

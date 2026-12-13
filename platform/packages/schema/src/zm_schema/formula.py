@@ -2,11 +2,10 @@
 
     expr   := term (("+" | "-") term)*
     term   := factor (("*" | "/") factor)*
-    factor := NUMBER | FIELD | ("sum" | "count") "(" FIELD ")" | "(" expr ")" | "-" factor
+    factor := NUMBER | FIELD | "sum" "(" FIELD ")" | "(" expr ")" | "-" factor
 
 `FIELD` is a field key of a number, currency, percent or computed field; `sum(f)` adds the
-amounts of a line_items field and `count(f)` counts its rows, so a rule can read either through a
-computed field (#214). No other names, functions or operators: a formula is data the
+amounts of a line_items field. No other names, functions or operators: a formula is data the
 agent writes, never code. `@zm/forms` evaluates the same grammar in the browser (formula.ts);
 `tests/fixtures/formula_cases.json` holds the cases both must agree on. The API's value is the
 stored one: it computes on start and submit, whatever the browser sent.
@@ -45,11 +44,6 @@ class Sum:
 
 
 @dataclass(frozen=True)
-class Count:
-    key: str
-
-
-@dataclass(frozen=True)
 class Neg:
     operand: "Node"
 
@@ -61,7 +55,7 @@ class Bin:
     right: "Node"
 
 
-Node = Num | Field | Sum | Count | Neg | Bin
+Node = Num | Field | Sum | Neg | Bin
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
@@ -131,12 +125,11 @@ def parse(text: str) -> Node:
             pos += 1
             return Num(float(tok[1]))
         name = take("name")
-        # `count` alone stays a field: only `sum` is a reserved key (clients may have a `count`)
-        if name == "sum" or (name == "count" and peek() == ("op", "(")):
+        if name == "sum":
             take("op", "(")
             key = take("name")
             take("op", ")")
-            return Sum(key) if name == "sum" else Count(key)
+            return Sum(key)
         return Field(name)
 
     def term() -> Node:
@@ -162,10 +155,10 @@ def parse(text: str) -> Node:
 
 
 def references(node: Node) -> tuple[set[str], set[str]]:
-    """(the fields it reads as numbers, the line_items fields it sums or counts)."""
+    """(the fields it reads as numbers, the line_items fields it sums)."""
     if isinstance(node, Field):
         return {node.key}, set()
-    if isinstance(node, Sum | Count):
+    if isinstance(node, Sum):
         return set(), {node.key}
     if isinstance(node, Neg):
         return references(node.operand)
@@ -189,8 +182,8 @@ def _number(v: Any) -> float | None:
 
 def evaluate(node: Node, values: Mapping[str, Any]) -> float | None:
     """The value, or None when a field it reads has no number yet, it divides by zero, or the
-    result isn't a finite number. A line_items field sums (and counts) to 0 only when it has no
-    rows: with no value it is unknown, like any other input."""
+    result isn't a finite number. A line_items field sums to 0 only when it has no rows: with no
+    value it is unknown, like any other input."""
     found = _evaluate(node, values)
     return found if found is None or math.isfinite(found) else None
 
@@ -211,9 +204,6 @@ def _evaluate(node: Node, values: Mapping[str, Any]) -> float | None:
                 return None
             total += amount
         return total if math.isfinite(total) else None
-    if isinstance(node, Count):  # absent: unknown, as a sum
-        rows = values.get(node.key)
-        return float(len(rows)) if isinstance(rows, list) else None
     if isinstance(node, Neg):
         v = _evaluate(node.operand, values)
         return None if v is None else -v

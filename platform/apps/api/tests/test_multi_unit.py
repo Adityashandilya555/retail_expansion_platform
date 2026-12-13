@@ -133,6 +133,60 @@ def test_the_count_names_are_the_for_each_fields() -> None:
     stage = wf["flows"][0]["stages"][0]
     stage["tasks"] = [{"key": "each", "for_each": "stores", "steps": stage["tasks"][:1]}]
     assert tasks.count_names(wf) == {"stores_count"}
+    # #214: and what a `{sum}` or `{count}` rule reads, however nested; a for-each's stays apart
+    stage["tasks"].append(
+        {
+            "id": "t9",
+            "performer": {"initiator": True},
+            "skip_if": {
+                "all": [
+                    {"not": {"sum": "capex", "op": "gt", "value": 1}},
+                    {"count": "quotes", "op": "eq", "value": 0},
+                ]
+            },
+        }
+    )
+    assert tasks.count_names(wf) == {"stores_count", "capex_sum", "quotes_count"}
+    assert tasks.for_each_names(wf) == {"stores_count"}
+
+
+def test_a_form_filling_a_list_a_rule_sums_sends_its_total() -> None:
+    names = ["capex_sum", "half_sum", "none_sum", "other_sum"]
+    values = {
+        "capex": [{"label": "a", "amount": 60}, {"label": "b", "amount": 40.5}],
+        "half": [{"label": "a", "amount": 60}, {"label": "b"}],
+        "none": [],
+    }
+    assert tasks.routing_values(names, values, counts=names) == {
+        "capex_sum": 100.5,
+        "half_sum": None,  # a row has no amount yet
+        "none_sum": 0,
+    }
+
+
+def test_a_case_that_got_the_list_before_the_rule_gets_its_total_and_count() -> None:
+    """#214: a move to a release with a new rule, or a reopen, reads the latest value."""
+    filled, empty = uuid.uuid4(), uuid.uuid4()
+    rows = [{"label": "a", "amount": 2}, {"label": "b", "amount": 3}]
+    asked: dict[str, Any] = {}
+
+    class Conn:
+        async def execute(self, _sql: Any, params: dict[str, Any]) -> list[Any]:
+            asked.update(params)
+            return [SimpleNamespace(case_id=filled, field="capex", value=rows)]
+
+    rule = {
+        "any": [
+            {"sum": "capex", "op": "gt", "value": 1},
+            {"count": "capex", "op": "gt", "value": 1},
+        ]
+    }
+    step = {"id": "t", "performer": {"initiator": True}, "skip_if": rule}
+    wf = {"flows": [{"key": "f", "stages": [{"key": "s", "tasks": [step]}]}]}
+    found = asyncio.run(tasks.case_counts(Conn(), [filled, empty], wf))  # type: ignore[arg-type]
+    assert set(asked["f"]) == {"capex"}
+    assert found[filled] == {"capex_sum": 5, "capex_count": 2}
+    assert found[empty] == {"capex_sum": None, "capex_count": 0}
 
 
 def test_a_task_inside_a_for_each_is_named_with_its_item() -> None:

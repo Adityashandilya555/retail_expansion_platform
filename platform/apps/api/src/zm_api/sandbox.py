@@ -548,12 +548,18 @@ def rule_words(
     if "legacy" in rule:
         return f"`{rule['legacy']}`"
     op = rule.get("op", "")
+    if "sum" in rule:  # a line_items field's rows
+        what = f"the total of {label(rule['sum'])}"
+    elif "count" in rule:
+        what = f"the number of rows in {label(rule['count'])}"
+    else:
+        what = label(rule["field"])
     if op in _UNARY:
-        return f"{label(rule['field'])} {_UNARY[op]}"
+        return f"{what} {_UNARY[op]}"
     value = rule.get("value")
     if isinstance(value, dict) and "field" in value:
         value = label(value["field"])
-    return f"{label(rule['field'])} {_OPS.get(op, op)} {value}"
+    return f"{what} {_OPS.get(op, op)} {value}"
 
 
 def _who(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, str]) -> str:

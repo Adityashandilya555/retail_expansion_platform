@@ -469,7 +469,8 @@ def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) ->
 
     from zm_compiler.bpmn import End, Proc
     from zm_compiler.conditions import juel
-    from zm_schema.conditions import engine_value
+    from zm_schema.blocks import count_var, sum_var
+    from zm_schema.conditions import engine_value, rows_value
     from zm_schema.models import Condition
 
     vectors = json.loads(
@@ -477,6 +478,10 @@ def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) ->
     )
     types = {k: f["type"] for k, f in vectors["fields"].items()}
     names = [*types, "initiator_groups", *(f"{t}_outcome" for t in vectors["outcomes"])]
+    totals = [
+        (k, v(k)) for k, t in types.items() if t == "line_items" for v in (count_var, sum_var)
+    ]
+    names += [var for _, var in totals]
     adapter: TypeAdapter[Any] = TypeAdapter(Condition)
     run = uuid.uuid4().hex[:6]
     files = {}
@@ -499,6 +504,10 @@ def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) ->
         wrong = []
         for i, v in enumerate(vectors["vectors"]):
             values = dict.fromkeys(names) | {k: engine_value(x) for k, x in v["values"].items()}
+            # as the API sends them, with the form that fills the list
+            values |= {
+                var: rows_value(var, v["values"][k]) for k, var in totals if k in v["values"]
+            }
             started = rest.post(
                 f"/process-definition/key/zm_vec_{run}_{i}/start",
                 json={"variables": _engine_variables(values)},

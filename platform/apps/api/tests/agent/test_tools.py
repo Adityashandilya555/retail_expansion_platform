@@ -637,20 +637,20 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda d: ids(d, "nso"),
         ["nso_comms", "nso_readiness", "nso_signoff", "nso_launch_ready"],
     ),
-    (
+    (  # #214
         "set_skip_if",
-        {"task_id": "nso_launch_ready", "skip_if": BIG},
-        lambda d: task(d, "nso_launch_ready")["skip_if"],
+        {"task_id": "nso_comms", "condition": BIG},
+        lambda d: task(d, "nso_comms")["skip_if"],
         BIG,
     ),
     (
         "set_routes",
         {
-            "task_id": "nso_comms",
-            "routes": [{"label": "No name", "when": {"not": BIG}, "to": "nso_launch_ready"}],
+            "task_id": "legal_licensing",
+            "routes": [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
         },
-        lambda d: task(d, "nso_comms")["route"],
-        [{"label": "No name", "when": {"not": BIG}, "to": "nso_launch_ready"}],
+        lambda d: task(d, "legal_licensing")["route"],
+        [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
     ),
     (
         "set_outcomes",
@@ -1038,17 +1038,25 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: (r["ok"], r["summary"]),
         (False, "No rule table 'rent_matrix' in the draft"),
     ),
-    (
-        "test_condition",
-        {"condition": BIG, "values": {}},
-        lambda r: (r["summary"], r["data"]),
-        ("Does not hold: Site name is filled (not filled: site_name)", {"holds": False}),
-    ),
     (  # no table in the template: refused before the sandbox is asked
         "test_rule_table",
         {"key": "rent_matrix", "values": {}},
         lambda r: (r["ok"], r["summary"]),
         (False, "No rule table 'rent_matrix' in the draft"),
+    ),
+    (
+        "test_condition",
+        {
+            "condition": {"all": [BIG, {"initiator_in": "legal"}]},
+            "values": {"site_name": "Pune", "initiator_groups": ["bd__L1"]},
+        },
+        lambda r: (r["ok"], r["summary"], r["data"]["result"], r["data"]["reason"]),
+        (
+            True,
+            "The rule doesn't hold",
+            False,
+            "Site name is filled: yes; the initiator is in legal: no",
+        ),
     ),
     (
         "explain_flow",
@@ -1241,12 +1249,6 @@ BAD: Doc = {
         },
         "update_task": {**ARGS["update_task"], "task_id": "nope"},
         "move_task": {**ARGS["move_task"], "stage": "nope"},
-        "set_skip_if": {"task_id": "nso_comms", "skip_if": {"field": "site_name"}},
-        "set_routes": {  # its buttons already say where it goes
-            "task_id": "bd_review_draft",
-            "routes": [{"label": "x", "when": BIG, "to": "bd_site_details"}],
-        },
-        "test_condition": {"condition": {"field": "nope", "op": "is_set"}, "values": {}},
         "remove_task": {"task_id": "bd_upload_loi"},  # bd_send_legal sends back to it
         "set_outcomes": {
             "task_id": "bd_send_legal",
@@ -1502,8 +1504,9 @@ def test_bad_arguments_come_back_as_errors_and_change_nothing(held: SimpleNamesp
 def test_random_malformed_arguments_come_back_as_errors_and_change_nothing(
     held: SimpleNamespace,
 ) -> None:
-    rng = random.Random(36)  # seeded: a failing case names itself and comes back on a rerun
     for tool, args in ARGS.items():
+        # seeded per tool: a failing case comes back on a rerun, and a new tool moves no other's
+        rng = random.Random(f"36 {tool}")
         for _ in range(20):
             bad = malformed(rng, args)
             result = call(held, tool, bad)
@@ -2041,8 +2044,6 @@ NEW_TOOLS = [
     "remove_stage",
     "remove_department",
     "set_show",
-    "set_skip_if",
-    "set_routes",
     "set_performer",
     "add_nav_item",
     "remove_nav_item",
@@ -2058,6 +2059,8 @@ NEW_TOOLS = [
     "remove_kpi",
     "set_kpi_scope",
     "set_broadcasts",
+    "set_skip_if",
+    "set_routes",
 ]
 
 
@@ -2334,24 +2337,20 @@ def test_add_nav_item_refuses_an_empty_audience_and_defaults_only_null_to_everyo
     assert held.doc["apps"]["nav"][-1]["visible_to"] == ["*"]
 
 
-def test_a_level_is_found_and_renumbered_in_every_rule(held: SimpleNamespace) -> None:
-    """A skip rule on a field has no level (it crashed these tools), and a level may sit deep in a
-    rule, on a decision or on a stage."""
-    senior = lambda: {"initiator_at_least": {"department": "legal", "level": 2}}  # noqa: E731
-    task(held.doc, "nso_comms")["skip_if"] = BIG
-    task(held.doc, "nso_readiness")["skip_if"] = {"any": [BIG, {"not": senior()}]}
-    stage(held.doc, "design")["run_if"] = {"all": [BIG, senior()]}
-    decision = {**DECISION, "branches": [{**DECISION["branches"][0], "when": senior()}]}
+def test_a_level_is_found_in_a_stages_a_decisions_and_an_approval_steps_rule(
+    held: SimpleNamespace,
+) -> None:
+    senior = {"initiator_at_least": {"department": "legal", "level": 2}}
+    step = {"department": "bd", "level": 2, "when": {"not": senior}}
+    task(held.doc, "nso_comms")["approval"] = {"chain": [step]}
+    stage(held.doc, "design")["run_if"] = {"any": [BIG, senior]}
+    decision = {**DECISION, "branches": [{**DECISION["branches"][0], "when": senior}]}
     _nso(held.doc).append(copy.deepcopy(decision))
     uses = tools._department_uses(held.doc, "legal", 2)
-    found = {"skip rule of nso_readiness", "rule of stage 'design'", "rule of 'big'"}
-    assert found <= set(uses) and "skip rule of nso_comms" not in uses
+    want = {"a rule of nso_comms", "a rule of stage 'design'", "a rule of stage 'nso'"}
+    assert want <= set(uses)
     swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
     assert "the level of whoever started" in refused(held, "renumber_levels", swap)
-    tools._renumber(held.doc, "legal", {2: 3})
-    assert [at["level"] for at in tools._rule_levels(held.doc["flows"])].count(3) == 3
-    said = refused(held, "remove_department", {"key": "design"})
-    assert "Department 'design' is still used by" in said
 
 
 def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(
@@ -4131,54 +4130,91 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", bad))["ok"] is False
 
 
-# --- #214: the condition tools --------------------------------------------------------------------
+# --- rules: skip_if, routes, test_condition (#214) -----------------------------------------------
 
 
-def test_skip_and_routes_are_removed_by_null_and_empty(held: SimpleNamespace) -> None:
-    assert "skip_if" in task(held.doc, "bd_review_draft")
-    off = {"task_id": "bd_review_draft", "skip_if": None}
-    assert call(held, "set_skip_if", sent("set_skip_if", off))["ok"]
-    assert "skip_if" not in task(held.doc, "bd_review_draft")
-    assert task(held.doc, "legal_licensing")["route"]
+def _with_capex(held: SimpleNamespace) -> None:
+    """A line_items field on the start form."""
+    held.doc["fields"]["capex"] = {"type": "line_items", "label": "Capex"}
+    start = held.doc["flows"][0]["start"]["form"]
+    held.doc["forms"][start]["sections"][0]["rows"].append([{"field": "capex"}])
+
+
+def test_set_skip_if_takes_a_total_is_checked_and_clears(held: SimpleNamespace) -> None:
+    _with_capex(held)
+    rule = {"not": {"sum": "capex", "op": "gte", "value": 1000000}}
+    args = {"task_id": "nso_comms", "condition": rule}
+    done = call(held, "set_skip_if", sent("set_skip_if", args))
+    assert done["ok"], done
+    assert task(held.doc, "nso_comms")["skip_if"] == rule
+    for bad in ({}, {"legacy": "true"}, {"field": "nope", "op": "is_set"}):
+        refused(held, "set_skip_if", {"task_id": "nso_comms", "condition": bad})
+    cleared = call(
+        held, "set_skip_if", sent("set_skip_if", {"task_id": "nso_comms", "condition": None})
+    )
+    assert cleared["summary"] == "Skip rule of nso_comms: none"
+    assert "skip_if" not in task(held.doc, "nso_comms")
+
+
+def test_routes_and_decision_buttons_never_share_a_task(held: SimpleNamespace) -> None:
+    """The compiler follows a task's outcomes and ignores its routes: neither tool sets both."""
+    route = {"when": BIG, "to": "legal_agreement", "label": "x"}
+    said = refused(held, "set_routes", {"task_id": "legal_dd_verdict", "routes": [route]})
+    assert "decision buttons" in said and "set_outcomes" in said
+    button = {"id": "ok", "label": "OK", "to": None, "comment_required": False}
+    said = refused(held, "set_outcomes", {"task_id": "legal_licensing", "outcomes": [button]})
+    assert "has routes" in said and "set_routes" in said
     none = {"task_id": "legal_licensing", "routes": []}
     assert call(held, "set_routes", sent("set_routes", none))["ok"]
     assert "route" not in task(held.doc, "legal_licensing")
+    buttons = {"task_id": "legal_licensing", "outcomes": [button]}
+    assert call(held, "set_outcomes", sent("set_outcomes", buttons))["ok"]
 
 
-@pytest.mark.parametrize(
-    ("condition", "values", "said"),
-    [
-        ({"field": "monthly_rent", "op": "gt", "value": 100}, {"monthly_rent": 101}, "Holds: "),
-        ({"field": "monthly_rent", "op": "ne", "value": 1}, {}, "Does not hold: "),
-        (
-            {"initiator_at_least": {"department": "bd", "level": 2}},
-            {"initiator_groups": ["bd__L2"]},
-            "Holds: the initiator is at least ",
-        ),
-        (
-            {"outcome": {"task": "bd_review_draft", "is": "archive"}},
-            {"bd_review_draft_outcome": "archive"},
-            "Holds: ",
-        ),
-        ({"field": "monthly_rent", "op": "contains", "value": "x"}, {}, "Can't try this rule: "),
-        ({"field": "monthly_rent", "op": "gt", "value": "x"}, {}, "Can't try this rule: "),
-        (
-            {"field": "monthly_rent", "op": "gt", "value": 1},
-            {"monthly_rent": "lots"},
-            "Can't try this rule: a value isn't of its field's type",
-        ),
-        ({"legacy": "${x}"}, {}, "Can't try this rule: a v1 text rule"),
-        (  # a typo would read as "not filled"
-            {"outcome": {"task": "bd_review_draft", "is": "archive"}},
-            {"bd_reviw_draft_outcome": "archive"},
-            "Can't try this rule: it reads no value 'bd_reviw_draft_outcome'",
-        ),
-    ],
-)
-def test_test_condition_says_whether_a_rule_holds_and_why(
-    held: SimpleNamespace, condition: Doc, values: Doc, said: str
+def test_renumbering_and_uses_read_levels_in_any_rule(held: SimpleNamespace) -> None:
+    """A skip rule over fields has no level (it was read as if each had), a nested one does."""
+    at = {"initiator_at_least": {"department": "legal", "level": 1}}
+    task(held.doc, "nso_comms")["skip_if"] = BIG
+    task(held.doc, "nso_readiness")["skip_if"] = {"any": [BIG, {"not": at}]}
+    task(held.doc, "legal_licensing")["route"][0]["when"] = copy.deepcopy(at)
+    uses = tools._department_uses(held.doc, "legal", 1)
+    assert "skip rule of nso_readiness" in uses and "route of legal_licensing" in uses
+    assert "skip rule of nso_comms" not in uses
+    tools._renumber(held.doc, "legal", {1: 2, 2: 1})
+    moved = {"initiator_at_least": {"department": "legal", "level": 2}}
+    assert task(held.doc, "nso_readiness")["skip_if"] == {"any": [BIG, {"not": moved}]}
+    assert task(held.doc, "legal_licensing")["route"][0]["when"] == moved
+
+
+def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
+    held: SimpleNamespace,
 ) -> None:
-    result = call(held, "test_condition", {"condition": condition, "values": values})
-    assert result["summary"].startswith(said), result
-    assert result["ok"] is ("Can't" not in said)
-    assert not held.log
+    _with_capex(held)
+    total = {"sum": "capex", "op": "gt", "value": 100}
+    rows = {"count": "capex", "op": "gte", "value": 2}
+
+    def tried(condition: Doc, **values: Any) -> Doc:
+        return call(held, "test_condition", {"condition": condition, "values": values})
+
+    filled = [{"label": "a", "amount": 60}, {"label": "b", "amount": 50}]
+    assert tried({"all": [total, rows]}, capex=filled)["data"] == {
+        "result": True,
+        "reason": "the total of Capex is more than 100: yes;"
+        " the number of rows in Capex is at least 2: yes",
+    }
+    unset = tried(total)
+    assert unset["data"] == {
+        "result": False,
+        "reason": "the total of Capex is more than 100: no (capex not filled)",
+    }
+    for condition, values, why in (
+        ({"field": "nope", "op": "is_set"}, {}, "No field 'nope'"),
+        ({"field": "site_name", "op": "gt", "value": 1}, {}, "doesn't suit a text field"),
+        ({"sum": "site_name", "op": "gt", "value": 1}, {}, "takes a line_items field"),
+        ({"field": "capex", "op": "is_set"}, {}, "use {sum} or {count}"),
+        ({**total, "value": "a lot"}, {}, "ot a rule"),
+        ({"legacy": "a > 1"}, {}, "legacy"),
+        ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
+    ):
+        said = tried(condition, **values)
+        assert said["ok"] is False and why in said["summary"], said

@@ -326,6 +326,25 @@ class FieldCondition(_Model):
     `contains_all`: option ids) or `{field}`; absent for the `is_*` ops."""
 
 
+NumberOp = Literal["eq", "ne", "gt", "gte", "lt", "lte", "between"]
+
+
+class SumCondition(_Model):
+    """The total of a line_items field's amounts, compared as a number: `{sum, op, value}`."""
+
+    sum: str
+    op: NumberOp
+    value: Number | list[Number] | FieldRef
+
+
+class CountCondition(_Model):
+    """How many rows a line_items field has (0 until it is filled): `{count, op, value}`."""
+
+    count: str
+    op: NumberOp
+    value: Number | list[Number] | FieldRef
+
+
 class AllOf(_Model):
     all: list["Condition"] = Field(min_length=1)
 
@@ -398,6 +417,8 @@ _CONDITION_TAGS = {
     "stage": "StageRule",
     "rule": "RuleOutputRule",
     "legacy": "LegacyRule",
+    "sum": "SumCondition",
+    "count": "CountCondition",
     "field": "FieldCondition",
 }
 
@@ -412,6 +433,8 @@ def _condition_tag(v: Any) -> str | None:
 
 Condition = Annotated[
     Annotated[FieldCondition, Tag("FieldCondition")]
+    | Annotated[SumCondition, Tag("SumCondition")]
+    | Annotated[CountCondition, Tag("CountCondition")]
     | Annotated[AllOf, Tag("AllOf")]
     | Annotated[AnyOf, Tag("AnyOf")]
     | Annotated[NotOf, Tag("NotOf")]
@@ -425,7 +448,8 @@ Condition = Annotated[
         _condition_tag,
         custom_error_type="condition",
         custom_error_message=(
-            "a rule is {field, op, value?}, {all: [...]}, {any: [...]}, {not: ...}, "
+            "a rule is {field, op, value?}, {sum, op, value}, {count, op, value}, "
+            "{all: [...]}, {any: [...]}, {not: ...}, "
             "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}}, "
             "{stage, is} or {rule, output, is}"
         ),
@@ -1304,8 +1328,7 @@ class FieldDef(_Model):
     with, when the case has it; else `template_rows`."""
     formula: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
     """computed: arithmetic over this form's number, currency, percent and computed fields and
-    `sum(<line_items field>)` or `count(<line_items field>)` (zm_schema.formula); the API computes
-    it on start and submit."""
+    `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."""
     since: Annotated[int, Field(ge=1)] | None = None
     """Release version that added the field (additive versioning, S2-25); publish sets it."""
     required_from_version: Annotated[int, Field(ge=1)] | None = None

@@ -92,6 +92,11 @@ def count_var(field: str) -> str:
     return f"{field}_count"
 
 
+def sum_var(field: str) -> str:
+    """The routing variable holding the total of `field`'s rows, for a `{sum}` rule (#214)."""
+    return f"{field}_sum"
+
+
 def for_each_count(value: Any) -> int:
     """How many items a for-each runs over: a list's entries (options or rows), a checklist's
     ticked items; 0 for anything else."""
