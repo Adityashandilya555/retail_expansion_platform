@@ -11,7 +11,7 @@ export function ZmForm(props: ZmFormProps) {
   return (
     <Suspense
       fallback={
-        <Stack gap="sm" aria-busy="true" aria-label="Loading the form">
+        <Stack role="status" gap="sm" aria-busy="true" aria-label="Loading the form">
           <Skeleton h={36} />
           <Skeleton h={36} />
           <Skeleton h={36} w="40%" />

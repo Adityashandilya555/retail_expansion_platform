@@ -4185,7 +4185,8 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         ({"legacy": "a > 1"}, {}, "legacy"),
         ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
         # a value no form could hold, or a misspelled field, isn't a quiet "no"
-        (total, {"capex": "lots"}, "don't fit the rule: capex"),
+        (total, {"capex": 9000000}, 'array\' (a list of rows: [{"label": "a", "amount": 1}])'),
+        (total, {"capex": [{"label": "a", "amount": "9000000"}]}, "rule: capex/0/amount"),
         (total, {"capx": filled}, "no field 'capx'"),
         ({**total, "value": {"field": "site_name"}}, {}, "'site_name' is a text field"),
     ):
