@@ -10,7 +10,8 @@ keeps counts and status (#47); deep inspection happens here.
 - `platform/infra/ops-console/Dockerfile` builds neo from this fork's `webapps-neo/frontend` (the
   Operaton release the fork is on) and serves it from nginx. Build context: the repo root.
 - At start `render.sh` writes the nginx server and neo's `config.json` from:
-  - `OPS_ENGINES`: `slug=http://operaton-<slug>.railway.internal:8080`, one per client. Each
+  - `OPS_ENGINES`: `slug=operaton-<slug>.railway.internal:8080`, one per client (`OPS_ENGINE_SCHEME`:
+    `http` by default, as the engines serve no TLS and the private network carries it; or `https`). Each
     becomes a neo backend `/engines/<slug>`, which nginx proxies on the private network
     (`/engines/<slug>/engine-rest/…` → the engine's `/engine-rest/…`). The engines stay private,
     and there is no CORS to open on them.
@@ -39,8 +40,8 @@ the API out of that engine.
 ## Deploying (HUMAN, Adi's go-ahead: creates a cloud service)
 1. Railway → the platform project → New service → GitHub repo, config file
    `platform/infra/ops-console/railway.json`.
-2. Variables: `OPS_ENGINES` (one pair per ready client, from the registry's `operaton_url`
-   without `/engine-rest`) and `OPS_ALLOW` (the ops team's addresses).
+2. Variables: `OPS_ENGINES` (one pair per ready client: the registry's `operaton_url` host and
+   port) and `OPS_ALLOW` (the ops team's addresses).
 3. Settings → Networking → generate a domain. Check that `/health` answers 200 from anywhere and
    that `/` answers 403 from outside `OPS_ALLOW`.
 4. Run `zm-worker ops-account <handle> --all` for each ops person.
