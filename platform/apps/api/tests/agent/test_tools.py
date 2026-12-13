@@ -2347,10 +2347,50 @@ def test_a_level_is_found_in_a_stages_a_decisions_and_an_approval_steps_rule(
     decision = {**DECISION, "branches": [{**DECISION["branches"][0], "when": senior}]}
     _nso(held.doc).append(copy.deepcopy(decision))
     uses = tools._department_uses(held.doc, "legal", 2)
-    want = {"a rule of nso_comms", "a rule of stage 'design'", "a rule of stage 'nso'"}
+    want = {
+        "approval chain of nso_comms",
+        "a rule, notice or cleanup step of stage 'design'",
+        "a rule, notice or cleanup step of stage 'nso'",
+    }
     assert want <= set(uses)
     swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
     assert "the level of whoever started" in refused(held, "renumber_levels", swap)
+
+
+def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespace) -> None:
+    """The review of #320: an approver's fallback or region, a flow's policies and notices and
+    who a field may pick stayed on the old number, which is another level after a swap."""
+    bd = {"department": "bd", "level": 2}
+    flow = held.doc["flows"][0]
+    region = {**bd, "region_from": "region"}
+    for tid, approver in (
+        ("nso_comms", {"manager_of": "initiator", "up": 1, "fallback": {**bd}}),
+        ("nso_readiness", region),
+    ):
+        task(held.doc, tid)["approval"] = {"chain": [{"approver": approver}]}
+    flow["repair_by"] = [{**bd}]
+    flow["correct_by"] = [{**bd}]
+    flow["reassign"] = {"by": [{**bd}]}
+    flow["controls"] = {"hold": {"who": [{**bd}]}}
+    flow["escalate_to"] = [{**bd}]
+    flow["notify"] = [{"on": "completed", "to": {**bd}, "channel": "email"}]
+    held.doc["fields"]["picked"] = {"type": "user", "label": "P", "pick_from": {"department": "bd"}}
+    uses = tools._department_uses(held.doc, "bd", 2)
+    assert {
+        "approval chain of nso_comms",
+        "approval chain of nso_readiness",
+        *(
+            f"{k} of flow {flow['key']}"
+            for k in ("repair_by", "correct_by", "reassign", "controls", "escalate_to", "notify")
+        ),
+    } <= set(uses)
+    assert "field picked (who it may pick)" in tools._department_uses(held.doc, "bd", 1)
+    before = [x["level"] for x in tools._level_refs(held.doc) if x["department"] == "bd"]
+    tools._renumber(held.doc, "bd", {1: 2, 2: 1})
+    after = [x["level"] for x in tools._level_refs(held.doc) if x["department"] == "bd"]
+    assert sorted(after) == sorted([2, *({1: 2, 2: 1}.get(n, n) for n in before)])  # the pick's
+    assert flow["repair_by"] == [{"department": "bd", "level": 1}]
+    assert region["level"] == 1 and held.doc["fields"]["picked"]["pick_from"]["level"] == 2
 
 
 def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(

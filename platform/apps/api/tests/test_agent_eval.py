@@ -473,7 +473,8 @@ def test_a_paid_run_starts_only_from_the_label_or_the_button() -> None:
     assert step["env"]["MAX_COST"] == "${{ inputs.max_cost || '25' }}"
     assert '--max-cost "$MAX_COST"' in step["run"] and "--deadline-min 95" in step["run"]
     assert "${{" not in step["run"]  # inputs reach the shell through env only
-    assert "ok=false" in job["steps"][0]["run"]  # still skips without the secret
+    # without the secret it fails: a green run that evaluated nothing would read as passed
+    assert "exit 1" in job["steps"][0]["run"] and "if" not in step
     # check_publish, simulate_case and the `walk` checks need the sandbox
     assert any("operaton-sandbox" in s.get("run", "") for s in job["steps"])
     assert "SANDBOX_OPERATON_URL=" in step["run"]

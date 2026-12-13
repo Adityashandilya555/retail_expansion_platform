@@ -1643,24 +1643,38 @@ def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
     return False
 
 
-def _escalations(t: Doc) -> Iterator[tuple[Doc, Doc]]:
-    """(escalation, its `to` as a dict) for each of a task's and its approval's SLA (#219):
-    `next_level`, `initiator` and the other string targets name no level, so they're left out."""
-    for sla in (t.get("sla"), t.get("approval", {}).get("sla")):
-        for e in (sla or {}).get("escalate", []):
-            if isinstance(e["to"], dict):
-                yield e, e["to"]
+def _level_refs(node: Any) -> Iterator[Doc]:
+    """Every `{department, level}` in `node`, however nested: a performer, an approver or its
+    fallback, who is escalated to, told or may control a case, a rule's `initiator_at_least`."""
+    stack = [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            if "department" in x and "level" in x:
+                yield x
+            stack += x.values()
+        elif isinstance(x, list):
+            stack += x
 
 
 def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     """Everything in the draft that names department `key` (its level `n`, when given), each as
-    a phrase the agent can read out: performers, approval chains, skip rules, section and page
-    and menu audiences; with no level also each stage and page of the department."""
+    a phrase the agent can read out: performers, approval chains, rules, who a flow lets repair,
+    correct or hold a case, who it tells, section and page and menu audiences; with no level also
+    each stage and page of the department."""
     uses: list[str] = []
+
+    def named(node: Any) -> bool:
+        return any(_hit(at["department"], at["level"], key, n) for at in _level_refs(node))
+
     for flow in doc["flows"]:
-        for p in flow["start"]["performers"]:
-            if _hit(p.get("department"), p.get("level"), key, n):
-                uses.append(f"start of flow {flow['key']} (performer)")
+        if named(flow["start"]):
+            uses.append(f"start of flow {flow['key']} (performer)")
+        uses += [
+            f"{k} of flow {flow['key']}"
+            for k, v in flow.items()
+            if k not in ("start", "stages") and named(v)
+        ]
         for st in flow["stages"] if n is None else []:
             if st.get("department") == key:
                 uses.append(f"stage '{st['key']}'")
@@ -1669,35 +1683,29 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             if st["department"] == key:
                 uses.append(f"stage '{st['key']}' of sub-flow '{sk}'")
     for _, t in _tasks(doc):
-        p = t["performer"]
-        if _hit(p.get("department"), p.get("level"), key, n):
-            uses.append(f"task {t['id']} (performer)")
-        if any(
-            (d := policy.dept_level(c)) and _hit(d["department"], d["level"], key, n)
-            for c in t.get("approval", {}).get("chain", [])
+        approval = t.get("approval", {})
+        for part, phrase in (
+            (t["performer"], f"task {t['id']} (performer)"),
+            (approval.get("chain"), f"approval chain of {t['id']}"),
+            ([t.get("sla"), approval.get("sla")], f"escalation of {t['id']}"),
+            (t.get("skip_if"), f"skip rule of {t['id']}"),
+            (t.get("route"), f"route of {t['id']}"),
         ):
-            uses.append(f"approval chain of {t['id']}")
-        if any(_hit(to.get("department"), to.get("level"), key, n) for _, to in _escalations(t)):
-            uses.append(f"escalation of {t['id']}")
-        for rule, what in ((t.get("skip_if"), "skip rule"), (t.get("route"), "route")):
-            if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rule)):
-                uses.append(f"{what} of {t['id']}")
-        rest = {k: v for k, v in t.items() if k not in ("skip_if", "route")}
-        if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rest)):
-            uses.append(f"a rule of {t['id']}")
+            if named(part):
+                uses.append(phrase)
     for holder in [*doc["flows"], *doc.get("subflows", {}).values()]:
         for st in holder["stages"]:
             rules = [{k: v for k, v in st.items() if k != "tasks"}]
             for b in blocks_in(st.get("tasks", [])):
                 rules += [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
-            if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rules)):
-                uses.append(f"a rule of stage '{st['key']}'")
+            if named(rules):
+                uses.append(f"a rule, notice or cleanup step of stage '{st['key']}'")
+    for fk, f in doc["fields"].items():
+        if f.get("pick_from") and named({"level": 1, **f["pick_from"]}):
+            uses.append(f"field {fk} (who it may pick)")
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
-            below = sec.get("hidden_below_level")
-            if (below and _hit(below["department"], below["level"], key, n)) or _audience_hit(
-                sec.get("visible_to"), key, n
-            ):
+            if named(sec.get("hidden_below_level")) or _audience_hit(sec.get("visible_to"), key, n):
                 uses.append(f"section '{sec['key']}' of form {fk} (audience)")
     for pg in doc.get("apps", {}).get("pages", []):
         if n is None and pg.get("department") == key:
@@ -2796,10 +2804,6 @@ def _threshold_uses(doc: Doc, key: str) -> list[str]:
 
 
 def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
-    def level(at: Doc, name: str = "level") -> None:
-        if at.get("department") == key and at.get(name) in move:
-            at[name] = move[at[name]]
-
     def entries(found: list[str] | None) -> list[str] | None:
         out = []
         for entry in found or []:
@@ -2818,28 +2822,17 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
             for lv in d["levels"]:
                 lv["n"] = move.get(lv["n"], lv["n"])
             d["levels"].sort(key=lambda lv: lv["n"])
-    for flow in doc["flows"]:
-        for p in flow["start"]["performers"]:
-            level(p)
-    for _, t in _tasks(doc):
-        level(t["performer"])
-        for c in t.get("approval", {}).get("chain", []):
-            level(policy.approver(c))
-        for _, to in _escalations(t):
-            level(to)
-    for at in _initiator_levels(doc):
-        level(at)
-    for form in doc.get("forms", {}).values():
-        for sec in form["sections"]:
-            if sec.get("hidden_below_level"):
-                level(sec["hidden_below_level"])
-            if "visible_to" in sec:
-                sec["visible_to"] = entries(sec["visible_to"])
-    for pg in doc.get("apps", {}).get("pages", []):
-        if "visible_to" in pg:
-            pg["visible_to"] = entries(pg["visible_to"])
-    for item in doc.get("apps", {}).get("nav", []):
-        item["visible_to"] = entries(item["visible_to"])
+    for f in doc["fields"].values():
+        if f.get("pick_from") and 1 in move:
+            f["pick_from"].setdefault("level", 1)  # what an unset one means
+    for at in _level_refs(doc):
+        if at["department"] == key:
+            at["level"] = move.get(at["level"], at["level"])
+    sections = [sec for form in doc.get("forms", {}).values() for sec in form["sections"]]
+    apps = doc.get("apps", {})
+    for seen in [*sections, *apps.get("pages", []), *apps.get("nav", []), *doc.get("kpis", [])]:
+        if "visible_to" in seen:
+            seen["visible_to"] = entries(seen["visible_to"])
     for holder, at, _ in list(_rule_groups(doc)):
         if (n := _level_of(holder[at], key)) in move:
             holder[at] = f"{key}__L{move[n]}"
