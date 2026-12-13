@@ -2775,13 +2775,26 @@ def renumber_levels(doc: Doc, a: Renumber) -> Patch:
 
 
 def _threshold_uses(doc: Doc, key: str) -> list[str]:
-    """Where department `key` is a threshold ("<key>:n" or hidden_below_level), not a level
-    that is simply named."""
+    """Where department `key` is a threshold ("<key>:n", hidden_below_level or `or_above`), not a
+    level that is simply named."""
 
     def has(entries: list[str] | None) -> bool:
         return any(e.partition(":")[0] == key and ":" in e for e in entries or [])
 
-    found = []
+    def above(node: Any) -> bool:
+        return any(at["department"] == key and at.get("or_above") for at in _level_refs(node))
+
+    found = [f"task {t['id']}" for _, t in _tasks(doc) if above(t)]
+    found += [
+        f"flow {flow['key']} (who starts it or a policy)"
+        for flow in doc["flows"]
+        if above({k: v for k, v in flow.items() if k != "stages"})
+    ]
+    found += [
+        f"field {fk} (who it may pick)"
+        for fk, f in doc["fields"].items()
+        if f.get("pick_from") and above({"level": 1, "or_above": True, **f["pick_from"]})
+    ]
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
             below = sec.get("hidden_below_level")

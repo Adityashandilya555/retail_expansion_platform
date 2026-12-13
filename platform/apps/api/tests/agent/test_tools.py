@@ -2410,6 +2410,26 @@ def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_departmen
     assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
 
 
+def test_renumber_levels_refuses_a_reorder_while_a_level_or_above_is_given(
+    held: SimpleNamespace,
+) -> None:
+    """Legal 1 or above is everyone in Legal; swapped, "2 or above" would be one level of them."""
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    doc = held.doc
+    performer = task(doc, "nso_comms")["performer"]
+    task(doc, "nso_comms")["performer"] = {"department": "legal", "level": 1, "or_above": True}
+    assert "task nso_comms" in refused(held, "renumber_levels", swap)
+    task(doc, "nso_comms")["performer"] = performer
+    doc["flows"][0]["repair_by"] = [{"department": "legal", "level": 1, "or_above": True}]
+    assert "who starts it or a policy" in refused(held, "renumber_levels", swap)
+    del doc["flows"][0]["repair_by"]
+    pick = {"type": "user", "label": "P", "pick_from": {"department": "legal"}}  # or above, unset
+    doc["fields"]["picked"] = pick
+    assert "field picked" in refused(held, "renumber_levels", swap)
+    pick["pick_from"]["or_above"] = False
+    assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
+
+
 def test_renumber_levels_names_the_people_and_open_tasks_it_does_not_move(
     held: SimpleNamespace,
 ) -> None:
