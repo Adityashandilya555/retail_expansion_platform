@@ -304,3 +304,23 @@ def test_a_wait_inside_a_for_each_and_a_withdraw_beside_it_compile_together() ->
     assert 'sourceRef="settle" targetRef="fit_out"' in xml
     main = ET.fromstring(release.bpmn["zm_t__store_launch.bpmn"])
     assert main.find("bpmn:process/bpmn:subProcess[@id='withdraw']", NS) is not None
+
+
+def test_a_rule_on_a_lists_total_gets_it_from_the_form_that_fills_it() -> None:
+    """#214: `{sum}` and `{count}` read `<field>_sum` and `<field>_count`, sent with the form."""
+    data = per_store("line_items")
+    legal = data["flows"][0]["stages"][1]
+    legal["tasks"] = legal["tasks"][1:]  # no for-each: only the rules need the variables
+    plain = compile(doc(copy.deepcopy(data)), "t")
+    assert not [n for n in plain.routing_vars["start:store_launch"] if n.startswith("stores")]
+    legal["tasks"][0]["skip_if"] = {
+        "any": [
+            {"sum": "stores", "op": "lt", "value": 1000},
+            {"count": "stores", "op": "eq", "value": 0},
+        ]
+    }
+    release = compile(doc(data), "t")
+    assert release.routing_vars["start:store_launch"][-2:] == ["stores_count", "stores_sum"]
+    xml = release.bpmn[LEGAL].decode()
+    assert "(stores_sum != null &amp;&amp; stores_sum &lt; 1000)" in xml
+    assert "((stores_count == null ? 0 : stores_count) == 0)" in xml

@@ -1,8 +1,10 @@
 // The Condition evaluator (issue 221) for live show, hide and require in the form: one meaning with zm_schema.conditions.evaluate
 // (the API, which stays authoritative) and the engine's JUEL. packages/schema/tests/condition_vectors.json holds the cases all agree on.
 
+import { compute } from "./formula";
+
 type Json = Record<string, unknown>;
-/** A workflow.json rule: `{field, op, value?}`, `{all}`, `{any}`, `{not}`, `{initiator_at_least}`, `{initiator_in}` or `{outcome}`. */
+/** A workflow.json rule: `{field, op, value?}`, `{sum, op, value}` or `{count, op, value}` of a line_items field, `{all}`, `{any}`, `{not}`, `{initiator_at_least}`, `{initiator_in}` or `{outcome}`. */
 export type Condition = Json;
 
 const LIST = new Set(["multi_select", "checklist"]);
@@ -43,12 +45,17 @@ export function evaluate(cond: Condition, values: Json, types: Record<string, st
     return values[`${o.task}_outcome`] === o.is;
   }
   if ("legacy" in cond) throw new Error("a legacy rule runs only in the engine: rewrite it as a condition");
-  return leaf(cond, values, types[cond.field as string] ?? "");
+  if (typeof cond.sum === "string") return leaf(cond, compute("sum(rows)", { rows: values[cond.sum] }), values, "number");
+  if (typeof cond.count === "string") {
+    const rows = values[cond.count];
+    return leaf(cond, Array.isArray(rows) ? rows.length : 0, values, "number");
+  }
+  return leaf(cond, values[cond.field as string], values, types[cond.field as string] ?? "");
 }
 
-function leaf(c: Condition, values: Json, type: string): boolean {
+/** `c`'s op on `v`, the value of what it tests. */
+function leaf(c: Condition, v: unknown, values: Json, type: string): boolean {
   const op = c.op as string;
-  let v: unknown = values[c.field as string];
   if (LIST.has(type)) v = items(v);
   else if (v === "") v = null; // "" is unset (the JUEL guards `f != ''` too)
   if (op === "is_set" || op === "is_uploaded") return filled(v);

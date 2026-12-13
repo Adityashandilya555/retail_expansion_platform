@@ -202,8 +202,8 @@ class Running:
     """Process instance id → its process key: the main process first, then each running stage."""
     ups: dict[str, str] = field(default_factory=dict)
     """`initiator_up_<n>` the new release's relative approvers need (#217), set on the move."""
-    counts: dict[str, int] = field(default_factory=dict)
-    """`<field>_count` of each for-each of the new release (issue 218), set on the move: only a
+    counts: dict[str, float | None] = field(default_factory=dict)
+    """`tasks.count_names` of the new release (issue 218, #214), set on the move: only a
     form filling the field sends it, and the case's form may be behind it."""
 
     @property
@@ -396,7 +396,8 @@ async def _assess(
     )
     out.counts = dict(counts or {})
     fields = new.workflow.get("fields", {})
-    for name in sorted(set(out.counts) - tasks.count_names(old.workflow)):
+    each = tasks.for_each_names(new.workflow) - tasks.for_each_names(old.workflow)
+    for name in sorted(each & set(out.counts)):
         key = name.removesuffix("_count")
         label = fields.get(key, {}).get("label", key)
         out.notes.append(f"A new for-each runs once per item of {label}: {out.counts[name]} now")

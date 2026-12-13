@@ -538,3 +538,33 @@ def test_a_connectors_fields_come_along_and_follow_the_rename() -> None:
     assert fix["show"] == ["code"]  # the connector fills it before the task
     added = {op["path"] for op in out.patch if op["path"].startswith("/fields/")}
     assert added == {"/fields/p_site", "/fields/city", "/fields/code"}
+
+
+def test_a_rule_on_a_lists_total_and_an_outcome_follows_the_renames() -> None:
+    rule = {
+        "any": [
+            {"sum": "capex", "op": "gt", "value": {"field": "budget"}},
+            {"count": "capex", "op": "gt", "value": 2},
+            {"outcome": {"task": "a", "is": "ok"}},
+        ]
+    }
+    assert fragments._rule_fields(rule) == ["capex", "budget", "capex"]
+    maps = SimpleNamespace(
+        fields={"capex": "p_capex"}, tasks={"a": "p_a"}, forms={}
+    )  # what _rename_task reads
+    step = {
+        "id": "b",
+        "performer": {"initiator": True},
+        "skip_if": copy.deepcopy(rule),
+        "route": [{"when": copy.deepcopy(rule), "to": "a", "label": "x"}],
+    }
+    fragments._rename_task(step, maps)  # type: ignore[arg-type]
+    want = {
+        "any": [
+            {"sum": "p_capex", "op": "gt", "value": {"field": "budget"}},
+            {"count": "p_capex", "op": "gt", "value": 2},
+            {"outcome": {"task": "p_a", "is": "ok"}},
+        ]
+    }
+    assert step["skip_if"] == want
+    assert step["route"] == [{"when": want, "to": "p_a", "label": "x"}]

@@ -88,3 +88,13 @@ def test_until_must_read_something_the_block_fills_or_decides() -> None:
     assert errors and "never changes" in errors[0].message
     mixed = in_order({"all": [{"field": "stores", "op": "contains", "value": "s1"}, SITE_OK]})
     assert [e for e in validate(mixed) if "until" in e.path] == []
+
+
+def test_until_on_a_total_starts_each_item_without_the_last_ones() -> None:
+    """#214: the total an item left is reset like any value `until` reads."""
+    data = in_order({"sum": "quote", "op": "gt", "value": 5})
+    data["fields"]["quote"] = {"type": "line_items", "label": "Quote"}
+    data["forms"]["visit"]["sections"][0]["rows"].append([{"field": "quote"}])
+    release = compile(doc(data), "t")
+    assert "${execution.setVariable('quote_sum', null)}" in release.bpmn[LEGAL].decode()
+    assert "quote_sum" in release.routing_vars["fit_out"]
