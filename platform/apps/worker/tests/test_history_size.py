@@ -522,3 +522,14 @@ def test_two_clients_each_get_a_reading_and_the_tick_doesnt_measure_them_again(
         assert row["disk_bytes"] is None  # a local client: no Management API
         assert len(row["largest"]) <= history_size.TOP
         assert all(t["name"].startswith("act_hi_") for t in row["largest"])
+
+    # #259: the report reads those readings back, one summary per client
+    from zm_worker import history_report
+    from zm_worker.dsn import libpq
+
+    with psycopg.connect(libpq(PLATFORM_URL), autocommit=True) as conn:
+        found = history_report.summarize(history_report.read(conn, 1))
+    slugs = {c["slug"] for c in two_clients}
+    mine = [s for s in found if s.client in slugs]
+    assert sorted(s.client for s in mine) == sorted(slugs)
+    assert all(s.history_bytes > 0 and not s.ready for s in mine)
