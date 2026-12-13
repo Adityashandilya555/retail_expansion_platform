@@ -35,7 +35,8 @@ export interface paths {
         put?: never;
         /**
          * Post Retry
-         * @description Try the failed step again, once, now. Still failing, it is back in the list.
+         * @description Try the failed step again, once, now. Still failing, it is back in the list. `incident` is
+         *     the engine's incident id (a UUID); anything else is a 422.
          */
         post: operations["post_retry_app_admin_attention__incident__retry_post"];
         delete?: never;

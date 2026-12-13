@@ -135,7 +135,8 @@ async def retry(ctx: ClientContext, incident_id: str, by: str) -> None:
         await ctx.operaton.retry_job(work)
     else:
         await ctx.operaton.retry_external(work)
-    _log.info("incident %s retried by %s", incident["id"], by, extra={"client": ctx.client.slug})
+    # the route's id, which FastAPI parsed as a UUID: never text the engine or a caller sent
+    _log.info("incident %s retried by %s", incident_id, by, extra={"client": ctx.client.slug})
 
 
 routes = APIRouter(
@@ -151,10 +152,11 @@ async def get_attention(ctx: ClientCtx) -> list[AttentionItem]:
 
 @routes.post("/attention/{incident}/retry", status_code=204)
 async def post_retry(
-    incident: str, ctx: ClientCtx, uid: Annotated[UUID, Depends(client_admin)]
+    incident: UUID, ctx: ClientCtx, uid: Annotated[UUID, Depends(client_admin)]
 ) -> None:
-    """Try the failed step again, once, now. Still failing, it is back in the list."""
-    await retry(ctx, incident, f"client admin {uid}")
+    """Try the failed step again, once, now. Still failing, it is back in the list. `incident` is
+    the engine's incident id (a UUID); anything else is a 422."""
+    await retry(ctx, str(incident), f"client admin {uid}")
 
 
 owner_routes = owner_router()
@@ -167,6 +169,6 @@ async def owner_attention(client_id: UUID, ctx: OwnedClient) -> list[AttentionIt
 
 
 @owner_routes.post("/clients/{client_id}/attention/{incident}/retry", status_code=204)
-async def owner_retry(client_id: UUID, incident: str, ctx: OwnedClient) -> None:
+async def owner_retry(client_id: UUID, incident: UUID, ctx: OwnedClient) -> None:
     """Try the failed step again, once, now."""
-    await retry(ctx, incident, "the owner")
+    await retry(ctx, str(incident), "the owner")
