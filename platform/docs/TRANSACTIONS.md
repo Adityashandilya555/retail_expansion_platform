@@ -27,7 +27,7 @@ creation of the next task. So a bad route right after a rule step fails in the j
 not in the user's request. While that job waits, the stage reads as in progress with no open task. `GET
 /app/cases/{code}` lists it in `starting` too, with the step's name in `step`, so the case header says "Continuing
 <stage>…" and keeps reading the case until the next task exists; once the job is an incident (on the stage's own
-instance), it says "<step> couldn't run: waiting for the owner". The engine's message is for #245's view (below).
+instance), it says "<step> couldn't run: waiting for an admin to retry it". The engine's message is for #245's view (below).
 
 When a rule step is the last step of a lane, its job can reach the lanes' parallel join while a person finishes the
 other lane. The engine locks the join's parent execution, so one of the two loses with an optimistic lock. Both
@@ -43,9 +43,9 @@ recover: a job retried after a lost lock keeps its retries, and the API complete
   /app/cases/{code}` lists such stages in `starting`. The case header shows "Moving to <stage>…" and reads the case again
   every 3 s until the stage has started.
 - **A failure becomes an incident instead of a rollback.** A job that fails runs 3 times in all, one minute apart
-  (about 2 minutes). After that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for the
-  owner". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
-  The owner fixes the cause and retries (see below). The integration test
+  (about 2 minutes). After that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for
+  an admin to retry it". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
+  A client admin or the owner retries it, once the cause is fixed (see below). The integration test
   `test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback` walks through this, and
   `test_a_rule_step_that_throws_is_an_incident_not_the_users_rollback` does the same for a rule step.
 - **Repair (#243) and sub-flows (#252).** A stage waiting to start (or stuck) counts as running for a repair: a move

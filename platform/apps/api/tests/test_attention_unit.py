@@ -171,6 +171,8 @@ def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> Non
     [
         ("signed__timeout", "zm_acme__launch__legal", ("Legal", "Vendor signs")),
         ("bd_task__appr_bd_L2", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("bd_task_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("bd_task__appr_bd_L2_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("start", "zm_acme__launch__legal__cleanup", ("Legal", "Cleanup")),
         ("join_x", "zm_acme__launch__legal", ("Legal", "join_x")),
         ("join_x", "", (None, "join_x")),
@@ -204,3 +206,13 @@ def test_retry_gives_the_failed_work_one_more_try_now(monkeypatch: pytest.Monkey
     with pytest.raises(Conflict):
         asyncio.run(attention.retry(c, "copy", "the owner"))
     assert len(engine.puts) == 2
+
+
+def test_a_held_case_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its instance is suspended: the try would clear the incident and then not run."""
+    held = [i | {"suspended": i["id"] == "main-1"} for i in INSTANCES]
+    monkeypatch.setitem(globals(), "INSTANCES", held)
+    engine = Engine([incident("i1", "main-1", "call_legal", "08:00")])
+    with pytest.raises(Conflict, match="on hold"):
+        asyncio.run(attention.retry(ctx(engine, monkeypatch), "i1", "the owner"))
+    assert engine.puts == []

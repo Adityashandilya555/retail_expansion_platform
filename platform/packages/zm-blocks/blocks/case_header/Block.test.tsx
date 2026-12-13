@@ -115,7 +115,7 @@ test("issue 261: between stages the header says where the case is moving, or tha
   });
   expect(await screen.findByText("Moving to Legal…")).toBeDefined();
   // it looks again while a stage is starting: here the start failed every retry
-  expect(await screen.findByText("Legal couldn't start: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
+  expect(await screen.findByText("Legal couldn't start: waiting for an admin to retry it", {}, { timeout: 5000 })).toBeDefined();
 });
 
 test("issue 261: a stage waiting on a rule step's job is continuing, then stuck", async () => {
@@ -130,7 +130,7 @@ test("issue 261: a stage waiting on a rule step's job is continuing, then stuck"
   });
   expect(await screen.findByText("Continuing Legal…")).toBeDefined();
   // it polls while the step waits, as for a stage start
-  expect(await screen.findByText("Pick the approver couldn't run: waiting for the owner", {}, { timeout: 5000 })).toBeDefined();
+  expect(await screen.findByText("Pick the approver couldn't run: waiting for an admin to retry it", {}, { timeout: 5000 })).toBeDefined();
 });
 
 test("S3-45: Repair shows what will be cancelled and needs a reason", async () => {

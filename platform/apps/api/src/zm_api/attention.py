@@ -23,6 +23,7 @@ from zm_api import tasks
 from zm_api.context import ClientContext, ClientCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict
+from zm_api.hooks import HELD
 from zm_api.operaton import time_of
 from zm_api.people import client_admin
 from zm_schema.blocks import stage_steps, steps_in
@@ -58,12 +59,14 @@ def where(
     if activity.startswith("call_"):
         key = activity.removeprefix("call_")
         return names.get(key, key), None
-    # a step's own elements: its approval steps, a wait's event, timeout and follow-up
-    step = re.split(r"__(?:appr_|event$|timeout$|remind$)", activity)[0]
-    for s in stages:
-        for i in steps_in(stage_steps(s)):
-            if i.get("id") == step:
-                return s["name"], i.get("name") or step
+    # a step's own elements: its approval steps, a wait's event, timeout and follow-up, the timer
+    # that closes the case when it's late (a step may itself be called `data_breach`)
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", activity)[0]
+    for step in (owner, owner.removesuffix("_breach")):
+        for s in stages:
+            for i in steps_in(stage_steps(s)):
+                if i.get("id") == step:
+                    return s["name"], i.get("name") or step
     *_, before, last = ["", *process_key.split("__")]  # `<flow>__<stage>`, or `…__cleanup`
     if last == "cleanup":
         return names.get(before), "Cleanup"
@@ -119,11 +122,15 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
 
 
 async def retry(ctx: ClientContext, incident_id: str, by: str) -> None:
-    """One more try, now. 404: no such incident (it was retried already, or the case ended)."""
+    """One more try, now. 404: no such incident (it was retried already, or the case ended);
+    409: the case is on hold, so the try would wait, out of this list, until it resumes."""
     incident = await ctx.operaton.incident(incident_id)
     kind, work = incident.get("incidentType"), incident.get("configuration")
     if not work or kind not in (JOB, EXTERNAL):  # a main process's copy, or an engine plugin's
         raise Conflict("This can't be retried from here")
+    at = await ctx.operaton.process_instances([str(incident["processInstanceId"])])
+    if any(i.get("suspended") for i in at):
+        raise Conflict(HELD)
     if kind == JOB:
         await ctx.operaton.retry_job(work)
     else:
