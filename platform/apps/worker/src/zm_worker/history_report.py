@@ -1,7 +1,7 @@
 """The numbers the retention decision needs (S3-60, #259): a summary of `platform.engine_history`,
 the daily readings `history_size` records, per client. It reads the platform registry only.
 
-    zm-worker history-report [--days 30] [--json]
+    zm-worker history-report [--days 31] [--json]
 
 Per client: the newest reading, the growth seen between the first and the newest reading in the
 window (per 30 days, once the readings span MIN_SPAN) next to the job's own 30-day estimate, the
@@ -46,6 +46,7 @@ class Summary:
     observed_growth_30d: int | None
     """What `history_bytes` actually grew between the readings, per 30 days; None under MIN_SPAN."""
     disk_bytes: int | None
+    """The project's disk and its used bytes, from the newest reading that has them."""
     disk_used_bytes: int | None
     months_to_warn: float | None
     """At the larger of the two growths, until the disk's used bytes reach WARN_AT; 0 when they
@@ -74,7 +75,9 @@ def summarize(rows: Iterable[Mapping[str, Any]]) -> list[Summary]:
         growth = max(
             (g for g in (observed, last["growth_bytes_30d"]) if g is not None), default=None
         )
-        disk, used = last["disk_bytes"], last["disk_used_bytes"]
+        # a day the Management API didn't answer has a reading without the disk: the newest with it
+        sized = next((r for r in reversed(readings) if r["disk_bytes"]), last)
+        disk, used = sized["disk_bytes"], sized["disk_used_bytes"]
         months = None
         if disk and used is not None:
             room = WARN_AT * disk - used

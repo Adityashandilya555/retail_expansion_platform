@@ -47,6 +47,15 @@ def test_a_few_days_give_no_seen_growth_and_arent_a_month_yet() -> None:
     assert s.months_to_warn == round((0.7 * 8 * GB - 2 * GB) / (80 * MB), 1)  # the estimate only
 
 
+def test_a_day_without_the_disk_keeps_the_newest_disk_known() -> None:
+    blind = {"disk_bytes": None, "disk_used_bytes": None}
+    (s,) = report.summarize(
+        [row("p", 0, GB, disk_used_bytes=GB), row("p", 1, GB), row("p", 2, GB, **blind)]
+    )
+    assert (s.disk_bytes, s.disk_used_bytes) == (8 * GB, 2 * GB)
+    assert s.months_to_warn == round((0.7 * 8 * GB - 2 * GB) / (80 * MB), 1)
+
+
 def test_past_the_warning_line_is_zero_months_and_unknowns_stay_unknown() -> None:
     full, local = report.summarize(
         [
