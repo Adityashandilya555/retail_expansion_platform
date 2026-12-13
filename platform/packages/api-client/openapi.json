@@ -9431,7 +9431,7 @@
     },
     "/app/admin/attention/{incident}/retry": {
       "post": {
-        "description": "Try the failed step again, once, now. Still failing, it is back in the list.",
+        "description": "Try the failed step again, once, now. Still failing, it is back in the list. `incident` is\nthe engine's incident id (a UUID); anything else is a 422.",
         "operationId": "post_retry_app_admin_attention__incident__retry_post",
         "parameters": [
           {
@@ -9439,6 +9439,7 @@
             "name": "incident",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "Incident",
               "type": "string"
             }
@@ -14642,6 +14643,7 @@
             "name": "incident",
             "required": true,
             "schema": {
+              "format": "uuid",
               "title": "Incident",
               "type": "string"
             }
