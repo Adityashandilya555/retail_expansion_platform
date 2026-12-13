@@ -20,12 +20,14 @@ from zm_schema.conditions import (
     LIST,
     MAX_DEPTH,
     MAX_LEAVES,
-    NUMBER,
-    OPS,
-    TEXT,
     UNREADABLE,
+    FieldLeaf,
+    comparable,
     depth_and_leaves,
+    fields_of,
     leaves,
+    op_problem,
+    tested,
     value_problem,
 )
 from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
@@ -42,7 +44,6 @@ from zm_schema.models import (
     DeptLevel,
     DueField,
     FieldApprover,
-    FieldCondition,
     FieldDef,
     FieldPerformer,
     FieldRef,
@@ -1014,48 +1015,47 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         else:
             check_field_condition(c, path, before)
 
-    def check_field_condition(c: FieldCondition, path: str, before: set[str]) -> None:
-        f = doc.fields.get(c.field)
+    def check_field_condition(c: FieldLeaf, path: str, before: set[str]) -> None:
+        at, name = tested(c)  # `field`, or a line_items field's `sum` or `count`
+        f = doc.fields.get(name)
         if f is None:
-            err(join(path, "field"), f"unknown field '{c.field}'")
+            err(join(path, at), f"unknown field '{name}'")
             return
-        ops = OPS.get(f.type, ())
-        if not ops:
-            err(join(path, "field"), f"a rule can't test a {f.type} field")
+        if bad := op_problem(c, f.type):
+            err(join(path, bad[0]), bad[1])
             return
-        if c.op not in ops:
-            err(join(path, "op"), f"'{c.op}' doesn't suit a {f.type} field: use {', '.join(ops)}")
-            return
+        ftype = f.type if at == "field" else "number"
+        if at != "field" and (var := f"{name}_{at}") in doc.fields.keys() | unreadable:
+            err(join(path, at), f"the rule reads this {at} as '{var}', which is taken: rename that")
         options = [o.id for o in f.options or []]
         # a field a rule reads reaches the engine as a variable (so does a performer's from_field,
         # checked there); a field no rule reads never does, so these don't concern it. Draft and
         # Publish only: a live rule on one ran so before (and the migration never types one)
-        if rules and c.field in unreadable:
-            err(join(path, "field"), f"'{c.field}' {UNREADABLE_WHY}: rename the field to test it")
+        if rules and at == "field" and name in unreadable:
+            err(join(path, "field"), f"'{name}' {UNREADABLE_WHY}: rename the field to test it")
         # a list reaches the engine as `,a,b,` (D5): an id with a comma would read as two
         comma = next((x for x in options if "," in x), None) if f.type in LIST else None
         if rules and comma:
-            msg = f"option '{comma}' of '{c.field}' has a comma: a rule can't test this field"
+            msg = f"option '{comma}' of '{name}' has a comma: a rule can't test this field"
             err(join(path, "field"), msg)
         # a list-backed select's options are the list's rows, data: any text may be one
         listed = None if f.options_from is not None else options
-        if problem := value_problem(c, f.type, listed):
+        if problem := value_problem(c, ftype, listed):
             err(join(path, "value"), problem)
         elif isinstance(c.value, FieldRef):
             other = doc.fields.get(c.value.field)
-            group = next((g for g in (NUMBER, TEXT, {"date"}) if f.type in g), {f.type})
             if other is None:
                 err(join(path, "value.field"), f"unknown field '{c.value.field}'")
             elif rules and c.value.field in unreadable:
                 msg = f"'{c.value.field}' {UNREADABLE_WHY}: rename the field"
                 err(join(path, "value.field"), msg)
-            elif other.type not in group:
+            elif other.type not in comparable(ftype):
                 err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
             elif rules and c.value.field not in before:
                 err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")
-        if rules and c.field not in before:
-            err(join(path, "field"), f"'{c.field}' is filled after this point")
-        for key, read in (("field", c.field), ("value.field", getattr(c.value, "field", None))):
+        if rules and name not in before:
+            err(join(path, at), f"'{name}' is filled after this point")
+        for key, read in ((at, name), ("value.field", getattr(c.value, "field", None))):
             if rules and read in each_filled:
                 err(join(path, key), f"'{read}' {EACH_WHY}: a rule inside it can't read it")
 
@@ -1064,12 +1064,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     # date bound's {field} is a date field there too
     def check_form_rule(cond: Condition, path: str, allowed: set[str], where: str) -> None:
         for leaf in leaves(cond):
-            if not isinstance(leaf, FieldCondition):
+            if not isinstance(leaf, FieldLeaf):
                 err(path, "a form rule reads only fields: no outcome, initiator or stage")
                 return
-            for name in [leaf.field] + (
-                [leaf.value.field] if isinstance(leaf.value, FieldRef) else []
-            ):
+            for name in fields_of(leaf):
                 if name in doc.fields and name not in allowed:
                     err(path, f"'{name}' is not on {where}: a form rule reads its own form")
                     return
@@ -1176,13 +1174,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     at, "a watch has no performer: notify the initiator, a level, a role or a field"
                 )
             check_recipient(n.to, at)
-        if any(not isinstance(x, FieldCondition) for x in leaves(w.when)):
+        if any(not isinstance(x, FieldLeaf) for x in leaves(w.when)):
             err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
             return set()
         check_rule(w.when, join(path, "when"), set(doc.fields), set())
+        # the engine wakes a watch for one variable; a list's total and its count are two (#214)
+        tests = {tested(x) for x in leaves(w.when) if isinstance(x, FieldLeaf)}
         read = watched_fields(w)
-        if w.repeat and len(read) != 1:
-            err(join(path, "repeat"), "repeat needs a rule that reads one field")
+        if w.repeat and (len(read) != 1 or len(tests) != 1):
+            msg = "repeat needs a rule that reads one field (of a list, its total or its count)"
+            err(join(path, "repeat"), msg)
         return read
 
     def check_statuses_and_notify(flow: Flow, fp: str) -> set[str]:
@@ -1768,12 +1769,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             reads = [
                 x
                 for leaf in leaves(b.until)
-                if isinstance(leaf, FieldCondition | OutcomeRule)
-                for x in (
-                    [leaf.outcome.task]
-                    if isinstance(leaf, OutcomeRule)
-                    else [leaf.field, getattr(leaf.value, "field", None)]
-                )
+                for x in ([leaf.outcome.task] if isinstance(leaf, OutcomeRule) else fields_of(leaf))
             ]
             if rules and not any(x in mine for x in reads):
                 msg = "it reads nothing the block's steps fill or decide, so it never changes"
@@ -2372,13 +2368,7 @@ FILL_TARGETS: dict[str, set[str]] = {
 
 def _condition_fields(cond: Condition) -> set[str]:
     """The fields a condition reads: its leaves' and those they compare with."""
-    out: set[str] = set()
-    for leaf in leaves(cond):
-        if isinstance(leaf, FieldCondition):
-            out.add(leaf.field)
-            if isinstance(leaf.value, FieldRef):
-                out.add(leaf.value.field)
-    return out
+    return {name for leaf in leaves(cond) for name in fields_of(leaf)}
 
 
 def fill_fits(source: str, target: str) -> bool:
@@ -2404,13 +2394,7 @@ def _no_wider(placed: Section, there: Section) -> bool:
 
 def watched_fields(w: Watch) -> set[str]:
     """The fields a watch's rule reads (issue 249)."""
-    out: set[str] = set()
-    for x in leaves(w.when):
-        if isinstance(x, FieldCondition):
-            out.add(x.field)
-            if isinstance(x.value, FieldRef):
-                out.add(x.value.field)
-    return out
+    return _condition_fields(w.when)
 
 
 def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:

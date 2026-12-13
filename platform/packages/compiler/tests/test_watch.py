@@ -101,6 +101,18 @@ def test_the_watch_is_valid() -> None:
             },
             "repeat needs a rule that reads one field",
         ),
+        (  # one field, but two engine variables: it would run on every write (#214)
+            {
+                "when": {
+                    "all": [
+                        {"sum": "quotes", "op": "gt", "value": 1},
+                        {"count": "quotes", "op": "gte", "value": 3},
+                    ]
+                },
+                "repeat": True,
+            },
+            "repeat needs a rule that reads one field",
+        ),
         (
             {"then": {"notify": [{"to": "performer", "channel": "email"}]}},
             "a watch has no performer",
@@ -142,7 +154,17 @@ def test_the_watch_is_valid() -> None:
     ],
 )
 def test_watch_errors(change: dict, found: str) -> None:
-    assert any(found in e for e in errors(watched(**change))), errors(watched(**change))
+    data = watched(**change)
+    data["fields"]["quotes"] = {"type": "line_items", "label": "Quotes"}
+    assert any(found in e for e in errors(data)), errors(data)
+
+
+def test_a_repeat_watch_may_read_one_total_of_a_list() -> None:
+    data = watched(when={"sum": "quotes", "op": "gt", "value": 1}, repeat=True)
+    data["fields"]["quotes"] = {"type": "line_items", "label": "Quotes"}
+    data["forms"]["budget"]["sections"][0]["rows"].append([{"field": "quotes"}])
+    assert errors(data) == []
+    assert 'operaton:variableName="quotes_sum"' in compile(doc(data), "t").bpmn[BD].decode()
 
 
 def test_a_step_can_not_jump_into_a_watch() -> None:

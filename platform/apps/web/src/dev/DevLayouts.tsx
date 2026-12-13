@@ -27,12 +27,18 @@ const home: UiPage = {
   key: "home",
   layout: "standard",
   regions: {
-    hero: [{ block: "welcome_hero", props: { image: "hero", tiles: [{ kind: "open_cases" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }] } }],
+    hero: [
+      { block: "welcome_hero", props: { image: "hero", tiles: [{ kind: "open_cases" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }] } },
+    ],
     main: [
+      { block: "kpi_strip", props: { view: "cards", tiles: [{ kind: "open_cases" }, { kind: "overdue" }, { kind: "done" }] } },
       { block: "trend_chart", props: { measure: { started: true } } },
       { block: "case_table", props: { view: "cards", subtitle_fields: ["city"] } },
     ],
-    aside: [{ block: "task_inbox", props: { scope: "mine" } }],
+    aside: [
+      { block: "task_inbox", props: { scope: "mine", view: "panel" } },
+      { block: "activity_feed", props: { limit: 5 } },
+    ],
   },
 };
 // the demo flow's stages with short names and icons, as the case cards' strip shows them
@@ -54,6 +60,11 @@ const site: UiPage = {
     documents: [{ block: "document_checklist", props: {} }],
   },
 };
+const FEED = [
+  { case_code: "MX-0001", flow: "store_launch", kind: "stage_done", at: "2026-10-20T09:00:00Z", stage: "BD qualification", task_name: null, outcome: null, by_name: null },
+  { case_code: "MX-0001", flow: "store_launch", kind: "submitted", at: "2026-10-20T08:58:00Z", stage: null, task_name: "Approve site details", outcome: "Approve", by_name: "BD Manager" },
+  { case_code: "MX-0002", flow: "store_launch", kind: "created", at: "2026-10-19T10:00:00Z", stage: null, task_name: null, outcome: null, by_name: "Asha" },
+];
 const SAMPLE_FILES = [
   { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z" },
 ];
@@ -68,6 +79,7 @@ function demoApi() {
   return fixtureApi({
     "GET /app/cases": () => sampleCases,
     "GET /app/me": () => sampleMe,
+    "GET /app/activity": () => FEED,
     "GET /app/tasks": () => (mx1.tasks.length > 0 ? [sampleTask.task] : []),
     "GET /app/cases/MX-0001": () => mx1,
     // the signed LOI, for document_checklist (the DD report is still missing); a file slot asks

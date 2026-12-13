@@ -349,6 +349,22 @@ def test_routing_field_sets_every_active_instance_and_warns_when_its_branch_ran(
     assert (quiet.routing, quiet.already_ran, quiet.warning) == (False, [], None)
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"run_if": {"field": "rent", "op": "gt", "value": 1}},
+        {"run_if": {"not": {"field": "area", "op": "gt", "value": {"field": "rent"}}}},
+        {"tasks": [{"id": "d", "branches": [{"when": {"legacy": "rent > 1"}, "steps": []}]}]},
+        {"tasks": [{"approval": {"chain": [{"when": {"sum": "rent", "op": "gt", "value": 1}}]}}]},
+    ],
+)
+def test_a_stage_reads_a_field_through_any_of_its_rules(rule: dict) -> None:
+    """#214: typed rules, nested or a `{field}` value, on the stage, a branch or an approval."""
+    flow = {"stages": [{"key": "s", "tasks": [], **rule}, {"key": "other", "tasks": []}]}
+    assert [s["key"] for s in corrections._reads(flow, {"rent", "rent_sum"})] == ["s"]
+    assert corrections._reads(flow, {"city"}) == []
+
+
 def test_a_routing_field_whose_branch_has_not_run_warns_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -713,3 +729,19 @@ def test_a_corrected_pick_is_checked_against_its_source_as_at_submit(
     assert out.new == {"source": "list:vendors", "id": "v1", "label": "Acme"}
     assert calls[-1] == ({"vendor"}, {"vendor": {"id": "v1", "label": "forged"}}, CASE.id)
     assert {p["f"] for k, p in ctx.db.writes[1:]} == {"vendor"}  # `name`, its fill, untouched
+
+
+def test_correcting_a_list_moves_the_total_a_rule_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#214: a `{sum}` rule's variable follows the list; the list itself stays here."""
+    ctx = world(monkeypatch)
+    ctx.db.workflow["fields"]["capex"] = {"type": "line_items", "label": "Capex"}
+    step = ctx.db.workflow["flows"][0]["stages"][0]["tasks"][0]
+    step["skip_if"] = {"sum": "capex", "op": "gt", "value": 5}
+    row = {"type": "array", "x-zm-type": "line_items", "items": {"type": "object"}}
+    monkeypatch.setitem(FORMS["t1"]["schema"]["properties"], "capex", row)
+    monkeypatch.setattr(corrections, "_routing_names", lambda _: {"rent", "capex_sum"})
+    rows = [{"label": "a", "amount": 2}, {"label": "b", "amount": 3}]
+    seen = asyncio.run(corrections.preview(ctx, ASHA, "client", "MX-0001", "capex", rows))
+    assert (seen.routing, seen.already_ran) == (True, ["Legal"])
+    run(ctx, "capex", rows)
+    assert ctx.operaton.calls == [("pi-1", {"capex_sum": 5}), ("pi-2", {"capex_sum": 5})]

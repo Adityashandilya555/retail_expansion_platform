@@ -12,6 +12,9 @@ holds the cases all of them must agree on. The meaning:
   `is_false`), and `evaluate` just calls it unset rather than fail.
 - multi_select and checklist reach the engine as comma-wrapped strings (`,a,b,`, see
   `engine_value`), as `initiator_groups` does: the engine takes no lists (D5).
+- A line_items field is tested by its total (`{sum}`, unset until every row has an amount) or
+  its number of rows (`{count}`, 0 until it is filled, as a for-each counts it). The engine holds
+  them as `<field>_sum` and `<field>_count`.
 """
 
 import math
@@ -20,11 +23,15 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Any
 
+from zm_schema.blocks import count_var, for_each_count, sum_var
+from zm_schema.formula import Sum
+from zm_schema.formula import evaluate as compute
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
     Condition,
+    CountCondition,
     FieldCondition,
     FieldRef,
     InitiatorAtLeastRule,
@@ -34,7 +41,11 @@ from zm_schema.models import (
     OutcomeRule,
     RuleOutputRule,
     StageRule,
+    SumCondition,
 )
+
+FieldLeaf = FieldCondition | SumCondition | CountCondition
+"""The leaves that test a field."""
 
 NUMBER = {"number", "currency", "percent", "rating", "computed"}
 TEXT = {"text", "textarea"}
@@ -50,7 +61,8 @@ OPS: dict[str, tuple[str, ...]] = {
     "user": ("is_set",),
     "document": ("is_uploaded",),
 }
-"""The ops a field of each type takes. Other types (line_items, address, …) take none yet."""
+"""The ops a field of each type takes. Other types (address, …) take none; a line_items field is
+tested by its `{sum}` or `{count}`."""
 
 NO_VALUE = {"is_set", "is_empty", "is_true", "is_false", "is_uploaded"}
 CHOICES = {"in", "not_in", "contains_any", "contains_all"}
@@ -112,6 +124,33 @@ def engine_value(value: Any) -> Any:
     return value
 
 
+def rows_sum(rows: Any) -> float | None:
+    """The total of a line_items value, as a formula's `sum()`: None until every row has one."""
+    return compute(Sum("rows"), {"rows": rows})
+
+
+def rows_value(name: str, rows: Any) -> float | None:
+    """What the engine holds under `name`, a `count_var` or `sum_var`, for a list's value."""
+    return for_each_count(rows) if name.endswith(count_var("")) else rows_sum(rows)
+
+
+def rows_vars(node: Any) -> set[str]:
+    """The `count_var` and `sum_var` names the `{count}` and `{sum}` rules in `node` (any part of
+    a workflow as JSON) read."""
+    out: set[str] = set()
+    stack = [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            for key, var in (("count", count_var), ("sum", sum_var)):
+                if "op" in x and isinstance(x.get(key), str):
+                    out.add(var(x[key]))
+            stack += x.values()
+        elif isinstance(x, list):
+            stack += x
+    return out
+
+
 def _set(value: Any) -> bool:
     """Filled: not None, not "", and a list (as a set of items, or a slot's files) not empty."""
     return value is not None and value != "" and value != set() and value != []
@@ -127,8 +166,8 @@ def evaluate(
     levels: Mapping[str, Iterable[int]] | None = None,
 ) -> bool:
     """Whether `cond` holds for a case's `values` (form values by field key, or as the engine
-    holds them, plus `initiator_groups`, `<task>_outcome`, `<stage>_result` and a rule table's
-    `<rule>__<output>`). `types`: each
+    holds them, but a line_items field always as its rows; plus `initiator_groups`,
+    `<task>_outcome`, `<stage>_result` and a rule table's `<rule>__<output>`). `types`: each
     field's type; `levels`: each department's level numbers, for the initiator checks. A `legacy`
     rule can't be evaluated here: it raises ValueError."""
     if isinstance(cond, AllOf):
@@ -153,12 +192,17 @@ def evaluate(
         return values.get(f"{cond.rule}__{cond.output}") == cond.is_
     if isinstance(cond, LegacyRule):
         raise ValueError("a legacy rule runs only in the engine: rewrite it as a condition")
+    if isinstance(cond, SumCondition):
+        return _leaf(cond, rows_sum(values.get(cond.sum)), values, "number")
+    if isinstance(cond, CountCondition):
+        return _leaf(cond, for_each_count(values.get(cond.count)), values, "number")
     assert isinstance(cond, FieldCondition)
-    return _leaf(cond, values, types.get(cond.field, ""))
+    return _leaf(cond, values.get(cond.field), values, types.get(cond.field, ""))
 
 
-def _leaf(c: FieldCondition, values: Mapping[str, Any], ftype: str) -> bool:
-    v, op = values.get(c.field), c.op
+def _leaf(c: FieldLeaf, v: Any, values: Mapping[str, Any], ftype: str) -> bool:
+    """`c`'s op on `v`, the value of what it tests."""
+    op = c.op
     if ftype in LIST:
         v = _items(v)
     elif v == "":
@@ -226,7 +270,43 @@ def leaves(cond: Condition) -> list[Condition]:
     return [cond]
 
 
-def value_problem(c: FieldCondition, ftype: str, options: list[str] | None) -> str | None:
+def tested(c: FieldLeaf) -> tuple[str, str]:
+    """(`field`, `sum` or `count`, the field a leaf tests)."""
+    if isinstance(c, SumCondition):
+        return "sum", c.sum
+    if isinstance(c, CountCondition):
+        return "count", c.count
+    return "field", c.field
+
+
+def fields_of(leaf: Condition) -> list[str]:
+    """The fields a leaf reads: the one it tests, then the one it compares with."""
+    if not isinstance(leaf, FieldLeaf):
+        return []
+    return [tested(leaf)[1]] + ([leaf.value.field] if isinstance(leaf.value, FieldRef) else [])
+
+
+def op_problem(c: FieldLeaf, ftype: str) -> tuple[str, str] | None:
+    """(the member at fault, why) when a field of type `ftype` can't be tested as `c` does."""
+    key, name = tested(c)
+    if key != "field":
+        wrong = ftype != "line_items"
+        return (key, f"{key} takes a line_items field, not '{name}'") if wrong else None
+    ops = OPS.get(ftype, ())
+    if not ops:
+        how = ": use {sum} or {count}" if ftype == "line_items" else ""
+        return "field", f"a rule can't test a {ftype} field{how}"
+    if c.op not in ops:
+        return "op", f"'{c.op}' doesn't suit a {ftype} field: use {', '.join(ops)}"
+    return None
+
+
+def comparable(ftype: str) -> set[str]:
+    """The field types a rule may compare a field of type `ftype` with (a `{field}` value)."""
+    return next((g for g in (NUMBER, TEXT, {"date"}) if ftype in g), {ftype})
+
+
+def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | None:
     """Why `c.value` doesn't suit op `c.op` on a field of type `ftype`, or None. A `{field}`
     value is checked by the caller (it needs the other field). `options` None: a select whose
     options come from a data list (`options_from`, S3-56 review), which change with no publish,

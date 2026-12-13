@@ -91,6 +91,15 @@ def test_an_el_word_is_never_a_rule_variable(key: str) -> None:
             "(name != null && name != '' && name2 != null && name2 != '' && name == name2)",
         ),
         ({"legacy": "not empty vendor_code"}, "(not empty vendor_code)"),
+        (
+            {"sum": "capex", "op": "gt", "value": {"field": "budget"}},
+            "(capex_sum != null && budget != null && capex_sum > budget)",
+        ),
+        (  # a list nobody filled has no rows
+            {"count": "capex", "op": "between", "value": [1, 3]},
+            "((capex_count == null ? 0 : capex_count) >= 1"
+            " && (capex_count == null ? 0 : capex_count) <= 3)",
+        ),
     ],
 )
 def test_each_condition_compiles_null_safe(cond: dict[str, Any], expr: str) -> None:
@@ -112,7 +121,9 @@ def test_every_field_a_condition_reads_is_listed_once() -> None:
                 {"field": "rent", "op": "gt", "value": {"field": "budget"}},
                 {"not": {"field": "rent", "op": "is_set"}},
                 {"outcome": {"task": "t", "is": "x"}},
+                {"sum": "capex", "op": "gt", "value": {"field": "area"}},
+                {"count": "capex", "op": "gt", "value": 1},
             ]
         }
     )
-    assert fields_read(cond) == ["rent", "budget"]
+    assert fields_read(cond) == ["rent", "budget", "capex_sum", "area", "capex_count"]

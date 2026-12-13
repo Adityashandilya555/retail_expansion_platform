@@ -58,6 +58,9 @@
     },
     "footfall": {
       "type": "rating"
+    },
+    "capex": {
+      "type": "line_items"
     }
   },
   "levels": {
@@ -1240,6 +1243,334 @@
         "tags": []
       },
       "expected": false
+    },
+    {
+      "name": "sum gt true",
+      "condition": {
+        "sum": "capex",
+        "op": "gt",
+        "value": 100
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "sum gt false",
+      "condition": {
+        "sum": "capex",
+        "op": "gt",
+        "value": 100.5
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "sum eq a whole number",
+      "condition": {
+        "sum": "capex",
+        "op": "eq",
+        "value": 100
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "a",
+            "amount": 60
+          },
+          {
+            "label": "b",
+            "amount": 40.0
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "sum between",
+      "condition": {
+        "sum": "capex",
+        "op": "between",
+        "value": [
+          100,
+          101
+        ]
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "sum against a field",
+      "condition": {
+        "sum": "capex",
+        "op": "lte",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ],
+        "budget": 100.5
+      },
+      "expected": true
+    },
+    {
+      "name": "sum against an unset field",
+      "condition": {
+        "sum": "capex",
+        "op": "gt",
+        "value": {
+          "field": "budget"
+        }
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "sum of no rows is 0",
+      "condition": {
+        "sum": "capex",
+        "op": "eq",
+        "value": 0
+      },
+      "values": {
+        "capex": []
+      },
+      "expected": true
+    },
+    {
+      "name": "sum unset",
+      "condition": {
+        "sum": "capex",
+        "op": "lt",
+        "value": 100
+      },
+      "values": {},
+      "expected": false
+    },
+    {
+      "name": "sum ne unset",
+      "condition": {
+        "sum": "capex",
+        "op": "ne",
+        "value": 100
+      },
+      "values": {},
+      "expected": false
+    },
+    {
+      "name": "sum with a blank amount is unset",
+      "condition": {
+        "sum": "capex",
+        "op": "gt",
+        "value": 10
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "a",
+            "amount": 60
+          },
+          {
+            "label": "b"
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "count gte true",
+      "condition": {
+        "count": "capex",
+        "op": "gte",
+        "value": 2
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "count gt false",
+      "condition": {
+        "count": "capex",
+        "op": "gt",
+        "value": 2
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "count between",
+      "condition": {
+        "count": "capex",
+        "op": "between",
+        "value": [
+          1,
+          2
+        ]
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "count against a field",
+      "condition": {
+        "count": "capex",
+        "op": "lt",
+        "value": {
+          "field": "area"
+        }
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ],
+        "area": 3
+      },
+      "expected": true
+    },
+    {
+      "name": "count unset is 0",
+      "condition": {
+        "count": "capex",
+        "op": "lt",
+        "value": 3
+      },
+      "values": {},
+      "expected": true
+    },
+    {
+      "name": "count unset not more",
+      "condition": {
+        "count": "capex",
+        "op": "gt",
+        "value": 0
+      },
+      "values": {},
+      "expected": false
+    },
+    {
+      "name": "not count and sum",
+      "condition": {
+        "all": [
+          {
+            "not": {
+              "count": "capex",
+              "op": "eq",
+              "value": 0
+            }
+          },
+          {
+            "sum": "capex",
+            "op": "gte",
+            "value": 100
+          }
+        ]
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "Civil",
+            "amount": 60.5
+          },
+          {
+            "label": "MEP",
+            "amount": 40
+          }
+        ]
+      },
+      "expected": true
     }
   ]
 }

@@ -182,6 +182,7 @@ def test_a_preview_never_calls_operaton(
         "/app/cases",
         f"/app/cases/{code}",
         "/app/kpis",
+        "/app/activity",
     ):
         assert api.get(path, headers=who).status_code == 200, path
     assert calls == []
@@ -331,6 +332,14 @@ def test_home_as_legal_l1_has_a_name_tasks_and_a_trend_and_sites_about_40_believ
     assert kinds[0] == "created" and "stage_done" in kinds and "submitted" in kinds
     assert all(e["by_name"] for e in detail["events"] if e["kind"] == "submitted")
     assert api.get("/app/cases/MX-9999", headers=legal).status_code == 404
+
+    # the feed (S3-40): those cases' events, newest first, up to `limit`
+    feed = api.get("/app/activity?limit=50", headers=legal).json()
+    assert len(feed) == 50 and {e["case_code"] for e in feed} <= {r["code"] for r in mine}
+    assert [e["at"] for e in feed] == sorted((e["at"] for e in feed), reverse=True)
+    assert {"submitted", "stage_done"} <= {e["kind"] for e in feed}
+    assert api.get("/app/activity?flow=nope", headers=legal).json() == []
+    assert api.get("/app/activity?limit=51", headers=legal).status_code == 422
 
 
 def test_the_mock_data_is_the_same_for_the_same_seed_and_draft() -> None:

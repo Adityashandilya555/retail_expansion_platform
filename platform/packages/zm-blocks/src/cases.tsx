@@ -30,7 +30,11 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
   withdrawn: ["closed", "Withdrawn"],
 };
 
-export const trackerStages = (stages: StageOut[]): Stage[] => stages.map((s) => ({ key: s.key, label: s.name, state: s.state }));
+export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>
+  stages.map((s) => {
+    const own = flow?.stages.find((f) => f.key === s.key);
+    return { key: s.key, label: s.name, state: s.state, short: own?.short, icon: own?.icon };
+  });
 
 type Grouped = { via?: string | null; via_name?: string | null };
 

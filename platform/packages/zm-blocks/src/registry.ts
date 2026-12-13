@@ -2,6 +2,8 @@
 // configures them per client by their manifests; it never writes code (AGENTS.md, step 3).
 import type { components } from "@zm/api-client";
 import type { ComponentType, ReactNode } from "react";
+import { ActivityFeed } from "../blocks/activity_feed/Block";
+import activityFeedManifest from "../blocks/activity_feed/manifest.json";
 import { CaseActivity } from "../blocks/case_activity/Block";
 import caseActivityManifest from "../blocks/case_activity/manifest.json";
 import { CaseComments } from "../blocks/case_comments/Block";
@@ -23,6 +25,7 @@ import flowMapManifest from "../blocks/flow_map/manifest.json";
 import { FlowMap } from "../blocks/flow_map/lazy";
 import { KpiStrip } from "../blocks/kpi_strip/Block";
 import kpiStripManifest from "../blocks/kpi_strip/manifest.json";
+import kpiStripManifestV2 from "../blocks/kpi_strip/manifest.v2.json";
 import { StagePipeline } from "../blocks/stage_pipeline/Block";
 import stagePipelineManifest from "../blocks/stage_pipeline/manifest.json";
 import { TaskInbox } from "../blocks/task_inbox/Block";
@@ -31,6 +34,7 @@ import trendChartManifest from "../blocks/trend_chart/manifest.json";
 import { WelcomeHero } from "../blocks/welcome_hero/Block";
 import welcomeHeroManifest from "../blocks/welcome_hero/manifest.json";
 import taskInboxManifest from "../blocks/task_inbox/manifest.json";
+import taskInboxManifestV2 from "../blocks/task_inbox/manifest.v2.json";
 import { CaseLayout } from "../layouts/case/Layout";
 import caseManifest from "../layouts/case/manifest.json";
 import { StandardLayout } from "../layouts/standard/Layout";
@@ -73,7 +77,8 @@ export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<Layo
 
 /** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94; batch 2, S2-12). */
 export const blocks: BlockRegistry = {
-  task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox } },
+  // v2 adds `view: panel` (S3-40)
+  task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox }, 2: { manifest: taskInboxManifestV2, Block: TaskInbox } },
   // v2 adds `tabs` (S3-36), v3 `view: cards` and `subtitle_fields` (S3-40), v4 `filters` (issue 256); older versions stay for
   // releases placed on them (D14), drawn by the same block
   case_table: {
@@ -87,7 +92,8 @@ export const blocks: BlockRegistry = {
   case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks } },
   case_activity: { 1: { manifest: caseActivityManifest, Block: CaseActivity } },
   case_comments: { 1: { manifest: caseCommentsManifest, Block: CaseComments } },
-  kpi_strip: { 1: { manifest: kpiStripManifest, Block: KpiStrip } },
+  // v2 adds `view: cards` (S3-40)
+  kpi_strip: { 1: { manifest: kpiStripManifest, Block: KpiStrip }, 2: { manifest: kpiStripManifestV2, Block: KpiStrip } },
   // batch 2 (S2-12)
   stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
   flow_map: { 1: { manifest: flowMapManifest, Block: FlowMap } },
@@ -95,6 +101,7 @@ export const blocks: BlockRegistry = {
   // presentation blocks (S3-40); trend_chart's chart library loads only on a page that places it
   welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero } },
   trend_chart: { 1: { manifest: trendChartManifest, Block: TrendChart } },
+  activity_feed: { 1: { manifest: activityFeedManifest, Block: ActivityFeed } },
 };
 
 export const layouts: Record<string, LayoutEntry> = {

@@ -1,0 +1,24 @@
+{
+  "name": "activity_feed",
+  "version": 1,
+  "description": "What happened lately across a flow's cases (`flow`; without it, every flow's), newest first: a case started, a step submitted (with the button picked, e.g. approved or sent back) and a stage done, with who and when. Only the cases the user may see; no form values. Each line opens its case. `limit` (3 to 20, default 8) is how many lines. For one case's own history use case_activity.",
+  "regions": [
+    "aside",
+    "main"
+  ],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "flow": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 3,
+        "maximum": 20,
+        "default": 8
+      }
+    }
+  }
+}

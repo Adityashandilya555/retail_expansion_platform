@@ -66,8 +66,10 @@
           "key": "main",
           "description": "The main column: inboxes, case tables.",
           "allowed_blocks": [
+            "activity_feed",
             "case_table",
             "flow_map",
+            "kpi_strip",
             "stage_pipeline",
             "task_inbox",
             "trend_chart"
@@ -77,6 +79,7 @@
           "key": "aside",
           "description": "A narrow column beside main; main takes the full width when it's empty.",
           "allowed_blocks": [
+            "activity_feed",
             "stage_pipeline",
             "task_inbox"
           ]
@@ -85,6 +88,32 @@
     }
   },
   "blocks": {
+    "activity_feed": {
+      "1": {
+        "name": "activity_feed",
+        "version": 1,
+        "description": "What happened lately across a flow's cases (`flow`; without it, every flow's), newest first: a case started, a step submitted (with the button picked, e.g. approved or sent back) and a stage done, with who and when. Only the cases the user may see; no form values. Each line opens its case. `limit` (3 to 20, default 8) is how many lines. For one case's own history use case_activity.",
+        "regions": [
+          "aside",
+          "main"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 3,
+              "maximum": 20,
+              "default": 8
+            }
+          }
+        }
+      }
+    },
     "case_activity": {
       "1": {
         "name": "case_activity",
@@ -580,6 +609,97 @@
             }
           }
         }
+      },
+      "2": {
+        "name": "kpi_strip",
+        "version": 2,
+        "description": "2 to 4 count tiles over a flow's cases (`flow`, else the release's first, as case_table; within the `stages` of the page's case_table for that flow), e.g. on a department page:`open_cases`, `in_stage` (needs `stage`), `awaiting_me` (cases with a task for the user), `overdue` (longer in an open stage than its `sla_days`), `done` (completed cases) and `kpi` (one of the client's KPIs, named by `kpi`, with its change against the period before when the KPI compares). `stage` narrows a tile to cases in that stage, or for `done` to cases past it; `label` replaces the default label. Picking a tile filters the page's case table to the cases it counts (kept in the URL); picking it again clears it; a `kpi` tile filters nothing. `view: cards` draws each tile as a card with an icon, a compact figure (₹1.2Cr) and, for a `kpi` tile, its change and a sparkline when the KPI has them: for a page that presents figures; cards filter nothing. The default, `tiles`, is for a page with a case table.",
+        "regions": [
+          "hero",
+          "main"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tiles"
+          ],
+          "properties": {
+            "flow": {
+              "type": "string"
+            },
+            "tiles": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "open_cases",
+                      "in_stage",
+                      "awaiting_me",
+                      "overdue",
+                      "done",
+                      "kpi"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "kpi": {
+                    "type": "string"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "in_stage"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "stage"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "kpi"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "kpi"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "view": {
+              "enum": [
+                "tiles",
+                "cards"
+              ],
+              "default": "tiles"
+            }
+          }
+        }
       }
     },
     "stage_pipeline": {
@@ -645,6 +765,59 @@
                   "priority"
                 ]
               }
+            }
+          }
+        }
+      },
+      "2": {
+        "name": "task_inbox",
+        "version": 2,
+        "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column shows once any task is not normal, and tasks the holder put aside for later are under Later. `view: panel` draws them as a compact list with due and overdue pills instead of tables, best in `aside` or beside a chart, and says \"You're all caught up\" when nothing waits; `columns` is for the table.",
+        "regions": [
+          "main",
+          "aside"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "enum": [
+                "mine",
+                "team"
+              ],
+              "default": "mine"
+            },
+            "flow": {
+              "type": "string"
+            },
+            "group_by": {
+              "enum": [
+                "case",
+                "none"
+              ],
+              "default": "case"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "case",
+                  "task",
+                  "stage",
+                  "created",
+                  "due",
+                  "assignee",
+                  "priority"
+                ]
+              }
+            },
+            "view": {
+              "enum": [
+                "table",
+                "panel"
+              ],
+              "default": "table"
             }
           }
         }

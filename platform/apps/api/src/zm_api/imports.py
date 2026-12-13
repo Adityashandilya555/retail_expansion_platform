@@ -41,6 +41,7 @@ from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
+from zm_schema.conditions import rows_vars
 
 _log = logging.getLogger(__name__)
 
@@ -642,6 +643,7 @@ async def plan(
     if batch.kind == "cases":
         planned = plan_cases(wf, str(batch.target), mapping, batch.headers, batch.rows, existing)
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
+        rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
         warnings = rule_warnings(planned, rule, labels)
     elif batch.kind == "people":

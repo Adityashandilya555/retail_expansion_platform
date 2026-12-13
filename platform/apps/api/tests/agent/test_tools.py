@@ -637,6 +637,21 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda d: ids(d, "nso"),
         ["nso_comms", "nso_readiness", "nso_signoff", "nso_launch_ready"],
     ),
+    (  # #214
+        "set_skip_if",
+        {"task_id": "nso_comms", "condition": BIG},
+        lambda d: task(d, "nso_comms")["skip_if"],
+        BIG,
+    ),
+    (
+        "set_routes",
+        {
+            "task_id": "legal_licensing",
+            "routes": [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+        },
+        lambda d: task(d, "legal_licensing")["route"],
+        [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+    ),
     (
         "set_outcomes",
         {
@@ -950,7 +965,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 GOES_IN = {
     "case_header": {"case": ["header"]},
     "case_activity": {"case": ["activity"]},
-    "kpi_strip": {"standard": ["hero"]},
+    "kpi_strip": {"standard": ["hero", "main"]},
+    "activity_feed": {"standard": ["main", "aside"]},
 }
 
 # (tool, arguments, where to look in the result, what is there)
@@ -1027,6 +1043,20 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"key": "rent_matrix", "values": {}},
         lambda r: (r["ok"], r["summary"]),
         (False, "No rule table 'rent_matrix' in the draft"),
+    ),
+    (
+        "test_condition",
+        {
+            "condition": {"all": [BIG, {"initiator_in": "legal"}]},
+            "values": {"site_name": "Pune", "initiator_groups": ["bd__L1"]},
+        },
+        lambda r: (r["ok"], r["summary"], r["data"]["result"], r["data"]["reason"]),
+        (
+            True,
+            "The rule doesn't hold",
+            False,
+            "Site name is filled: yes; the initiator is in legal: no",
+        ),
     ),
     (
         "explain_flow",
@@ -1474,8 +1504,9 @@ def test_bad_arguments_come_back_as_errors_and_change_nothing(held: SimpleNamesp
 def test_random_malformed_arguments_come_back_as_errors_and_change_nothing(
     held: SimpleNamespace,
 ) -> None:
-    rng = random.Random(36)  # seeded: a failing case names itself and comes back on a rerun
     for tool, args in ARGS.items():
+        # seeded per tool: a failing case comes back on a rerun, and a new tool moves no other's
+        rng = random.Random(f"36 {tool}")
         for _ in range(20):
             bad = malformed(rng, args)
             result = call(held, tool, bad)
@@ -2013,6 +2044,8 @@ NEW_TOOLS = [
     "remove_kpi",
     "set_kpi_scope",
     "set_broadcasts",
+    "set_skip_if",
+    "set_routes",
 ]
 
 
@@ -4064,3 +4097,100 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", named))["ok"] is False  # not a field
     bad = {**CALENDAR, "timezone": "Mars/Base"}
     assert call(held, "set_calendar", sent("set_calendar", bad))["ok"] is False
+
+
+# --- rules: skip_if, routes, test_condition (#214) -----------------------------------------------
+
+
+def _with_capex(held: SimpleNamespace) -> None:
+    """A line_items field on the start form."""
+    held.doc["fields"]["capex"] = {"type": "line_items", "label": "Capex"}
+    start = held.doc["flows"][0]["start"]["form"]
+    held.doc["forms"][start]["sections"][0]["rows"].append([{"field": "capex"}])
+
+
+def test_set_skip_if_takes_a_total_is_checked_and_clears(held: SimpleNamespace) -> None:
+    _with_capex(held)
+    rule = {"not": {"sum": "capex", "op": "gte", "value": 1000000}}
+    args = {"task_id": "nso_comms", "condition": rule}
+    done = call(held, "set_skip_if", sent("set_skip_if", args))
+    assert done["ok"], done
+    assert task(held.doc, "nso_comms")["skip_if"] == rule
+    for bad in ({}, {"legacy": "true"}, {"field": "nope", "op": "is_set"}):
+        refused(held, "set_skip_if", {"task_id": "nso_comms", "condition": bad})
+    cleared = call(
+        held, "set_skip_if", sent("set_skip_if", {"task_id": "nso_comms", "condition": None})
+    )
+    assert cleared["summary"] == "Skip rule of nso_comms: none"
+    assert "skip_if" not in task(held.doc, "nso_comms")
+
+
+def test_routes_and_decision_buttons_never_share_a_task(held: SimpleNamespace) -> None:
+    """The compiler follows a task's outcomes and ignores its routes: neither tool sets both."""
+    route = {"when": BIG, "to": "legal_agreement", "label": "x"}
+    said = refused(held, "set_routes", {"task_id": "legal_dd_verdict", "routes": [route]})
+    assert "decision buttons" in said and "set_outcomes" in said
+    button = {"id": "ok", "label": "OK", "to": None, "comment_required": False}
+    said = refused(held, "set_outcomes", {"task_id": "legal_licensing", "outcomes": [button]})
+    assert "has routes" in said and "set_routes" in said
+    none = {"task_id": "legal_licensing", "routes": []}
+    assert call(held, "set_routes", sent("set_routes", none))["ok"]
+    assert "route" not in task(held.doc, "legal_licensing")
+    buttons = {"task_id": "legal_licensing", "outcomes": [button]}
+    assert call(held, "set_outcomes", sent("set_outcomes", buttons))["ok"]
+
+
+def test_renumbering_and_uses_read_levels_in_any_rule(held: SimpleNamespace) -> None:
+    """A skip rule over fields has no level (it was read as if each had), a nested one does."""
+    at = {"initiator_at_least": {"department": "legal", "level": 1}}
+    task(held.doc, "nso_comms")["skip_if"] = BIG
+    task(held.doc, "nso_readiness")["skip_if"] = {"any": [BIG, {"not": at}]}
+    task(held.doc, "legal_licensing")["route"][0]["when"] = copy.deepcopy(at)
+    uses = tools._department_uses(held.doc, "legal", 1)
+    assert "skip rule of nso_readiness" in uses and "route of legal_licensing" in uses
+    assert "skip rule of nso_comms" not in uses
+    tools._renumber(held.doc, "legal", {1: 2, 2: 1})
+    moved = {"initiator_at_least": {"department": "legal", "level": 2}}
+    assert task(held.doc, "nso_readiness")["skip_if"] == {"any": [BIG, {"not": moved}]}
+    assert task(held.doc, "legal_licensing")["route"][0]["when"] == moved
+
+
+def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
+    held: SimpleNamespace,
+) -> None:
+    _with_capex(held)
+    total = {"sum": "capex", "op": "gt", "value": 100}
+    rows = {"count": "capex", "op": "gte", "value": 2}
+
+    def tried(condition: Doc, **values: Any) -> Doc:
+        return call(held, "test_condition", {"condition": condition, "values": values})
+
+    filled = [{"label": "a", "amount": 60}, {"label": "b", "amount": 50}]
+    assert tried({"all": [total, rows]}, capex=filled)["data"] == {
+        "result": True,
+        "reason": "the total of Capex is more than 100: yes;"
+        " the number of rows in Capex is at least 2: yes",
+    }
+    unset = tried(total)
+    assert unset["data"] == {
+        "result": False,
+        "reason": "the total of Capex is more than 100: no (capex not filled)",
+    }
+    for condition, values, why in (
+        ({"field": "nope", "op": "is_set"}, {}, "No field 'nope'"),
+        ({"field": "site_name", "op": "gt", "value": 1}, {}, "doesn't suit a text field"),
+        ({"sum": "site_name", "op": "gt", "value": 1}, {}, "takes a line_items field"),
+        ({"field": "capex", "op": "is_set"}, {}, "use {sum} or {count}"),
+        ({**total, "value": "a lot"}, {}, "ot a rule"),
+        ({"legacy": "a > 1"}, {}, "legacy"),
+        ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
+        # a value no form could hold, or a misspelled field, isn't a quiet "no"
+        (total, {"capex": 9000000}, 'array\' (a list of rows: [{"label": "a", "amount": 1}])'),
+        (total, {"capex": [{"label": "a", "amount": "9000000"}]}, "rule: capex/0/amount"),
+        (total, {"capx": filled}, "no field 'capx'"),
+        ({**total, "value": {"field": "site_name"}}, {}, "'site_name' is a text field"),
+    ):
+        said = tried(condition, **values)
+        assert said["ok"] is False and why in said["summary"], said
+    sample = {"legal_dd_verdict_outcome": "approve", "initiator_groups": ["bd__L1"], "capex": None}
+    assert tried(rows, **sample)["data"]["result"] is False  # null: not filled

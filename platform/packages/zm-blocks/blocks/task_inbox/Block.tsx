@@ -1,18 +1,18 @@
-import { ActionIcon, Button, Code, Group, Menu, Modal, SegmentedControl, Stack, TextInput, Title, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, Button, Code, Group, Menu, Modal, Paper, SegmentedControl, Stack, Text, TextInput, Title, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, notifyError, StatusPill, type Column } from "@zm/ui";
+import { CaughtUp, DataTable, notifyError, StatusPill, type Column } from "@zm/ui";
 import { useId, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { tasksQuery, useBlocksApi } from "../../src/api";
+import { Failed, Loading } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 type TaskItem = components["schemas"]["TaskItem"];
 type ColumnKey = "case" | "task" | "stage" | "created" | "due" | "assignee" | "priority";
 /** `props` as manifest.json allows them (the renderer has already validated them). */
-type Props = { scope?: "mine" | "team"; flow?: string; group_by?: "case" | "none"; columns?: ColumnKey[] };
+type Props = { scope?: "mine" | "team"; flow?: string; group_by?: "case" | "none"; columns?: ColumnKey[]; view?: "table" | "panel" };
 
-/** task_inbox v1 (S1-14, #30): open tasks by case; a row opens the task on its case page (D19). */
 /** The inbox's word for an Operaton priority (`zm_api.tasks.priority_label`). */
 export function priorityLabel(priority: number): "Urgent" | "High" | "Normal" | "Low" {
   if (priority >= 100) return "Urgent";
@@ -30,8 +30,10 @@ const byUrgency = (a: TaskItem, b: TaskItem) =>
   Date.parse(a.created) - Date.parse(b.created) ||
   a.id.localeCompare(b.id);
 
+/** task_inbox v1 (S1-14, #30): open tasks by case; a row opens the task on its case page (D19). v2 adds
+ * `view: panel` (S3-40). */
 export function TaskInbox({ props, ui }: BlockProps) {
-  const { scope = "mine", flow, group_by = "case", columns } = props as Props;
+  const { scope = "mine", flow, group_by = "case", columns, view = "table" } = props as Props;
   const api = useBlocksApi();
   const navigate = useNavigate();
   const headingId = useId();
@@ -133,6 +135,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const shown = (columns ?? [...(grouped ? [] : (["case"] as const)), "task", "stage", "created", ...priority, ...due]).map((k) => all[k]);
   if (!columns && mine && rows.some((t) => t.assignee)) shown.push(actions); // `columns` is taken as written
 
+  const taskPath = (t: TaskItem) => `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;
   const table = (caption: ReactNode, items: TaskItem[], key?: string) => (
     <DataTable
       key={key}
@@ -140,7 +143,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
       columns={shown}
       rows={items}
       rowKey={(t) => t.id}
-      onRowClick={(t) => navigate(`/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`)}
+      onRowClick={(t) => navigate(taskPath(t))}
       loading={tasks.isPending}
       error={tasks.isError ? "Couldn't load your tasks." : null}
       onRetry={() => void tasks.refetch()}
@@ -150,6 +153,55 @@ export function TaskInbox({ props, ui }: BlockProps) {
 
   const byCase = new Map<string, TaskItem[]>();
   for (const t of rows) byCase.set(t.case_code, [...(byCase.get(t.case_code) ?? []), t]);
+
+  /** `view: panel` (v2, S3-40): one link per task, with what needs saying as pills. */
+  const line = (t: TaskItem) => {
+    const label = priorityLabel(priorityOf(t));
+    const late = t.due && Date.parse(t.due) < now;
+    return (
+      <li key={t.id} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+        <UnstyledButton component={Link} to={taskPath(t)} display="block" px="sm" py="xs">
+          <Group component="span" justify="space-between" wrap="nowrap" gap="xs">
+            <Text span size="sm" fw={500} lineClamp={2}>
+              {taskName(t)}
+            </Text>
+            <Group component="span" gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+              {label !== "Normal" && <StatusPill tone={PRIORITY_TONE[label]}>{label}</StatusPill>}
+              {t.due && <StatusPill tone={late ? "closed" : "queued"}>{late ? "Overdue" : `Due ${new Date(t.due).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`}</StatusPill>}
+            </Group>
+          </Group>
+          <Text span display="block" size="xs" c="dimmed">
+            {[grouped ? null : t.case_code, stageName(t)].filter(Boolean).join(" · ")}
+          </Text>
+        </UnstyledButton>
+      </li>
+    );
+  };
+  const panel = () => {
+    if (tasks.isPending) return <Loading />;
+    if (tasks.isError) return <Failed message="Couldn't load your tasks." onRetry={() => void tasks.refetch()} />;
+    if (rows.length === 0)
+      return (
+        <Stack align="center" gap="xs" py="lg">
+          {when === "now" && <CaughtUp />}
+          <Text c={when === "now" ? undefined : "dimmed"} fw={when === "now" ? 600 : undefined}>
+            {when === "now" ? "You're all caught up" : "Nothing put aside for later"}
+          </Text>
+        </Stack>
+      );
+    return (grouped ? [...byCase] : [["", rows] as const]).map(([code, items]) => (
+      <Paper withBorder key={code} style={{ overflow: "hidden" }}>
+        {code && (
+          <Text size="sm" fw={600} px="sm" py="xs" ff="monospace">
+            {code}
+          </Text>
+        )}
+        <ul aria-label={code ? `Tasks of ${code}` : title} style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {items.map(line)}
+        </ul>
+      </Paper>
+    ));
+  };
 
   return (
     <Stack component="section" aria-labelledby={headingId} gap="sm">
@@ -178,22 +230,24 @@ export function TaskInbox({ props, ui }: BlockProps) {
           </Button>
         </Stack>
       </Modal>
-      {grouped && rows.length > 0
-        ? [...byCase].map(([code, items]) => {
-            const stages = [...new Set(items.map(stageName))].filter((s): s is string => s !== null);
-            const header = (
-              <Group gap="xs">
-                <Code>{code}</Code>
-                {stages.map((s) => (
-                  <StatusPill key={s} tone="open">
-                    {s}
-                  </StatusPill>
-                ))}
-              </Group>
-            );
-            return table(header, items, code);
-          })
-        : table(<VisuallyHidden>{title}</VisuallyHidden>, rows)}
+      {view === "panel"
+        ? panel()
+        : grouped && rows.length > 0
+          ? [...byCase].map(([code, items]) => {
+              const stages = [...new Set(items.map(stageName))].filter((s): s is string => s !== null);
+              const header = (
+                <Group gap="xs">
+                  <Code>{code}</Code>
+                  {stages.map((s) => (
+                    <StatusPill key={s} tone="open">
+                      {s}
+                    </StatusPill>
+                  ))}
+                </Group>
+              );
+              return table(header, items, code);
+            })
+          : table(<VisuallyHidden>{title}</VisuallyHidden>, rows)}
     </Stack>
   );
 }

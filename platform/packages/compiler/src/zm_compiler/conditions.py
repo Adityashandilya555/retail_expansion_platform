@@ -11,12 +11,23 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from zm_compiler.bpmn import CompileError
-from zm_schema.conditions import CONTROL, LIST, MAX_LONG, NUMBER, UNREADABLE
+from zm_schema.blocks import count_var, sum_var
+from zm_schema.conditions import (
+    CONTROL,
+    LIST,
+    MAX_LONG,
+    NUMBER,
+    UNREADABLE,
+    FieldLeaf,
+    fields_of,
+    leaves,
+)
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
     Condition,
+    CountCondition,
     FieldCondition,
     FieldRef,
     InitiatorAtLeastRule,
@@ -26,6 +37,7 @@ from zm_schema.models import (
     OutcomeRule,
     RuleOutputRule,
     StageRule,
+    SumCondition,
 )
 
 _CMP = {
@@ -95,8 +107,15 @@ def juel(
         return f"(execution.getVariable({var}) == {value})"
     if isinstance(cond, LegacyRule):
         return f"({cond.legacy})"  # a v1 rule of a live release, emitted as it always was
-    assert isinstance(cond, FieldCondition)
-    return _leaf(cond, types.get(cond.field, ""))
+    assert isinstance(cond, FieldLeaf)
+    return _leaf(cond, types.get(cond.field, "") if isinstance(cond, FieldCondition) else "number")
+
+
+def _variable(c: FieldLeaf) -> str:
+    """The engine variable a leaf tests: the field, or its rows' total or number."""
+    if isinstance(c, SumCondition):
+        return _name(sum_var(c.sum))
+    return _name(count_var(c.count) if isinstance(c, CountCondition) else c.field)
 
 
 def _name(key: str) -> str:
@@ -111,8 +130,8 @@ def _initiator(ids: list[str]) -> str:
     return "(" + (" || ".join(checks) or "false") + ")"
 
 
-def _leaf(c: FieldCondition, ftype: str) -> str:
-    f, op, x = _name(c.field), c.op, c.value
+def _leaf(c: FieldLeaf, ftype: str) -> str:
+    f, op, x = _variable(c), c.op, c.value
     # what counts as empty besides null: "" for text-like values, ",," for an empty list; a
     # number has none (JUEL would coerce '' to 0 and call 0 empty)
     empty = None if ftype in NUMBER else literal(",," if ftype in LIST else "")
@@ -125,6 +144,8 @@ def _leaf(c: FieldCondition, ftype: str) -> str:
     # "" is unset too, except on a number ('' == 0 in JUEL) and a list (its contains are false)
     blank = "" if ftype in NUMBER | LIST else " && {0} != ''"
     guards = [f"{f} != null" + blank.format(f)]
+    if isinstance(c, CountCondition):  # a list nobody filled has no rows, as a for-each reads it
+        f, guards = f"({f} == null ? 0 : {f})", []
     if isinstance(x, FieldRef):
         other = _name(x.field)
         guards.append(f"{other} != null" + blank.format(other))
@@ -150,19 +171,7 @@ def _leaf(c: FieldCondition, ftype: str) -> str:
 
 
 def fields_read(cond: Condition) -> list[str]:
-    """The field keys `cond` reads, in order: they must reach the engine (routing vars, D5)."""
-    out: list[str] = []
-    stack: list[Any] = [cond]
-    while stack:
-        c = stack.pop(0)
-        if isinstance(c, AllOf):
-            stack[:0] = c.all
-        elif isinstance(c, AnyOf):
-            stack[:0] = c.any
-        elif isinstance(c, NotOf):
-            stack.insert(0, c.not_)
-        elif isinstance(c, FieldCondition):
-            out.append(c.field)
-            if isinstance(c.value, FieldRef):
-                out.append(c.value.field)
-    return list(dict.fromkeys(out))
+    """The variables `cond` reads for its fields (a field key, or its `<field>_sum` or
+    `<field>_count`), in order: they must reach the engine (routing vars, D5)."""
+    found = [c for c in leaves(cond) if isinstance(c, FieldLeaf)]
+    return list(dict.fromkeys(x for c in found for x in (_variable(c), *fields_of(c)[1:])))

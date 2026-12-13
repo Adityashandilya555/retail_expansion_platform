@@ -47,13 +47,14 @@ const VIEWS: View[] = [
     },
   },
   {
-    // S3-40: the presentation blocks (welcome_hero, trend_chart, case_table cards)
+    // S3-40: the presentation blocks (welcome_hero, kpi_strip and case_table cards, trend_chart, the task panel, activity_feed)
     name: "layout-home",
     path: "/dev/layouts",
     drawn: async (page) => {
       await page.getByRole("button", { name: "Home" }).click();
       await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening), Asha$/ })).toBeVisible();
       await expect(page.getByTestId("trend-summary")).toBeVisible();
+      await expect(page.getByRole("list", { name: "Recent activity" })).toBeVisible();
       await expect(page.getByRole("article", { name: /^MX-0001 / })).toBeVisible();
     },
   },

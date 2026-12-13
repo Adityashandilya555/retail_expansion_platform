@@ -10,8 +10,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine, text
 
-from .test_publish import vault_sql
+from zm_api.activity import _NEWEST
+
+from .test_publish import VAULTS, vault_sql
 
 pytestmark = pytest.mark.integration
 MAIN = "zm_pilot__site"
@@ -151,6 +154,42 @@ def test_a_reopened_cases_runs_span_its_instances(seeded: dict[str, uuid.UUID]) 
 def test_since_returns_only_rows_changed_after_it(seeded: dict[str, uuid.UUID]) -> None:
     since = (datetime.now(UTC) - timedelta(minutes=12)).isoformat()
     assert [(s, n) for s, n, *_ in rows(seeded["b"], since)] == [("bd", 2)]
+
+
+def test_the_activity_feed_calls_the_same_stages_finished(seeded: dict[str, uuid.UUID]) -> None:
+    """S3-40's feed reads the engine's history itself, only as far back as it shows: the runs it
+    calls done are the ones this function calls `completed`."""
+    engine = create_engine(
+        f"postgresql+psycopg://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    )
+    with engine.connect() as conn:  # never committed
+        conn.execute(
+            text(
+                "insert into app.case_stage_imports (case_id, stage, started_at, ended_at)"
+                " values (:a, 'survey', null, now() - interval '3 hours'), (:b, 'bd', now(), null)"
+            ),
+            seeded,
+        )
+        # the instance a reopened case runs on now, listed as an earlier one too: counted once
+        conn.execute(
+            text(
+                "insert into app.case_instances (case_id, instance_id)"
+                " select id, process_instance_id from app.cases where id = :a"
+            ),
+            seeded,
+        )
+        feed = conn.execute(
+            text(_NEWEST), {"flow": None, "every": True, "codes": [], "n": 100_000}
+        ).mappings()
+        done = [(e["code"], e["what"], e["at"]) for e in feed if e["kind"] == "stage_done"]
+        want = conn.execute(
+            text(
+                "select c.code, s.stage, s.ended_at from app.wh_v2_stages('-infinity') s"
+                " join app.cases c on c.id = s.case_id where s.end_state = 'completed'"
+            )
+        ).all()
+    assert sorted(done) == sorted(tuple(r) for r in want)
+    assert {s for code, s, _ in done if code.endswith("-a")} >= {"survey", "legal", "kyc_step"}
 
 
 def test_only_zm_api_may_call_it() -> None:

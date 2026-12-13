@@ -40,4 +40,5 @@ test("S3-40: /dev/layouts draws Home: the greeting, the trend, and the sites as 
   expect(await screen.findByRole("heading", { name: "Sites opened" })).toBeDefined();
   expect(await screen.findByRole("article", { name: /^MX-0001 / })).toBeDefined();
   expect(screen.getByRole("list", { name: "MX-0001 stages" }).textContent).toContain("LEGAL");
+  expect(within(await screen.findByRole("list", { name: "Recent activity" })).getByText("BD qualification done")).toBeDefined();
 }, 20_000);

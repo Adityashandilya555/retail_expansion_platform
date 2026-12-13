@@ -24,8 +24,11 @@ CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 def test_the_evaluator_matches_every_vector(v: dict[str, Any]) -> None:
     cond = CONDITION.validate_python(v["condition"])
     assert evaluate(cond, v["values"], TYPES, VECTORS["levels"]) is v["expected"]
-    # the same values as the engine holds them (comma-wrapped lists, a document's key)
-    engine = {k: engine_value(x) for k, x in v["values"].items()}
+    # the same values as the engine holds them (comma-wrapped lists, a document's key), but for
+    # line_items rows: the engine holds only their `_sum` and `_count` (test_deploy.py)
+    engine = {
+        k: x if TYPES.get(k) == "line_items" else engine_value(x) for k, x in v["values"].items()
+    }
     assert evaluate(cond, engine, TYPES, VECTORS["levels"]) is v["expected"]
 
 
@@ -57,11 +60,16 @@ def _with_rule(minimal: dict[str, Any], *, skip_if: Any = None, when: Any = None
     }
     doc["fields"]["area"] = {"type": "number", "label": "Area"}
     doc["fields"]["opened"] = {"type": "date", "label": "Opened"}
+    doc["fields"]["capex"] = {"type": "line_items", "label": "Capex"}
+    doc["fields"]["fees"] = {"type": "line_items", "label": "Fees"}
+    doc["fields"]["fees_sum"] = {"type": "number", "label": "Fees total"}
     doc["forms"]["site_start"]["sections"][0]["rows"] += [
         [{"field": "city"}],
         [{"field": "tags"}],
         [{"field": "area"}],
         [{"field": "opened"}],
+        [{"field": "capex"}],
+        [{"field": "fees"}],
     ]
     task = doc["flows"][0]["stages"][0]["tasks"][0]
     if skip_if is not None:
@@ -92,6 +100,13 @@ AT = "flows[0].stages[0].tasks[0].skip_if"
         ({"initiator_in": "legal"}, f"{AT}.initiator_in", "unknown department 'legal'"),
         ({"outcome": {"task": "ghost", "is": "x"}}, f"{AT}.outcome.task", "unknown task"),
         ({"legacy": "area > 1"}, AT, "rewrite it as a condition"),
+        ({"sum": "nope", "op": "gt", "value": 1}, f"{AT}.sum", "unknown field 'nope'"),
+        ({"count": "tags", "op": "gt", "value": 1}, f"{AT}.count", "takes a line_items field"),
+        ({"sum": "capex", "op": "gt", "value": [1, 2]}, f"{AT}.value", "needs a number"),
+        ({"sum": "capex", "op": "gt", "value": {"field": "site_name"}}, f"{AT}.value.field", "te"),
+        ({"field": "capex", "op": "is_set"}, f"{AT}.field", "use {sum} or {count}"),
+        # `fees_sum` is a field: the engine can't hold the total under that name too
+        ({"sum": "fees", "op": "gt", "value": 1}, f"{AT}.sum", "'fees_sum', which is taken"),
         # the task's own form is filled after its skip rule runs
         ({"field": "monthly_rent", "op": "gt", "value": 1}, f"{AT}.field", "filled after"),
         (
@@ -107,6 +122,24 @@ def test_a_rule_is_checked_against_its_fields(
     found = _with_rule(minimal, skip_if=rule)
     assert [p for p, _ in found] == [path], found
     assert message in found[0][1]
+
+
+def test_a_rule_tests_a_line_items_field_by_its_total_or_rows(minimal: dict[str, Any]) -> None:
+    total = {"sum": "capex", "op": "gt", "value": {"field": "area"}}
+    assert _with_rule(minimal, skip_if=total) == []
+    assert _with_rule(minimal, skip_if={"count": "fees", "op": "between", "value": [1, 3]}) == []
+
+
+def test_a_sum_filled_later_is_filled_after_this_point(minimal: dict[str, Any]) -> None:
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["capex"] = {"type": "line_items", "label": "Capex"}
+    flow = doc["flows"][0]
+    form = flow["stages"][0]["tasks"][0]["form"]
+    doc["forms"][form]["sections"][0]["rows"].append([{"field": "capex"}])
+    flow["stages"][0]["tasks"][0]["skip_if"] = {"sum": "capex", "op": "gt", "value": 1}
+    assert [(e.path, e.message) for e in validate(doc)] == [
+        (f"{AT}.sum", "'capex' is filled after this point")
+    ]
 
 
 def test_a_route_runs_after_its_task_so_it_reads_the_tasks_own_form(minimal: dict) -> None:
