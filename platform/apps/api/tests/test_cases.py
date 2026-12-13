@@ -565,6 +565,18 @@ def test_a_stage_waiting_on_a_rule_steps_job_is_continuing_and_stuck_once_retrie
         main, {"st": [{"activityId": "pick"}]}, inner={"st": stage}, under={"pi": {"st": key}}
     )
     assert run(stuck) == [cases.Starting("legal", legal, True, "Pick the approver")]
+    # a step the worker does waits as an activity, not before a job (#245)
+    erp = {"activityId": "erp", "activityName": "Create vendor", "activityType": "serviceTask"}
+    person = {"activityId": "kyc", "activityName": "KYC", "activityType": "userTask"}
+    stage_at = {"childActivityInstances": [erp, person]}
+    for failed in (False, True):
+        engine = FakeStarting(
+            main,
+            {"st": [{"activityId": "erp"}]} if failed else {},
+            inner={"st": stage_at},
+            under={"pi": {"st": key}},
+        )
+        assert run(engine) == [cases.Starting("legal", legal, failed, "Create vendor")]
     # the stage under a sub-flow's process, whose key names no stage
     sub = {
         "activityId": "zm_qsr__sub__fitout:1:x",  # a key short enough to be in it

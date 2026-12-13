@@ -22,13 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import secrets, tasks
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import NotFound, UnprocessableContent
+from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_schema import connectors
 from zm_schema.blocks import steps_in
 
 DONE, REFUSED, BY_HAND = "done", "refused", "by_hand"
 """A connector submission's outcome: it ran; the other side refused the data (its comment says
 why); a person did it instead."""
+SAVED = "This step's values are saved already: Retry moves the case on with them"
 
 
 def integration_of(
@@ -75,8 +76,14 @@ async def save_run(
     run: Run,
 ) -> dict[str, Any]:
     """Save the run (once per external task: an earlier one stays) and return the values the
-    engine gets."""
+    engine gets. A person's values take the place of a refusal that never reached the engine;
+    409 when an earlier try left values, as theirs would be dropped."""
     async with ctx.db.begin() as conn:
+        if run.outcome == BY_HAND:
+            await conn.execute(
+                text("delete from app.submissions where operaton_task_id = :t and outcome = :o"),
+                {"t": task_id, "o": REFUSED},
+            )
         saved = await tasks.save_step(
             conn,
             case,
@@ -89,6 +96,8 @@ async def save_run(
             comment=run.comment,
         )
         if saved is None:
+            if run.outcome == BY_HAND:
+                raise Conflict(SAVED)
             run = await run_of(conn, task_id) or run
         return await tasks.step_routing(conn, case, step_id, run.values)
 
@@ -114,7 +123,7 @@ def url_problem(url: str) -> str | None:
 class ConnectionOut(BaseModel):
     key: str
     used_by: list[str]
-    """The steps that use it, of the draft or the live release."""
+    """The steps that use it, of the draft, the live release or a release a case is on."""
     host: str | None
     """Where it sends; null: not set up (or it no longer opens with the encryption keys: set it
     again), so its steps wait under Needs attention."""
@@ -145,11 +154,14 @@ async def load(conn: AsyncConnection, key: str) -> dict[str, Any] | None:
 
 
 async def _named(conn: AsyncConnection) -> dict[str, list[str]]:
-    """The connections the draft and the live release name, with their steps."""
+    """The connections the draft, the live release and the releases of cases name, with their
+    steps: a case keeps its own release's steps.
+    ponytail: of closed cases too (one may be reopened), so an old name stays listed."""
     rows = await conn.execute(
         text(
             "select workflow from app.drafts where id = 1 union all"
             " select workflow from app.releases where active"
+            " or version in (select release_version from app.cases)"
         )
     )
     out: dict[str, list[str]] = {}

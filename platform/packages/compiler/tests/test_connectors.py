@@ -103,3 +103,31 @@ def test_what_a_step_may_say(change: dict[str, Any], at: str, says: str) -> None
 
 def test_a_url_or_a_secret_has_no_place_in_the_workflow() -> None:
     assert validate(with_step(url="https://erp.example.com"))
+
+
+@pytest.mark.parametrize(
+    ("field", "in_text", "as_data"),
+    [
+        ({"type": "text"}, "may be left empty", None),
+        ({"type": "text", "required": True}, None, None),
+        ({"type": "computed", "formula": "n + 1"}, None, None),  # nobody is asked for it
+        ({"type": "checklist", "required": True}, "can't be written as text", None),
+        ({"type": "line_items", "required": True}, "can't be written as text", None),
+    ],
+)
+def test_a_text_reads_only_fields_that_always_have_one(
+    field: dict[str, Any], in_text: str | None, as_data: str | None
+) -> None:
+    """Else every case that reaches the step stops there, and no retry helps."""
+
+    def said(**change: Any) -> str:
+        data = with_step(**change)
+        data["fields"]["x"] = {"label": "X", **field}
+        data["fields"]["n"] = {"type": "number", "label": "N"}
+        data["forms"]["start"]["sections"][0]["rows"] += [[{"field": "n"}], [{"field": "x"}]]
+        return "; ".join(e.message for e in validate(data) if "integration" in e.path)
+
+    letter = {**LETTER, "inputs": {"title": {"field": "x"}, "body": "Dear {{x}}"}}
+    for change in (letter, {"inputs": {"a": "See {{x}}"}}):
+        assert (in_text or "") in said(**change) and bool(said(**change)) == bool(in_text)
+    assert said(inputs={"a": {"field": "x"}}) == ""  # JSON: an empty one is null

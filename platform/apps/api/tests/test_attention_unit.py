@@ -110,7 +110,7 @@ class Engine:
             task = {"id": "ext-1", "activityId": self.step, "businessKey": "MX-0002"}
             return httpx.Response(200, json=task)
         if path.startswith("external-task/"):
-            self.posts.append((path.rpartition("/")[2], json.loads(request.content)))
+            self.posts.append((path.rpartition("/")[2], json.loads(request.content or "null")))
             if self.trying:
                 return httpx.Response(400, json={"type": "x", "message": "locked"})
             return httpx.Response(204)
@@ -330,3 +330,17 @@ def test_by_hand_refuses_and_saves_nothing(
     with pytest.raises(error):
         c.do(**values)
     assert c.saved == [] and not any(p == "complete" for p, _ in engine.posts)
+
+
+def test_by_hand_says_so_when_an_earlier_try_left_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Theirs would be dropped; the lock goes back, so the Retry it points to runs at once."""
+    engine = Engine([incident("i1", "legal-2", "create_vendor", "08:00", **CONNECTOR)])
+    c = by_hand(engine, monkeypatch)
+
+    async def taken(*_: Any) -> Any:
+        raise Conflict(connections.SAVED)
+
+    monkeypatch.setattr(connections, "save_run", taken)
+    with pytest.raises(Conflict, match="saved already"):
+        c.do(vendor_code="V-77", city="pnq")
+    assert [p for p, _ in engine.posts] == ["lock", "unlock"]

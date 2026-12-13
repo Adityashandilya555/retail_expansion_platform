@@ -148,7 +148,8 @@ async def do_by_hand(
     ctx: ClientContext, incident_id: str, uid: UUID, values: Mapping[str, Any]
 ) -> None:
     """Save `values` as the person's submission for the step, then complete it. 404: no such
-    incident; 409: it isn't a connector's step, its case is on hold, or a try is running now."""
+    incident; 409: it isn't a connector's step, its case is on hold, a try is running now, or an
+    earlier one saved values already."""
     incident = await ctx.operaton.incident(incident_id)
     work = incident.get("configuration")
     if not work or incident.get("incidentType") != EXTERNAL:
@@ -176,7 +177,11 @@ async def do_by_hand(
             raise Conflict("The step is being tried again now; wait a moment") from None
         raise
     run = connections.Run(checked, connections.BY_HAND, None)
-    engine = await connections.save_run(ctx, case, step, it, work, uid, run)
+    try:
+        engine = await connections.save_run(ctx, case, step, it, work, uid, run)
+    except Conflict:
+        await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
+        raise
     await ctx.operaton.complete_external(work, worker, engine)
     _log.info("step %s of %s done by hand by %s", step, code, uid)
 

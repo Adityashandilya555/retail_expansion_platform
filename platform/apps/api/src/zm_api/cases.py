@@ -1151,9 +1151,9 @@ class CaseDetail:
 async def starting(
     ctx: ClientContext, instance_id: str, stages: list[Mapping[str, Any]]
 ) -> list[Starting]:
-    """What a running case waits on the job executor for: the stages it is moving to (transition
-    instances before `call_<stage>`) and, inside a running stage, a step whose job hasn't run yet
-    (261b: a rule step); each stuck once an incident holds it."""
+    """What a running case waits on us for: the stages it is moving to (transition instances before
+    `call_<stage>`) and, inside a running stage, a step whose job hasn't run yet (261b: a rule
+    step) or the worker does (#223, #245); each stuck once an incident holds it."""
     names = {s["key"]: s["name"] for s in stages}
     try:
         tree = await ctx.operaton.activity_instances(instance_id)
@@ -1163,9 +1163,11 @@ async def starting(
 
 
 def _transitions(node: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Where the tree waits for no person: before a job, or at a step the worker does (the one
+    kind of service task that waits)."""
     out = list(node.get("childTransitionInstances") or [])
     for child in node.get("childActivityInstances") or []:
-        out += _transitions(child)
+        out += [child] if child.get("activityType") == "serviceTask" else _transitions(child)
     return out
 
 
