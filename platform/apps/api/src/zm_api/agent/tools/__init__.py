@@ -48,6 +48,7 @@ from zm_schema.blocks import is_step, stage_steps, tasks_in
 from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
 from zm_schema.models import (
+    Approver,
     Condition,
     FieldCondition,
     FieldDef,
@@ -873,8 +874,20 @@ class ReasonIn(_Args):
 
 
 class ChainStep(_Args):
-    department: str
-    level: int
+    model_config = ConfigDict(json_schema_extra=sandbox._all_required)
+
+    department: str | None
+    level: int | None
+    """Usually a department's level; both null when `approver` says who."""
+    approver: dict[str, Any] | None = None
+    """Someone the case itself names: `{"relative": "initiator", "up": 1}` (that many levels above
+    whoever started it), `{"manager_of": "initiator", "up": 1, "fallback": {"department", "level"}}`
+    (their reporting manager, or a `user` field's person's), `{"from_field": <user field>}`,
+    `{"rule": <rule table>, "output": <its group output>}` (its rule step runs before) or
+    `{"department", "level", "region_from": <region field>}`. Null = department and level."""
+    when: dict[str, Any] | None = None
+    """The step is asked only when this rule holds, over fields the task or an earlier step fills,
+    e.g. `{"field": "amount", "op": "gt", "value": 1000000}`; null = always."""
     mode: Literal["one", "all", "at_least"]
     """one: one person of the level decides (usually). all: `of` people of the level each
     decide, all must approve. at_least: `k` approvals of `of` people are enough. A reject or a
@@ -883,6 +896,14 @@ class ChainStep(_Args):
     """all and at_least: how many people decide, 2-20; 1 for one."""
     k: int
     """at_least: how many approvals are enough, at most `of`; else the same as `of`."""
+
+    @model_validator(mode="after")
+    def _one_approver(self) -> "ChainStep":
+        if (self.approver is None) != (self.department is not None and self.level is not None):
+            raise ValueError("give department and level, or approver with both null")
+        if self.approver is not None:
+            TypeAdapter(Approver).validate_python(self.approver)
+        return self
 
 
 class ApprovalChain(_Edit):
@@ -2865,12 +2886,6 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
         old = task.get("approval") or {}
-        # #217: what this tool can't say, it mustn't drop
-        if any(c.get("when") or policy.dept_level(c) is None for c in old.get("chain", [])):
-            raise UnprocessableContent(
-                f"The approval of {a.task_id} has conditional, relative or by-field steps; change"
-                " it in the editor"
-            )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
         value["chain"] = [_chain_step(c) for c in a.chain]
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
@@ -2901,7 +2916,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
 
 def _chain_step(c: ChainStep) -> Doc:
     """A chain link as the schema has it; issue 218's `mode` only when it isn't `one`."""
-    step: Doc = {"approver": {"department": c.department, "level": c.level}}
+    step: Doc = {"approver": c.approver or {"department": c.department, "level": c.level}}
+    if c.when is not None:
+        step["when"] = _rule(c.when)
     if c.mode == "all":
         step |= {"mode": "all", "of": c.of}
     elif c.mode == "at_least":
@@ -2911,9 +2928,13 @@ def _chain_step(c: ChainStep) -> Doc:
 
 def _chain_words(c: ChainStep) -> str:
     who = f"{c.department} L{c.level}"
+    if c.approver:
+        who = sandbox._approver({"approver": c.approver}, {}, {})
     if c.mode == "all":
-        return f"{who} (all {c.of})"
-    return f"{who} ({c.k} of {c.of})" if c.mode == "at_least" else who
+        who += f" (all {c.of})"
+    elif c.mode == "at_least":
+        who += f" ({c.k} of {c.of})"
+    return who + (f" when {sandbox.rule_words(_rule(c.when), {}, {}, {})}" if c.when else "")
 
 
 def set_sla(doc: Doc, a: SlaIn) -> Patch:
@@ -4432,10 +4453,14 @@ TOOLS: dict[str, Tool] = {
         " The approval steps run right after the task, so don't add a separate review task for"
         " the same levels: it would be approved twice. Whoever submitted the task can't"
         " approve it. on_reject says whether a reject closes the case, ends only this stage, or"
-        " sends it back to a task. A step's mode asks several people of the level: all of `of`"
-        " must approve, or at_least `k` of `of`; each is a different person.",
+        " sends it back to a task. A step's `when` asks it only for some cases (the CFO above"
+        " an amount), and `approver` names someone by the case (a level above the initiator,"
+        " their manager). A step's mode asks several people of the level: all of `of` must"
+        " approve, or at_least `k` of `of`; each is a different person. The chain replaces the"
+        " old one whole: read it with get_task first.",
         ApprovalChain,
         edit=set_approval_chain,
+        strict=False,  # `when` and `approver` are open objects, checked by zm_schema
         summary=lambda a: (
             f"Approval of {a.task_id}: " + (" → ".join(_chain_words(c) for c in a.chain) or "none")
         ),

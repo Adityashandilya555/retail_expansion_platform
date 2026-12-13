@@ -1699,17 +1699,32 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
 
 
-def test_set_approval_chain_keeps_what_it_cannot_say(held: SimpleNamespace) -> None:
-    """#217: allow_self stays; steps it can't write (a condition, a relative approver) refuse."""
+def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
     t = task(held.doc, "fc_send")
     t["approval"] = {"chain": [{"approver": {"department": "bd", "level": 1}}], "allow_self": True}
     assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
     assert task(held.doc, "fc_send")["approval"]["allow_self"] is True
-    task(held.doc, "fc_send")["approval"]["chain"] = [
-        {"approver": {"relative": "initiator", "up": 1}}
+
+
+def test_an_approval_step_takes_a_rule_and_an_approver_the_case_names(
+    held: SimpleNamespace,
+) -> None:
+    one = {"department": None, "level": None, "mode": "one", "of": 1, "k": 1}
+    up, big = {"relative": "initiator", "up": 1}, {"field": "ca_amount", "op": "gt", "value": 5}
+    steps = [{**one, "approver": up}, {**one, "department": "management", "level": 1, "when": big}]
+    args = {**ARGS["set_approval_chain"], "task_id": "fin_ca_entry"}
+    result = call(held, "set_approval_chain", {**args, "chain": steps})
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Approval of fin_ca_entry: 1 level above the initiator → management L1"
+        " when ca_amount is more than 5"
+    )
+    assert task(held.doc, "fin_ca_entry")["approval"]["chain"] == [
+        {"approver": up},
+        {"approver": {"department": "management", "level": 1}, "when": big},
     ]
-    result = call(held, "set_approval_chain", ARGS["set_approval_chain"])
-    assert not result["ok"] and "relative" in str(result), result
+    for bad in (one, {**one, "approver": {"boss": 1}}, {**steps[1], "approver": up}):
+        assert not call(held, "set_approval_chain", {**args, "chain": [bad]})["ok"], bad
 
 
 def test_an_edit_made_on_a_read_older_than_the_draft_is_refused(held: SimpleNamespace) -> None:
