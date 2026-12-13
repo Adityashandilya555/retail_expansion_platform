@@ -41,7 +41,7 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.repair import Kind
-from zm_schema.blocks import tasks_in
+from zm_schema.conditions import rows_vars
 
 _log = logging.getLogger(__name__)
 
@@ -229,16 +229,28 @@ def _routing_names(found: _Load) -> set[str]:
     return tasks.flow_routing_names(found.routing, flow) if flow else set()
 
 
-def _reads(flow: Mapping[str, Any], names: set[str]) -> list[Mapping[str, Any]]:
-    """The stages of `flow` with a task whose route or skip rule reads one of `names`."""
-    out = []
-    for stage in flow["stages"]:
-        for t in tasks_in(stage["tasks"]):
-            rules = [r["when"] for r in t.get("route", [])] + [t.get("skip_if")]
-            if any(isinstance(r, str) and names & set(IDENT.findall(r)) for r in rules):
-                out.append(stage)
-                break
+def _rule_names(node: Any) -> set[str]:
+    """The routing names the rules in `node` (a part of a flow) read: a field's key, or a list's
+    `<field>_sum` and `<field>_count` (#214); in a text rule, every word."""
+    out, stack = rows_vars(node), [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, list):
+            stack += x
+        elif isinstance(x, dict):
+            if "op" in x:
+                leaf = [x, x["value"]] if isinstance(x.get("value"), dict) else [x]
+                out |= {f for y in leaf if isinstance(f := y.get("field"), str)}
+            for text_rule in (x.get("when"), x.get("skip_if"), x.get("legacy")):
+                if isinstance(text_rule, str):
+                    out |= set(IDENT.findall(text_rule))
+            stack += x.values()
     return out
+
+
+def _reads(flow: Mapping[str, Any], names: set[str]) -> list[Mapping[str, Any]]:
+    """The stages of `flow` that run by, or hold a step that goes by, a rule on one of `names`."""
+    return [s for s in flow["stages"] if names & _rule_names([s.get("run_if"), s["tasks"]])]
 
 
 # --- the preview -------------------------------------------------------------------------------
