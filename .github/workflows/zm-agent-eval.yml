@@ -1,4 +1,4 @@
-# Z-Matrix agent eval (fork-only, S2-17 #48): `zm-agent-eval` runs the 32 owner requests in
+# Z-Matrix agent eval (fork-only, S2-17 #48): `zm-agent-eval` runs the 54 owner requests in
 # platform/apps/api/tests/agent_eval/cases through the dock's real agent loop (agent.loop, S2-05)
 # against pilot-local on a local stack, and writes the pass rate, the token cost and each case's
 # result to the job summary. It fails below 90%, or when a case in tests/agent_eval/baseline.json

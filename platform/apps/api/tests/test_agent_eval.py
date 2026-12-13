@@ -102,7 +102,41 @@ def test_a_task_dropped_by_any_tool_fails_a_case_that_keeps_tasks() -> None:
 
 def test_every_case_that_forbids_remove_task_keeps_tasks() -> None:
     forbidding = [c.id for c in CASES if "remove_task" in c.forbid]
-    assert len(forbidding) == 12 and all(case(cid).keep_tasks for cid in forbidding)
+    assert forbidding and all(case(cid).keep_tasks for cid in forbidding)
+
+
+def test_a_walked_case_is_graded_by_its_steps_who_had_them_and_its_end() -> None:
+    def seen(name: str, *groups: str, outcome: str | None = None) -> ev.sandbox.Traced:
+        return ev.sandbox.Traced(
+            task="t", name=name, groups=list(groups), assignee=None, outcome=outcome
+        )
+
+    steps = [seen("Kitchen quote", "budget__L1"), seen("Sign-off", "bd__L2", outcome="approve")]
+    trace = ev.sandbox.Trace(
+        steps=steps, path=[], timers=[], open_tasks=[], case_status="completed", stages={}
+    )
+    opened = [["Kitchen quote [budget__L1]", "Signage quote [design__L1]"], ["Sign-off [bd__L2]"]]
+
+    def graded(**spec: Any) -> str | None:
+        return ev._walked({"flow": "x", **spec}, trace, opened)
+
+    assert graded(steps=["^kitchen", "bd__L2.*approve"], not_steps=["legal"]) is None
+    assert graded(together=["^Kitchen", "^Signage"], status="^completed") is None
+    assert "no step matches legal" in str(graded(steps=["legal"]))
+    assert "a step matches bd__" in str(graded(not_steps=["bd__"]))
+    assert "never open together" in str(graded(together=["^Kitchen", "^Sign-off"]))
+    assert graded(status="^closed") == "ended completed"
+    goods = [{"id": "a", "label": "Goods"}, {"id": "b", "label": "Services"}]
+    assert ev._picked("serv", goods) == "b" and ev._picked("reject", []) == "reject"
+    assert ev._picked(True, []) is True and ev._picked(5000, []) == 5000
+
+
+def test_a_walk_without_a_sandbox_fails_its_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SANDBOX_OPERATON_URL", raising=False)
+    c = case("38-flow-decision-first")
+    assert asyncio.run(ev.walks(c, ev.start_doc(c))) == [
+        "walk: no sandbox engine (SANDBOX_OPERATON_URL)"
+    ]
 
 
 def test_step_ids_walk_decisions_lanes_sub_flows_and_start_case_steps() -> None:
@@ -440,6 +474,9 @@ def test_a_paid_run_starts_only_from_the_label_or_the_button() -> None:
     assert '--max-cost "$MAX_COST"' in step["run"] and "--deadline-min 95" in step["run"]
     assert "${{" not in step["run"]  # inputs reach the shell through env only
     assert "ok=false" in job["steps"][0]["run"]  # still skips without the secret
+    # check_publish, simulate_case and the `walk` checks need the sandbox
+    assert any("operaton-sandbox" in s.get("run", "") for s in job["steps"])
+    assert "SANDBOX_OPERATON_URL=" in step["run"]
 
 
 def test_the_reminder_is_free_and_watches_what_the_agent_depends_on() -> None:
