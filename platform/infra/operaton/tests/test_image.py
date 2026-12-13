@@ -99,7 +99,7 @@ def test_rest_needs_credentials_but_health_does_not():
     "path",
     [
         "/operaton/app/tasklist/",
-        "/",  # webapps-neo, shipped in the image since 2.2 (#87 decides when it's turned on)
+        "/",  # webapps-neo stays off in client engines: ops use the ops console (#87)
         "/swaggerui/index.html",
     ],
 )

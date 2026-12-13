@@ -399,6 +399,11 @@ def main(argv: list[str] | None = None) -> None:
 
         history_size.main(args[1:])
         return
+    if args[:1] == ["ops-account"]:  # the ops console's per-engine accounts (#87)
+        from zm_worker import ops_accounts
+
+        ops_accounts.cli(args[1:])
+        return
     if args[:1] in (["rotate-service-account"], ["check-exposure"], ["reseal"]):  # #58
         from zm_worker import security
 
@@ -413,7 +418,8 @@ def main(argv: list[str] | None = None) -> None:
             " | history-report [--days N] [--json]"
             " | reconcile | away | schedules | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
-            " | check-exposure [--quiet] | reseal]"
+            " | check-exposure [--quiet] | reseal"
+            " | ops-account PERSON (--client SLUG | --all) [--remove]]"
         )
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

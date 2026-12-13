@@ -50,6 +50,7 @@ testpaths = [
     "packages/schema/tests",
     "packages/templates/tests",
     "infra/operaton/tests",
+    "infra/ops-console/tests",
     "tests",
 ]
 markers = [
