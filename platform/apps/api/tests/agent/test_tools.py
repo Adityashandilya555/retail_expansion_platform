@@ -4184,6 +4184,12 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         ({**total, "value": "a lot"}, {}, "ot a rule"),
         ({"legacy": "a > 1"}, {}, "legacy"),
         ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
+        # a value no form could hold, or a misspelled field, isn't a quiet "no"
+        (total, {"capex": "lots"}, "don't fit the rule: capex"),
+        (total, {"capx": filled}, "no field 'capx'"),
+        ({**total, "value": {"field": "site_name"}}, {}, "'site_name' is a text field"),
     ):
         said = tried(condition, **values)
         assert said["ok"] is False and why in said["summary"], said
+    sample = {"legal_dd_verdict_outcome": "approve", "initiator_groups": ["bd__L1"], "capex": None}
+    assert tried(rows, **sample)["data"]["result"] is False  # null: not filled
