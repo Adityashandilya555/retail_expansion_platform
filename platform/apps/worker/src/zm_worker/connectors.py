@@ -41,8 +41,7 @@ from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_worker import invites
 
 TIMEOUT_S = 25
-"""A whole request. A pass locks 10 tasks for 5 minutes and runs them one by one, so ten slow
-answers still fit in the lock."""
+"""A whole request, the name's lookup included."""
 MAX_ANSWER = 1_000_000
 DATA_REFUSED = {400, 409, 422}
 """The answers that say the data is wrong. 401, 403 or 404 say the connection is."""
@@ -99,9 +98,19 @@ def shown(field: Mapping[str, Any], value: Any, names: Mapping[str, str]) -> str
     if isinstance(value, bool):
         return "Yes" if value else "No"
     if isinstance(value, int | float):
-        return {"currency": "₹", "rating": ""}.get(str(kind), "") + grouped(value)
-    if isinstance(value, dict) and value.get("text"):  # an address
-        return str(value["text"])
+        before, after = {"currency": ("₹", ""), "percent": ("", " %"), "rating": ("", "/5")}.get(
+            str(kind), ("", "")
+        )
+        return before + grouped(value) + after
+    if isinstance(value, dict) and kind == "lookup" and (value.get("label") or value.get("id")):
+        return str(value.get("label") or value["id"])
+    if isinstance(value, dict) and kind == "address":
+        region = " ".join(str(value[k]) for k in ("state", "pin") if value.get(k))
+        parts = [*(value.get(k) for k in ("line1", "line2", "city")), region]
+        line = str(value.get("text") or ", ".join(str(p) for p in parts if p))
+        pin = str(value.get("pin") or "")
+        if line:
+            return line if pin in line else f"{line} {pin}"
     if isinstance(value, dict | list):
         raise Refused(f"'{field.get('label')}' can't be written as text")
     return str(value)
@@ -184,31 +193,31 @@ async def post(connection: Mapping[str, Any], payload: Any, delivery: str) -> tu
     if problem := connections.url_problem(str(url)):
         raise Refused(problem)
     body = json.dumps(payload, ensure_ascii=False).encode()
-    address = await address_of(url.host, url.port or 443)
-    headers = {
-        "host": url.netloc.decode(),
-        "content-type": "application/json",
-        **signed(connection, delivery, body),
-    }
     try:
-        async with (
-            asyncio.timeout(TIMEOUT_S),
-            httpx.AsyncClient(trust_env=False, timeout=TIMEOUT_S) as http,
-            http.stream(
-                "POST",
-                url.copy_with(host=address),
-                content=body,
-                headers=headers,
-                follow_redirects=False,
-                extensions={"sni_hostname": url.host},
-            ) as answer,
-        ):
-            read = bytearray()
-            async for chunk in answer.aiter_bytes():
-                read += chunk
-                if len(read) > MAX_ANSWER:
-                    raise Refused(f"{url.host} answered with more than 1 MB")
-            return answer.status_code, bytes(read)
+        async with asyncio.timeout(TIMEOUT_S):
+            address = await address_of(url.host, url.port or 443)
+            headers = {
+                "host": url.netloc.decode(),
+                "content-type": "application/json",
+                **signed(connection, delivery, body),
+            }
+            async with (
+                httpx.AsyncClient(trust_env=False, timeout=TIMEOUT_S) as http,
+                http.stream(
+                    "POST",
+                    url.copy_with(host=address),
+                    content=body,
+                    headers=headers,
+                    follow_redirects=False,
+                    extensions={"sni_hostname": url.host},
+                ) as answer,
+            ):
+                read = bytearray()
+                async for chunk in answer.aiter_bytes():
+                    read += chunk
+                    if len(read) > MAX_ANSWER:
+                        raise Refused(f"{url.host} answered with more than 1 MB")
+                return answer.status_code, bytes(read)
     except (httpx.HTTPError, TimeoutError) as e:
         raise Busy(f"{url.host} didn't answer ({type(e).__name__})") from e
 

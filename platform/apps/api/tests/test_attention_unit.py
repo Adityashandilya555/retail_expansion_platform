@@ -110,7 +110,7 @@ class Engine:
             task = {"id": "ext-1", "activityId": self.step, "businessKey": "MX-0002"}
             return httpx.Response(200, json=task)
         if path.startswith("external-task/"):
-            self.posts.append((path.rpartition("/")[2], json.loads(request.content)))
+            self.posts.append((path.rpartition("/")[2], json.loads(request.content or "null")))
             if self.trying:
                 return httpx.Response(400, json={"type": "x", "message": "locked"})
             return httpx.Response(204)
@@ -199,6 +199,8 @@ def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> Non
     [
         ("signed__timeout", "zm_acme__launch__legal", ("Legal", "Vendor signs")),
         ("bd_task__appr_bd_L2", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("bd_task_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("bd_task__appr_bd_L2_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("start", "zm_acme__launch__legal__cleanup", ("Legal", "Cleanup")),
         ("join_x", "zm_acme__launch__legal", ("Legal", "join_x")),
         ("join_x", "", (None, "join_x")),
@@ -232,6 +234,16 @@ def test_retry_gives_the_failed_work_one_more_try_now(monkeypatch: pytest.Monkey
     with pytest.raises(Conflict):
         asyncio.run(attention.retry(c, "copy", "the owner"))
     assert len(engine.puts) == 2
+
+
+def test_a_held_case_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its instance is suspended: the try would clear the incident and then not run."""
+    held = [i | {"suspended": i["id"] == "main-1"} for i in INSTANCES]
+    monkeypatch.setitem(globals(), "INSTANCES", held)
+    engine = Engine([incident("i1", "main-1", "call_legal", "08:00")])
+    with pytest.raises(Conflict, match="on hold"):
+        asyncio.run(attention.retry(ctx(engine, monkeypatch), "i1", "the owner"))
+    assert engine.puts == []
 
 
 # --- "Do it by hand" (#245) ----------------------------------------------------------------------
@@ -318,3 +330,17 @@ def test_by_hand_refuses_and_saves_nothing(
     with pytest.raises(error):
         c.do(**values)
     assert c.saved == [] and not any(p == "complete" for p, _ in engine.posts)
+
+
+def test_by_hand_says_so_when_an_earlier_try_left_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Theirs would be dropped; the lock goes back, so the Retry it points to runs at once."""
+    engine = Engine([incident("i1", "legal-2", "create_vendor", "08:00", **CONNECTOR)])
+    c = by_hand(engine, monkeypatch)
+
+    async def taken(*_: Any) -> Any:
+        raise Conflict(connections.SAVED)
+
+    monkeypatch.setattr(connections, "save_run", taken)
+    with pytest.raises(Conflict, match="saved already"):
+        c.do(vendor_code="V-77", city="pnq")
+    assert [p for p, _ in engine.posts] == ["lock", "unlock"]

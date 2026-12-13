@@ -106,7 +106,7 @@ WORKFLOW: dict[str, Any] = {
         }
     ],
     "fields": {
-        "name": {"type": "text", "label": "Name"},
+        "name": {"type": "text", "label": "Name", "required": True},
         "gstin": {"type": "text", "label": "GSTIN"},
         "vendor_code": {"type": "text", "label": "Vendor code"},
         "welcome": {
@@ -321,12 +321,39 @@ def test_an_outage_needs_attention_and_a_person_can_do_the_step(
     (again,) = world.get("legal1", "/app/admin/attention")
     assert again["id"] != item["id"] and saved(code) == []
 
+    (waiting,) = world.get("legal1", f"/app/cases/{code}")["starting"]
+    assert (waiting["step"], waiting["stuck"]) == ("Create vendor", True)  # staff see why
+
     at = f"/app/admin/attention/{again['id']}/by-hand"
     refused = world.http.post(at, json={"values": {}}, headers=world.auth("legal1"))
     assert refused.status_code == 422, refused.text
-    done = world.http.post(
-        at, json={"values": {"vendor_code": "V-77"}}, headers=world.auth("legal1")
+
+    def by_hand() -> httpx.Response:
+        values = {"values": {"vendor_code": "V-77"}}
+        return world.http.post(at, json=values, headers=world.auth("legal1"))
+
+    # an earlier try saved values, then couldn't reach the engine: the person is told, not ignored
+    vault_sql(
+        "pilot",
+        "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        ' release_version, "values", status, submitted_by, idempotency_key, outcome)'
+        " select id, 'create_vendor', %s, 'integration:http_post', release_version, '{}',"
+        " 'committed', (select id from app.users where is_system), %s, 'done'"
+        " from app.cases where code = %s",
+        task["id"],
+        task["id"],
+        code,
     )
+    assert (taken := by_hand()).status_code == 409 and "saved already" in taken.json()["detail"]
+    with engine_client() as op:
+        assert op.get(f"external-task/{task['id']}").json()["workerId"] is None
+    # a refusal that never reached the engine gives way to the person's values
+    vault_sql(
+        "pilot",
+        "update app.submissions set outcome = 'refused' where operaton_task_id = %s",
+        task["id"],
+    )
+    done = by_hand()
     assert done.status_code == 204, done.text
     assert world.get("legal1", "/app/admin/attention") == []
     assert saved(code) == [("create_vendor", "integration:http_post", "by_hand", None, False)]
@@ -336,3 +363,29 @@ def test_an_outage_needs_attention_and_a_person_can_do_the_step(
     assert world.get("legal1", f"/app/tasks/{row['id']}")["show"]["vendor_code"] == "V-77"
     gone = world.http.post(at, json={"values": {"vendor_code": "X"}}, headers=world.auth("legal1"))
     assert gone.status_code == 404
+
+
+def test_the_owner_can_fix_a_connection_only_older_cases_use(world: World) -> None:
+    """A case keeps its release: its step still needs the connection the new one dropped."""
+    start(world, "Older")
+    (client,) = asyncio.run(
+        platform_sql("select id from platform.clients where slug = :s", s=world.slug)
+    )
+    url = f"/owner/clients/{client['id']}/connections"
+    owner = bearer(token("owner", client=None))
+    gone = json.dumps({**WORKFLOW, "flows": []})
+    live = json.dumps(WORKFLOW)
+    newer = "update app.releases set active = %s where active = %s"
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", gone)
+    vault_sql("pilot", newer, False, True)
+    try:
+        assert [c["key"] for c in world.http.get(url, headers=owner).json()] == ["erp"]
+        body = {
+            "url": "https://erp.example.com/v2",
+            "kind": "hmac",
+            "secret": "a-new-shared-secret",
+        }
+        assert world.http.put(f"{url}/erp", json=body, headers=owner).status_code == 204
+    finally:
+        vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", live)
+        vault_sql("pilot", newer, True, False)

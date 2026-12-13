@@ -169,7 +169,7 @@ class StartingOut(_Model):
     stage: str
     name: str
     stuck: bool = False
-    """The stage's start (or `step`) failed every retry: it waits for the owner (issue 261)."""
+    """The stage's start (or `step`) failed every retry: it waits for an admin (issue 261)."""
     step: str | None = None
     """A step inside the running stage that waits for its job, a rule step (issue 261): the
     stage is continuing, not moving to."""
@@ -225,7 +225,7 @@ class CaseDetail(CaseRow):
     submission, oldest first. No values: only what, which stage or task, who and when."""
     starting: list[StartingOut] = []
     """Stages the case is moving to (issue 261): the step before them is done, and the engine starts
-    them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner"."""
+    them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for an admin"."""
 
 
 def _row(row: cases.CaseRow) -> dict[str, Any]:

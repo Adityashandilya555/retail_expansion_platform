@@ -64,12 +64,14 @@ def where(
     if activity.startswith("call_"):
         key = activity.removeprefix("call_")
         return names.get(key, key), None
-    # a step's own elements: its approval steps, a wait's event, timeout and follow-up
-    step = re.split(r"__(?:appr_|event$|timeout$|remind$)", activity)[0]
-    for s in stages:
-        for i in steps_in(stage_steps(s)):
-            if i.get("id") == step:
-                return s["name"], i.get("name") or step
+    # a step's own elements: its approval steps, a wait's event, timeout and follow-up, the timer
+    # that closes the case when it's late (a step may itself be called `data_breach`)
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", activity)[0]
+    for step in (owner, owner.removesuffix("_breach")):
+        for s in stages:
+            for i in steps_in(stage_steps(s)):
+                if i.get("id") == step:
+                    return s["name"], i.get("name") or step
     *_, before, last = ["", *process_key.split("__")]  # `<flow>__<stage>`, or `…__cleanup`
     if last == "cleanup":
         return names.get(before), "Cleanup"
@@ -146,7 +148,8 @@ async def do_by_hand(
     ctx: ClientContext, incident_id: str, uid: UUID, values: Mapping[str, Any]
 ) -> None:
     """Save `values` as the person's submission for the step, then complete it. 404: no such
-    incident; 409: it isn't a connector's step, its case is on hold, or a try is running now."""
+    incident; 409: it isn't a connector's step, its case is on hold, a try is running now, or an
+    earlier one saved values already."""
     incident = await ctx.operaton.incident(incident_id)
     work = incident.get("configuration")
     if not work or incident.get("incidentType") != EXTERNAL:
@@ -174,17 +177,25 @@ async def do_by_hand(
             raise Conflict("The step is being tried again now; wait a moment") from None
         raise
     run = connections.Run(checked, connections.BY_HAND, None)
-    engine = await connections.save_run(ctx, case, step, it, work, uid, run)
+    try:
+        engine = await connections.save_run(ctx, case, step, it, work, uid, run)
+    except Conflict:
+        await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
+        raise
     await ctx.operaton.complete_external(work, worker, engine)
     _log.info("step %s of %s done by hand by %s", step, code, uid)
 
 
 async def retry(ctx: ClientContext, incident_id: str, by: str) -> None:
-    """One more try, now. 404: no such incident (it was retried already, or the case ended)."""
+    """One more try, now. 404: no such incident (it was retried already, or the case ended);
+    409: the case is on hold, so the try would wait, out of this list, until it resumes."""
     incident = await ctx.operaton.incident(incident_id)
     kind, work = incident.get("incidentType"), incident.get("configuration")
     if not work or kind not in (JOB, EXTERNAL):  # a main process's copy, or an engine plugin's
         raise Conflict("This can't be retried from here")
+    at = await ctx.operaton.process_instances([str(incident["processInstanceId"])])
+    if any(i.get("suspended") for i in at):
+        raise Conflict(hooks.HELD)
     if kind == JOB:
         await ctx.operaton.retry_job(work)
     else:
