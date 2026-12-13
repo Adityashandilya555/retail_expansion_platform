@@ -421,12 +421,15 @@ async def mark_received(
 
 
 def field_input(defs: Mapping[str, Any], key: str) -> dict[str, Any]:
-    """What a form needs to ask for a field's value: an event's, or a connector's by hand (#245)."""
+    """What a form needs to ask for a field's value: an event's, or a connector's by hand (#245).
+    A select of a list's rows holds a row's label, and is asked for as that text.
+    ponytail: unchecked, as the event's or the connector's own value is; offer the rows if people
+    mistype them."""
     f = defs.get(key, {})
     return {
         "key": key,
         "label": f.get("label", key),
-        "type": f.get("type", "text"),
+        "type": "text" if f.get("options_from") else f.get("type", "text"),
         "options": [{"value": o["id"], "label": o["label"]} for o in f.get("options") or []],
     }
 

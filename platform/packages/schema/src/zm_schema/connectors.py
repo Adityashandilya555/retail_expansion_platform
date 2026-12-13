@@ -12,6 +12,9 @@ from typing import Any
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}")
 """`{{field}}` in an input's text: the field's value, as people read it."""
 
+NO_TEXT = ("checklist", "line_items")
+"""The field types with no one-line text: only an `http_post` can send them, as JSON."""
+
 
 @dataclass(frozen=True)
 class Connector:

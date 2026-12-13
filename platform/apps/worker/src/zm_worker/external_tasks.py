@@ -21,6 +21,7 @@ import asyncio
 import logging
 import os
 import socket
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -53,6 +54,10 @@ LOCK_MS = 300_000
 """How long a fetched task stays ours; after a crash it comes back once this has passed."""
 MAX_TASKS = 10
 """Tasks one client's pass takes."""
+PASS_S = 10
+"""After this long a client's pass starts no more of them: they go back, for the next pass. So one
+slow system holds a pass, and every client's next one, for this plus one request, not ten."""
+CLIENTS_AT_ONCE = 5
 RETRIES = 3
 RETRY_TIMEOUT_MS = 60_000
 CONNECTOR_WAITS_MS = {2: 60_000, 1: 600_000}
@@ -360,7 +365,12 @@ async def notify_waiting(ctx: ClientContext) -> Counter[str]:
 async def run_client(ctx: ClientContext) -> Counter[str]:
     out: Counter[str] = Counter()
     fetched = await ctx.operaton.fetch_and_lock(WORKER_ID, list(TOPICS), LOCK_MS, MAX_TASKS)
-    for task in fetched:
+    until = time.monotonic() + PASS_S
+    for n, task in enumerate(fetched):
+        if time.monotonic() > until:
+            for left in fetched[n:]:
+                await ctx.operaton.unlock_external(left["id"])
+            break
         handler = TOPICS.get(task.get("topicName", ""))
         if handler is None:  # a topic we didn't ask for: leave it to its lock
             continue
@@ -371,25 +381,31 @@ async def run_client(ctx: ClientContext) -> Counter[str]:
 
 async def run_all() -> dict[str, Counter[str]]:
     """Client slug → counts (`started`, `ran`, `resumed`, `sent_back`, `refused`, `retry`,
-    `resulted`, `notified`, `unreceived`, or `error`). One client failing is logged and doesn't stop
-    the others."""
+    `resulted`, `notified`, `unreceived`, or `error`). Clients run side by side; one failing is
+    logged and doesn't stop the others."""
     registry = PlatformRegistry()
     resolver = Resolver(registry)
     out: dict[str, Counter[str]] = {}
     try:
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
-        for row in rows:
-            with sentry_sdk.isolation_scope() as scope:
-                scope.set_tag("client", row.slug)
-                try:
-                    out[row.slug] = await run_client(await resolver.context(row))
-                except Exception:
-                    log.exception("external tasks failed", extra={"client": row.slug})
-                    out[row.slug] = Counter(error=1)
-                    continue
-                if out[row.slug]:
-                    log.info("external tasks %s", dict(out[row.slug]), extra={"client": row.slug})
+        gate = asyncio.Semaphore(CLIENTS_AT_ONCE)
+
+        async def one(row: Any) -> None:
+            async with gate:
+                with sentry_sdk.isolation_scope() as scope:
+                    scope.set_tag("client", row.slug)
+                    try:
+                        out[row.slug] = await run_client(await resolver.context(row))
+                    except Exception:
+                        log.exception("external tasks failed", extra={"client": row.slug})
+                        out[row.slug] = Counter(error=1)
+                        return
+                    if out[row.slug]:
+                        counts = dict(out[row.slug])
+                        log.info("external tasks %s", counts, extra={"client": row.slug})
+
+        await asyncio.gather(*(one(row) for row in rows))
     finally:
         await resolver.aclose()
     return out

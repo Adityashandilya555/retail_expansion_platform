@@ -916,6 +916,11 @@ def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
             )
 
             retry = f"/app/admin/attention/{item['id']}/retry"
+            pause = f"process-instance/{main}/suspended"  # what a hold does
+            op.put(pause, json={"suspended": True}).raise_for_status()
+            refused = world.http.post(retry, headers=world.auth("bd2"))
+            assert refused.status_code == 409 and "on hold" in refused.json()["detail"]
+            op.put(pause, json={"suspended": False}).raise_for_status()
             assert world.http.post(retry, headers=world.auth("bd2")).status_code == 204
             (again,) = eventually(  # one try, at once: no minute to wait
                 lambda: [i for i in listed("owner") if i["id"] != item["id"]]

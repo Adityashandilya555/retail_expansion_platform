@@ -284,6 +284,17 @@ def test_a_private_address_is_refused_before_any_request(
     assert respx.calls.call_count == 0
 
 
+def test_a_slow_name_lookup_is_inside_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(host: str, port: int) -> str:
+        await asyncio.sleep(60)
+        return IP
+
+    monkeypatch.setattr(connectors, "address_of", never)
+    monkeypatch.setattr(connectors, "TIMEOUT_S", 0.01)
+    with pytest.raises(connectors.Busy, match="didn't answer"):
+        asyncio.run(connectors.post({"url": "https://erp.example.com/"}, {}, "t1"))
+
+
 @pytest.mark.parametrize(
     "url",
     [
@@ -386,3 +397,20 @@ def test_a_letter_we_cant_print_is_refused() -> None:
 )
 def test_numbers_read_as_the_app_shows_them(n: float, says: str) -> None:
     assert connectors.grouped(n) == says
+
+
+@pytest.mark.parametrize(
+    ("type", "value", "says"),
+    [
+        ("percent", 12.5, "12.5 %"),
+        ("rating", 4, "4/5"),
+        ("currency", 150000, "₹1,50,000"),
+        ("number", 12.5, "12.5"),
+        ("lookup", {"id": "r1", "label": "Phoenix Mall"}, "Phoenix Mall"),
+        ("address", {"line1": "12 SV Road", "city": "Mumbai", "pin": "400058"}, None),
+        ("address", {"text": "12 SV Road, Mumbai", "pin": "400058"}, "12 SV Road, Mumbai 400058"),
+    ],
+)
+def test_a_value_keeps_its_unit_in_a_text(type: str, value: Any, says: str | None) -> None:
+    field = {"type": type, "label": "X"}
+    assert connectors.shown(field, value, {}) == (says or "12 SV Road, Mumbai, 400058")

@@ -27,7 +27,7 @@ creation of the next task. So a bad route right after a rule step fails in the j
 not in the user's request. While that job waits, the stage reads as in progress with no open task. `GET
 /app/cases/{code}` lists it in `starting` too, with the step's name in `step`, so the case header says "Continuing
 <stage>…" and keeps reading the case until the next task exists; once the job is an incident (on the stage's own
-instance), it says "<step> couldn't run: waiting for the owner". The engine's message is for #245's view (below).
+instance), it says "<step> couldn't run: waiting for an admin to retry it". The engine's message is for #245's view (below).
 
 When a rule step is the last step of a lane, its job can reach the lanes' parallel join while a person finishes the
 other lane. The engine locks the join's parent execution, so one of the two loses with an optimistic lock. Both
@@ -43,9 +43,9 @@ recover: a job retried after a lost lock keeps its retries, and the API complete
   /app/cases/{code}` lists such stages in `starting`. The case header shows "Moving to <stage>…" and reads the case again
   every 3 s until the stage has started.
 - **A failure becomes an incident instead of a rollback.** A job that fails runs 3 times in all, one minute apart
-  (about 2 minutes). After that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for the
-  owner". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
-  The owner fixes the cause and retries (see below). The integration test
+  (about 2 minutes). After that, it becomes an incident on `call_<stage>`. The case page then says the stage "couldn't start: waiting for
+  an admin to retry it". It does not show the engine's message, which can carry internals. That message is for the owner's view (#245).
+  A client admin or the owner retries it, once the cause is fixed (see below). The integration test
   `test_a_stage_that_fails_to_start_is_an_incident_not_the_users_rollback` walks through this, and
   `test_a_rule_step_that_throws_is_an_incident_not_the_users_rollback` does the same for a rule step.
 - **Repair (#243) and sub-flows (#252).** A stage waiting to start (or stuck) counts as running for a repair: a move
@@ -93,11 +93,17 @@ A step with `integration` is an external task on the topic `zm.<connector>`: `ht
 | Any other answer, or one without an output we need | An incident at once: trying again would change nothing. |
 
 An incident shows under Needs attention, with Retry and, for a client admin, **Do it by hand**: it locks the task (so no
-try runs meanwhile), saves the values as that person's submission (`outcome = by_hand`) and completes the task. A step
-that writes a document can only be retried.
+try runs meanwhile), saves the values as that person's submission (`outcome = by_hand`) and completes the task. They
+take the place of a refusal that never reached the engine; if an earlier try saved values, the person gets a 409 that
+points to Retry. A step that writes a document can only be retried. The case page shows a step the worker does as
+"Continuing <stage>…", and as stuck once it is an incident.
 
 - **The last failure gives its lock back.** `failure` keeps the lock for `retryTimeout`, even at 0 retries; the worker
   sends 0 then, or Retry and Do it by hand would wait a minute.
+- **One slow system.** Clients' passes run side by side (5 at once). After 10 seconds a pass starts no more of its
+  tasks and unlocks them for the next one.
+- **What a text can read.** Every `email` and `pdf_letter` input, and any `{{field}}`: only `required` fields, and no
+  `checklist` or `line_items`. Validation refuses the rest, as the step would fail on every try.
 - **Where it can send.** Only to a connection's URL, which a platform owner sets in the console. The worker refuses a
   name that leads to a private address, connects to the address it checked, and follows no redirect.
 - **The sandbox has no worker.** `simulate_case` answers a connector's step from its script.

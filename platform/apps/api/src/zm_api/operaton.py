@@ -570,6 +570,10 @@ class OperatonClient:
         body = {"workerId": worker_id, "lockDuration": lock_ms}
         await self._call("lock_external", "POST", f"external-task/{_id(task_id)}/lock", json=body)
 
+    async def unlock_external(self, task_id: str) -> None:
+        """`POST /external-task/{id}/unlock`: any worker may fetch it now."""
+        await self._call("unlock_external", "POST", f"external-task/{_id(task_id)}/unlock")
+
     async def external_bpmn_error(
         self, task_id: str, worker_id: str, code: str, message: str
     ) -> None:

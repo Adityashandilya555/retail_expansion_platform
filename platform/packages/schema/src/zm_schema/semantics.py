@@ -31,7 +31,7 @@ from zm_schema.conditions import (
     tested,
     value_problem,
 )
-from zm_schema.connectors import CONNECTORS, placeholders
+from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
 from zm_schema.errors import Error, join
 from zm_schema.forms import pattern_problem
 from zm_schema.groups import group_id
@@ -1210,6 +1210,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if key is not None and keys is not None and key not in keys:
             err(path, f"'{key}' is not a status of this flow")
 
+    # the fields people are asked for; the rest come from a connector, an event or a formula
+    asked = {
+        c.field
+        for form in doc.forms.values()
+        for s in form.sections
+        for row in s.rows
+        for c in row
+        if c.field in doc.fields and doc.fields[c.field].type != "computed"
+    }
+
     # (error path, source field, fields filled before the step inside the sub-flow), per sub-flow
     sub_steps: dict[str, list[tuple[str, str, set[str]]]] = {}
 
@@ -1217,7 +1227,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         it: Integration, path: str, here: Flow | Subflow, before: set[str], here_key: str = ""
     ) -> None:
         """A connector's step (#245): its connector's own inputs and outputs, each input read from
-        a field filled before the step, each output a field its result can fill."""
+        a field filled before the step (one in a text never empty: the step would fail on every
+        try), each output a field its result can fill."""
         manifest = CONNECTORS[it.connector]
         if manifest.connection and it.connection is None:
             err(path, f"{it.connector} needs a `connection`: a name for the client's endpoint")
@@ -1235,11 +1246,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         for key, value in it.inputs.items():
             at = join(path, "inputs", key)
             ref = isinstance(value, FieldRef)
+            as_text = not ref or not manifest.free
             for name in [value.field] if ref else placeholders(str(value)):
                 if name not in doc.fields:
                     err(at, f"unknown field '{name}'")
                 elif doc.fields[name].type in ("document", "info"):
                     err(at, f"a connector can't send '{name}': it is a {doc.fields[name].type}")
+                elif as_text and doc.fields[name].type in NO_TEXT:
+                    err(at, f"'{name}' can't be written as text: it is a {doc.fields[name].type}")
+                elif as_text and name in asked and not doc.fields[name].required:
+                    err(at, f"'{name}' may be left empty, and this text needs it: make it required")
                 elif isinstance(here, Flow):
                     if name not in before:
                         err(at, f"field '{name}' is not filled before this step")

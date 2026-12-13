@@ -529,3 +529,10 @@ def test_too_many_deliveries_from_one_address_are_429(monkeypatch: pytest.Monkey
 def test_a_case_starts_with_its_events_fields_null() -> None:
     """The event's own routing list seeds the case, as a form's does; not other tasks' lists."""
     assert tasks.flow_routing_names(ROUTING, WORKFLOW["flows"][0]) == {"vendor_signed_on"}
+
+
+def test_a_select_of_a_lists_rows_is_asked_for_as_text() -> None:
+    """It has no options of its own: an empty dropdown can't be filled (#245)."""
+    f = {"type": "select", "label": "City", "options_from": {"list": "cities", "label": "name"}}
+    said = {"key": "city", "label": "City", "type": "text", "options": []}
+    assert hooks.field_input({"city": f}, "city") == said

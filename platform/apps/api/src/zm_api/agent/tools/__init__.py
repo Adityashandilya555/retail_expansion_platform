@@ -3462,7 +3462,8 @@ async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
         {
             "connectors": {k: asdict(c) for k, c in CONNECTORS.items()},
             "input": "a field filled before the step as {field: <key>}, or a literal, in whose text"
-            " {{<key>}} puts that field's value",
+            " {{<key>}} puts that field's value. A field written as text (every one of `email` and"
+            " `pdf_letter`, and any {{<key>}}) must be `required`, and no checklist or line_items",
             "on_error": "{to: <task of the stage>}: where the case goes when the data is refused;"
             " null: it waits for the client admin under Needs attention",
             "connections": [
