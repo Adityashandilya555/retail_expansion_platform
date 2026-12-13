@@ -1,14 +1,16 @@
 """The ops console's start script (#87): neo's backends and nginx's proxies from OPS_ENGINES, an
-allowlist that is never left open, and refusals that stop the container with a reason."""
+allowlist that is never left open, and refusals that stop the container with a reason. How nginx
+then behaves is in test_console.py."""
 
 import json
-import shutil
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "render.sh"
+HERE = Path(__file__).resolve().parents[1]
+SCRIPT = HERE / "render.sh"
 ENGINES = "pilot=http://operaton-pilot.railway.internal:8080 qsr=http://operaton-qsr.railway.internal:8080"
 
 
@@ -20,7 +22,6 @@ def render(
     base = {
         "PATH": "/usr/bin:/bin",
         "CONF_DIR": str(tmp_path / "conf"),
-        "HTML_DIR": str(tmp_path / "html"),
         "RESOLV_CONF": str(resolv),
     }
     return subprocess.run(["sh", str(SCRIPT)], env=base | env, capture_output=True, text=True)
@@ -31,7 +32,7 @@ def test_two_engines_become_two_backends_and_two_proxies(tmp_path: Path) -> None
         tmp_path, OPS_ENGINES=ENGINES, OPS_ALLOW="203.0.113.0/24, 2001:db8::/32", PORT="9000"
     )
     assert done.returncode == 0, done.stderr
-    config = json.loads((tmp_path / "html" / "config.json").read_text())
+    config = json.loads((tmp_path / "conf" / "config.json").read_text())
     assert config == {
         "backends": [
             {"name": "pilot", "url": "/engines/pilot"},
@@ -42,12 +43,13 @@ def test_two_engines_become_two_backends_and_two_proxies(tmp_path: Path) -> None
     conf = (tmp_path / "conf" / "ops-console.conf").read_text()
     assert "listen 9000;" in conf and "resolver [fd12::10] valid=30s ipv6=on;" in conf
     # neo asks `${url}/engine-rest/...`: the proxy strips /engines/<slug> and keeps the rest
-    assert "location /engines/pilot/engine-rest/ {" in conf
+    assert "location ^~ /engines/pilot/engine-rest/ {" in conf
     assert "set $engine http://operaton-pilot.railway.internal:8080;" in conf
     assert "rewrite ^/engines/pilot/(.*)$ /$1 break;" in conf
     assert "allow 203.0.113.0/24;" in conf and "allow 2001:db8::/32;" in conf
     assert conf.index("allow 2001:db8::/32;") < conf.index("deny all;")
     assert "X-Frame-Options DENY" in conf
+    assert "set_real_ip_from 100.64.0.0/10;" in conf  # Railway's edge, unless OPS_EDGE says
 
 
 def test_an_ipv4_nameserver_is_not_bracketed(tmp_path: Path) -> None:
@@ -65,12 +67,18 @@ def test_an_ipv4_nameserver_is_not_bracketed(tmp_path: Path) -> None:
             "is not a client slug",
         ),
         ({"OPS_ENGINES": "pilot=http://x:8080/engine-rest", "OPS_ALLOW": "10.0.0.0/8"}, "no path"),
-        ({"OPS_ENGINES": "pilot", "OPS_ALLOW": "10.0.0.0/8"}, "is not slug=http://host:port"),
+        ({"OPS_ENGINES": "pilot", "OPS_ALLOW": "10.0.0.0/8"}, "is not a slug=origin pair"),
         (
             {"OPS_ENGINES": f"{ENGINES},pilot=http://y:8080", "OPS_ALLOW": "10.0.0.0/8"},
             "listed twice",
         ),
         ({"OPS_ENGINES": ENGINES, "OPS_ALLOW": "all"}, "is not an address or CIDR"),
+        ({"OPS_ENGINES": ENGINES, "OPS_ALLOW": "10.0.0.0/8 ::/0"}, "'::/0' is every address"),
+        ({"OPS_ENGINES": ENGINES, "OPS_ALLOW": " , "}, "holds no address"),
+        (
+            {"OPS_ENGINES": ENGINES, "OPS_ALLOW": "10.0.0.0/8", "OPS_EDGE": "0.0.0.0/0"},
+            "OPS_EDGE: '0.0.0.0/0' is every address",
+        ),
         (
             {"OPS_ENGINES": ENGINES, "OPS_ALLOW": "10.0.0.0/8", "PORT": "80;"},
             "PORT must be a number",
@@ -82,16 +90,10 @@ def test_a_bad_setting_stops_the_container_and_says_why(
 ) -> None:
     done = render(tmp_path, **env)
     assert done.returncode == 1 and reason in done.stderr
-    assert not (tmp_path / "html" / "config.json").exists()
+    assert not (tmp_path / "conf" / "config.json").exists()
 
 
-@pytest.mark.skipif(shutil.which("nginx") is None, reason="nginx isn't installed here")
-def test_nginx_accepts_the_rendered_server(tmp_path: Path) -> None:
-    assert render(tmp_path, OPS_ENGINES=ENGINES, OPS_ALLOW="10.0.0.0/8").returncode == 0
-    main = tmp_path / "nginx.conf"
-    main.write_text(
-        f"pid {tmp_path}/nginx.pid; error_log stderr; events {{}}"
-        f" http {{ access_log off; include {tmp_path}/conf/*.conf; }}"
-    )
-    checked = subprocess.run(["nginx", "-t", "-c", str(main)], capture_output=True, text=True)
-    assert checked.returncode == 0, checked.stderr
+def test_the_image_copies_neo_from_where_its_build_puts_it() -> None:
+    vite = (HERE.parents[2] / "webapps-neo/frontend/vite.config.js").read_text()
+    [out] = re.findall(r"outDir: '(\w+)'", vite)
+    assert f"COPY --from=build /app/{out} /var/www/html/" in (HERE / "Dockerfile").read_text()

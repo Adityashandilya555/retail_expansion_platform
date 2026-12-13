@@ -5,7 +5,9 @@ service account: Operaton's login delay is per user, so an ops typo must not loc
     zm-worker ops-account <person> --client SLUG | --all    (password from OPS_ACCOUNT_PASSWORD)
     zm-worker ops-account <person> --client SLUG | --all --remove
 
-The password is read from the environment for this one run: never printed, logged or stored.
+--remove reaches every engine the registry knows, a suspended or failed client's too: someone who
+left keeps no way in. The password is read from the environment for this one run: never printed,
+logged or stored.
 Runbook: docs/OPS_CONSOLE.md.
 """
 
@@ -31,7 +33,7 @@ MIN_PASSWORD = 12
 
 
 def user_id(person: str) -> str:
-    if not PERSON.fullmatch(person):
+    if not PERSON.fullmatch(person) or person == SERVICE_ACCOUNT:
         raise ValueError(f"'{person}' isn't a person's handle: lowercase letters, digits and -")
     return f"ops-{person}"
 
@@ -76,12 +78,16 @@ def remove(http: httpx.Client, engine: str, service: str, person: str) -> str:
     return "removed"
 
 
-def clients(conn: psycopg.Connection, slugs: list[str] | None) -> list[tuple[str, str | None, Any]]:
-    """(slug, Operaton URL, sealed secrets) of each ready client in `slugs`, or all (None)."""
+def clients(
+    conn: psycopg.Connection, slugs: list[str] | None, removing: bool
+) -> list[tuple[str, str | None, Any]]:
+    """(slug, Operaton URL, sealed secrets) of each ready client in `slugs`, or all (None); to
+    remove an account, of each client that has an engine, whatever its status."""
     return conn.execute(
-        "select slug, operaton_url, secrets from platform.clients where status = 'ready'"
+        "select slug, operaton_url, secrets from platform.clients"
+        " where (status = 'ready' or (%(removing)s and operaton_url is not null))"
         " and (%(all)s or slug = any(%(slugs)s::text[])) order by slug",
-        {"all": slugs is None, "slugs": slugs or []},
+        {"all": slugs is None, "slugs": slugs or [], "removing": removing},
     ).fetchall()
 
 
@@ -94,10 +100,12 @@ def run(
 ) -> list[str]:
     """Ensure (or, without a password, remove) the account on each client; the slugs that
     failed. One failing doesn't stop the others."""
-    rows = clients(conn, slugs)
+    rows = clients(conn, slugs, removing=password is None)
+    if not rows and slugs is None:
+        log.warning("no client has an engine to change")
     failed = sorted(set(slugs or []) - {r[0] for r in rows})
     for slug in failed:
-        log.error("no ready client with this slug", extra={"client": slug})
+        log.error("no such client with an engine to change", extra={"client": slug})
     for slug, engine, box in rows:
         try:
             if not engine:
@@ -127,7 +135,9 @@ def cli(argv: list[str]) -> None:
     parser.add_argument("person", help="the ops person's handle; the user is ops-<person>")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--client", action="append", help="a client slug (repeatable)")
-    target.add_argument("--all", action="store_true", help="every ready client")
+    target.add_argument(
+        "--all", action="store_true", help="every ready client (with --remove: every engine)"
+    )
     parser.add_argument("--remove", action="store_true", help="delete the account instead")
     args = parser.parse_args(argv)
     try:

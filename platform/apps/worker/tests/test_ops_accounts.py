@@ -1,5 +1,6 @@
 """`zm-worker ops-account` (#87): ops-<person> on each ready client's engine, in operaton-admin,
-signed in as the service account and never changing it. Operaton is a respx fake."""
+signed in as the service account and never changing it. Operaton is a respx fake; the real engine
+and registry are in infra/ops-console/tests/test_console.py."""
 
 import json
 import logging
@@ -147,7 +148,7 @@ def test_a_failing_client_doesnt_stop_the_others_and_no_password_is_logged(
     assert PASSWORD not in caplog.text and "***" in caplog.text
 
 
-@pytest.mark.parametrize("person", ["Asha", "zm service", "a" * 41, "-asha", ""])
+@pytest.mark.parametrize("person", ["Asha", "zm service", "zm-service", "a" * 41, "-asha", ""])
 def test_a_handle_that_isnt_one_is_refused(person: str) -> None:
     with pytest.raises(ValueError):
         ops_accounts.user_id(person)

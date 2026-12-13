@@ -3,16 +3,19 @@
 #   OPS_ENGINES  slug=http://host:port pairs, space- or comma-separated, one per client engine
 #   OPS_ALLOW    CIDRs (or addresses) that may reach the console; everyone else gets 403. Required:
 #                the console is for our ops team only and is never left open.
+#   OPS_EDGE     CIDRs of the proxy in front, whose X-Real-IP is the visitor's address. Railway's
+#                edge by default. From any other peer the header is ignored, so nobody can claim an
+#                allowed address, and a wrong OPS_EDGE shuts the console instead of opening it.
 #   PORT         where nginx listens (Railway sets it); 8080 by default
 # Each engine is proxied at /engines/<slug>/engine-rest/ and resolved per request, so an engine
 # that is down or not yet deployed doesn't stop the console. Paths can be moved for tests:
-# CONF_DIR, HTML_DIR, RESOLV_CONF.
+# CONF_DIR, RESOLV_CONF.
 set -eu
 
 CONF_DIR="${CONF_DIR:-/etc/nginx/conf.d}"
-HTML_DIR="${HTML_DIR:-/var/www/html}"
 RESOLV_CONF="${RESOLV_CONF:-/etc/resolv.conf}"
 PORT="${PORT:-8080}"
+OPS_EDGE="${OPS_EDGE:-100.64.0.0/10}"
 
 fail() {
   echo "ops-console: $*" >&2
@@ -20,15 +23,20 @@ fail() {
 }
 
 [ -n "${OPS_ALLOW:-}" ] || fail "set OPS_ALLOW (the CIDRs that may reach the console); it is never left open"
-[ -n "${OPS_ENGINES:-}" ] || fail "set OPS_ENGINES (slug=http://operaton-<slug>.railway.internal:8080, one per client)"
+[ -n "${OPS_ENGINES:-}" ] || fail "set OPS_ENGINES (one slug=origin pair per client engine)"
 case "$PORT" in *[!0-9]*) fail "PORT must be a number, not '$PORT'" ;; esac
 
-allow=""
-for cidr in $(echo "$OPS_ALLOW" | tr ',' ' '); do
-  echo "$cidr" | grep -Eq '^([0-9.]+|[0-9A-Fa-f:]+)(/[0-9]{1,3})?$' || fail "OPS_ALLOW: '$cidr' is not an address or CIDR"
-  allow="$allow    allow $cidr;
-"
-done
+# cidrs NAME VALUE DIRECTIVE: one nginx line per address; a /0 is every address, i.e. no list
+cidrs() {
+  for cidr in $(echo "$2" | tr ',' ' '); do
+    echo "$cidr" | grep -Eq '^([0-9.]+|[0-9A-Fa-f:]+)(/[0-9]{1,3})?$' || fail "$1: '$cidr' is not an address or CIDR"
+    case "$cidr" in */0 | */00 | */000) fail "$1: '$cidr' is every address" ;; esac
+    echo "    $3 $cidr;"
+  done
+}
+allow=$(cidrs OPS_ALLOW "$OPS_ALLOW" allow)
+edge=$(cidrs OPS_EDGE "$OPS_EDGE" set_real_ip_from)
+[ -n "$allow" ] || fail "OPS_ALLOW holds no address"
 
 # Railway's private DNS (IPv6 there) resolves *.railway.internal; nginx needs it named to resolve
 # an engine per request
@@ -42,13 +50,13 @@ seen=" "
 for pair in $(echo "$OPS_ENGINES" | tr ',' ' '); do
   slug="${pair%%=*}"
   origin="${pair#*=}"
-  [ "$slug" != "$pair" ] || fail "OPS_ENGINES: '$pair' is not slug=http://host:port"
+  [ "$slug" != "$pair" ] || fail "OPS_ENGINES: '$pair' is not a slug=origin pair"
   echo "$slug" | grep -Eq '^[a-z0-9][a-z0-9-]{0,62}$' || fail "OPS_ENGINES: '$slug' is not a client slug"
   echo "$origin" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$' || fail "OPS_ENGINES: '$origin' must be http(s)://host[:port], with no path"
   case "$seen" in *" $slug "*) fail "OPS_ENGINES: '$slug' is listed twice" ;; esac
   seen="$seen$slug "
   locations="$locations
-    location /engines/$slug/engine-rest/ {
+    location ^~ /engines/$slug/engine-rest/ {
         set \$engine $origin;
         rewrite ^/engines/$slug/(.*)\$ /\$1 break;
         proxy_pass \$engine;
@@ -60,10 +68,12 @@ for pair in $(echo "$OPS_ENGINES" | tr ',' ' '); do
   backends="$backends${backends:+, }{\"name\": \"$slug\", \"url\": \"/engines/$slug\"}"
 done
 
-mkdir -p "$CONF_DIR" "$HTML_DIR"
+mkdir -p "$CONF_DIR"
 cat > "$CONF_DIR/ops-console.conf" <<CONF
 # written by render.sh at container start (#87); don't edit in the image
+log_format ops '\$remote_addr (via \$realip_remote_addr) [\$time_local] "\$request" \$status';
 server {
+    access_log /dev/stdout ops;
     listen $PORT;
     listen [::]:$PORT;
     resolver $ns valid=30s ipv6=on;
@@ -77,19 +87,24 @@ server {
         return 200 "ok\n";
     }
 
-$allow    deny all;
+    real_ip_header X-Real-IP;
+$edge
+$allow
+    deny all;
 
-    root $HTML_DIR;
+    root /var/www/html;
     location / {
         try_files \$uri \$uri/ /index.html;
     }
-    location = /config.json {
+    location ~ /config\.json\$ {  # neo asks beside the page it is on: /processes/config.json too
+        root $CONF_DIR;
+        try_files /config.json =404;
         expires -1;  # a changed OPS_ENGINES shows on the next load
     }
 $locations}
 CONF
 
-cat > "$HTML_DIR/config.json" <<JSON
+cat > "$CONF_DIR/config.json" <<JSON
 {
   "backends": [$backends],
   "authMode": "basic"
