@@ -10,10 +10,12 @@ keeps counts and status (#47); deep inspection happens here.
 - `platform/infra/ops-console/Dockerfile` builds neo from this fork's `webapps-neo/frontend` (the
   Operaton release the fork is on) and serves it from nginx. Build context: the repo root.
 - At start `render.sh` writes the nginx server and neo's `config.json` from:
-  - `OPS_ENGINES`: `slug=http://operaton-<slug>.railway.internal:8080`, one per client. Each
+  - `OPS_ENGINES`: `slug=operaton-<slug>.railway.internal:8080`, one per client. Each
     becomes a neo backend `/engines/<slug>`, which nginx proxies on the private network
     (`/engines/<slug>/engine-rest/…` → the engine's `/engine-rest/…`). The engines stay private,
     and there is no CORS to open on them.
+  - `OPS_ENGINE_SCHEME`: `http` by default (the engines serve no TLS, and Railway's private network
+    carries the traffic), or `https`.
   - `OPS_ALLOW`: the CIDRs that may reach the console. Everyone else gets 403. Without it, or with
     a `/0`, the container stops.
   - `OPS_EDGE`: the proxy in front of the console, Railway's edge (`100.64.0.0/10`) by default.
@@ -64,8 +66,7 @@ by hand:
    leave **Root Directory empty**: the build needs `webapps-neo/` as well as `platform/`.
 2. Variables:
    - `RAILWAY_DOCKERFILE_PATH` = `platform/infra/ops-console/Dockerfile`;
-   - `OPS_ENGINES`: one pair per ready client, from the registry's `operaton_url` without
-     `/engine-rest`;
+   - `OPS_ENGINES`: one pair per ready client, the host and port of the registry's `operaton_url`;
    - `OPS_ALLOW`: the ops team's public addresses.
 3. Settings → Deploy → Healthcheck Path `/health`. Settings → Build → Watch Paths
    `/platform/infra/ops-console/**` and `/webapps-neo/frontend/**`.

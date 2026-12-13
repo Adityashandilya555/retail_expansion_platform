@@ -11,7 +11,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parents[1]
 SCRIPT = HERE / "render.sh"
-ENGINES = "pilot=http://operaton-pilot.railway.internal:8080 qsr=http://operaton-qsr.railway.internal:8080"
+ENGINES = "pilot=operaton-pilot.railway.internal:8080 qsr=operaton-qsr.railway.internal:8080"
 
 
 def render(
@@ -44,12 +44,20 @@ def test_two_engines_become_two_backends_and_two_proxies(tmp_path: Path) -> None
     assert "listen 9000;" in conf and "resolver [fd12::10] valid=30s ipv6=on;" in conf
     # neo asks `${url}/engine-rest/...`: the proxy strips /engines/<slug> and keeps the rest
     assert "location ^~ /engines/pilot/engine-rest/ {" in conf
-    assert "set $engine http://operaton-pilot.railway.internal:8080;" in conf
+    plain = "http"  # the default scheme on the private network
+    assert f"set $engine {plain}://operaton-pilot.railway.internal:8080;" in conf
     assert "rewrite ^/engines/pilot/(.*)$ /$1 break;" in conf
     assert "allow 203.0.113.0/24;" in conf and "allow 2001:db8::/32;" in conf
     assert conf.index("allow 2001:db8::/32;") < conf.index("deny all;")
     assert "X-Frame-Options DENY" in conf
     assert "set_real_ip_from 100.64.0.0/10;" in conf  # Railway's edge, unless OPS_EDGE says
+
+
+def test_https_engines_when_asked(tmp_path: Path) -> None:
+    done = render(tmp_path, OPS_ENGINES=ENGINES, OPS_ALLOW="10.0.0.0/8", OPS_ENGINE_SCHEME="https")
+    assert done.returncode == 0, done.stderr
+    conf = (tmp_path / "conf" / "ops-console.conf").read_text()
+    assert "set $engine https://operaton-qsr.railway.internal:8080;" in conf
 
 
 def test_an_ipv4_nameserver_is_not_bracketed(tmp_path: Path) -> None:
@@ -63,13 +71,16 @@ def test_an_ipv4_nameserver_is_not_bracketed(tmp_path: Path) -> None:
         ({"OPS_ENGINES": ENGINES}, "set OPS_ALLOW"),
         ({"OPS_ALLOW": "10.0.0.0/8"}, "set OPS_ENGINES"),
         (
-            {"OPS_ENGINES": "bad;slug=http://x:8080", "OPS_ALLOW": "10.0.0.0/8"},
+            {"OPS_ENGINES": "bad;slug=x:8080", "OPS_ALLOW": "10.0.0.0/8"},
             "is not a client slug",
         ),
-        ({"OPS_ENGINES": "pilot=http://x:8080/engine-rest", "OPS_ALLOW": "10.0.0.0/8"}, "no path"),
-        ({"OPS_ENGINES": "pilot", "OPS_ALLOW": "10.0.0.0/8"}, "is not a slug=origin pair"),
         (
-            {"OPS_ENGINES": f"{ENGINES},pilot=http://y:8080", "OPS_ALLOW": "10.0.0.0/8"},
+            {"OPS_ENGINES": "pilot=x:8080/engine-rest", "OPS_ALLOW": "10.0.0.0/8"},
+            "no scheme or path",
+        ),
+        ({"OPS_ENGINES": "pilot", "OPS_ALLOW": "10.0.0.0/8"}, "is not slug=host:port"),
+        (
+            {"OPS_ENGINES": f"{ENGINES},pilot=y:8080", "OPS_ALLOW": "10.0.0.0/8"},
             "listed twice",
         ),
         ({"OPS_ENGINES": ENGINES, "OPS_ALLOW": "all"}, "is not an address or CIDR"),
@@ -78,6 +89,10 @@ def test_an_ipv4_nameserver_is_not_bracketed(tmp_path: Path) -> None:
         (
             {"OPS_ENGINES": ENGINES, "OPS_ALLOW": "10.0.0.0/8", "OPS_EDGE": "0.0.0.0/0"},
             "OPS_EDGE: '0.0.0.0/0' is every address",
+        ),
+        (
+            {"OPS_ENGINES": ENGINES, "OPS_ALLOW": "10.0.0.0/8", "OPS_ENGINE_SCHEME": "ftp"},
+            "http or https",
         ),
         (
             {"OPS_ENGINES": ENGINES, "OPS_ALLOW": "10.0.0.0/8", "PORT": "80;"},

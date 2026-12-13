@@ -53,7 +53,7 @@ def console(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[..., 
     started, clients = [], []
 
     def start(**env: str) -> httpx.Client:
-        settings = {"OPS_ENGINES": "pilot=http://operaton-pilot:8080", "PORT": "9000"} | env
+        settings = {"OPS_ENGINES": "pilot=operaton-pilot:8080", "PORT": "9000"} | env
         flags = [f for k, v in settings.items() for f in ("-e", f"{k}={v}")]
         network = docker("inspect", "-f", networks, pilot)
         box = docker("create", "--network", network, "-p", "127.0.0.1::9000", *flags, NGINX)
