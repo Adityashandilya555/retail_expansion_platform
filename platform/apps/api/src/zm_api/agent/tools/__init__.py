@@ -2946,8 +2946,20 @@ LOOKUP_KEYS = ("source", "show", "fills", "allow_self")
 def _picks_from(a: NewField | FieldChanges) -> Doc:
     """A field's lookup and list options (S3-56) as the draft holds them; unset ones as None."""
     lookup = a.lookup or {}
+    if unknown := sorted(set(lookup) - set(LOOKUP_KEYS)):
+        raise UnprocessableContent(
+            f"Field {a.key}: lookup has unknown keys {unknown}; allowed: {list(LOOKUP_KEYS)}"
+        )
     out: Doc = {k: lookup.get(k) or None for k in LOOKUP_KEYS}
     out["options_from"] = a.options_from or None
+    for k, v in out.items():  # each part's shape, as the schema reads it, before it is written
+        if v is None:
+            continue
+        try:
+            TypeAdapter(FieldDef.model_fields[k].annotation).validate_python(v)
+        except ValidationError as e:
+            msg = e.errors()[0]["msg"]
+            raise UnprocessableContent(f"Field {a.key}: {k} is malformed: {msg}") from e
     return out
 
 
