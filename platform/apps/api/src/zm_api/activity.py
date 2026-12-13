@@ -1,7 +1,7 @@
 """`GET /app/activity` (S3-40): what happened lately across the cases a person may see, for the
 `activity_feed` block. One query over the client's own database: cases started, steps submitted
-and stages finished (`app.wh_v2_stages`, the facts the KPIs use), newest first. As a case's own
-activity, it says what, where, who and when, never a field value."""
+and stages finished, newest first. As a case's own activity, it says what, where, who and when,
+never a field value."""
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -37,25 +37,50 @@ class ActivityOut(BaseModel):
     """Who; null for the system."""
 
 
-_NEWEST = """
+_SEEN = "(cast(:flow as text) is null or c.flow_key = :flow) and (:every or c.code = any(:codes))"
+_NEWEST = f"""
 select c.code, c.flow_key, c.release_version, x.kind, x.what, x.outcome, x.at, u.name
 from (
-  select id as case_id, 'created' as kind, null as what, null as outcome, created_by as by_user,
-    created_at as at from app.cases
+  (select c.id as case_id, 'created' as kind, null as what, null as outcome,
+     c.created_by as by_user, c.created_at as at
+   from app.cases c where {_SEEN}
+   order by c.created_at desc, c.code limit :n)
   union all
-  select case_id, 'submitted', task_def_key, outcome, submitted_by, created_at
-    from app.submissions where status = 'committed'
+  (select s.case_id, 'submitted', s.task_def_key, s.outcome, s.submitted_by, s.created_at
+   from app.submissions s join app.cases c on c.id = s.case_id
+   where s.status = 'committed' and {_SEEN}
+   order by s.created_at desc, c.code limit :n)
   union all
-  select case_id, 'stage_done', stage, null, null, ended_at
-    from app.wh_v2_stages('-infinity') where end_state = 'completed'
+  (select i.case_id, 'stage_done', i.stage, null, null, i.ended_at
+   from app.case_stage_imports i join app.cases c on c.id = i.case_id
+   where i.ended_at is not null and {_SEEN}
+   order by i.ended_at desc, c.code limit :n)
+  union all
+  (select c.id, 'stage_done', substr(a.act_id_, 6), null, null, a.end_time_ at time zone 'UTC'
+   from operaton.act_hi_actinst a
+   join (
+     select id as case_id, process_instance_id as instance_id from app.cases
+     union all
+     select i.case_id, i.instance_id from app.case_instances i
+     where not exists (select 1 from app.cases n where n.process_instance_id = i.instance_id)
+   ) r on r.instance_id = a.root_proc_inst_id_
+   join app.cases c on c.id = r.case_id
+   where a.act_type_ = 'callActivity' and a.act_id_ like 'call\\_%' and a.end_time_ is not null
+     and a.act_inst_state_ is distinct from 2 and not exists (
+       select 1 from operaton.act_hi_varinst v
+       where v.proc_inst_id_ = a.call_proc_inst_id_
+         and v.name_ = substr(a.act_id_, 6) || '_result' and v.text_ = 'rejected'
+     ) and {_SEEN}
+   order by a.end_time_ desc, c.code limit :n)
 ) x
 join app.cases c on c.id = x.case_id
 left join app.users u on u.id = x.by_user
-where (cast(:flow as text) is null or c.flow_key = :flow)
-  and (cast(:every as boolean) or c.code = any(:codes))
 order by x.at desc, x.kind, c.code
 limit :n
 """
+"""Each kind stops at its own newest `:n`, so a home page doesn't read the client's whole history.
+A finished stage is what `app.wh_v2_stages` (the KPIs' facts) calls `completed`, read straight from
+the engine's history: that function builds every run of every case before anything can cut it."""
 
 
 def _items(
