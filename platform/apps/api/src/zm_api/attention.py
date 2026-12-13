@@ -200,7 +200,7 @@ async def retry(ctx: ClientContext, incident_id: str, by: str) -> None:
         await ctx.operaton.retry_job(work)
     else:
         await ctx.operaton.retry_external(work)
-    _log.info("incident %s retried by %s", incident_id, by, extra={"client": ctx.client.slug})
+    _log.info("incident %s retried by %s", incident["id"], by, extra={"client": ctx.client.slug})
 
 
 routes = APIRouter(
