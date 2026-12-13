@@ -274,8 +274,8 @@ function Received({ c }: { c: CaseDetail }) {
 /** Issue 261: a stage waiting to start, or (a rule step's job) a stage continuing; stuck once its
  * job failed every retry. */
 function startingText(s: CaseDetail["starting"][number]): string {
-  if (s.step) return s.stuck ? `${s.step} couldn't run: waiting for the owner` : `Continuing ${s.name}…`;
-  return s.stuck ? `${s.name} couldn't start: waiting for the owner` : `Moving to ${s.name}…`;
+  if (s.step) return s.stuck ? `${s.step} couldn't run: waiting for an admin to retry it` : `Continuing ${s.name}…`;
+  return s.stuck ? `${s.name} couldn't start: waiting for an admin to retry it` : `Moving to ${s.name}…`;
 }
 
 const RESULT = { completed: "completed", rejected: "rejected", withdrawn: "withdrawn" } as const;
