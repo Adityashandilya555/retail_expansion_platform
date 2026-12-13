@@ -44,7 +44,7 @@ export function ActivityFeed({ props }: BlockProps) {
           {feed.data.map((a, i) => (
             <Timeline.Item key={i} role="listitem" title={what(a)}>
               <Text size="sm" c="dimmed">
-                <Anchor component={Link} to={`/app/cases/${encodeURIComponent(a.case_code)}`} size="sm">
+                <Anchor component={Link} to={`/app/cases/${encodeURIComponent(a.case_code)}`} size="sm" underline="always">
                   {a.case_code}
                 </Anchor>
                 {a.by_name && ` · ${a.by_name}`}
