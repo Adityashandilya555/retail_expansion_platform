@@ -3340,7 +3340,7 @@ export interface components {
             /**
              * Starting
              * @description Stages the case is moving to (issue 261): the step before them is done, and the engine starts
-             *     them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for the owner".
+             *     them within seconds. Show "Moving to <name>…"; `stuck`, "waiting for an admin".
              * @default []
              */
             starting: components["schemas"]["StartingOut"][];
@@ -5980,7 +5980,7 @@ export interface components {
             step?: string | null;
             /**
              * Stuck
-             * @description The stage's start (or `step`) failed every retry: it waits for the owner (issue 261).
+             * @description The stage's start (or `step`) failed every retry: it waits for an admin (issue 261).
              * @default false
              */
             stuck: boolean;
