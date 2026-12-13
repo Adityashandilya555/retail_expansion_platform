@@ -2331,12 +2331,12 @@ def test_a_level_is_found_and_renumbered_in_every_rule(held: SimpleNamespace) ->
     uses = tools._department_uses(held.doc, "legal", 2)
     found = {"skip rule of nso_readiness", "rule of stage 'design'", "rule of 'big'"}
     assert found <= set(uses) and "skip rule of nso_comms" not in uses
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    assert "the level of whoever started" in refused(held, "renumber_levels", swap)
     tools._renumber(held.doc, "legal", {2: 3})
     assert [at["level"] for at in tools._rule_levels(held.doc["flows"])].count(3) == 3
     said = refused(held, "remove_department", {"key": "design"})
     assert "Department 'design' is still used by" in said
-    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
-    assert "the level of whoever started" in refused(held, "renumber_levels", swap)
 
 
 def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(
