@@ -3693,7 +3693,10 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
     props = {k: field_schema(k, FieldDef.model_validate(fields[k])) for k in held}
     schema = {"type": "object", "properties": {k: v for k, v in props.items() if v is not None}}
     if errors := [FieldError(**e) for e in submission_errors(schema, held)]:
-        said = f"{errors[0].path.lstrip('/')}: {errors[0].message}"
+        at = errors[0].path.lstrip("/")
+        said = f"{at}: {errors[0].message}"
+        if types[at.split("/")[0]] == "line_items":  # the total itself is an easy mistake
+            said += ' (a list of rows: [{"label": "a", "amount": 1}])'
         raise UnprocessableContent(f"The values don't fit the rule: {said}", errors=errors)
     values = {"initiator_groups": [], **given}
     levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}

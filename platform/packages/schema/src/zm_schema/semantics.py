@@ -1178,9 +1178,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
             return set()
         check_rule(w.when, join(path, "when"), set(doc.fields), set())
+        # the engine wakes a watch for one variable; a list's total and its count are two (#214)
+        tests = {tested(x) for x in leaves(w.when) if isinstance(x, FieldLeaf)}
         read = watched_fields(w)
-        if w.repeat and len(read) != 1:
-            err(join(path, "repeat"), "repeat needs a rule that reads one field")
+        if w.repeat and (len(read) != 1 or len(tests) != 1):
+            msg = "repeat needs a rule that reads one field (of a list, its total or its count)"
+            err(join(path, "repeat"), msg)
         return read
 
     def check_statuses_and_notify(flow: Flow, fp: str) -> set[str]:
