@@ -4005,6 +4005,20 @@ def test_list_tools_and_a_lookup_field(held: SimpleNamespace) -> None:
     assert call(held, "update_list", ARGS["update_list"])["summary"] == "Changed list: Cost centers"
     assert call(held, "update_list", {**ARGS["update_list"], "key": "nope"})["ok"] is False
     assert tools.overview(held.doc)["lists"][0]["label"] == "Cost centers"
+    bad = {**base, "key": "bad_pick", "type": "lookup", "label": "Bad", "options": []}
+    for wrong, why in (
+        ({**lookup, "fill": []}, "unknown keys ['fill']"),  # a typo isn't dropped silently
+        ({**lookup, "source": "cost_centres"}, "source is malformed"),
+        ({**lookup, "fills": [{"to": "city"}]}, "fills is malformed: [0].from: Field required"),
+        # what is wrong with the flow source it is, not with the list source it isn't
+        ({**lookup, "source": {"flow": "f", "status": ["opne"]}}, "malformed: status[0]: Input"),
+        ({**lookup, "allow_self": "no"}, "allow_self is malformed"),  # not written as text
+    ):
+        refused = call(held, "add_field", {**bad, "lookup": wrong})
+        assert refused["ok"] is False and why in refused["summary"], refused
+    city_bad = {**city, "key": "cc_bad", "options_from": {"list": "cost_centres"}}
+    assert "options_from is malformed" in call(held, "add_field", city_bad)["summary"]
+    assert "bad_pick" not in held.doc["fields"] and "cc_bad" not in held.doc["fields"]
 
 
 def test_event_tools_and_a_wait_for_an_event(held: SimpleNamespace) -> None:
