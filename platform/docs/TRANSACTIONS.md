@@ -93,11 +93,17 @@ A step with `integration` is an external task on the topic `zm.<connector>`: `ht
 | Any other answer, or one without an output we need | An incident at once: trying again would change nothing. |
 
 An incident shows under Needs attention, with Retry and, for a client admin, **Do it by hand**: it locks the task (so no
-try runs meanwhile), saves the values as that person's submission (`outcome = by_hand`) and completes the task. A step
-that writes a document can only be retried.
+try runs meanwhile), saves the values as that person's submission (`outcome = by_hand`) and completes the task. They
+take the place of a refusal that never reached the engine; if an earlier try saved values, the person gets a 409 that
+points to Retry. A step that writes a document can only be retried. The case page shows a step the worker does as
+"Continuing <stage>…", and as stuck once it is an incident.
 
 - **The last failure gives its lock back.** `failure` keeps the lock for `retryTimeout`, even at 0 retries; the worker
   sends 0 then, or Retry and Do it by hand would wait a minute.
+- **One slow system.** Clients' passes run side by side (5 at once). After 10 seconds a pass starts no more of its
+  tasks and unlocks them for the next one.
+- **What a text can read.** Every `email` and `pdf_letter` input, and any `{{field}}`: only `required` fields, and no
+  `checklist` or `line_items`. Validation refuses the rest, as the step would fail on every try.
 - **Where it can send.** Only to a connection's URL, which a platform owner sets in the console. The worker refuses a
   name that leads to a private address, connects to the address it checked, and follows no redirect.
 - **The sandbox has no worker.** `simulate_case` answers a connector's step from its script.
