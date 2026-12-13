@@ -41,12 +41,14 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_compiler import process_key
+from zm_compiler.forms import field_schema
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
 from zm_schema.conditions import (
     FieldLeaf,
+    comparable,
     evaluate,
     fields_of,
     leaves,
@@ -56,6 +58,7 @@ from zm_schema.conditions import (
 )
 from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
+from zm_schema.forms import submission_errors
 from zm_schema.models import (
     Approver,
     Condition,
@@ -3674,8 +3677,25 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
             )
             if bad[1]:
                 raise UnprocessableContent(f"Not a rule on '{name}': {bad[1]}")
-    values = {"initiator_groups": [], **a.values}
+            if with_field := getattr(leaf.value, "field", None):
+                other = fields[with_field]["type"]
+                if other not in comparable(f["type"] if key == "field" else "number"):
+                    said = f"'{with_field}' is a {other} field"
+                    raise UnprocessableContent(f"Not a rule on '{name}': {said}")
     types = {k: f["type"] for k, f in fields.items()}
+    given = {k: v for k, v in a.values.items() if v is not None}
+    for k in given.keys() - fields.keys():  # a misspelled field would answer as one not filled
+        if k != "initiator_groups" and "__" not in k and not k.endswith(("_outcome", "_result")):
+            raise UnprocessableContent(f"values: no field '{k}' in the draft")
+    # a value no form could hold (text in a number) would answer "no", as if the rule said so;
+    # a document or a user is only ever tested for being there
+    held = {k: v for k, v in given.items() if types.get(k, "user") not in ("document", "user")}
+    props = {k: field_schema(k, FieldDef.model_validate(fields[k])) for k in held}
+    schema = {"type": "object", "properties": {k: v for k, v in props.items() if v is not None}}
+    if errors := [FieldError(**e) for e in submission_errors(schema, held)]:
+        said = f"{errors[0].path.lstrip('/')}: {errors[0].message}"
+        raise UnprocessableContent(f"The values don't fit the rule: {said}", errors=errors)
+    values = {"initiator_groups": [], **given}
     levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
     why = []
@@ -4430,9 +4450,10 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_routes": Tool(
         "Set where a task leads by rules, after it is submitted: each route jumps to a step that"
-        " already exists in the stage, closes the case or ends the stage; when no rule holds the"
-        " next step follows. Not for a task with decision buttons (set_outcomes says where those"
-        " lead), and steps that run only in some cases are a decision (add_decision).",
+        " already exists in the stage, closes the case or ends the stage, past the task's own"
+        " approval steps if it has any; when no rule holds the next step follows. Not for a task"
+        " with decision buttons (set_outcomes says where those lead), and steps that run only in"
+        " some cases are a decision (add_decision).",
         Routes,
         edit=set_routes,
         summary=lambda a: (

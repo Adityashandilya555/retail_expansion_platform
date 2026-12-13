@@ -20,10 +20,9 @@ from zm_schema.conditions import (
     LIST,
     MAX_DEPTH,
     MAX_LEAVES,
-    NUMBER,
-    TEXT,
     UNREADABLE,
     FieldLeaf,
+    comparable,
     depth_and_leaves,
     fields_of,
     leaves,
@@ -1045,13 +1044,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(path, "value"), problem)
         elif isinstance(c.value, FieldRef):
             other = doc.fields.get(c.value.field)
-            group = next((g for g in (NUMBER, TEXT, {"date"}) if ftype in g), {ftype})
             if other is None:
                 err(join(path, "value.field"), f"unknown field '{c.value.field}'")
             elif rules and c.value.field in unreadable:
                 msg = f"'{c.value.field}' {UNREADABLE_WHY}: rename the field"
                 err(join(path, "value.field"), msg)
-            elif other.type not in group:
+            elif other.type not in comparable(ftype):
                 err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
             elif rules and c.value.field not in before:
                 err(join(path, "value.field"), f"'{c.value.field}' is filled after this point")

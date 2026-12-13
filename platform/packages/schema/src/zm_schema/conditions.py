@@ -301,6 +301,11 @@ def op_problem(c: FieldLeaf, ftype: str) -> tuple[str, str] | None:
     return None
 
 
+def comparable(ftype: str) -> set[str]:
+    """The field types a rule may compare a field of type `ftype` with (a `{field}` value)."""
+    return next((g for g in (NUMBER, TEXT, {"date"}) if ftype in g), {ftype})
+
+
 def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | None:
     """Why `c.value` doesn't suit op `c.op` on a field of type `ftype`, or None. A `{field}`
     value is checked by the caller (it needs the other field). `options` None: a select whose
