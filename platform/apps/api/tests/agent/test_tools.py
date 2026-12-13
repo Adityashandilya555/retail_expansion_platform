@@ -1702,17 +1702,32 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
 
 
-def test_set_approval_chain_keeps_what_it_cannot_say(held: SimpleNamespace) -> None:
-    """#217: allow_self stays; steps it can't write (a condition, a relative approver) refuse."""
+def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
     t = task(held.doc, "fc_send")
     t["approval"] = {"chain": [{"approver": {"department": "bd", "level": 1}}], "allow_self": True}
     assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
     assert task(held.doc, "fc_send")["approval"]["allow_self"] is True
-    task(held.doc, "fc_send")["approval"]["chain"] = [
-        {"approver": {"relative": "initiator", "up": 1}}
+
+
+def test_an_approval_step_takes_a_rule_and_an_approver_the_case_names(
+    held: SimpleNamespace,
+) -> None:
+    one = {"department": None, "level": None, "mode": "one", "of": 1, "k": 1}
+    up, big = {"relative": "initiator", "up": 1}, {"field": "ca_amount", "op": "gt", "value": 5}
+    steps = [{**one, "approver": up}, {**one, "department": "management", "level": 1, "when": big}]
+    args = {**ARGS["set_approval_chain"], "task_id": "fin_ca_entry"}
+    result = call(held, "set_approval_chain", {**args, "chain": steps})
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Approval of fin_ca_entry: 1 level above the initiator → management L1"
+        " when ca_amount is more than 5"
+    )
+    assert task(held.doc, "fin_ca_entry")["approval"]["chain"] == [
+        {"approver": up},
+        {"approver": {"department": "management", "level": 1}, "when": big},
     ]
-    result = call(held, "set_approval_chain", ARGS["set_approval_chain"])
-    assert not result["ok"] and "relative" in str(result), result
+    for bad in (one, {**one, "approver": {"boss": 1}}, {**steps[1], "approver": up}):
+        assert not call(held, "set_approval_chain", {**args, "chain": [bad]})["ok"], bad
 
 
 def test_an_edit_made_on_a_read_older_than_the_draft_is_refused(held: SimpleNamespace) -> None:
@@ -2322,6 +2337,62 @@ def test_add_nav_item_refuses_an_empty_audience_and_defaults_only_null_to_everyo
     assert held.doc["apps"]["nav"][-1]["visible_to"] == ["*"]
 
 
+def test_a_level_is_found_in_a_stages_a_decisions_and_an_approval_steps_rule(
+    held: SimpleNamespace,
+) -> None:
+    senior = {"initiator_at_least": {"department": "legal", "level": 2}}
+    step = {"department": "bd", "level": 2, "when": {"not": senior}}
+    task(held.doc, "nso_comms")["approval"] = {"chain": [step]}
+    stage(held.doc, "design")["run_if"] = {"any": [BIG, senior]}
+    decision = {**DECISION, "branches": [{**DECISION["branches"][0], "when": senior}]}
+    _nso(held.doc).append(copy.deepcopy(decision))
+    uses = tools._department_uses(held.doc, "legal", 2)
+    want = {
+        "approval chain of nso_comms",
+        "a rule, notice or cleanup step of stage 'design'",
+        "a rule, notice or cleanup step of stage 'nso'",
+    }
+    assert want <= set(uses)
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    assert "the level of whoever started" in refused(held, "renumber_levels", swap)
+
+
+def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespace) -> None:
+    """The review of #320: an approver's fallback or region, a flow's policies and notices and
+    who a field may pick stayed on the old number, which is another level after a swap."""
+    bd = {"department": "bd", "level": 2}
+    flow = held.doc["flows"][0]
+    region = {**bd, "region_from": "region"}
+    for tid, approver in (
+        ("nso_comms", {"manager_of": "initiator", "up": 1, "fallback": {**bd}}),
+        ("nso_readiness", region),
+    ):
+        task(held.doc, tid)["approval"] = {"chain": [{"approver": approver}]}
+    flow["repair_by"] = [{**bd}]
+    flow["correct_by"] = [{**bd}]
+    flow["reassign"] = {"by": [{**bd}]}
+    flow["controls"] = {"hold": {"who": [{**bd}]}}
+    flow["escalate_to"] = [{**bd}]
+    flow["notify"] = [{"on": "completed", "to": {**bd}, "channel": "email"}]
+    held.doc["fields"]["picked"] = {"type": "user", "label": "P", "pick_from": {"department": "bd"}}
+    uses = tools._department_uses(held.doc, "bd", 2)
+    assert {
+        "approval chain of nso_comms",
+        "approval chain of nso_readiness",
+        *(
+            f"{k} of flow {flow['key']}"
+            for k in ("repair_by", "correct_by", "reassign", "controls", "escalate_to", "notify")
+        ),
+    } <= set(uses)
+    assert "field picked (who it may pick)" in tools._department_uses(held.doc, "bd", 1)
+    before = [x["level"] for x in tools._level_refs(held.doc) if x["department"] == "bd"]
+    tools._renumber(held.doc, "bd", {1: 2, 2: 1})
+    after = [x["level"] for x in tools._level_refs(held.doc) if x["department"] == "bd"]
+    assert sorted(after) == sorted([2, *({1: 2, 2: 1}.get(n, n) for n in before)])  # the pick's
+    assert flow["repair_by"] == [{"department": "bd", "level": 1}]
+    assert region["level"] == 1 and held.doc["fields"]["picked"]["pick_from"]["level"] == 2
+
+
 def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_department(
     held: SimpleNamespace,
 ) -> None:
@@ -2336,6 +2407,26 @@ def test_renumber_levels_refuses_a_reorder_while_a_threshold_names_the_departmen
     # without the thresholds the same move goes through
     held.doc["apps"]["nav"][3]["visible_to"] = ["legal"]
     del held.doc["forms"]["legal_licensing"]["sections"][0]["hidden_below_level"]
+    assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
+
+
+def test_renumber_levels_refuses_a_reorder_while_a_level_or_above_is_given(
+    held: SimpleNamespace,
+) -> None:
+    """Legal 1 or above is everyone in Legal; swapped, "2 or above" would be one level of them."""
+    swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
+    doc = held.doc
+    performer = task(doc, "nso_comms")["performer"]
+    task(doc, "nso_comms")["performer"] = {"department": "legal", "level": 1, "or_above": True}
+    assert "task nso_comms" in refused(held, "renumber_levels", swap)
+    task(doc, "nso_comms")["performer"] = performer
+    doc["flows"][0]["repair_by"] = [{"department": "legal", "level": 1, "or_above": True}]
+    assert "who starts it or a policy" in refused(held, "renumber_levels", swap)
+    del doc["flows"][0]["repair_by"]
+    pick = {"type": "user", "label": "P", "pick_from": {"department": "legal"}}  # or above, unset
+    doc["fields"]["picked"] = pick
+    assert "field picked" in refused(held, "renumber_levels", swap)
+    pick["pick_from"]["or_above"] = False
     assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
 
 

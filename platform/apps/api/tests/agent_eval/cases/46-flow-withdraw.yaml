@@ -1,0 +1,16 @@
+id: 46-flow-withdraw
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The BD Head may withdraw a store at any time, and has to say why. Nobody else may.
+expect:
+- path: flows[key=store_launch].controls.withdraw.who[department=bd&level=2]
+  count: 1
+- path: flows[key=store_launch].controls.withdraw.who[]
+  count: 1
+- path: flows[key=store_launch].controls.withdraw.reason_required
+  equals: true
+- valid: true
+keep_tasks: true

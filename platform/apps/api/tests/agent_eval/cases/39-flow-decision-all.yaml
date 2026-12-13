@@ -1,0 +1,18 @@
+id: 39-flow-decision-all
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- On the Statutory licences form, ask whether the store sells alcohol and whether it has outdoor
+  seating. Right after the licences are approved, the Legal Executive does "Excise licence" if it
+  sells alcohol and "Pavement permit" if it has outdoor seating. A store can need both, one or
+  neither.
+expect:
+- walk: {flow: launch, fill: {alcohol: true, seating: true}, steps: [^Excise licence, ^Pavement permit], status: ^completed}
+- walk: {flow: launch, fill: {alcohol: true, seating: false}, steps: [^Excise licence], not_steps: [^Pavement permit], status: ^completed}
+- walk: {flow: launch, fill: {alcohol: false, seating: false}, not_steps: [^Excise licence, ^Pavement permit], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

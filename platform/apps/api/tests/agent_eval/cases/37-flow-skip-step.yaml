@@ -1,0 +1,14 @@
+id: 37-flow-skip-step
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Stores under 800 sq ft don't need their layout reviewed. Skip Review layout for them.
+expect:
+- walk: {flow: launch, fill: {carpet: 600}, not_steps: [^Review layout], status: ^completed}
+- walk: {flow: launch, fill: {carpet: 2000}, steps: [^Review layout]}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

@@ -1,0 +1,15 @@
+id: 42-approvals-reject-ends-stage
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- When Legal rejects the licences, the store's case must not close. Only the Statutory licences stage
+  ends, and the Capex budget stage is left out for that store.
+expect:
+- walk: {flow: launch, choose: {'approval.*legal__L2': reject}, steps: [^Review layout], not_steps: [^Capex], status: ^completed}
+- walk: {flow: launch, steps: [^Capex estimate], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

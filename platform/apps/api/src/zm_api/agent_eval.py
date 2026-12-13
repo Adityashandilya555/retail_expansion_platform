@@ -50,6 +50,17 @@ A case:
       - {path: "_tasks[_chain~legal:2]._form_fields[_new=true][type=document]", min: 1}
       - {valid: true}            # the draft passes schema validation
       - {reply: "(?i)publish"}   # the last reply matches (reply_not: must not)
+      - walk:                    # a case of the final draft, run on the sandbox engine
+          flow: requisition      # regex on the flow's key or name
+          fill: {amount: 1500000}      # regex on a field's key or label -> the value it gets (a
+                                       # select: a regex on its option)
+          choose: {finance__L2: reject}    # regex on an open step, as `name [who]` -> its
+                                           # button, the first time
+          late: {finance__L2: P3D}     # the same -> time passes before it is done
+          together: [^Kitchen, ^Sign]  # open at one moment, all of them
+          steps: ["finance__L3"]       # each matches a step done, as `name [who] -> outcome`
+          not_steps: [management]      # none matches one
+          status: ^closed              # the case ends so (completed, closed:<stage>, withdrawn)
     forbid: [remove_task]        # no change logged by these tools
     keep_tasks: true             # every step of the start draft is still there at the end, by
                                  # id, whichever tool might have dropped it (blocks, lanes, stages)
@@ -87,13 +98,15 @@ import yaml
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import settings, templates
+from zm_api import sandbox, settings, templates
 from zm_api.agent import loop, tools
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.drafts import validate
+from zm_api.operaton import OperatonClient
 from zm_api.sources import PlatformSources
+from zm_compiler import compile as compile_release
 from zm_schema import approvals as policy
-from zm_schema import flat_stages
+from zm_schema import flat_stages, migrate
 from zm_schema.blocks import steps_in, tasks_in
 
 Doc = dict[str, Any]
@@ -101,7 +114,9 @@ CASES = Path(__file__).parents[2] / "tests" / "agent_eval" / "cases"
 PASS_RATE = 0.9
 SERVER = "zmatrix"
 AREAS = {"org", "flow", "approvals", "forms", "ui", "templates", "change_requests", "limits"}
-CHECKS = {"path", "valid", "reply", "reply_not"}
+CHECKS = {"path", "valid", "reply", "reply_not", "walk"}
+WALK = {"flow", "fill", "choose", "late", "together", "steps", "not_steps", "status"}
+MAX_WALK = 40  # moves of a walked case: a loop the draft never leaves ends here
 OPS = {"count", "min", "max", "equals", "contains", "absent"}
 LOCAL = {"localhost", "127.0.0.1", "::1"}
 LOCAL_VAULTS = {  # each local client's vault, as scripts/reset_local.py has them
@@ -176,6 +191,9 @@ def load_case(path: Path) -> Case:
         for key in ("reply", "reply_not"):
             if key in check:
                 re.compile(check[key])
+        if "walk" in check:
+            assert "flow" in check["walk"] and not set(check["walk"]) - WALK, f"{where}: {check}"
+            assert len(check["walk"]) > 1, f"{where}: {check}"
     return case
 
 
@@ -375,6 +393,8 @@ def grade(case: Case, start: Doc, outcome: Outcome) -> list[str]:
             errors = validate(outcome.doc)
             why = f"{len(errors)} errors: {errors[0].message}" if errors else None
             label = "valid"
+        elif "walk" in check:  # `walks` runs them: they need the sandbox
+            continue
         elif "reply" in check:
             why = None if re.search(check["reply"], outcome.reply) else "reply doesn't match"
             label = f"reply ~ {check['reply']}"
@@ -389,6 +409,98 @@ def grade(case: Case, start: Doc, outcome: Outcome) -> list[str]:
         failures.append(f"steps removed: {', '.join(gone)}")
     if case.unchanged and (outcome.tools or outcome.doc != start):
         failures.append(f"changed the draft ({len(outcome.tools)} changes)")
+    return failures
+
+
+def _match(patterns: Doc, *names: str) -> str | None:
+    """The first of `patterns` (a mapping's regexes) that one of `names` matches."""
+    return next((p for p in patterns if any(re.search(p, n, re.I) for n in names)), None)
+
+
+def _picked(wanted: Any, options: list[Doc]) -> Any:
+    """`wanted` as one of `options`' ids, when it is a regex one matches; else as it is."""
+    found = (o["id"] for o in options if _match({str(wanted): 0}, o["id"], o.get("label", "")))
+    return next(found, wanted)
+
+
+def _seen(step: sandbox.Traced) -> str:
+    return f"{step.name} [{', '.join(step.groups)}]"
+
+
+async def walk(
+    engine: OperatonClient, doc: Doc, spec: Doc
+) -> tuple[sandbox.Trace, list[list[str]]]:
+    """Runs a case of `doc` by `spec` to its end; what was open at each move too. The agent names
+    the steps, so the script is found as it goes: each time the first open step is added and the
+    case is run again.
+    ponytail: a run per step, under a second each; `simulate` with a callback if that hurts."""
+    model = migrate(doc)
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile_release(model, "eval")
+    found = [f for f in workflow["flows"] if _match({spec["flow"]: 0}, f["key"], f["name"])]
+    if not found:
+        raise ValueError("no such flow")
+    flow, opened = found[0], list[list[str]]()
+    values = {
+        key: _picked(spec["fill"][p], f.get("options") or [])
+        for key, f in workflow["fields"].items()
+        if (p := _match(spec.get("fill", {}), key, f["label"])) is not None
+    }
+    outcomes = {t["id"]: t.get("outcomes") or [] for _, t in tools._tasks(workflow)}
+    choose, late = dict(spec.get("choose", {})), dict(spec.get("late", {}))
+    steps: list[sandbox.ScriptStep] = []
+    for _ in range(MAX_WALK):
+        script = sandbox.Script(start=values, initiator_groups=[], steps=steps)
+        trace = await sandbox.simulate(engine, "eval", workflow, release, flow["key"], script)
+        if not trace.open_tasks:
+            return trace, opened
+        opened.append([_seen(t) for t in trace.open_tasks])
+        step = trace.open_tasks[0]
+        if (p := _match(late, _seen(step))) is not None:
+            steps.append(sandbox.ScriptStep(advance=late.pop(p)))
+            continue  # who has it may change: look again
+        p = _match(choose, _seen(step))
+        outcome = None if p is None else _picked(choose.pop(p), outcomes.get(step.task, []))
+        steps.append(sandbox.ScriptStep(task=step.task, values=values, outcome=outcome))
+    raise ValueError(f"the case isn't over after {MAX_WALK} moves")
+
+
+def _walked(spec: Doc, trace: sandbox.Trace, opened: list[list[str]]) -> str | None:
+    """Why `trace` isn't the case `spec` expects."""
+    done = [f"{_seen(s)} -> {s.outcome}" for s in trace.steps]
+    together = spec.get("together", [])
+    if not any(all(any(re.search(t, o, re.I) for o in now) for t in together) for now in opened):
+        return f"never open together: {', '.join(together)}"
+    for want in spec.get("steps", []):
+        if not any(re.search(want, d, re.I) for d in done):
+            return f"no step matches {want}: {'; '.join(done)}"
+    for bad in spec.get("not_steps", []):
+        if got := next((d for d in done if re.search(bad, d, re.I)), None):
+            return f"a step matches {bad}: {got}"
+    if "status" in spec and not re.search(spec["status"], trace.case_status or ""):
+        return f"ended {trace.case_status}"
+    return None
+
+
+async def walks(case: Case, doc: Doc) -> list[str]:
+    """Why the case's `walk` checks fail on `doc`."""
+    specs = [c["walk"] for c in case.expect if "walk" in c]
+    if not specs:
+        return []
+    engine = sandbox.client()
+    if engine is None:
+        return ["walk: no sandbox engine (SANDBOX_OPERATON_URL)"]
+    failures = []
+    try:
+        for spec in specs:
+            try:
+                why = _walked(spec, *await walk(engine, doc, spec))
+            except Exception as e:  # no such flow, a draft that doesn't compile, the engine's no
+                why = repr(e)
+            if why:
+                failures.append(f"walk {spec['flow']} {json.dumps(spec.get('fill', {}))}: {why}")
+    finally:
+        await engine.aclose()
     return failures
 
 
@@ -651,7 +763,7 @@ async def run_case(case: Case, vault: Vault, driver: Driver, slug: str) -> Resul
         return Result(case, [], talk.cost, talk.tokens, error=talk.error)
     doc, used = await vault.read(after)
     try:
-        failures = grade(case, start, Outcome(doc, used, talk.reply))
+        failures = grade(case, start, Outcome(doc, used, talk.reply)) + await walks(case, doc)
     except Exception as e:  # a draft of a shape the checks don't expect fails this case only
         return Result(case, [], talk.cost, talk.tokens, error=f"grading: {e!r}")
     return Result(case, failures, talk.cost, talk.tokens)

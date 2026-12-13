@@ -1,0 +1,15 @@
+id: 41-flow-stage-only-if
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- A drive-thru store comes with a ready layout from the franchisor. Leave out the whole Store design
+  stage for those.
+expect:
+- walk: {flow: launch, fill: {drive: true}, not_steps: [layout], steps: [^Capex estimate], status: ^completed}
+- walk: {flow: launch, fill: {drive: false}, steps: [^Store layout, ^Review layout]}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

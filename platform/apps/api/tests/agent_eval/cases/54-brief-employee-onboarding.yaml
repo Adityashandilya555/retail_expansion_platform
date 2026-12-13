@@ -1,0 +1,24 @@
+id: 54-brief-employee-onboarding
+area: flow
+mode: configure
+start:
+  template: blank
+turns:
+- |-
+  Keep the blank template and set up employee onboarding on it.
+  Departments: HR (HR Executive, HR Manager), IT (IT Executive), Facilities (Facilities Executive).
+  An HR Executive starts a case, which we call a Joiner, coded EMP-0001, with the person's name, the
+  joining date and whether they need a laptop.
+  1. Offer, by HR: the HR Executive uploads the signed offer letter (PDF) and the HR Manager approves it. A
+  reject closes the case.
+  2. Set up, by HR, three things at the same time: the IT Executive does "Create accounts" and then, only
+  for someone who needs one, "Hand over laptop"; the HR Executive does "Open payroll record"; the
+  Facilities Executive does "Prepare desk".
+  3. First day, by HR: when all of that is done, the HR Manager does "Confirm joining".
+  No deadlines. Nobody withdraws or holds a case, and the usual notifications are fine.
+- Yes, that's right. Build it, and remove what the blank template had that we don't need.
+expect:
+- walk: {flow: onboard, fill: {laptop: true}, together: [^Create accounts, ^Open payroll, ^Prepare desk], steps: ['^Hand over laptop.*it\w*__L1', '^Prepare desk.*fac\w*__L1', '^Confirm joining.*hr\w*__L2'], status: ^completed}
+- walk: {flow: onboard, fill: {laptop: false}, not_steps: [^Hand over laptop], steps: [^Confirm joining], status: ^completed}
+- walk: {flow: onboard, choose: {'hr\w*__L2': reject}, not_steps: [^Create accounts], status: ^closed}
+- valid: true

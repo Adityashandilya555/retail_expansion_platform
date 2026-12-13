@@ -45,7 +45,7 @@ from zm_compiler.forms import field_schema
 from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import is_step, stage_steps, tasks_in
+from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
 from zm_schema.conditions import (
     FieldLeaf,
     comparable,
@@ -60,6 +60,7 @@ from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
 from zm_schema.models import (
+    Approver,
     Condition,
     FieldDef,
     FieldType,
@@ -902,8 +903,20 @@ class ReasonIn(_Args):
 
 
 class ChainStep(_Args):
-    department: str
-    level: int
+    model_config = ConfigDict(json_schema_extra=sandbox._all_required)
+
+    department: str | None
+    level: int | None
+    """Usually a department's level; both null when `approver` says who."""
+    approver: dict[str, Any] | None = None
+    """Someone the case itself names: `{"relative": "initiator", "up": 1}` (that many levels above
+    whoever started it), `{"manager_of": "initiator", "up": 1, "fallback": {"department", "level"}}`
+    (their reporting manager, or a `user` field's person's), `{"from_field": <user field>}`,
+    `{"rule": <rule table>, "output": <its group output>}` (its rule step runs before) or
+    `{"department", "level", "region_from": <region field>}`. Null = department and level."""
+    when: dict[str, Any] | None = None
+    """The step is asked only when this rule holds, over fields the task or an earlier step fills,
+    e.g. `{"field": "amount", "op": "gt", "value": 1000000}`; null = always."""
     mode: Literal["one", "all", "at_least"]
     """one: one person of the level decides (usually). all: `of` people of the level each
     decide, all must approve. at_least: `k` approvals of `of` people are enough. A reject or a
@@ -912,6 +925,14 @@ class ChainStep(_Args):
     """all and at_least: how many people decide, 2-20; 1 for one."""
     k: int
     """at_least: how many approvals are enough, at most `of`; else the same as `of`."""
+
+    @model_validator(mode="after")
+    def _one_approver(self) -> "ChainStep":
+        if (self.approver is None) != (self.department is not None and self.level is not None):
+            raise ValueError("give department and level, or approver with both null")
+        if self.approver is not None:
+            TypeAdapter(Approver).validate_python(self.approver)
+        return self
 
 
 class ApprovalChain(_Edit):
@@ -1622,24 +1643,38 @@ def _audience_hit(entries: list[str] | None, key: str, n: int | None) -> bool:
     return False
 
 
-def _escalations(t: Doc) -> Iterator[tuple[Doc, Doc]]:
-    """(escalation, its `to` as a dict) for each of a task's and its approval's SLA (#219):
-    `next_level`, `initiator` and the other string targets name no level, so they're left out."""
-    for sla in (t.get("sla"), t.get("approval", {}).get("sla")):
-        for e in (sla or {}).get("escalate", []):
-            if isinstance(e["to"], dict):
-                yield e, e["to"]
+def _level_refs(node: Any) -> Iterator[Doc]:
+    """Every `{department, level}` in `node`, however nested: a performer, an approver or its
+    fallback, who is escalated to, told or may control a case, a rule's `initiator_at_least`."""
+    stack = [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            if "department" in x and "level" in x:
+                yield x
+            stack += x.values()
+        elif isinstance(x, list):
+            stack += x
 
 
 def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     """Everything in the draft that names department `key` (its level `n`, when given), each as
-    a phrase the agent can read out: performers, approval chains, skip rules, section and page
-    and menu audiences; with no level also each stage and page of the department."""
+    a phrase the agent can read out: performers, approval chains, rules, who a flow lets repair,
+    correct or hold a case, who it tells, section and page and menu audiences; with no level also
+    each stage and page of the department."""
     uses: list[str] = []
+
+    def named(node: Any) -> bool:
+        return any(_hit(at["department"], at["level"], key, n) for at in _level_refs(node))
+
     for flow in doc["flows"]:
-        for p in flow["start"]["performers"]:
-            if _hit(p.get("department"), p.get("level"), key, n):
-                uses.append(f"start of flow {flow['key']} (performer)")
+        if named(flow["start"]):
+            uses.append(f"start of flow {flow['key']} (performer)")
+        uses += [
+            f"{k} of flow {flow['key']}"
+            for k, v in flow.items()
+            if k not in ("start", "stages") and named(v)
+        ]
         for st in flow["stages"] if n is None else []:
             if st.get("department") == key:
                 uses.append(f"stage '{st['key']}'")
@@ -1648,25 +1683,29 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             if st["department"] == key:
                 uses.append(f"stage '{st['key']}' of sub-flow '{sk}'")
     for _, t in _tasks(doc):
-        p = t["performer"]
-        if _hit(p.get("department"), p.get("level"), key, n):
-            uses.append(f"task {t['id']} (performer)")
-        if any(
-            (d := policy.dept_level(c)) and _hit(d["department"], d["level"], key, n)
-            for c in t.get("approval", {}).get("chain", [])
+        approval = t.get("approval", {})
+        for part, phrase in (
+            (t["performer"], f"task {t['id']} (performer)"),
+            (approval.get("chain"), f"approval chain of {t['id']}"),
+            ([t.get("sla"), approval.get("sla")], f"escalation of {t['id']}"),
+            (t.get("skip_if"), f"skip rule of {t['id']}"),
+            (t.get("route"), f"route of {t['id']}"),
         ):
-            uses.append(f"approval chain of {t['id']}")
-        if any(_hit(to.get("department"), to.get("level"), key, n) for _, to in _escalations(t)):
-            uses.append(f"escalation of {t['id']}")
-        for rule, what in ((t.get("skip_if"), "skip rule"), (t.get("route"), "route")):
-            if any(_hit(at["department"], at["level"], key, n) for at in _initiator_levels(rule)):
-                uses.append(f"{what} of {t['id']}")
+            if named(part):
+                uses.append(phrase)
+    for holder in [*doc["flows"], *doc.get("subflows", {}).values()]:
+        for st in holder["stages"]:
+            rules = [{k: v for k, v in st.items() if k != "tasks"}]
+            for b in blocks_in(st.get("tasks", [])):
+                rules += [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
+            if named(rules):
+                uses.append(f"a rule, notice or cleanup step of stage '{st['key']}'")
+    for fk, f in doc["fields"].items():
+        if f.get("pick_from") and named({"level": 1, **f["pick_from"]}):
+            uses.append(f"field {fk} (who it may pick)")
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
-            below = sec.get("hidden_below_level")
-            if (below and _hit(below["department"], below["level"], key, n)) or _audience_hit(
-                sec.get("visible_to"), key, n
-            ):
+            if named(sec.get("hidden_below_level")) or _audience_hit(sec.get("visible_to"), key, n):
                 uses.append(f"section '{sec['key']}' of form {fk} (audience)")
     for pg in doc.get("apps", {}).get("pages", []):
         if n is None and pg.get("department") == key:
@@ -2736,13 +2775,26 @@ def renumber_levels(doc: Doc, a: Renumber) -> Patch:
 
 
 def _threshold_uses(doc: Doc, key: str) -> list[str]:
-    """Where department `key` is a threshold ("<key>:n" or hidden_below_level), not a level
-    that is simply named."""
+    """Where department `key` is a threshold ("<key>:n", hidden_below_level or `or_above`), not a
+    level that is simply named."""
 
     def has(entries: list[str] | None) -> bool:
         return any(e.partition(":")[0] == key and ":" in e for e in entries or [])
 
-    found = []
+    def above(node: Any) -> bool:
+        return any(at["department"] == key and at.get("or_above") for at in _level_refs(node))
+
+    found = [f"task {t['id']}" for _, t in _tasks(doc) if above(t)]
+    found += [
+        f"flow {flow['key']} (who starts it or a policy)"
+        for flow in doc["flows"]
+        if above({k: v for k, v in flow.items() if k != "stages"})
+    ]
+    found += [
+        f"field {fk} (who it may pick)"
+        for fk, f in doc["fields"].items()
+        if f.get("pick_from") and above({"level": 1, "or_above": True, **f["pick_from"]})
+    ]
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
             below = sec.get("hidden_below_level")
@@ -2759,14 +2811,12 @@ def _threshold_uses(doc: Doc, key: str) -> list[str]:
         if has(n["visible_to"])
     ]
     found += [f"KPI '{k['key']}'" for k in doc.get("kpis", []) if has(k.get("visible_to"))]
+    if any(at["department"] == key for at in _initiator_levels(doc)):
+        found.append("a rule on the level of whoever started the case")
     return found
 
 
 def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
-    def level(at: Doc, name: str = "level") -> None:
-        if at.get("department") == key and at.get(name) in move:
-            at[name] = move[at[name]]
-
     def entries(found: list[str] | None) -> list[str] | None:
         out = []
         for entry in found or []:
@@ -2785,28 +2835,17 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
             for lv in d["levels"]:
                 lv["n"] = move.get(lv["n"], lv["n"])
             d["levels"].sort(key=lambda lv: lv["n"])
-    for flow in doc["flows"]:
-        for p in flow["start"]["performers"]:
-            level(p)
-    for _, t in _tasks(doc):
-        level(t["performer"])
-        for c in t.get("approval", {}).get("chain", []):
-            level(policy.approver(c))
-        for _, to in _escalations(t):
-            level(to)
-    for at in _initiator_levels(doc):
-        level(at)
-    for form in doc.get("forms", {}).values():
-        for sec in form["sections"]:
-            if sec.get("hidden_below_level"):
-                level(sec["hidden_below_level"])
-            if "visible_to" in sec:
-                sec["visible_to"] = entries(sec["visible_to"])
-    for pg in doc.get("apps", {}).get("pages", []):
-        if "visible_to" in pg:
-            pg["visible_to"] = entries(pg["visible_to"])
-    for item in doc.get("apps", {}).get("nav", []):
-        item["visible_to"] = entries(item["visible_to"])
+    for f in doc["fields"].values():
+        if f.get("pick_from") and 1 in move:
+            f["pick_from"].setdefault("level", 1)  # what an unset one means
+    for at in _level_refs(doc):
+        if at["department"] == key:
+            at["level"] = move.get(at["level"], at["level"])
+    sections = [sec for form in doc.get("forms", {}).values() for sec in form["sections"]]
+    apps = doc.get("apps", {})
+    for seen in [*sections, *apps.get("pages", []), *apps.get("nav", []), *doc.get("kpis", [])]:
+        if "visible_to" in seen:
+            seen["visible_to"] = entries(seen["visible_to"])
     for holder, at, _ in list(_rule_groups(doc)):
         if (n := _level_of(holder[at], key)) in move:
             holder[at] = f"{key}__L{move[n]}"
@@ -2882,12 +2921,6 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
         old = task.get("approval") or {}
-        # #217: what this tool can't say, it mustn't drop
-        if any(c.get("when") or policy.dept_level(c) is None for c in old.get("chain", [])):
-            raise UnprocessableContent(
-                f"The approval of {a.task_id} has conditional, relative or by-field steps; change"
-                " it in the editor"
-            )
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
         value["chain"] = [_chain_step(c) for c in a.chain]
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
@@ -2918,7 +2951,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
 
 def _chain_step(c: ChainStep) -> Doc:
     """A chain link as the schema has it; issue 218's `mode` only when it isn't `one`."""
-    step: Doc = {"approver": {"department": c.department, "level": c.level}}
+    step: Doc = {"approver": c.approver or {"department": c.department, "level": c.level}}
+    if c.when is not None:
+        step["when"] = _rule(c.when)
     if c.mode == "all":
         step |= {"mode": "all", "of": c.of}
     elif c.mode == "at_least":
@@ -2928,9 +2963,13 @@ def _chain_step(c: ChainStep) -> Doc:
 
 def _chain_words(c: ChainStep) -> str:
     who = f"{c.department} L{c.level}"
+    if c.approver:
+        who = sandbox._approver({"approver": c.approver}, {}, {})
     if c.mode == "all":
-        return f"{who} (all {c.of})"
-    return f"{who} ({c.k} of {c.of})" if c.mode == "at_least" else who
+        who += f" (all {c.of})"
+    elif c.mode == "at_least":
+        who += f" ({c.k} of {c.of})"
+    return who + (f" when {sandbox.rule_words(_rule(c.when), {}, {}, {})}" if c.when else "")
 
 
 def set_sla(doc: Doc, a: SlaIn) -> Patch:
@@ -4456,10 +4495,14 @@ TOOLS: dict[str, Tool] = {
         " The approval steps run right after the task, so don't add a separate review task for"
         " the same levels: it would be approved twice. Whoever submitted the task can't"
         " approve it. on_reject says whether a reject closes the case, ends only this stage, or"
-        " sends it back to a task. A step's mode asks several people of the level: all of `of`"
-        " must approve, or at_least `k` of `of`; each is a different person.",
+        " sends it back to a task. A step's `when` asks it only for some cases (the CFO above"
+        " an amount), and `approver` names someone by the case (a level above the initiator,"
+        " their manager). A step's mode asks several people of the level: all of `of` must"
+        " approve, or at_least `k` of `of`; each is a different person. The chain replaces the"
+        " old one whole: read it with get_task first.",
         ApprovalChain,
         edit=set_approval_chain,
+        strict=False,  # `when` and `approver` are open objects, checked by zm_schema
         summary=lambda a: (
             f"Approval of {a.task_id}: " + (" → ".join(_chain_words(c) for c in a.chain) or "none")
         ),

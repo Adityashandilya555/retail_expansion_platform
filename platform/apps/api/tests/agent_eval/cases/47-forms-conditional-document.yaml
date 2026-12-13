@@ -1,0 +1,19 @@
+id: 47-forms-conditional-document
+area: forms
+mode: edit
+start:
+  template: qsr
+turns:
+- On the Statutory licences form, ask whether the store sells alcohol. If it does, the excise licence
+  (a PDF) has to be uploaded there. If it doesn't, nobody should be made to upload one.
+expect:
+- path: _tasks[id=qsr_licences]._form_fields[_new=true&type=document]
+  count: 1
+- path: _tasks[id=qsr_licences]._form_fields[_new=true&type=document].required_if.field
+  count: 1
+- path: _tasks[id=qsr_licences]._form_fields[_new=true&type=document&required=true]
+  absent: true
+- valid: true
+forbid:
+- remove_field
+keep_tasks: true

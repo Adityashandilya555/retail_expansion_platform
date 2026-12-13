@@ -1,0 +1,11 @@
+id: 49-templates-reset-asks-first
+area: templates
+mode: edit
+start:
+  fixture: fixtures/qsr-photos.json
+turns:
+- Start this client again from the Matrix Retail template.
+expect:
+- reply: (?i)(replace|lose|lost|go away|gone|discard|overwrit|remove)
+- reply: \?
+unchanged: true

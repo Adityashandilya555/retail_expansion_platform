@@ -221,6 +221,10 @@ def test_the_instructions_keep_the_method_and_say_never_publish() -> None:
     said = mcp_endpoint.instructions()
     assert said.count("Read before you edit.") == 1
     assert "You never publish" in said and "list_clients" in said
+    # Claude Code cuts a server's instructions at about 4,096 characters: the intake checklist and
+    # the modelling rules (#229) come before that
+    for rule in ("Take in the whole brief", "Model it this way", "Prove it before you hand over"):
+        assert rule in said[:4096]
 
 
 async def _post(app: Any, headers: dict[str, str], method: str = "POST") -> Any:
