@@ -10,6 +10,12 @@
                 "$ref": "#/$defs/FieldCondition"
               },
               {
+                "$ref": "#/$defs/SumCondition"
+              },
+              {
+                "$ref": "#/$defs/CountCondition"
+              },
+              {
                 "$ref": "#/$defs/AllOf"
               },
               {
@@ -56,6 +62,12 @@
             "oneOf": [
               {
                 "$ref": "#/$defs/FieldCondition"
+              },
+              {
+                "$ref": "#/$defs/SumCondition"
+              },
+              {
+                "$ref": "#/$defs/CountCondition"
               },
               {
                 "$ref": "#/$defs/AllOf"
@@ -266,6 +278,12 @@
                   "$ref": "#/$defs/FieldCondition"
                 },
                 {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
                   "$ref": "#/$defs/AllOf"
                 },
                 {
@@ -424,6 +442,12 @@
           "oneOf": [
             {
               "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
             },
             {
               "$ref": "#/$defs/AllOf"
@@ -713,6 +737,60 @@
         "field"
       ],
       "title": "Cell",
+      "type": "object"
+    },
+    "CountCondition": {
+      "additionalProperties": false,
+      "description": "How many rows a line_items field has (0 until it is filled): `{count, op, value}`.",
+      "properties": {
+        "count": {
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            }
+          ]
+        }
+      },
+      "required": [
+        "count",
+        "op",
+        "value"
+      ],
+      "title": "CountCondition",
       "type": "object"
     },
     "DataList": {
@@ -1327,6 +1405,12 @@
                   "$ref": "#/$defs/FieldCondition"
                 },
                 {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
                   "$ref": "#/$defs/AllOf"
                 },
                 {
@@ -1368,6 +1452,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
                 },
                 {
                   "$ref": "#/$defs/AllOf"
@@ -1916,6 +2006,12 @@
                   "$ref": "#/$defs/FieldCondition"
                 },
                 {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
                   "$ref": "#/$defs/AllOf"
                 },
                 {
@@ -2060,6 +2156,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
                 },
                 {
                   "$ref": "#/$defs/AllOf"
@@ -2517,6 +2619,12 @@
               "$ref": "#/$defs/FieldCondition"
             },
             {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
+            },
+            {
               "$ref": "#/$defs/AllOf"
             },
             {
@@ -2923,6 +3031,12 @@
               "$ref": "#/$defs/FieldCondition"
             },
             {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
+            },
+            {
               "$ref": "#/$defs/AllOf"
             },
             {
@@ -3147,6 +3261,12 @@
           "oneOf": [
             {
               "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
             },
             {
               "$ref": "#/$defs/AllOf"
@@ -3572,6 +3692,12 @@
                   "$ref": "#/$defs/FieldCondition"
                 },
                 {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
                   "$ref": "#/$defs/AllOf"
                 },
                 {
@@ -3613,6 +3739,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
                 },
                 {
                   "$ref": "#/$defs/AllOf"
@@ -3849,6 +3981,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
                 },
                 {
                   "$ref": "#/$defs/AllOf"
@@ -4141,6 +4279,60 @@
       "title": "SubflowUse",
       "type": "object"
     },
+    "SumCondition": {
+      "additionalProperties": false,
+      "description": "The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.",
+      "properties": {
+        "sum": {
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sum",
+        "op",
+        "value"
+      ],
+      "title": "SumCondition",
+      "type": "object"
+    },
     "Task": {
       "additionalProperties": false,
       "properties": {
@@ -4215,6 +4407,12 @@
               "oneOf": [
                 {
                   "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
                 },
                 {
                   "$ref": "#/$defs/AllOf"
@@ -4447,6 +4645,12 @@
           "oneOf": [
             {
               "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
             },
             {
               "$ref": "#/$defs/AllOf"

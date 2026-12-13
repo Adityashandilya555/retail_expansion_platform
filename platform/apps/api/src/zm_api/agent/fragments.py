@@ -68,13 +68,13 @@ def _idents(rule: Any) -> list[str]:
 
 def _rule_fields(rule: Any) -> list[str]:
     """The fields a rule reads: the identifiers of a JUEL one (a formula, a v1 rule), or of a
-    typed `Condition` its `{field}` leaves, a `{field}` value and a `legacy` rule's, nested in
-    all/any/not."""
+    typed `Condition` its `{field}`, `{sum}` and `{count}` leaves, a `{field}` value and a
+    `legacy` rule's, nested in all/any/not."""
     if isinstance(rule, str):
         return _idents(rule)
     if not isinstance(rule, dict):
         return []
-    out = [rule["field"]] if isinstance(rule.get("field"), str) else []
+    out = [rule[k] for k in ("field", "sum", "count") if isinstance(rule.get(k), str)]
     for c in [*(rule.get("all") or []), *(rule.get("any") or []), rule.get("not")]:
         out += _rule_fields(c)
     if isinstance(rule.get("value"), dict):
@@ -92,8 +92,9 @@ def _sub(rule: Any, fields: dict[str, str], tasks: dict[str, str] | None = None)
     if not isinstance(rule, dict):
         return rule
     out = dict(rule)
-    if isinstance(out.get("field"), str):
-        out["field"] = fields.get(out["field"], out["field"])
+    for key in ("field", "sum", "count"):
+        if isinstance(out.get(key), str):
+            out[key] = fields.get(out[key], out[key])
     if tasks and isinstance(out.get("outcome"), dict):
         task = out["outcome"].get("task")
         out["outcome"] = {**out["outcome"], "task": tasks.get(task, task)}
@@ -308,9 +309,9 @@ def _rename_task(t: Doc, m: _Maps) -> None:
         t.pop("show")
     _rename_performer(t["performer"], m)
     if t.get("skip_if") is not None:
-        t["skip_if"] = _sub(t["skip_if"], m.fields)
+        t["skip_if"] = _sub(t["skip_if"], m.fields, m.tasks)
     for r in t.get("route", []):
-        r["when"] = _sub(r["when"], m.fields)
+        r["when"] = _sub(r["when"], m.fields, m.tasks)
         r["to"] = m.tasks.get(r["to"], r["to"])
     for o in t.get("outcomes", []):
         if o.get("to") is not None:

@@ -52,13 +52,12 @@ from zm_schema import forms as form_rules
 from zm_schema.blocks import (
     blocks_in,
     count_var,
-    for_each_count,
     for_each_items,
     stage_steps,
     steps_in,
     tasks_in,
 )
-from zm_schema.conditions import engine_value
+from zm_schema.conditions import engine_value, rows_value, rows_vars
 from zm_schema.groups import region_group
 
 _log = logging.getLogger("zm_api.tasks")
@@ -736,6 +735,12 @@ def encodes_lists(workflow: Mapping[str, Any]) -> bool:
 
 
 def count_names(workflow: Mapping[str, Any]) -> set[str]:
+    """The routing names sent from a list field's value: every for-each's item count, and what
+    the flows' `{count}` and `{sum}` rules (#214) read, `<field>_count` and `<field>_sum`."""
+    return for_each_names(workflow) | rows_vars(list(flat_flows(workflow)))
+
+
+def for_each_names(workflow: Mapping[str, Any]) -> set[str]:
     """Issue 218: the routing names that are a for-each's item count (`<field>_count`), sent
     from the list field's value; never a field of that name (semantics refuses one)."""
     return {
@@ -749,12 +754,14 @@ def count_names(workflow: Mapping[str, Any]) -> set[str]:
 
 async def case_counts(
     conn: AsyncConnection, case_ids: list[UUID], workflow: Mapping[str, Any]
-) -> dict[UUID, dict[str, int]]:
-    """Issue 218: each case's item count of every for-each of `workflow`, from its field's latest
-    value. A form sends it as it fills the field; a case that got the field before the for-each
-    (a move to a newer release, a reopen) gets it from here instead."""
+) -> dict[UUID, dict[str, float | None]]:
+    """Each case's value of every `count_names` of `workflow`, from its field's latest value (a
+    field never filled counts 0 and has no sum). A form sends it as it fills the field; a case
+    that got the field before the for-each or the rule (a move to a newer release, a reopen) gets
+    it from here instead."""
     names = sorted(count_names(workflow))
-    out: dict[UUID, dict[str, int]] = {c: dict.fromkeys(names, 0) for c in case_ids}
+    none = {n: rows_value(n, None) for n in names}
+    out: dict[UUID, dict[str, float | None]] = {c: dict(none) for c in case_ids}
     if not names or not case_ids:
         return out
     rows = await conn.execute(
@@ -762,10 +769,10 @@ async def case_counts(
             "select distinct on (case_id, field) case_id, field, value from app.case_values"
             " where case_id = any(:c) and field = any(:f) order by case_id, field, at desc, id desc"
         ),
-        {"c": case_ids, "f": [n.removesuffix("_count") for n in names]},
+        {"c": case_ids, "f": [n.rpartition("_")[0] for n in names]},
     )
     for r in rows:
-        out[r.case_id][count_var(r.field)] = for_each_count(r.value)
+        out[r.case_id] |= routing_values(names, {r.field: r.value}, counts=names)
     return out
 
 
@@ -782,13 +789,14 @@ def routing_values(
     (`engine_value`, #214); other objects and lists, and a string longer than Operaton's text
     column, go as null: the full value stays with us. A list of user ids (a `multiple` user
     field, #250) goes comma-joined, as `operaton:candidateUsers` reads it. A name in `counts`
-    (`count_names`) goes as its list field's item count, a Long, when that field is present."""
+    (`count_names`) goes as its list field's item count (a Long) or its rows' total, when that
+    field is present."""
     out: dict[str, Any] = {}
     for name in names:
         if name in counts:
-            base = name.removesuffix("_count")
+            base = name.rpartition("_")[0]
             if base in values:
-                out[name] = for_each_count(values[base])
+                out[name] = rows_value(name, values[base])
             continue
         if name not in values:
             continue

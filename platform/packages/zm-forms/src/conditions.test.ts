@@ -25,8 +25,8 @@ function engineValue(v: unknown): unknown {
 
 test.each(vectors.vectors as Vector[])("$name", ({ condition, values, expected }) => {
   expect(evaluate(condition, values, types, vectors.levels)).toBe(expected);
-  // the same values as the engine holds them
-  const engine = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, engineValue(v)]));
+  // the same values as the engine holds them, but for line_items rows (it holds only their `_sum` and `_count`)
+  const engine = Object.fromEntries(Object.entries(values).map(([k, v]) => [k, types[k] === "line_items" ? v : engineValue(v)]));
   expect(evaluate(condition, engine, types, vectors.levels)).toBe(expected);
 });
 

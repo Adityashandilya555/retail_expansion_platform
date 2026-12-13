@@ -500,3 +500,33 @@ def test_a_copied_wait_steps_id_is_renamed_on_a_collision() -> None:
     pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
     out = fragments.plan(doc, src, pick, SimpleNamespace(flow="f", after=[]), "p")
     assert [t["id"] for t in out.patch[-1]["value"]["tasks"]] == ["p_w", "a"]
+
+
+def test_a_rule_on_a_lists_total_and_an_outcome_follows_the_renames() -> None:
+    rule = {
+        "any": [
+            {"sum": "capex", "op": "gt", "value": {"field": "budget"}},
+            {"count": "capex", "op": "gt", "value": 2},
+            {"outcome": {"task": "a", "is": "ok"}},
+        ]
+    }
+    assert fragments._rule_fields(rule) == ["capex", "budget", "capex"]
+    maps = SimpleNamespace(
+        fields={"capex": "p_capex"}, tasks={"a": "p_a"}, forms={}
+    )  # what _rename_task reads
+    step = {
+        "id": "b",
+        "performer": {"initiator": True},
+        "skip_if": copy.deepcopy(rule),
+        "route": [{"when": copy.deepcopy(rule), "to": "a", "label": "x"}],
+    }
+    fragments._rename_task(step, maps)  # type: ignore[arg-type]
+    want = {
+        "any": [
+            {"sum": "p_capex", "op": "gt", "value": {"field": "budget"}},
+            {"count": "p_capex", "op": "gt", "value": 2},
+            {"outcome": {"task": "p_a", "is": "ok"}},
+        ]
+    }
+    assert step["skip_if"] == want
+    assert step["route"] == [{"when": want, "to": "p_a", "label": "x"}]

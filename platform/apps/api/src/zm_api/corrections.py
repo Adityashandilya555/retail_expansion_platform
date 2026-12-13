@@ -262,8 +262,9 @@ async def preview(
     already went by the old value. Changes nothing; 404/403/422 as `correct`, but a value is not
     validated here."""
     found = await _load(ctx, actor, kind, code, name)
-    changed = {name, *_recomputed(found, name, value)}
-    names = changed & _routing_names(found)
+    changed = {name: value, **_recomputed(found, name, value)}
+    counts = tasks.count_names(found.workflow)
+    names = set(tasks.routing_values(_routing_names(found), changed, counts=counts))
     flow = tasks._flow(found.workflow, found.case.flow)
     if not names or flow is None:
         return CorrectionPreviewOut(routing=False, already_ran=[], warning=None)

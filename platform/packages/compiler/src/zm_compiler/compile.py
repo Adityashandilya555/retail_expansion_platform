@@ -15,7 +15,7 @@ from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.approvals import manager_var, step_ids, up_var
-from zm_schema.blocks import count_var
+from zm_schema.blocks import count_var, sum_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
@@ -183,9 +183,16 @@ class _Compiler:
                     for x in tasks:
                         self.each_filled.setdefault(x.id, set()).update(filled)
 
-    def counts(self, form_id: str | None) -> list[str]:
-        """The item counts a form's for-each fields send (issue 218)."""
-        return [count_var(f) for f in self.form_fields(form_id) if f in self.for_each_fields]
+    def counts(self, form_id: str | None, rule_fields: list[str]) -> list[str]:
+        """The item counts a form's for-each fields send (issue 218), and the counts and totals
+        rules read of its line_items fields (#214)."""
+        out = []
+        for f in self.form_fields(form_id):
+            if f in self.for_each_fields or count_var(f) in rule_fields:
+                out.append(count_var(f))
+            if sum_var(f) in rule_fields:
+                out.append(sum_var(f))
+        return out
 
     # ── helpers ──
 
@@ -212,11 +219,14 @@ class _Compiler:
         return juel(rule, types, self.levels, steps)
 
     def rule_fields(self, flow: Flow) -> list[str]:
-        """Fields any rule or assignee of the flow reads: they must reach Operaton (D5)."""
+        """Fields any rule or assignee of the flow reads, and the `<field>_sum` and
+        `<field>_count` of line_items ones: they must reach Operaton (D5)."""
         found: list[str] = []
+        lists = [k for k, f in self.wf.fields.items() if f.type == "line_items"]
+        known = {*self.wf.fields, *map(sum_var, lists), *map(count_var, lists)}
 
         def add(key: str) -> None:
-            if key in self.wf.fields and key not in found:
+            if key in known and key not in found:
                 found.append(key)
 
         calendar = self.wf.org.calendar
@@ -418,7 +428,7 @@ class _Compiler:
         self.routing[f"start:{flow.key}"] = (
             ["initiator", "initiator_groups"]
             + [f for f in self.form_fields(flow.start.form) if f in rule_fields]
-            + self.counts(flow.start.form)
+            + self.counts(flow.start.form, rule_fields)
         )
         return p
 
@@ -848,7 +858,9 @@ class _Compiler:
         # issue 262: what `until` reads of the block starts null on each item, so a field an
         # item leaves blank can't stop the loop with an earlier item's (or an earlier run's) value
         inside = [x for x, _, _ in stage_items(b.steps, "", Place(())) if isinstance(x, Task)]
-        filled = {f for x in inside for f in _filled(self.wf, x)}
+        filled = {
+            v for x in inside for f in _filled(self.wf, x) for v in (f, count_var(f), sum_var(f))
+        }
         reset = [f for f in fields_read(b.until) if f in filled] if b.until is not None else []
         listeners = [("start", f"${{execution.setVariable('{f}', null)}}") for f in reset]
         p.node(f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if reset else {}))
@@ -1025,7 +1037,8 @@ class _Compiler:
         self.forms[tid] = build_form(
             self.wf, form, outcome_var=outcome_var, outcomes=list(t.outcomes), show=list(t.show)
         )
-        routing = [f for f in self.form_fields(t.form) if f in rule_fields] + self.counts(t.form)
+        routing = [f for f in self.form_fields(t.form) if f in rule_fields]
+        routing += self.counts(t.form, rule_fields)
         if t.outcomes:
             routing += [f"{tid}_outcome", f"{tid}_comment"]
         self.routing[tid] = routing
