@@ -2955,11 +2955,19 @@ def _picks_from(a: NewField | FieldChanges) -> Doc:
     for k, v in out.items():  # each part's shape, as the schema reads it, before it is written
         if v is None:
             continue
-        try:
-            TypeAdapter(FieldDef.model_fields[k].annotation).validate_python(v)
+        try:  # strict: `"allow_self": "no"` would be written as that text
+            TypeAdapter(FieldDef.model_fields[k].annotation).validate_python(v, strict=True)
         except ValidationError as e:
-            msg = e.errors()[0]["msg"]
-            raise UnprocessableContent(f"Field {a.key}: {k} is malformed: {msg}") from e
+            # a source is a list's or a flow's: what is wrong with the one it is closer to
+            tries: dict[str, list[str]] = {}
+            for x in e.errors():
+                tag = x["loc"][0] if x["loc"] and str(x["loc"][0])[:1].isupper() else ""
+                at = loc_to_path(x["loc"])
+                tries.setdefault(str(tag), []).append(
+                    x["msg"] if at == "$" else f"{at}: {x['msg']}"
+                )
+            said = "; ".join(min(tries.values(), key=len))
+            raise UnprocessableContent(f"Field {a.key}: {k} is malformed: {said}") from e
     return out
 
 

@@ -3941,7 +3941,10 @@ def test_list_tools_and_a_lookup_field(held: SimpleNamespace) -> None:
     for wrong, why in (
         ({**lookup, "fill": []}, "unknown keys ['fill']"),  # a typo isn't dropped silently
         ({**lookup, "source": "cost_centres"}, "source is malformed"),
-        ({**lookup, "fills": [{"to": "city"}]}, "fills is malformed"),
+        ({**lookup, "fills": [{"to": "city"}]}, "fills is malformed: [0].from: Field required"),
+        # what is wrong with the flow source it is, not with the list source it isn't
+        ({**lookup, "source": {"flow": "f", "status": ["opne"]}}, "malformed: status[0]: Input"),
+        ({**lookup, "allow_self": "no"}, "allow_self is malformed"),  # not written as text
     ):
         refused = call(held, "add_field", {**bad, "lookup": wrong})
         assert refused["ok"] is False and why in refused["summary"], refused
