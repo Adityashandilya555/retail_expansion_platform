@@ -20,7 +20,7 @@ import copy
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
 
@@ -29,7 +29,7 @@ from jsonpointer import JsonPointer
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 from sqlalchemy import text
 
-from zm_api import drafts, releases, sandbox, templates
+from zm_api import connections, drafts, releases, sandbox, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -41,12 +41,23 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_compiler import process_key
-from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
+from zm_schema import SchemaVersionError, audience, catalogue, conditions, flat_stages, migrate
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.blocks import is_step, stage_steps, tasks_in
+from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
-from zm_schema.models import Condition, FieldDef, FieldType, Id, NotifyRule, RuleTable, StatusDef
+from zm_schema.models import (
+    Condition,
+    FieldCondition,
+    FieldDef,
+    FieldType,
+    Id,
+    LegacyRule,
+    NotifyRule,
+    RuleTable,
+    StatusDef,
+)
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -337,6 +348,15 @@ class RuleTableTry(_Args):
     key: str
     values: dict[str, Any]
     """The table's inputs by field key, as a form fills them."""
+
+
+class ConditionTry(_Args):
+    condition: dict[str, Any]
+    """A rule, as `set_skip_if` takes it."""
+    values: dict[str, Any]
+    """Made-up values by field key, as a form fills them. An outcome is `<task>_outcome`, a stage's
+    result `<stage>_result`, a rule table's output `<rule>__<output>`, and the starter's levels
+    `initiator_groups`, e.g. `["legal__L2"]`. A field left out counts as not filled."""
 
 
 class LevelIn(_Args):
@@ -677,8 +697,9 @@ class StepIn(_Edit):
     stage: str
     step: dict[str, Any]
     """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
-    child's start-form field <- a field of this case filled before the step; the draft's
-    validation checks it."""
+    child's start-form field <- a field of this case filled before the step; a connector's is
+    {id, name, integration: {connector, connection, inputs, outputs, on_error}}, as
+    list_connectors describes; the draft's validation checks it."""
     before: str | None
     """Insert before this task of the stage; null = at its end."""
 
@@ -939,7 +960,8 @@ class NewField(_Edit):
     """line_items: an earlier line_items field whose rows a new list starts with; "" = none."""
     formula: str
     """computed: arithmetic over this form's number, currency, percent and computed fields, and
-    `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
+    `sum(<line_items field>)` or `count(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`;
+    "" for any other type."""
     help: str
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
@@ -1206,6 +1228,30 @@ class DepartmentRef(_Edit):
     """Department key, from get_overview."""
 
 
+class SkipIn(_Edit):
+    task_id: str
+    skip_if: dict[str, Any] | None
+    """The task is skipped when this rule holds as the case reaches it, e.g. `{"field": "spend",
+    "op": "lte", "value": 1000000}`, `{"outcome": {"task": "review", "is": "approve"}}`,
+    `{"initiator_at_least": {"department": "legal", "level": 2}}`, `{"all": [...]}`, `{"any":
+    [...]}`, `{"not": {...}}`. It reads only fields filled earlier. Null = never skipped."""
+
+
+class RouteIn(_Args):
+    label: str
+    when: dict[str, Any]
+    """A rule as a task's skip_if; it may also read this task's own form."""
+    to: str
+    """A task of the same stage, `@close` (ends the case) or `@end` (ends the stage)."""
+
+
+class RoutesIn(_Edit):
+    task_id: str
+    routes: list[RouteIn]
+    """Where the case goes once the task is done: the first rule that holds, else the next step.
+    Replaces any the task has; empty = always the next step."""
+
+
 class ShowIn(_Edit):
     task_id: str
     show: list[str]
@@ -1316,8 +1362,8 @@ def _stage_keys(doc: Doc, flow: Doc) -> set[str]:
 
 
 def _tasks(doc: Doc, *, steps: bool = False) -> Iterator[tuple[str, Doc]]:
-    """(pointer, task) for every task of every flow, and of every sub-flow; `steps`: start-case
-    and rule steps too."""
+    """(pointer, task) for every task of every flow, and of every sub-flow; `steps`: the steps
+    that are no task (`STEP_KINDS`) too."""
     holders = [(_ptr("subflows", k), sub) for k, sub in doc.get("subflows", {}).items()]
     holders += [(_ptr("flows", fi), flow) for fi, flow in enumerate(doc["flows"])]
     for base, holder in holders:
@@ -1343,8 +1389,7 @@ def _seq_tasks(at: str, items: list[Doc], steps: bool = False) -> Iterator[tuple
             yield from _seq_tasks(f"{here}/otherwise", item.get("otherwise", []), steps)
         elif "for_each" in item:  # issue 218
             yield from _seq_tasks(f"{here}/steps", item["steps"], steps)
-        elif "start_case" in item or "rule" in item or "wait" in item:
-            # a step: no performer or form (#223, #228, issue 220)
+        elif is_step(item):  # no performer or form (#223, #228, #245, issue 220)
             if steps:
                 yield here, item
         elif "parallel" in item:  # a draft from before #215
@@ -2642,6 +2687,25 @@ def set_show(doc: Doc, a: ShowIn) -> Patch:
     return _set(at, task, {"show": a.show})
 
 
+def set_skip_if(doc: Doc, a: SkipIn) -> Patch:
+    at, task = _task(doc, a.task_id)
+    return _set(at, task, {"skip_if": _rule(a.skip_if) if a.skip_if is not None else None})
+
+
+def set_routes(doc: Doc, a: RoutesIn) -> Patch:
+    at, task = _task(doc, a.task_id)
+    if a.routes and task.get("outcomes"):  # the compiler follows the buttons and drops the routes
+        raise UnprocessableContent(
+            f"{a.task_id} has outcomes, which already say where each button leads: set their `to`"
+            " with set_outcomes, or remove the outcomes first"
+        )
+    return _set(
+        at,
+        task,
+        {"route": [{"when": _rule(r.when), "to": r.to, "label": r.label} for r in a.routes]},
+    )
+
+
 def set_performer(doc: Doc, a: PerformerIn) -> Patch:
     at, _ = _task(doc, a.task_id)
     return [{"op": "add", "path": f"{at}/performer", "value": a.performer.model_dump()}]
@@ -3381,6 +3445,24 @@ async def list_field_types(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Field types", types)
 
 
+async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
+    async with ctx.db.connect() as conn:
+        found = await connections.listed(conn)
+    return _ok(
+        "Connectors",
+        {
+            "connectors": {k: asdict(c) for k, c in CONNECTORS.items()},
+            "input": "a field filled before the step as {field: <key>}, or a literal, in whose text"
+            " {{<key>}} puts that field's value",
+            "on_error": "{to: <task of the stage>}: where the case goes when the data is refused;"
+            " null: it waits for the client admin under Needs attention",
+            "connections": [
+                {"key": c.key, "used_by": c.used_by, "set_up": c.host is not None} for c in found
+            ],
+        },
+    )
+
+
 async def list_templates(ctx: ClientContext, _: NoArgs) -> Result:
     found = [
         {"key": t.key, "name": t.name, "origin": "disk", "source": None}
@@ -3521,6 +3603,66 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         await engine.aclose()
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     return _ok(f"{said} in rule table '{a.key}'", found)
+
+
+def _rule_problem(cond: Condition, fields: Doc) -> str | None:
+    """Why `cond` can't be tried on the draft's fields. Where in the flow each is filled is
+    validate_draft's to check: a rule tried here has no place yet."""
+    for c in conditions.leaves(cond):
+        if isinstance(c, LegacyRule):
+            return "a v1 text rule runs only in the engine: write it as a condition"
+        if not isinstance(c, FieldCondition):
+            continue
+        f = fields.get(c.field)
+        if f is None:
+            return f"no field '{c.field}' in the draft"
+        ops = conditions.OPS.get(f["type"], ())
+        if c.op not in ops:
+            return f"'{c.op}' doesn't suit '{c.field}', a {f['type']} field: " + (
+                f"use {', '.join(ops)}" if ops else "no rule can test one"
+            )
+        listed = None if f.get("options_from") else [o["id"] for o in f.get("options") or []]
+        if problem := conditions.value_problem(c, f["type"], listed):
+            return f"{c.field}: {problem}"
+    return None
+
+
+async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
+    doc = (await _draft(ctx))[0]
+    rule, fields = _rule(a.condition), doc.get("fields", {})
+    cond = TypeAdapter(Condition).validate_python(rule)
+    if problem := _rule_problem(cond, fields):
+        raise UnprocessableContent(f"Can't try this rule: {problem}")
+    depts = doc["org"]["departments"]
+    try:
+        holds = conditions.evaluate(
+            cond,
+            a.values,
+            {k: f["type"] for k, f in fields.items()},
+            {d["key"]: [lv["n"] for lv in d["levels"]] for d in depts},
+        )
+    except TypeError:  # text where the rule compares a number
+        raise UnprocessableContent(
+            "Can't try this rule: a value isn't of its field's type"
+        ) from None
+    said = sandbox.rule_words(
+        rule,
+        fields,
+        {d["key"]: d["name"] for d in depts},
+        {t["id"]: t["name"] for _, t in _tasks(doc)},
+    )
+    reads = {
+        k
+        for c in conditions.leaves(cond)
+        if isinstance(c, FieldCondition)
+        for k in (c.field, getattr(c.value, "field", None))
+        if k
+    }
+    blank = sorted(k for k in reads if a.values.get(k) in (None, "", []))
+    why = f"{'Holds' if holds else 'Does not hold'}: {said}"
+    if blank:
+        why += f" (not filled: {', '.join(blank)})"
+    return _ok(why, {"holds": holds})
 
 
 async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
@@ -3674,6 +3816,15 @@ TOOLS: dict[str, Tool] = {
         " whether the app can fill it yet.",
         NoArgs,
         read=list_field_types,
+    ),
+    "list_connectors": Tool(
+        "What a step without a person can do (add_step `integration`): send data to a system of"
+        " the client and save its answer, send an e-mail, write a PDF letter. Each with its inputs"
+        " and outputs, and the connections (the client's endpoints) the draft names and whether"
+        " the owner has set each up in the console. Only the owner sets a URL or a secret: never"
+        " ask for one or write one.",
+        NoArgs,
+        read=list_connectors,
     ),
     "list_templates": Tool(
         "The starter templates load_template takes.", NoArgs, read=list_templates
@@ -4014,8 +4165,8 @@ TOOLS: dict[str, Tool] = {
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"
         " (`start_case`: flow, map, wait), or one that looks the case up in a rule table"
-        " ({id, name, rule: <key>}, set_rule_table). With wait the stage waits until that case"
-        " ends.",
+        " ({id, name, rule: <key>}, set_rule_table), or one a connector runs (`integration`: see"
+        " list_connectors). With wait the stage waits until that case ends.",
         StepIn,
         edit=add_step,
         summary=lambda a: f"Added step: {a.step.get('name', a.step.get('id', ''))}",
@@ -4035,6 +4186,26 @@ TOOLS: dict[str, Tool] = {
         edit=set_show,
         summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
         strict=False,
+    ),
+    "set_skip_if": Tool(
+        "Skip a task when a rule holds as the case reaches it; null = never. Nothing else changes."
+        " To choose between several steps use add_decision. Try the rule with test_condition.",
+        SkipIn,
+        edit=set_skip_if,
+        summary=lambda a: (
+            f"{a.task_id}: " + ("skipped by a rule" if a.skip_if else "never skipped")
+        ),
+        strict=False,  # the rule is free-form
+    ),
+    "set_routes": Tool(
+        "Where the case goes after a task by rule, not by button: the first that holds, else the"
+        " next step. Refused on a task with outcomes: those lead by their own `to`.",
+        RoutesIn,
+        edit=set_routes,
+        summary=lambda a: (
+            f"Routes of {a.task_id}: " + (", ".join(r.label for r in a.routes) or "none")
+        ),
+        strict=False,  # the rules are free-form
     ),
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), reassign or delegate its steps"
@@ -4474,11 +4645,20 @@ TOOLS: dict[str, Tool] = {
         "Walks one made-up case of a flow on the sandbox engine by a script: the start form's"
         " values, then each step completes an open task with its values and button, runs every"
         " open task on its first button (`auto`), or lets time pass (`advance`, e.g. P2D) so"
-        " timers fire. Answers who each task went to, the path taken (branches, lanes), timers,"
-        " what is still open and the stages' state. Holds no real data; deleted afterwards.",
+        " timers fire. A connector's step is completed the same way, as the other system: values"
+        " for its outputs, or the outcome `refused`. Answers who each task went to, the path"
+        " taken (branches, lanes), timers, what is still open and the stages' state. Holds no"
+        " real data; deleted afterwards.",
         CaseScript,
         read=simulate_case,
         strict=False,  # the form values are free-form
+    ),
+    "test_condition": Tool(
+        "Try a rule on made-up values before you use it: whether it holds, and why in words. It"
+        " answers as the process engine would. Changes nothing.",
+        ConditionTry,
+        read=test_condition,
+        strict=False,  # the rule and the values are free-form
     ),
     "test_rule_table": Tool(
         "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
