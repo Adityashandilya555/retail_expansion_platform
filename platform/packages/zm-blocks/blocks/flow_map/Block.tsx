@@ -5,7 +5,7 @@ import "./Block.css";
 import { useMemo } from "react";
 import { Failed, flowOf, Loading, useCase, useCases, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
-import { TONE_COLORS, type StageState } from "@zm/ui";
+import { StageIcon, TONE_COLORS, type StageState } from "@zm/ui";
 
 type Props = { flow?: string };
 type Flow = NonNullable<ReturnType<typeof flowOf>>;
@@ -99,6 +99,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       label: (
         <div>
           <Text size="sm" fw={600} lh={1.2}>
+            {s.icon && <StageIcon name={s.icon} />}
             {s.name}
           </Text>
           {s.via_name && (

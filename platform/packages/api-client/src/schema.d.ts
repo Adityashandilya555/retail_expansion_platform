@@ -4,6 +4,27 @@
  */
 
 export interface paths {
+    "/app/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Activity
+         * @description The newest events of the cases the user may see: started, a step submitted, a stage done.
+         *     Under a preview token: the draft's made-up cases.
+         */
+        get: operations["list_activity_app_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/broadcasts": {
         parameters: {
             query?: never;
@@ -2643,6 +2664,43 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActivityOut */
+        ActivityOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Who; null for the system.
+             */
+            by_name?: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "created" | "submitted" | "stage_done";
+            /**
+             * Outcome
+             * @description `submitted`: the button picked, by its label ("Approved", "Send back to Due diligence").
+             */
+            outcome?: string | null;
+            /**
+             * Stage
+             * @description `stage_done`: the stage's name.
+             */
+            stage?: string | null;
+            /**
+             * Task Name
+             * @description `submitted`: the step's name.
+             */
+            task_name?: string | null;
+        };
         /** AddDocumentType */
         AddDocumentType: {
             /** Form */
@@ -6332,6 +6390,38 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_activity_app_activity_get: {
+        parameters: {
+            query?: {
+                flow?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_broadcasts_app_admin_broadcasts_get: {
         parameters: {
             query?: never;

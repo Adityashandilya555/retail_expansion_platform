@@ -254,3 +254,29 @@ test("S3-52: the priority column stays hidden while every task is normal", async
   await screen.findByText("DD checklist");
   expect(headers(screen.getByRole("table"))).toEqual(["Case", "Task", "Stage", "Created"]);
 });
+
+test("S3-40: `view: panel` lists tasks by case, with overdue, due and urgent in words; each opens its task", async () => {
+  const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  tasksApi(() =>
+    json([
+      task({ due: "2026-10-21T09:00:00Z", priority: 100 }),
+      task({ id: "t2", name: "Finalise DD verdict", due: soon }),
+      task({ id: "t3", case_code: "MX-0002", name: "Upload LOI" }),
+    ]),
+  );
+  draw({ view: "panel" });
+  const first = await screen.findByRole("list", { name: "Tasks of MX-0001" });
+  const lines = within(first).getAllByRole("listitem").map((l) => l.textContent);
+  expect(lines[0]).toBe("DD checklistUrgentOverdueLegal");
+  expect(lines[1]).toMatch(/^Finalise DD verdictDue /);
+  expect(within(screen.getByRole("list", { name: "Tasks of MX-0002" })).getByText("Upload LOI")).toBeDefined();
+  await expectNoAxeViolations();
+  await userEvent.setup().click(within(first).getByRole("link", { name: /DD checklist/ }));
+  expect(screen.getByTestId("location").textContent).toBe("/app/cases/MX-0001?tab=tasks&task=t1");
+});
+
+test("S3-40: an empty panel says you're all caught up, with its picture", async () => {
+  tasksApi(() => json([]));
+  draw({ view: "panel" });
+  expect((await screen.findByText("You're all caught up")).previousElementSibling?.tagName).toBe("svg");
+});

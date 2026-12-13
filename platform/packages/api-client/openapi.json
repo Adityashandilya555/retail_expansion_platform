@@ -1,6 +1,88 @@
 {
   "components": {
     "schemas": {
+      "ActivityOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who; null for the system.",
+            "title": "By Name"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "created",
+              "submitted",
+              "stage_done"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`submitted`: the button picked, by its label (\"Approved\", \"Send back to Due diligence\").",
+            "title": "Outcome"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`stage_done`: the stage's name.",
+            "title": "Stage"
+          },
+          "task_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`submitted`: the step's name.",
+            "title": "Task Name"
+          }
+        },
+        "required": [
+          "case_code",
+          "flow",
+          "kind",
+          "at"
+        ],
+        "title": "ActivityOut",
+        "type": "object"
+      },
       "AddDocumentType": {
         "additionalProperties": false,
         "properties": {
@@ -9101,6 +9183,72 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/app/activity": {
+      "get": {
+        "description": "The newest events of the cases the user may see: started, a step submitted, a stage done.\nUnder a preview token: the draft's made-up cases.",
+        "operationId": "list_activity_app_activity_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "flow",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Flow"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityOut"
+                  },
+                  "title": "Response List Activity App Activity Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Activity",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/admin/broadcasts": {
       "get": {
         "description": "The live release's broadcasts.",

@@ -114,9 +114,10 @@ When you add or change a page, follow these recipes, with blocks and props from 
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
 - Home: `welcome_hero` in `hero`, with 3 or 4 metric `tiles` (the client's KPIs, read with
-  `get_overview`, plus `awaiting_me`); `task_inbox` (`scope: mine`) and `trend_chart` in `main`,
-  whose `measure.kpi` is a `count` KPI with `per: month` (else `measure.stage_done` or `started`);
-  `stage_pipeline` in `aside`.
+  `get_overview`, plus `awaiting_me`); `trend_chart` in `main`, whose `measure.kpi` is a `count`
+  KPI with `per: month` (else `measure.stage_done` or `started`), and `stage_pipeline`;
+  `task_inbox` (`scope: mine`, `view: panel`) and `activity_feed` in `aside`. More figures than
+  the hero holds go in `main` as a `kpi_strip` with `view: cards`.
 - The list page (e.g. Sites): `case_table` with `tabs` (Active, Awaiting me, Completed, Closed),
   and `view: cards` with `subtitle_fields` when its flow has 8 stages or fewer; a table otherwise.
 - A department page (`department` set): `kpi_strip` in `hero` with an `in_stage` tile for each of

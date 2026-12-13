@@ -1,5 +1,6 @@
 import { Group, Text, ThemeIcon, Tooltip, VisuallyHidden } from "@mantine/core";
 import { Ban, Check, Circle, CircleDot, SkipForward, X, type LucideIcon } from "lucide-react";
+import { createElement } from "react";
 import { stageIcon } from "./stageIcons";
 import { TONE_COLORS } from "./theme";
 
@@ -15,6 +16,11 @@ const LOOK: Record<StageState, { icon: LucideIcon; color?: string; variant: "fil
   skipped: { icon: SkipForward, color: TONE_COLORS.neutral, variant: "light" }, // a repair or its run_if skipped it
   rejected: { icon: Ban, color: TONE_COLORS.warning, variant: "light" }, // an approval ended only this stage (issue 216)
 };
+
+/** A stage's own icon before its name, in the text's colour (S3-40). */
+export function StageIcon({ name }: { name: string }) {
+  return createElement(stageIcon(name), { size: 14, "aria-hidden": true, style: { verticalAlign: "-2px", marginInlineEnd: 4 } });
+}
 
 /**
  * The stages of one case, in order (Matrix-bd's stage tracker). Each item reads as "<stage>: <state>"
@@ -45,6 +51,7 @@ export function StageTracker({ stages, compact = false, label = "Stages" }: { st
             ) : (
               <>
                 <Text size="sm" fw={stage.state === "open" ? 600 : 400} c={stage.state === "queued" ? "dimmed" : undefined}>
+                  {stage.icon && <StageIcon name={stage.icon} />}
                   {stage.label}
                 </Text>
                 <VisuallyHidden>{`: ${stage.state}`}</VisuallyHidden>

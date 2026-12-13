@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 
 from zm_api import (
+    activity,
     auth,
     brand,
     bulk,
@@ -88,6 +89,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         hooks.owner_routes,
         ui.routes,
         kpis_routes.routes,
+        activity.routes,
         people.routes,
         lists.routes,
         holidays.routes,

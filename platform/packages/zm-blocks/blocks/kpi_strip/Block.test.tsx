@@ -255,3 +255,11 @@ test.each(["light", "dark"] as const)("axe passes in %s with a tile picked", asy
   await shows("1", /^In Legal/);
   await expectNoAxeViolations();
 });
+
+test("S3-40: `view: cards` draws the same figures as cards with icons, which filter nothing", async () => {
+  drawPage({ key: "home", layout: "standard", regions: { hero: [{ block: "kpi_strip", props: { tiles: LEGAL, view: "cards" } }] } }, { routes });
+  await waitFor(() => expect(screen.getByText("In Legal").closest(".mantine-Paper-root")?.textContent).toBe("In Legal1"));
+  expect(document.querySelectorAll(".mantine-ThemeIcon-root svg")).toHaveLength(2);
+  expect(screen.queryByRole("button")).toBeNull();
+  await expectNoAxeViolations();
+});

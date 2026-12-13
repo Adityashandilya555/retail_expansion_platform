@@ -950,7 +950,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 GOES_IN = {
     "case_header": {"case": ["header"]},
     "case_activity": {"case": ["activity"]},
-    "kpi_strip": {"standard": ["hero"]},
+    "kpi_strip": {"standard": ["hero", "main"]},
+    "activity_feed": {"standard": ["main", "aside"]},
 }
 
 # (tool, arguments, where to look in the result, what is there)

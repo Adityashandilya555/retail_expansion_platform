@@ -380,12 +380,12 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                         {run.name}
                       </Text>
                     )}
-                    <StageTracker stages={trackerStages(run.stages)} label={`${run.name ?? label} stages`} />
+                    <StageTracker stages={trackerStages(run.stages, flow)} label={`${run.name ?? label} stages`} />
                   </Stack>
                 ))}
               </Group>
             ) : (
-              <StageTracker stages={trackerStages(c.stages)} label={`${label} stages`} />
+              <StageTracker stages={trackerStages(c.stages, flow)} label={`${label} stages`} />
             )}
           </Stack>
         );

@@ -1,0 +1,53 @@
+{
+  "name": "task_inbox",
+  "version": 2,
+  "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column shows once any task is not normal, and tasks the holder put aside for later are under Later. `view: panel` draws them as a compact list with due and overdue pills instead of tables, best in `aside` or beside a chart, and says \"You're all caught up\" when nothing waits; `columns` is for the table.",
+  "regions": [
+    "main",
+    "aside"
+  ],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "scope": {
+        "enum": [
+          "mine",
+          "team"
+        ],
+        "default": "mine"
+      },
+      "flow": {
+        "type": "string"
+      },
+      "group_by": {
+        "enum": [
+          "case",
+          "none"
+        ],
+        "default": "case"
+      },
+      "columns": {
+        "type": "array",
+        "items": {
+          "enum": [
+            "case",
+            "task",
+            "stage",
+            "created",
+            "due",
+            "assignee",
+            "priority"
+          ]
+        }
+      },
+      "view": {
+        "enum": [
+          "table",
+          "panel"
+        ],
+        "default": "table"
+      }
+    }
+  }
+}

@@ -1,17 +1,9 @@
 import { Badge, Button, Group, Paper, SimpleGrid, Stack, Text } from "@mantine/core";
-import { StageStrip, StatusPill, type Stage } from "@zm/ui";
+import { StageStrip, StatusPill } from "@zm/ui";
 import { useNavigate } from "react-router";
-import { currentStage, Failed, Loading, overdueStage, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
+import { currentStage, Failed, Loading, overdueStage, startFieldText, STATUS, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
 
 type Flow = NonNullable<FlowOf>;
-
-/** The case's stages for the strip, with the flow's short names and icons (S3-40). */
-export function stripStages(c: CaseRow, flow: Flow): Stage[] {
-  return c.stages.map((s) => {
-    const own = flow.stages.find((f) => f.key === s.key);
-    return { key: s.key, label: s.name, state: s.state, short: own?.short, icon: own?.icon };
-  });
-}
 
 const casePath = (code: string) => `/app/cases/${encodeURIComponent(code)}`;
 
@@ -45,7 +37,7 @@ function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitl
           )}
         </div>
         <Text size="sm">{at ? `At ${flow.stages.find((s) => s.key === at.key)?.short ?? at.name}` : "Not started"}</Text>
-        <StageStrip stages={stripStages(c, flow)} label={`${c.code} stages`} />
+        <StageStrip stages={trackerStages(c.stages, flow)} label={`${c.code} stages`} />
         <Group justify="flex-end" gap="xs">
           <Button size="xs" variant="subtle" onClick={() => navigate(`${casePath(c.code)}?tab=activity`)} aria-label={`History of ${c.code}`}>
             History

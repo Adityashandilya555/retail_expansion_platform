@@ -554,6 +554,27 @@ def test_the_activity_is_created_then_stage_runs_and_submissions_in_order(world:
     assert all(set(e) == keys for e in a["events"])
 
 
+def test_the_feed_is_the_newest_events_of_the_cases_the_user_may_see(world: World) -> None:
+    """S3-40: across cases, newest first, by each case's own release; never a value, and never a
+    case outside the user's scope."""
+    feed = world.get("mgr", "/app/activity", limit=50)
+    assert [e["at"] for e in feed] == sorted((e["at"] for e in feed), reverse=True)
+    assert {e["case_code"] for e in feed} == set(world.codes.values())
+    a = [e for e in feed if e["case_code"] == world.codes["A"]]
+    assert (a[-1]["kind"], a[-1]["by_name"]) == ("created", "Bd2")
+    assert {e["stage"] for e in a if e["kind"] == "stage_done"} == {
+        "BD - Site qualification",
+        "BD - LOI",
+    }
+    b = next(e for e in feed if e["case_code"] == world.codes["B"] and e["kind"] == "submitted")
+    assert (b["task_name"], b["outcome"], b["by_name"]) == ("Review site draft", "Shortlist", "Bd2")
+    assert "Good corner plot" not in json.dumps(feed)  # the comment is a value of the case's
+    assert world.get("mgr", "/app/activity", limit=2) == feed[:2]
+    # Legal L1 is `own`: only the case whose checklist they filled
+    legal = {e["case_code"] for e in world.get("legal1", "/app/activity", limit=50)}
+    assert legal == set(rows(world, "legal1")) and world.codes["B"] not in legal
+
+
 def test_the_closed_case_activity_ends_with_its_stages_closed(world: World) -> None:
     seen = _timeline(world.get("bd1", f"/app/cases/{world.codes['C']}"))
     assert ("submitted", "legal_change_request") in seen
