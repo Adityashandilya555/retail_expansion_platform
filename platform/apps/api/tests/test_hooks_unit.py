@@ -142,8 +142,9 @@ class FakeDb:
                 if "is_client_admin" in sql:
                     return Res(db.admin)
                 if "insert into app.submissions" in sql:
-                    db.submissions[params["id"]] = params
-                    return Res()
+                    new = uuid.uuid4()
+                    db.submissions[new] = params
+                    return Res(new)
                 if "insert into app.case_values" in sql:
                     db.values += params
                     return Res()
@@ -238,7 +239,7 @@ def test_a_signed_delivery_saves_the_values_as_the_system_user_then_moves_the_ca
     assert answer.status_code == 202, answer.text
     assert answer.json() == {"status": "matched"}
     (sub,) = ctx.db.submissions.values()
-    assert sub["by"] == SYSTEM and sub["tdk"] == "event:vendor_signed"
+    assert sub["by"] == SYSTEM and sub["k"] == "event:vendor_signed"
     assert sub["src"].startswith("event:vendor_signed:1:")
     assert {v["f"]: v["v"] for v in ctx.db.values} == {
         "vendor_signed_on": "2026-12-01",
@@ -418,7 +419,7 @@ def test_mark_received_saves_the_users_values_and_correlates(person: Any) -> Non
     out = received(ctx, {"vendor_signed_on": "2026-12-02"})
     assert out == hooks.ReceivedOut(code="MX-0001", event="vendor_signed")
     (sub,) = ctx.db.submissions.values()
-    assert sub["by"] == ASHA and sub["tdk"] == "event:vendor_signed"
+    assert sub["by"] == ASHA and sub["k"] == "event:vendor_signed"
     assert ctx.operaton.calls[0][:2] == ("zm_vendor_signed", "MX-0001")
 
 
@@ -528,3 +529,10 @@ def test_too_many_deliveries_from_one_address_are_429(monkeypatch: pytest.Monkey
 def test_a_case_starts_with_its_events_fields_null() -> None:
     """The event's own routing list seeds the case, as a form's does; not other tasks' lists."""
     assert tasks.flow_routing_names(ROUTING, WORKFLOW["flows"][0]) == {"vendor_signed_on"}
+
+
+def test_a_select_of_a_lists_rows_is_asked_for_as_text() -> None:
+    """It has no options of its own: an empty dropdown can't be filled (#245)."""
+    f = {"type": "select", "label": "City", "options_from": {"list": "cities", "label": "name"}}
+    said = {"key": "city", "label": "City", "type": "text", "options": []}
+    assert hooks.field_input({"city": f}, "city") == said

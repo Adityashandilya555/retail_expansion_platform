@@ -58,7 +58,7 @@ class Engine:
     async def external_failure(
         self, task_id: str, worker: str, message: str, retries: int, retry_ms: int
     ) -> None:
-        assert retry_ms == 60000
+        assert retry_ms == (60000 if retries else 0)  # the last one gives its lock back (#245)
         self.failures.append((task_id, message, retries))
 
     async def correlate(self, message: str, instance: str, values: dict[str, Any]) -> bool:
@@ -428,7 +428,7 @@ def test_a_pass_runs_the_handler_of_each_task_then_the_waiting_links(
 
     class Fetching(Engine):
         async def fetch_and_lock(self, *args: Any) -> list[dict[str, Any]]:
-            assert args[1] == [ext.START_CASE_TOPIC]
+            assert args[1] == list(ext.TOPICS)
             return [
                 {"id": "a", "topicName": ext.START_CASE_TOPIC},
                 {"id": "b", "topicName": "other-topic"},  # not asked for: left to its lock
@@ -464,3 +464,52 @@ def test_run_all_counts_per_client_and_one_failing_does_not_stop_the_others(
         "down": Counter(error=1),
     }
     assert FakeResolver.closed
+
+
+def test_a_slow_system_holds_up_neither_the_pass_nor_the_other_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After `PASS_S` the tasks not started go back, unlocked, for the next pass."""
+    from .test_reconciler import FakeEngine, FakeResolver
+
+    given_back: list[str] = []
+    order: list[str] = []
+
+    async def slow(ctx: Any, task: Any) -> str:
+        await asyncio.sleep(0.05)
+        order.append("slow")
+        return "retry"
+
+    async def notify(ctx: Any) -> Counter[str]:
+        return Counter()
+
+    class Fetching(Engine):
+        async def fetch_and_lock(self, *args: Any) -> list[dict[str, Any]]:
+            return [{"id": i, "topicName": ext.START_CASE_TOPIC} for i in "abc"]
+
+        async def unlock_external(self, task: str) -> None:
+            given_back.append(task)
+
+    monkeypatch.setitem(ext.TOPICS, ext.START_CASE_TOPIC, slow)
+    monkeypatch.setattr(ext, "notify_waiting", notify)
+    monkeypatch.setattr(ext, "PASS_S", 0.01)
+    real = ext.run_client
+    assert asyncio.run(real(_ctx(Db(), Fetching()))) == Counter(retry=1)
+    assert given_back == ["b", "c"]
+
+    async def ready(conn: object) -> list[SimpleNamespace]:
+        return [SimpleNamespace(slug=s) for s in ("pilot", "quiet")]
+
+    async def run_client(ctx: SimpleNamespace) -> Counter[str]:
+        if ctx.slug == "pilot":
+            return await real(_ctx(Db(), Fetching()))
+        order.append("quiet")
+        return Counter()
+
+    order.clear()
+    monkeypatch.setattr(ext, "PlatformRegistry", lambda: SimpleNamespace(engine=FakeEngine))
+    monkeypatch.setattr(ext, "Resolver", FakeResolver)
+    monkeypatch.setattr(ext, "ready_clients", ready)
+    monkeypatch.setattr(ext, "run_client", run_client)
+    asyncio.run(ext.run_all())
+    assert order == ["quiet", "slow"]

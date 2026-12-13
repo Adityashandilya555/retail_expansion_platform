@@ -19,7 +19,7 @@ from typing import Any, get_args
 import jsonpatch
 import pytest
 
-from zm_api import decisions, drafts, releases, sandbox
+from zm_api import connections, decisions, drafts, releases, sandbox
 from zm_api.agent import tools
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
@@ -989,6 +989,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [(t, t in drafts.FILLABLE) for t in get_args(FieldType)],
     ),
     (
+        "list_connectors",
+        {},
+        lambda r: list(r["data"]["connectors"]),
+        ["http_post", "email", "pdf_letter"],
+    ),
+    (
         "list_templates",
         {},
         lambda r: [t["key"] for t in r["data"]],
@@ -1392,6 +1398,11 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def undecided(_conn: Any) -> dict[Any, Any]:
         return {}
 
+    async def listed(_conn: Any) -> list[connections.ConnectionOut]:
+        at = {"host": "erp.example.com", "secret_kind": "hmac", "set_at": None}
+        return [connections.ConnectionOut(key="erp", used_by=["Vendor"], **at)]
+
+    monkeypatch.setattr(connections, "listed", listed)
     monkeypatch.setattr(drafts, "_draft", draft)
     monkeypatch.setattr(drafts, "read", read)
     monkeypatch.setattr(drafts, "_log", log)
@@ -2692,6 +2703,11 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
     assert said.startswith("op 17 (add_field)")
 
 
+def test_list_connectors_names_the_connections_without_url_or_secret(held: SimpleNamespace) -> None:
+    found = call(held, "list_connectors", {})["data"]["connections"]
+    assert found == [{"key": "erp", "used_by": ["Vendor"], "set_up": True}]
+
+
 def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:
     held.doc["apps"]["brand"] = {
         "logo": "logo-0a1b2c3d4e5f.svg",
@@ -3869,6 +3885,25 @@ def test_the_only_step_of_a_for_each_is_not_taken_out(held: SimpleNamespace) -> 
     changes = {**ARGS["update_decision"], "key": "per_store"}
     result = call(held, "update_decision", sent("update_decision", changes))
     assert not result["ok"] and "is a for-each, not a decision" in str(result), result
+
+
+def test_a_connectors_step_is_added_checked_and_removed(held: SimpleNamespace) -> None:
+    """#245: add_step takes it, the draft's validation checks its inputs, and it is never a task."""
+    letter = {
+        "connector": "email",
+        "inputs": {"to": "legal@example.com", "subject": "LOI", "body": "{{monthly_rent}}"},
+    }
+    where = {"flow": "store_launch", "stage": "bd_loi", "before": None}
+    step = {"id": "mail_loi", "name": "Mail the LOI", "integration": letter}
+    added = call(held, "add_step", sent("add_step", {**where, "step": step}))
+    assert added["ok"] and added["summary"] == "Added step: Mail the LOI"
+    assert call(held, "validate_draft", {})["ok"]
+    assert "mail_loi" not in [t["id"] for _, t in tools._tasks(held.doc)]
+    assert call(held, "get_task", {"task_id": "mail_loi"})["data"]["integration"] == letter
+    assert call(held, "remove_task", sent("remove_task", {"task_id": "mail_loi"}))["ok"]
+    secret = {**step, "integration": {**letter, "secret": "x"}}
+    refused = call(held, "add_step", sent("add_step", {**where, "step": secret}))
+    assert not refused["ok"] and "secret" in str(refused)
 
 
 def test_a_wait_step_is_found_like_a_rule_step(held: SimpleNamespace) -> None:
