@@ -389,6 +389,11 @@ def main(argv: list[str] | None = None) -> None:
 
         storage_cleanup.main(args[1:])
         return
+    if args[:1] == ["history-report"]:  # the readings, summed up for the retention ADR (#259)
+        from zm_worker import history_report
+
+        history_report.main(args[1:])
+        return
     if args[:1] == ["history-size"]:  # engine history size, by hand (S3-60)
         from zm_worker import history_size
 
@@ -405,6 +410,7 @@ def main(argv: list[str] | None = None) -> None:
             " [vault-migrate --dsn URL | vault-migrate --ready"
             " | provision-local SLUG --dsn URL --operaton-url URL"
             " | cleanup-storage [--client SLUG] | history-size [--client SLUG]"
+            " | history-report [--days N] [--json]"
             " | reconcile | away | schedules | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
             " | check-exposure [--quiet] | reseal]"
