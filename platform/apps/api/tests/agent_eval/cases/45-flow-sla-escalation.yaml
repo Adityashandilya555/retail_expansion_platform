@@ -1,0 +1,18 @@
+id: 45-flow-sla-escalation
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The Store layout is due 5 days after it opens, with a reminder one day before. If it still isn't done
+  after 7 days, the Design Lead can do it as well.
+expect:
+- path: _tasks[id=qsr_layout].sla.due
+  equals: P5D
+- path: _tasks[id=qsr_layout].sla.remind[]
+  count: 1
+- walk: {flow: launch, late: {^Store layout: P8D}, steps: ['^Store layout.*design__L1, design__L2']}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

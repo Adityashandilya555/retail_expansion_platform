@@ -1,0 +1,31 @@
+id: 52-brief-vendor-onboarding
+area: flow
+mode: configure
+start:
+  template: blank
+turns:
+- |-
+  Keep the blank template and set up our vendor onboarding on it.
+  Departments: Procurement (Procurement Executive, Procurement Manager), Legal (Legal Executive, Legal
+  Head), Finance (Finance Executive, Finance Controller), Quality (Quality Auditor), Management
+  (Director).
+  A Procurement Executive starts a case, which we call a Vendor, coded VN-0001. They give the vendor
+  name, the category (Goods or Services) and the expected yearly spend in rupees.
+  1. KYC, by Procurement: the Executive enters the GSTIN, uploads the PAN card and says whether the
+  vendor is MSME registered; only then is the MSME certificate required. The Procurement Manager
+  approves. A reject closes the case.
+  2. Contract, by Legal, after KYC: the Executive uploads the signed contract, the Legal Head approves.
+  3. Quality audit, by Quality, also after KYC and at the same time as Contract, for Goods only: the
+  Auditor writes down the result.
+  4. Finance setup, by Finance, when 2 and 3 are over: the Executive enters the vendor code. The Finance
+  Controller approves, and above ₹50 lakh of yearly spend the Director too.
+  5. Activation, by Procurement: the Executive confirms the vendor is live.
+  No deadlines. Nobody withdraws or holds a case, and the usual notifications are fine.
+- Yes, that's right. Build it, and remove what the blank template had that we don't need.
+expect:
+- walk: {flow: vendor, fill: {categ: goods, spend: 10000000}, together: [legal__L1, 'qual\w*__L1'], steps: ['proc\w*__L2.*approve', 'legal__L2.*approve', 'fin\w*__L2.*approve', 'man\w*__L1.*approve'], status: ^completed}
+- walk: {flow: vendor, fill: {categ: services, spend: 1000000}, steps: ['legal__L2.*approve', 'fin\w*__L2.*approve'], not_steps: ['qual\w*__', 'man\w*__'], status: ^completed}
+- walk: {flow: vendor, fill: {categ: goods}, choose: {'proc\w*__L2': reject}, not_steps: [legal__], status: ^closed}
+- path: _fields[type=document&label~msme].required_if.field
+  count: 1
+- valid: true

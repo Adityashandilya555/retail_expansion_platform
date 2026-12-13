@@ -1,0 +1,18 @@
+id: 48-templates-import-stage
+area: templates
+mode: edit
+start:
+  template: qsr
+turns:
+- The Matrix Retail template has a stage "NSO - Opening readiness". Bring it into our store launch, after
+  Capex budget, with the steps it has there.
+expect:
+- path: flows[key=store_launch].stages[name~opening readiness&after~capex].tasks[]
+  min: 4
+- path: _tasks[name~launch ready]
+  count: 1
+- valid: true
+forbid:
+- reset_draft
+- load_template
+keep_tasks: true

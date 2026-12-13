@@ -1,0 +1,15 @@
+id: 40-flow-parallel-lanes
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Before the capex estimate, two things happen at the same time. One is "Kitchen quote" by the Budget
+  Analyst, which the Finance Controller then looks over in "Check kitchen quote". The other is
+  "Signage quote" by the Designer. The capex estimate starts when both are finished.
+expect:
+- walk: {flow: launch, together: [^Kitchen quote, ^Signage quote], steps: ['^Check kitchen quote.*budget__L2', ^Capex estimate], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

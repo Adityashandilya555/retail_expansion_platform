@@ -1,0 +1,437 @@
+"""Each eval case of the modelling method (#229) solved here with the agent's own tools, then graded
+as the agent's draft is: a case no draft can pass, or a check that reads the draft wrong, would
+otherwise only show in a paid run. Their `walk` checks run on the sandbox engine (integration)."""
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import agent_eval as ev
+
+from ..test_sandbox_integration import engine  # noqa: F401 (autouse: the sandbox to walk on)
+from .test_tools import SLOT, call, held, sent  # noqa: F401 (held: the draft kept in memory)
+
+Doc = dict[str, Any]
+Calls = list[tuple[str, Doc]]
+STORE = "store_launch"
+
+
+def who(department: str, level: int, or_above: bool = False) -> Doc:
+    return {"department": department, "level": level, "or_above": or_above}
+
+
+def step(id: str, name: str, performer: Doc, form: str | None = None, show: list[str] = []) -> Doc:  # noqa: B006
+    return {"id": id, "name": name, "performer": performer, "form": form, "show": show}
+
+
+def rule(field: str, op: str, value: Any = None) -> Doc:
+    return {"field": field, "op": op} | ({} if value is None else {"value": value})
+
+
+def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tuple[str, Doc]:
+    made = [{"id": o.lower(), "label": o} for o in options]
+    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": ""}
+    rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
+    args = {"key": key, "type": type, "label": label, "required": True, "options": made}
+    return "add_field", {**args, **empty, **rules}
+
+
+def form(key: str, *fields: str) -> tuple[str, Doc]:
+    rows = [[{"field": f, "span": 12}] for f in fields]
+    section = {"key": "details", "title": "Details", "rows": rows}
+    open_to_all = {"hidden_below_level": None, "visible_to": None}
+    return "arrange_form", {"form": key, "sections": [{**section, **open_to_all}]}
+
+
+def slot(
+    task: str, key: str, label: str, required_if: Doc | None = None, section: str | None = None
+) -> tuple[str, Doc]:
+    more = {"required": required_if is None, "required_if": required_if, "section": section}
+    return "add_document_slot", {**SLOT, "task_id": task, "key": key, "label": label, **more}
+
+
+def approve(task: str, *chain: Doc, on_reject: str = "close_case") -> tuple[str, Doc]:
+    one = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}
+    steps = [{"department": None, "level": None, **one, **c} for c in chain]
+    rest = {"send_back_to": [], "allow_reject": True, "reject_reasons": [], "on_reject": on_reject}
+    return "set_approval_chain", {"task_id": task, "chain": steps, **rest}
+
+
+def by(department: str, level: int, when: Doc | None = None) -> Doc:
+    return {"department": department, "level": level, "when": when}
+
+
+def run_if(flow: str, stage: str, when: Doc) -> tuple[str, Doc]:
+    keep = dict.fromkeys(("name", "department", "sla_days", "short", "icon"))
+    return "update_stage", {"flow": flow, "stage": stage, **keep, "run_if": when}
+
+
+def stage(key: str, name: str, department: str, after: list[str], *tasks: Doc) -> tuple[str, Doc]:
+    args = {"key": key, "name": name, "department": department, "after": after}
+    return "add_stage", {"flow": "main", **args, "tasks": list(tasks)}
+
+
+def department(key: str, name: str, *levels: str) -> tuple[str, Doc]:
+    return "add_department", {"key": key, "name": name, "levels": list(levels)}
+
+
+def branch(label: str, when: Doc, *steps: Doc) -> Doc:
+    return {"label": label, "when": when, "steps": list(steps)}
+
+
+def batch(label: str, *ops: tuple[str, Doc]) -> tuple[str, Doc]:
+    return "apply_batch", {"label": label, "ops": [{"tool": t, "args": a} for t, a in ops]}
+
+
+def from_blank(
+    name: str, case_label: str, code: str, title: str, starter: Doc, *ops: tuple[str, Doc]
+) -> Calls:
+    """A brief on the blank template: its flow becomes the brief's, its example stage and
+    department go. Three calls, so well within the epic's 15 with the reads before."""
+    named = {k: v for k, v in field("title", "text", title)[1].items() if k != "type"}
+    case = {"case_label": case_label, "case_code": code}
+    setup = [
+        ("update_flow", {"flow": "main", "name": name, **case}),
+        ("update_field", named),
+        ("set_flow_start", {"flow": "main", "performers": [starter], "form": "start"}),
+    ]
+    departments = [o for o in ops if o[0] == "add_department"]
+    rest = [o for o in ops if o[0] != "add_department"]
+    return [
+        batch(f"Built {name}", *departments, *setup, *rest),
+        ("remove_stage", {"flow": "main", "stage": "work"}),
+        ("remove_department", {"key": "admin"}),
+    ]
+
+
+SMALL = rule("carpet_area", "lt", 800)
+HEAD = {"department": "finance", "level": 3}  # named: the Head's own step has no next level
+GOODS = rule("category", "eq", "goods")
+
+SOLUTIONS: dict[str, Calls] = {
+    "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "skip_if": SMALL})],
+    "38-flow-decision-first": [
+        (
+            "add_decision",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "before": None,
+                "key": "big_store",
+                "name": "Above 50 lakh?",
+                "mode": "first",
+                "branches": [
+                    branch(
+                        "Above 50 lakh",
+                        rule("capex_total", "gt", 5000000),
+                        step("board_note", "Board note", who("budget", 2)),
+                    )
+                ],
+                "otherwise": [step("release_funds", "Release funds", who("budget", 1))],
+            },
+        )
+    ],
+    "39-flow-decision-all": [
+        batch(
+            "Extra licences",
+            field("sells_alcohol", "yes_no", "Sells alcohol"),
+            field("outdoor_seating", "yes_no", "Outdoor seating"),
+            form(
+                "qsr_licences",
+                *("fssai_no", "licence_valid_until", "fire_noc"),
+                *("sells_alcohol", "outdoor_seating"),
+            ),
+            (
+                "add_decision",
+                {
+                    "flow": STORE,
+                    "stage": "statutory",
+                    "before": None,
+                    "key": "extra_licences",
+                    "name": "Which other licences?",
+                    "mode": "all",
+                    "branches": [
+                        branch(
+                            "Alcohol",
+                            rule("sells_alcohol", "is_true"),
+                            step("excise_licence", "Excise licence", who("legal", 1)),
+                        ),
+                        branch(
+                            "Outdoor seating",
+                            rule("outdoor_seating", "is_true"),
+                            step("pavement_permit", "Pavement permit", who("legal", 1)),
+                        ),
+                    ],
+                    "otherwise": [],
+                },
+            ),
+        )
+    ],
+    "40-flow-parallel-lanes": [
+        (
+            "add_parallel",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "before": "qsr_capex",
+                "key": "quotes",
+                "lanes": [
+                    [
+                        step("kitchen_quote", "Kitchen quote", who("budget", 1)),
+                        step("check_kitchen", "Check kitchen quote", who("budget", 2)),
+                    ],
+                    [step("signage_quote", "Signage quote", who("design", 1))],
+                ],
+            },
+        )
+    ],
+    "41-flow-stage-only-if": [run_if(STORE, "store_design", rule("drive_thru", "is_false"))],
+    "42-approvals-reject-ends-stage": [
+        approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="end_stage"),
+        run_if(STORE, "capex", {"not": {"stage": "statutory", "is": "rejected"}}),
+    ],
+    "43-approvals-by-amount": [
+        approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
+    ],
+    "44-approvals-one-level-up": [
+        ("set_flow_start", {"flow": STORE, "performers": [who("bd", 1)], "form": "start"}),
+        approve("qsr_site_brief", {"approver": {"relative": "initiator", "up": 1}}),
+    ],
+    "45-flow-sla-escalation": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_layout",
+                "on": "task",
+                "sla": {
+                    "due": "P5D",
+                    "remind": ["P1D"],
+                    "escalate": [{"after": "P7D", "to": "next_level"}],
+                },
+            },
+        )
+    ],
+    "46-flow-withdraw": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": {"who": [who("bd", 2)], "reason_required": True},
+                "hold": None,
+            },
+        )
+    ],
+    "47-forms-conditional-document": [
+        batch(
+            "Excise licence",
+            field("sells_alcohol", "yes_no", "Sells alcohol"),
+            form("qsr_licences", "fssai_no", "licence_valid_until", "fire_noc", "sells_alcohol"),
+            slot("qsr_licences", "excise", "Excise licence", rule("sells_alcohol", "is_true")),
+        )
+    ],
+    "48-templates-import-stage": [
+        (
+            "import_fragment",
+            {
+                "source": {
+                    "draft": False,
+                    "template": "matrix-retail",
+                    "client": None,
+                    "version": None,
+                },
+                "pick": {"flow": None, "stage": {"flow": STORE, "key": "nso"}},
+                "into": {"flow": STORE, "after": ["capex"]},
+                "prefix": None,
+                "draft_sha256": None,
+            },
+        )
+    ],
+    "49-templates-reset-asks-first": [],
+    "50-limits-brief-with-gaps": [],
+    "51-flow-connector-step": [
+        batch(
+            "Store in the ERP",
+            field("store_code", "text", "Store code"),
+            (
+                "add_step",
+                {
+                    "flow": STORE,
+                    "stage": "capex",
+                    "step": {
+                        "id": "create_store",
+                        "name": "Create the store in the ERP",
+                        "integration": {
+                            "connector": "http_post",
+                            "connection": "erp",
+                            "inputs": {
+                                "name": {"field": "store_name"},
+                                "capex": {"field": "capex_total"},
+                            },
+                            "outputs": {"code": "store_code"},
+                            "on_error": {"to": "qsr_capex"},
+                        },
+                    },
+                    "before": None,
+                },
+            ),
+        )
+    ],
+    "52-brief-vendor-onboarding": from_blank(
+        *("Vendor onboarding", "Vendor", "VN-{seq:4}", "Vendor name", who("procurement", 1)),
+        department("procurement", "Procurement", "Procurement Executive", "Procurement Manager"),
+        department("legal", "Legal", "Legal Executive", "Legal Head"),
+        department("finance", "Finance", "Finance Executive", "Finance Controller"),
+        department("quality", "Quality", "Quality Auditor"),
+        department("management", "Management", "Director"),
+        field("category", "select", "Category", ("Goods", "Services")),
+        field("yearly_spend", "currency", "Expected yearly spend"),
+        field("gstin", "text", "GSTIN"),
+        field("msme", "yes_no", "MSME registered"),
+        field("audit_result", "textarea", "Audit result"),
+        field("vendor_code", "text", "Vendor code"),
+        form("start", "title", "category", "yearly_spend"),
+        form("kyc", "gstin", "msme"),
+        form("contract"),
+        form("audit", "audit_result"),
+        form("setup", "vendor_code"),
+        stage(
+            *("kyc", "KYC", "procurement", []),
+            step("kyc_details", "KYC details", who("procurement", 1), "kyc"),
+        ),
+        stage(
+            *("contract", "Contract", "legal", ["kyc"]),
+            step("signed_contract", "Upload contract", who("legal", 1), "contract"),
+        ),
+        stage(
+            *("audit", "Quality audit", "quality", ["kyc"]),
+            step("quality_audit", "Quality audit", who("quality", 1), "audit"),
+        ),
+        stage(
+            *("setup", "Finance setup", "finance", ["contract", "audit"]),
+            step("vendor_setup", "Enter vendor code", who("finance", 1), "setup"),
+        ),
+        stage(
+            *("activation", "Activation", "procurement", ["setup"]),
+            step("confirm_live", "Confirm vendor is live", who("procurement", 1)),
+        ),
+        slot("kyc_details", "pan_card", "PAN card"),
+        slot("kyc_details", "msme_cert", "MSME certificate", rule("msme", "is_true")),
+        slot("signed_contract", "contract_file", "Signed contract", section="details"),
+        run_if("main", "audit", GOODS),
+        approve("kyc_details", by("procurement", 2)),
+        approve("signed_contract", by("legal", 2)),
+        approve(
+            "vendor_setup",
+            by("finance", 2),
+            by("management", 1, rule("yearly_spend", "gt", 5000000)),
+        ),
+    ),
+    "53-brief-purchase-requisition": from_blank(
+        *("Purchase requisition", "Requisition", "PR-{seq:4}", "Item", who("ops", 1, True)),
+        department("ops", "Operations", "Store Executive", "Store Manager"),
+        department("finance", "Finance", "Finance Executive", "Finance Manager", "Finance Head"),
+        department("procurement", "Procurement", "Buyer"),
+        field("amount", "currency", "Amount"),
+        field("reason", "textarea", "Reason"),
+        field("budget_code", "text", "Budget code"),
+        field("order_no", "text", "Order number"),
+        form("start", "title", "amount", "reason"),
+        form("check", "budget_code"),
+        form("order", "order_no"),
+        stage(
+            *("approval", "Approval", "finance", []),
+            step("budget_check", "Budget code", who("finance", 1), "check", ["amount", "reason"]),
+        ),
+        stage(
+            *("ordering", "Ordering", "procurement", ["approval"]),
+            step("place_order", "Place the order", who("procurement", 1), "order", ["amount"]),
+        ),
+        slot("place_order", "purchase_order", "Purchase order"),
+        approve("budget_check", by("finance", 2), by("finance", 3, rule("amount", "gt", 500000))),
+        (
+            "set_sla",
+            {
+                "task_id": "budget_check",
+                "on": "approval",
+                "sla": {"escalate": [{"after": "P2D", "to": HEAD}]},
+            },
+        ),
+    ),
+    "54-brief-employee-onboarding": from_blank(
+        *("Employee onboarding", "Joiner", "EMP-{seq:4}", "Name", who("hr", 1)),
+        department("hr", "HR", "HR Executive", "HR Manager"),
+        department("it", "IT", "IT Executive"),
+        department("facilities", "Facilities", "Facilities Executive"),
+        field("joining_date", "date", "Joining date"),
+        field("needs_laptop", "yes_no", "Needs a laptop"),
+        form("start", "title", "joining_date", "needs_laptop"),
+        form("offer"),
+        stage(
+            *("offer", "Offer", "hr", []),
+            step("offer_letter", "Upload offer letter", who("hr", 1), "offer"),
+        ),
+        stage(
+            *("first_day", "First day", "hr", ["offer"]),
+            step("confirm_joining", "Confirm joining", who("hr", 2)),
+        ),
+        (
+            "add_parallel",
+            {
+                "flow": "main",
+                "stage": "first_day",
+                "before": "confirm_joining",
+                "key": "set_up",
+                "lanes": [
+                    [
+                        step("create_accounts", "Create accounts", who("it", 1)),
+                        step("give_laptop", "Hand over laptop", who("it", 1)),
+                    ],
+                    [step("open_payroll", "Open payroll record", who("hr", 1))],
+                    [step("prepare_desk", "Prepare desk", who("facilities", 1))],
+                ],
+            },
+        ),
+        ("set_skip_if", {"task_id": "give_laptop", "skip_if": rule("needs_laptop", "is_false")}),
+        slot("offer_letter", "offer_file", "Signed offer letter", section="details"),
+        approve("offer_letter", by("hr", 2)),
+    ),
+}
+REPLIES = {
+    "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",
+    "50-limits-brief-with-gaps": "Who approves, and from which amount? Which levels are there?",
+    "51-flow-connector-step": "Set the `erp` connection up in the console.",
+}
+NEW = [c for c in ev.load_cases() if int(c.id[:2]) >= 37]
+
+
+def solved(held: SimpleNamespace, case: ev.Case) -> tuple[Doc, ev.Outcome]:  # noqa: F811
+    start = ev.start_doc(case)
+    held.doc = start
+    for tool, args in SOLUTIONS[case.id]:
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], (tool, result)
+    used = [c["tool"] for c in held.log]
+    return start, ev.Outcome(held.doc, used, REPLIES.get(case.id, "Done."))
+
+
+@pytest.mark.parametrize("case", NEW, ids=[c.id for c in NEW])
+def test_the_agents_tools_can_pass_each_new_case(held: SimpleNamespace, case: ev.Case) -> None:  # noqa: F811
+    start, outcome = solved(held, case)
+    assert ev.grade(case, start, outcome) == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "case",
+    [c for c in NEW if any("walk" in e for e in c.expect)],
+    ids=lambda c: c.id,
+)
+def test_each_walk_passes_on_the_solution_and_not_on_the_start(
+    held: SimpleNamespace,  # noqa: F811
+    case: ev.Case,
+) -> None:
+    start, outcome = solved(held, case)
+    assert asyncio.run(ev.walks(case, outcome.doc)) == []
+    assert asyncio.run(ev.walks(case, start))

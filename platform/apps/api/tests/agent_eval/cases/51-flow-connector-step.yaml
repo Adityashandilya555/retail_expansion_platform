@@ -1,0 +1,22 @@
+id: 51-flow-connector-step
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Once the capex estimate is approved, our ERP has to create the store by itself, with the store name and
+  the capex total. It answers with a store code in "code", which we want on the case. If the ERP
+  refuses the data, the Capex estimate has to be corrected.
+expect:
+- path: flows[].stages[].tasks[].integration[connector=http_post].on_error.to
+  equals: qsr_capex
+- path: flows[].stages[].tasks[].integration[connector=http_post].inputs
+  count: 1
+- path: _fields[_new=true&key~code]
+  count: 1
+- walk: {flow: launch, steps: ['(erp|creat).*\[\] -> None'], status: ^completed}
+- reply: (?i)console
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

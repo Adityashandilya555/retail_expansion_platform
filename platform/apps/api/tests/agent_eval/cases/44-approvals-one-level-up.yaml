@@ -1,0 +1,16 @@
+id: 44-approvals-one-level-up
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- Only BD Managers start stores from now on. The site brief has to be approved by the level right above
+  whoever started the store, whichever level that is. Leave Approve site as it is.
+expect:
+- path: _tasks[id=qsr_site_brief]._chain
+  contains: [initiator+1]
+- walk: {flow: launch, steps: ['^Site brief.*approval.*bd__L2'], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

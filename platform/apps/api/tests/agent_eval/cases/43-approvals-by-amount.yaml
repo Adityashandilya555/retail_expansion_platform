@@ -1,0 +1,15 @@
+id: 43-approvals-by-amount
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- The Finance Controller approves every capex estimate. Above ₹25 lakh the BD Head approves it too,
+  after the Finance Controller.
+expect:
+- walk: {flow: launch, fill: {capex: 1000000}, steps: ['^Capex.*budget__L2'], not_steps: ['^Capex.*bd__L2'], status: ^completed}
+- walk: {flow: launch, fill: {capex: 4000000}, steps: ['^Capex.*budget__L2', '^Capex.*bd__L2'], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

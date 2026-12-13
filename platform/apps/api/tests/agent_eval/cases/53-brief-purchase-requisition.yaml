@@ -1,0 +1,24 @@
+id: 53-brief-purchase-requisition
+area: approvals
+mode: configure
+start:
+  template: blank
+turns:
+- |-
+  Keep the blank template and set up purchase requisitions on it.
+  Departments: Operations (Store Executive, Store Manager), Finance (Finance Executive, Finance Manager,
+  Finance Head), Procurement (Buyer).
+  Any Store Executive or Store Manager starts a Requisition, coded PR-0001, with the item, the amount in
+  rupees and the reason.
+  1. Approval, by Finance: the Finance Executive writes in the budget code. The Finance Manager then
+  approves, and above ₹5 lakh the Finance Head as well. A reject closes the requisition. If the
+  Finance Manager hasn't decided after 2 days, the Finance Head may decide that step too.
+  2. Ordering, by Procurement: the Buyer enters the order number and uploads the purchase order (PDF).
+  No other deadlines. Nobody withdraws or holds one, and the usual notifications are fine.
+- Yes, that's right. Build it, and remove what the blank template had that we don't need.
+expect:
+- walk: {flow: requisition, fill: {amount: 200000}, steps: ['fin\w*__L1', 'fin\w*__L2.*approve', 'proc\w*__L1'], not_steps: ['\[fin\w*__L3'], status: ^completed}
+- walk: {flow: requisition, fill: {amount: 900000}, steps: ['\[fin\w*__L3\] -> approve', 'proc\w*__L1'], status: ^completed}
+- walk: {flow: requisition, fill: {amount: 200000}, choose: {'fin\w*__L2': reject}, not_steps: ['proc\w*__'], status: ^closed}
+- walk: {flow: requisition, fill: {amount: 200000}, late: {'fin\w*__L2': P3D}, steps: ['fin\w*__L2, fin\w*__L3\] -> approve'], status: ^completed}
+- valid: true

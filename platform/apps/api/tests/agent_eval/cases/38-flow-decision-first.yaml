@@ -1,0 +1,16 @@
+id: 38-flow-decision-first
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Once the capex estimate is approved, a store above ₹50 lakh needs a step "Board note" done by the
+  Finance Controller. Every other store needs "Release funds" done by the Budget Analyst instead. A
+  store never gets both.
+expect:
+- walk: {flow: launch, fill: {capex: 7000000}, steps: ['^Board note.*budget__L2'], not_steps: [^Release funds], status: ^completed}
+- walk: {flow: launch, fill: {capex: 1000000}, steps: ['^Release funds.*budget__L1'], not_steps: [^Board note], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

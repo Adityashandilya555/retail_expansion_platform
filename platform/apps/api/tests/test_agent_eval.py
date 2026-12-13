@@ -20,26 +20,27 @@ def case(cid: str) -> ev.Case:
 
 
 def test_the_cases_cover_the_areas_the_issue_names() -> None:
-    assert [int(c.id[:2]) for c in CASES] == list(range(1, 37))
+    assert [int(c.id[:2]) for c in CASES] == list(range(1, 55))
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 5,
-        "flow": 8,
-        "approvals": 5,
-        "forms": 6,
+        "flow": 18,
+        "approvals": 9,
+        "forms": 7,
         "ui": 6,
-        "templates": 2,
+        "templates": 4,
         "change_requests": 2,
-        "limits": 2,
+        "limits": 3,
     }
 
 
 @pytest.mark.parametrize("c", CASES, ids=[c.id for c in CASES])
 def test_no_case_passes_on_its_untouched_start(c: ev.Case) -> None:
     """A check the start draft already meets proves nothing: each case fails as it starts (the
-    reply-only ones on their reply)."""
+    reply-only ones on their reply; those graded by a `walk`, in agent/test_eval_solutions.py)."""
     start = ev.start_doc(c)
-    assert ev.grade(c, start, ev.Outcome(copy.deepcopy(start), [], ""))
+    failures = ev.grade(c, start, ev.Outcome(copy.deepcopy(start), [], ""))
+    assert failures or any("walk" in check for check in c.expect)
 
 
 def test_paths_walk_keys_values_elements_and_filters() -> None:
