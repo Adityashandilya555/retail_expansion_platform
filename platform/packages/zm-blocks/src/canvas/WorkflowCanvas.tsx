@@ -264,6 +264,9 @@ function Inner({ workflow, compare, level, onLevel, picked, onPick, tools, onJoi
       targetHandle: l.kind === "over" ? "down" : "in",
       zIndex: 2,
       focusable: false,
+      // a line is never picked: a drag that starts on one pans like the ground under it (React Flow marks
+      // every line `nopan`, and in Steps they cross most of the canvas)
+      selectable: false,
       data: { ...l, level },
       markerEnd: l.kind === "part" ? undefined : { type: MarkerType.ArrowClosed, color: color(l), width: 16, height: 16, strokeWidth: 1 },
       style: { stroke: color(l), strokeWidth: 2, strokeDasharray: l.kind === "part" || l.kind === "flow" ? "7 6" : undefined },
