@@ -5,6 +5,7 @@
   --zc-tile: var(--mantine-color-white);
   --zc-edge: var(--mantine-color-gray-4);
   --zc-flow: var(--mantine-color-indigo-5);
+  --zc-flow-ink: var(--mantine-color-indigo-7);
   --zc-ground: var(--mantine-color-gray-0);
   --zc-ends: var(--mantine-color-red-6);
   --zc-frame: var(--mantine-color-gray-1);
@@ -23,6 +24,7 @@
   --zc-tile: var(--mantine-color-dark-6);
   --zc-edge: var(--mantine-color-dark-3);
   --zc-flow: var(--mantine-color-indigo-3);
+  --zc-flow-ink: var(--zc-flow);
   --zc-ground: var(--mantine-color-dark-8);
   --zc-ends: var(--mantine-color-red-5);
   --zc-frame: var(--mantine-color-dark-7);
@@ -108,7 +110,7 @@
   position: absolute; z-index: 4; padding: 1px 7px; border-radius: 6px; font-size: calc(12px * var(--zc-k, 1)); white-space: nowrap; pointer-events: none;
   background: var(--zc-ground); color: var(--mantine-color-dimmed);
 }
-.zc-label[data-kind="flow"] { color: var(--zc-flow); font-weight: 600; border: 1.5px solid var(--zc-flow); padding: 3px 11px; border-radius: 999px; background: var(--zc-tile); }
+.zc-label[data-kind="flow"] { color: var(--zc-flow-ink); font-weight: 600; border: 1.5px solid var(--zc-flow); padding: 3px 11px; border-radius: 999px; background: var(--zc-tile); }
 
 .zc-panel { position: absolute; top: 60px; right: 14px; bottom: auto; max-height: calc(100% - 76px); width: 330px; z-index: 6; display: flex; flex-direction: column; }
 .zc-rows { margin: 0; display: grid; gap: 14px; padding-bottom: 12px; }
