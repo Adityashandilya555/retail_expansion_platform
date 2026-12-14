@@ -83,7 +83,8 @@ function Live() {
   async function ask() {
     const typed = text.trim();
     if (!typed || busy) return;
-    const about = mentions.length > 0 ? `\n\nAbout ${mentions.map((m) => m.about).join(", ")}.` : undefined;
+    const asked = mentions;
+    const about = asked.length > 0 ? `\n\nAbout ${asked.map((m) => m.about).join(", ")}.` : undefined;
     const next: Turn[] = [...turns, { who: "me", text: typed, about }];
     setTurns(next);
     setText("");
@@ -96,9 +97,9 @@ function Live() {
       setTurns([...next, { who: "assistant", text: reply }]);
     } catch (e) {
       notifyError(words(e, "Couldn't reach the assistant. Try again."));
-      setTurns(turns); // not answered: back in the box, to send again
+      setTurns(next.slice(0, -1)); // not answered: back in the box, to send again
       setText(typed);
-      setMentions(mentions);
+      setMentions(asked);
       void workflow.refetch(); // it may have drawn some of it
     } finally {
       setBusy(null);

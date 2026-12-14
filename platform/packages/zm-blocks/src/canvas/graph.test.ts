@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeStep, diff, elsewhere, layout, read, steps, withRemoved, type Level, type Workflow } from "./graph";
+import { describeStep, diff, elsewhere, layout, period, read, steps, withRemoved, type Level, type Workflow } from "./graph";
 
 const FILES = import.meta.glob<Record<string, unknown>>(["../../../schema/tests/valid/*.json", "../../../templates/*/workflow.json"], { eager: true, import: "default" });
 const SAMPLES = Object.keys(FILES);
@@ -136,5 +136,15 @@ describe("diff", () => {
 
   it("names what changed outside the flows", () => {
     expect(elsewhere(every, { ...every, apps: { theme: "fog" } })).toEqual(["Pages and look"]);
+  });
+});
+
+describe("period", () => {
+  it("reads M as months before T and minutes after it", () => {
+    expect(period("-P30D")).toBe("30 days");
+    expect(period("P1M")).toBe("1 month");
+    expect(period("PT30M")).toBe("30 minutes");
+    expect(period("PT4H")).toBe("4 hours");
+    expect(period("P2W")).toBe("2 weeks");
   });
 });

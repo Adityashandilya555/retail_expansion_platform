@@ -114,10 +114,14 @@ export function parts(wf: Workflow, s: Step) {
   return { fields: ids.filter((f) => !docs.includes(f)), docs, approvers: s.approval?.chain ?? [] };
 }
 const labels = (wf: Workflow, ids: string[]) => ids.map((f) => fieldName(wf, f)).join(", ");
-/** `-P30D` → `30 days`. */
+const UNITS: Record<string, string> = { Y: "year", W: "week", D: "day", H: "hour", S: "second" };
+/** `-P30D` → `30 days`, `PT30M` → `30 minutes` (M after T is minutes, before it months). */
 export const period = (iso: string) => {
-  const [, n = "1", u = "D"] = /(\d+)([DWMYH])/.exec(iso) ?? [];
-  return `${n} ${{ D: "day", W: "week", M: "month", Y: "year", H: "hour" }[u]}${n === "1" ? "" : "s"}`;
+  const found = /(\d{1,9})([YMWDHS])/.exec(iso);
+  const [n = "1", u = "D"] = found ? [found[1], found[2]] : [];
+  const time = found !== null && iso.lastIndexOf("T", found.index) !== -1;
+  const unit = u === "M" ? (time ? "minute" : "month") : UNITS[u];
+  return `${n} ${unit}${n === "1" ? "" : "s"}`;
 };
 const system = (s: Step) => !s.performer && !s.approval;
 
