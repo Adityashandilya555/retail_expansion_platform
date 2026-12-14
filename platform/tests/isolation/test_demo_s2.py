@@ -91,7 +91,7 @@ def test_the_demo_runs_and_can_be_reset_and_run_again(world: World, demo: Module
     admin_mail, priya_mail = demo.INVITED
     path = f"/owner/clients/{client}/client-admin"
     admin = accept(ok("POST", path, as_owner, {"email": admin_mail, "name": "Client admin"}))
-    membership = {"department": "legal", "level": 1}
+    membership = {"department": "legal", "level": 1, "scope": "own"}
     body = {"email": priya_mail, "name": "Priya", "memberships": [membership]}
     accept(ok("POST", "/app/admin/users", admin, body))
 
