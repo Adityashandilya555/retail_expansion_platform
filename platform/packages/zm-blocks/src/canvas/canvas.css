@@ -103,7 +103,8 @@
 .zc .react-flow__handle[data-handleid="in"].react-flow__handle-left { width: 8px; height: 18px; border-radius: 3px; }
 .zc .react-flow__handle.zc-hidden { opacity: 0; pointer-events: none; }
 .zc .react-flow__handle.zc-diamond { width: 11px; height: 11px; border-radius: 2px; transform: translate(-50%, -50%) rotate(45deg); }
-.zc-tile[data-kind="trigger"] .react-flow__handle[data-handleid="in"], .zc-frame .react-flow__handle, .zc-tile[data-kind="flow"] .react-flow__handle.zc-hidden { opacity: 0; }
+/* unseen, so not grabbed either: a drag there pans instead of drawing a line from nowhere */
+.zc .zc-tile[data-kind="trigger"] .react-flow__handle[data-handleid="in"], .zc .zc-frame .react-flow__handle, .zc .zc-tile[data-kind="flow"] .react-flow__handle.zc-hidden { opacity: 0; pointer-events: none; }
 .zc .react-flow__handle.connectable { cursor: crosshair; }
 .zc .react-flow__handle.connectable:hover { background: var(--mantine-primary-color-filled); }
 
