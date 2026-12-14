@@ -343,18 +343,21 @@ async def invite_client_admin(
 # --- the client admin: /app/admin/* ------------------------------------------------------------
 
 
-async def client_admin(ctx: ClientCtx, uid: UserId) -> UUID:
+async def is_client_admin(ctx: ClientContext, uid: UUID) -> bool:
+    """Now: someone suspended or no longer an admin isn't, whatever they signed in with."""
     async with ctx.db.connect() as conn:
-        allowed = (
-            await conn.execute(
-                text(
-                    "select is_client_admin from app.users where id = :id and status = 'active'"
-                    " and not is_system"
-                ),
-                {"id": uid},
-            )
-        ).scalar_one_or_none()
-    if not allowed:
+        allowed = await conn.execute(
+            text(
+                "select is_client_admin from app.users where id = :id and status = 'active'"
+                " and not is_system"
+            ),
+            {"id": uid},
+        )
+        return bool(allowed.scalar_one_or_none())
+
+
+async def client_admin(ctx: ClientCtx, uid: UserId) -> UUID:
+    if not await is_client_admin(ctx, uid):
         raise Forbidden("Only the client admin can do this")
     return uid
 

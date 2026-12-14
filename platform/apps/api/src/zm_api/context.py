@@ -79,6 +79,25 @@ class Sources(Protocol):
     async def templates(self) -> list[TemplateRow]: ...
 
 
+class WorkingCopy(Protocol):
+    """A workflow the agent's tools read and edit in place of the draft: what a client admin is
+    changing (`zm_api.flow_requests`), which the draft never sees."""
+
+    async def read(self) -> tuple[dict[str, Any], str]:
+        """The workflow and its sha256, as `drafts.read`."""
+        ...
+
+    async def apply(
+        self,
+        tool: str,
+        patch: Callable[[dict[str, Any]], list[dict[str, Any]]],
+        summary: str,
+        draft_sha256: str | None,
+    ) -> Any:
+        """As `drafts.apply_change`: None when nothing changed."""
+        ...
+
+
 @dataclass(frozen=True)
 class ClientContext:
     client: Client
@@ -90,6 +109,8 @@ class ClientContext:
     sources: Sources | None = None
     """Cross-client reads for an owner's tools (#227); None where there is no owner (client
     sign-in). Set by `dataclasses.replace` on a copy that shares the engines."""
+    working: WorkingCopy | None = None
+    """What the agent's tools work on instead of the draft; set like `sources`."""
 
     async def aclose(self) -> None:
         await self.operaton.aclose()

@@ -3228,7 +3228,9 @@ def set_nav(doc: Doc, a: Nav) -> Patch:
 
 
 async def _draft(ctx: ClientContext) -> tuple[Doc, str]:
-    """The draft and the sha256 an edit names to say it read this one."""
+    """The draft (or the caller's working copy) and the sha256 an edit names to say it read it."""
+    if ctx.working is not None:
+        return await ctx.working.read()
     async with ctx.db.connect() as conn:
         return await drafts.read(conn)
 
@@ -4838,16 +4840,21 @@ async def _call(
             if found := tool.explain(doc, a):
                 summary = f"{summary} ({found})"
         note = await tool.check(ctx, a) if tool.check else ""
-        change = await drafts.apply_change(
-            ctx,
-            author,
-            f"{via}:{name}" if via else name,
-            lambda doc: tool.edit(doc, a),
-            summary,
-            conversation_id,
-            change_request_id,
-            draft_sha256=a.draft_sha256,
-        )
+        if ctx.working is not None:
+            change = await ctx.working.apply(
+                name, lambda doc: tool.edit(doc, a), summary, a.draft_sha256
+            )
+        else:
+            change = await drafts.apply_change(
+                ctx,
+                author,
+                f"{via}:{name}" if via else name,
+                lambda doc: tool.edit(doc, a),
+                summary,
+                conversation_id,
+                change_request_id,
+                draft_sha256=a.draft_sha256,
+            )
     except ValidationError as e:
         errors = [{"path": loc_to_path(x["loc"]), "message": x["msg"]} for x in e.errors()]
         return {"ok": False, "summary": "The arguments don't fit the tool", "errors": errors}

@@ -302,14 +302,32 @@ can't hold the platform pool the console and sign-in need."""
 
 class Endpoint:
     """The ASGI app at `/mcp`: the address's rate (429), the owner's token (401 without a live
-    one), its rate (429), then MCP."""
+    one), its rate (429), then MCP. `client_mcp.ClientEndpoint` is the same for a client admin."""
+
+    WHO = _OWNER
+    ASK = "Sign in, or send an owner token: Authorization: Bearer zmpat_…"
 
     def __init__(self) -> None:
         self.manager = StreamableHTTPSessionManager(
-            app=server(), stateless=True, json_response=True
+            app=self.server(), stateless=True, json_response=True
         )
         self.limit = RateLimit(*RATE)
         self.ip_limit = RateLimit(*RATE_IP)
+
+    def server(self) -> Server:
+        return server()
+
+    async def sign_in(self, request: Request, raw: str) -> Any:
+        """Who a token belongs to, with a `token_id`; None for one that isn't live."""
+        return await owner_for_token(request, raw)
+
+    def challenge(self, error: str | None) -> str:
+        return mcp_oauth.challenge(error)
+
+    def _unauthorized(self, detail: str, error: str | None = None) -> Unauthorized:
+        found = Unauthorized(detail)
+        found.headers = {"WWW-Authenticate": self.challenge(error)}
+        return found
 
     @asynccontextmanager
     async def run(self) -> AsyncIterator[None]:
@@ -320,22 +338,16 @@ class Endpoint:
         request = Request(scope)
         scheme, _, raw = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not raw:
-            raise _unauthorized("Sign in, or send an owner token: Authorization: Bearer zmpat_…")
+            raise self._unauthorized(self.ASK)
         if not self.ip_limit.allow(request.client.host if request.client else "-"):
             raise TooManyRequests(retry_after=60)
-        owner = await owner_for_token(request, raw.strip())
-        if owner is None:
-            raise _unauthorized("This token isn't valid, or was revoked", "invalid_token")
-        if not self.limit.allow(str(owner.token_id)):
+        who = await self.sign_in(request, raw.strip())
+        if who is None:
+            raise self._unauthorized("This token isn't valid, or was revoked", "invalid_token")
+        if not self.limit.allow(str(who.token_id)):
             raise TooManyRequests(retry_after=60)
-        scope.setdefault("state", {})[_OWNER] = owner
+        scope.setdefault("state", {})[self.WHO] = who
         await self.manager.handle_request(scope, receive, send)
-
-
-def _unauthorized(detail: str, error: str | None = None) -> Unauthorized:
-    found = Unauthorized(detail)
-    found.headers = {"WWW-Authenticate": mcp_oauth.challenge(error)}
-    return found
 
 
 async def owner_for_token(request: Request, raw: str) -> TokenOwner | None:

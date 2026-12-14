@@ -35,7 +35,12 @@ from zm_schema.versioning import upgrade
 Key = Annotated[str, StringConstraints(min_length=1, max_length=64)]  # a release's form or field
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Kind = Literal[
-    "add_field", "rename_field_label", "add_document_type", "set_required", "add_select_option"
+    "add_field",
+    "rename_field_label",
+    "add_document_type",
+    "set_required",
+    "add_select_option",
+    "change_flow",  # a whole changed workflow, drawn and sent by `zm_api.flow_requests`
 ]
 Status = Literal["submitted", "in_review", "approved", "rejected", "shipped"]
 LISTS = ("select", "multi_select")  # the field types with options
@@ -123,7 +128,8 @@ class ChangeRequestOut(BaseModel):
     id: UUID
     kind: Kind
     payload: dict[str, Any]
-    """The `Payload` as sent, `kind` included."""
+    """The `Payload` as sent, `kind` included; a `change_flow`'s is `zm_api.flow_requests`' (its
+    patch is left out: GET …/{id}/workflow draws it)."""
     note: str | None
     status: Status
     review_note: str | None
@@ -173,7 +179,8 @@ def target_error(wf: WorkflowV1 | None, payload: Payload) -> FieldError | None:
 
 
 _COLUMNS = (
-    "id, kind, payload, note, status, review_note, shipped_in_version, created_at, updated_at"
+    "id, kind, payload - 'patch' as payload, note, status, review_note, shipped_in_version,"
+    " created_at, updated_at"
 )
 
 

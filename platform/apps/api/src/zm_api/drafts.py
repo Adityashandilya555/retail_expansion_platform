@@ -24,6 +24,7 @@ active release.
 Owners reach all of it under `/owner/clients/{id}/draft`.
 """
 
+import copy
 import json
 import re
 from collections import Counter
@@ -157,10 +158,11 @@ def _invalid(errors: list[Error]) -> UnprocessableContent:
 
 
 def _apply(doc: dict[str, Any], patch: Patch) -> dict[str, Any]:
-    """`doc` with `patch` applied; `doc` itself is left alone. A patch that doesn't apply is a
-    422, malformed ones too (jsonpatch raises TypeError for e.g. `"from": 3`)."""
+    """`doc` with `patch` applied; both are left alone (jsonpatch puts the patch's own values in
+    the result, so a later operation inside one would change the patch, as logged). A patch that
+    doesn't apply is a 422, malformed ones too (jsonpatch raises TypeError for e.g. `"from": 3`)."""
     try:
-        return jsonpatch.apply_patch(doc, patch)
+        return jsonpatch.apply_patch(doc, copy.deepcopy(patch))
     except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException, TypeError) as e:
         raise _invalid([Error("$", f"the patch doesn't apply: {e}")]) from None
 
