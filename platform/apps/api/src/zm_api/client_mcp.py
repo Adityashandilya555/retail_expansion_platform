@@ -96,7 +96,8 @@ class Admin:
 
 
 async def sign_in(request: Request, raw: str) -> Admin | None:
-    """The live token's admin, while they still are one and their client is ready."""
+    """The live token's admin, while they still are one; None otherwise (401). A client that
+    isn't ready raises ServiceUnavailable (503) from the resolver instead."""
     if not raw.startswith(client_tokens.PREFIX):  # never a token: no connection for it
         return None
     async with request.app.state.platform.engine().begin() as conn:
