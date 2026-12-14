@@ -49,6 +49,8 @@ export {
 } from "./theme";
 export { DISPLAY_FONTS, MONO_FONT_STACK, TEXT_FONT_STACK, displayFontStack, loadDisplayFont, type DisplayFontKey } from "./fonts";
 export { Workbench } from "./Workbench";
+export { Composer } from "./Composer";
+export { Tokens } from "./Tokens";
 export {
   APPEARANCE_USER_KEY,
   DEFAULT_SCHEME_KEY,

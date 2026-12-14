@@ -31,7 +31,9 @@ import {
   DataTable,
   FILLER_SEEDS,
   Monogram,
+  Composer,
   InviteLink,
+  Tokens,
   Notice,
   notifyError,
   Num,
@@ -160,6 +162,8 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
   const [preset, setPreset] = useState(() => new URLSearchParams(window.location.search).get("preset") ?? "quartz");
   // `?accent=teal`: the client's default accent (a user's own pick in the appearance menu still wins)
   const [accent] = useState(() => new URLSearchParams(window.location.search).get("accent"));
+  const [said, setSaid] = useState("");
+  const [mentions, setMentions] = useState([{ id: "design", label: "Design" }]);
   const [tableState, setTableState] = useState("rows");
   const [submitted, setSubmitted] = useState("nothing yet");
   const [motion, setMotion] = useState<MotionLevel>("subtle");
@@ -212,6 +216,26 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
 
           <Section title="Invite link (after an invite, in the console and on People)">
             <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" />
+          </Section>
+
+          <Section title="Message box (beside the workflow canvas)">
+            <Paper maw={420}>
+              <Composer label="Sample message" placeholder="Describe a change" value={said} onChange={setSaid} mentions={mentions} onMentions={setMentions} busy={false} onSend={() => setSaid("")} />
+            </Paper>
+          </Section>
+
+          <Section title="Assistant tokens (AI assistants, in the console and the client app)">
+            <Stack>
+              <Tokens
+                tokens={[{ id: "1", name: "Claude on my laptop", created_at: "2026-12-04T10:00:00Z", last_used_at: null }]}
+                loading={false}
+                failed={false}
+                onRetry={() => {}}
+                create={() => Promise.resolve({ id: "2", token: "sample-token-not-real" })}
+                revoke={() => Promise.resolve()}
+                onMade={() => {}}
+              />
+            </Stack>
           </Section>
 
           <Section title="Stage tracker">

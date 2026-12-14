@@ -840,7 +840,7 @@ def test_a_change_request_conversation_tells_the_agent_and_links_its_edits(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
 ) -> None:
-    """Apply with agent (#46): the turn's draft state carries the request, as a system message
+    """Edit with assistant (#46): the turn's draft state carries the request, as a system message
     (the operator's channel), and each edit the turn makes is logged against it."""
     cid = new(chats)
     chats[cid]["change_request"] = CHANGE_REQUEST

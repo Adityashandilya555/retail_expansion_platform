@@ -1,11 +1,12 @@
 // `/app/admin/change-requests` (S2-24a): the client admin asks us for a field or document change and
 // follows its review. A fixed route of the shell for client admins, like People (D19).
-import { ActionIcon, Button, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea, TextInput } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone } from "@zm/ui";
 import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router";
 import { must, save, type Errors } from "./People";
 import { api } from "./session";
 
@@ -20,14 +21,15 @@ type FieldType = Targets["field_types"][number];
 /** A new field as typed: its choices on one line, comma-separated. */
 type FieldRow = { label: string; type: FieldType; options: string };
 
-const KINDS: Record<Kind, string> = {
+const FLOW = "change_flow"; // drawn on the Workflow page, not asked for here
+const KINDS: Record<Exclude<Kind, typeof FLOW>, string> = {
   add_field: "Add fields to a form",
   add_document_type: "Add a document type",
   rename_field_label: "Rename a field",
   set_required: "Make a field required or optional",
   add_select_option: "Add a choice to a list",
 };
-const STATUS: Record<ChangeRequest["status"], [StatusTone, string]> = {
+export const STATUS: Record<ChangeRequest["status"], [StatusTone, string]> = {
   submitted: ["queued", "Submitted"],
   in_review: ["open", "In review"],
   approved: ["done", "Approved"],
@@ -45,6 +47,10 @@ function describe(r: Pick<ChangeRequest, "kind" | "payload">, targets: Targets |
   const forms = targets?.forms ?? [];
   const form = (id: string) => forms.find((f) => f.id === id)?.title ?? id;
   const field = (key: string) => forms.flatMap((f) => f.fields).find((f) => f.key === key)?.label ?? key;
+  if (r.kind === FLOW) {
+    const [first = "changed", ...more] = (r.payload as { changes?: string[] }).changes ?? [];
+    return `Workflow: ${first}${more.length > 0 ? `, and ${more.length} more` : ""}`;
+  }
   const p = r.payload as Payload;
   try {
     switch (p.kind) {
@@ -65,7 +71,7 @@ function describe(r: Pick<ChangeRequest, "kind" | "payload">, targets: Targets |
 }
 
 function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void }) {
-  const [kind, setKind] = useState<Kind>("add_field");
+  const [kind, setKind] = useState<keyof typeof KINDS>("add_field");
   const [form, setForm] = useState(targets.forms[0]?.id ?? "");
   const [field, setField] = useState("");
   const [label, setLabel] = useState("");
@@ -125,7 +131,7 @@ function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void
           label="What do you need?"
           value={kind}
           onChange={(e) => {
-            setKind(e.currentTarget.value as Kind);
+            setKind(e.currentTarget.value as keyof typeof KINDS);
             setField("");
             setErrors({});
           }}
@@ -332,7 +338,15 @@ export function ChangeRequests() {
     <>
       <PageHeader
         title="Change requests"
-        description="Ask for new fields, document types and choices. We review every request and ship it in a new version."
+        description={
+          <>
+            Ask for new fields, document types and choices. To change steps, stages or approvals, use{" "}
+            <Anchor component={Link} to="/app/admin/workflow" size="sm" underline="always">
+              Workflow
+            </Anchor>
+            . We review every request and ship it in a new version.
+          </>
+        }
         actions={<Button onClick={() => setRequesting(true)}>Request a change</Button>}
       />
       {targets.data && targets.data.forms.length > 0 && <Assistant targets={targets.data} onSent={done} />}
@@ -345,7 +359,18 @@ export function ChangeRequests() {
         onRetry={() => void requests.refetch()}
         emptyText="No requests yet"
         columns={[
-          { key: "payload", header: "Request", render: (r) => describe(r, targets.data) },
+          {
+            key: "payload",
+            header: "Request",
+            render: (r) =>
+              r.kind === FLOW ? (
+                <Anchor component={Link} to={`/app/admin/workflow?request=${r.id}`} size="sm">
+                  {describe(r, targets.data)}
+                </Anchor>
+              ) : (
+                describe(r, targets.data)
+              ),
+          },
           {
             key: "status",
             header: "Status",

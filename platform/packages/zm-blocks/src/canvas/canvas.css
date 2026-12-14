@@ -71,6 +71,7 @@
 .zc-words { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .zc-words[data-under] .zc-sub { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .zc-words[data-under] { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: 172px; align-items: center; text-align: center; pointer-events: none; }
+.zc-words[data-under] > * { pointer-events: auto; } /* the name picks its step too, not the empty space beside it */
 .zc-title { font-size: calc(14px * var(--zc-k, 1)); font-weight: 600; color: var(--mantine-color-text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .zc-sub { font-size: calc(12px * var(--zc-k, 1)); color: var(--mantine-color-dimmed); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .zc-mark {

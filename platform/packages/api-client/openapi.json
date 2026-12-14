@@ -2725,7 +2725,7 @@
                 "type": "null"
               }
             ],
-            "description": "Apply with agent (#46): the client's open change request this conversation applies; it\ngoes `in_review`, and the conversation's edits are linked to it.",
+            "description": "Edit with assistant (#46): the client's open change request this conversation applies; it\ngoes `in_review`, and the conversation's edits are linked to it.",
             "title": "Change Request Id"
           },
           "mode": {

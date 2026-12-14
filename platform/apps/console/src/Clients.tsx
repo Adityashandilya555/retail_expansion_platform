@@ -401,7 +401,7 @@ function ClientAdmin({ clientId }: { clientId: string }) {
 
 export function ClientPage() {
   const { id = "" } = useParams();
-  // Apply with agent (#46): /clients/<id>?apply=<change request id> opens the dock for it
+  // Edit with assistant (#46): /clients/<id>?apply=<change request id> opens the dock for it
   const applying = useSearchParams()[0].get("apply");
   const navigate = useNavigate();
   const queries = useQueryClient();

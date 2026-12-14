@@ -4155,7 +4155,7 @@ export interface components {
         ConversationIn: {
             /**
              * Change Request Id
-             * @description Apply with agent (#46): the client's open change request this conversation applies; it
+             * @description Edit with assistant (#46): the client's open change request this conversation applies; it
              *     goes `in_review`, and the conversation's edits are linked to it.
              */
             change_request_id?: string | null;

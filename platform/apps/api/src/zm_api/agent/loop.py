@@ -643,7 +643,7 @@ class ConversationIn(BaseModel):
     mode: Mode
     """`configure` sets a client up (effort high); `edit` changes it later (effort medium)."""
     change_request_id: UUID | None = None
-    """Apply with agent (#46): the client's open change request this conversation applies; it
+    """Edit with assistant (#46): the client's open change request this conversation applies; it
     goes `in_review`, and the conversation's edits are linked to it."""
 
 

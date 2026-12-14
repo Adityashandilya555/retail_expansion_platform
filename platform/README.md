@@ -89,7 +89,9 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
   - **Detail:** `GET /owner/change-requests/{id}` adds the versioning-impact dry run (`impact`) and `linked_changes`.
     - The dry run applies the request to a copy of the client's draft and checks it the way publish does (schema, then S2-25's versioning rules), with a note on what it does to running and new sites.
     - `linked_changes` counts the edits in the draft linked to the request; undone ones don't count.
-  - **Apply with agent:** the console opens the client's dock, and `POST …/agent/conversations {mode, change_request_id}` starts a conversation for the request. The request goes `in_review`.
+    - `before` and `after` are the workflow without and with the request, which the console draws on the canvas.
+  - **Put in the draft:** `POST …/apply`, for a changed flow only (see "Changed flows"): its patch becomes one logged, undoable edit linked to the request, and the request goes `in_review`. 409 when the draft changed in the same place since the release it was drawn on; the assistant applies it then.
+  - **Edit with assistant:** the console opens the client's dock, and `POST …/agent/conversations {mode, change_request_id}` starts a conversation for the request. The request goes `in_review`.
     - The conversation keeps a snapshot of the request (vault migration `0010`), and every turn's draft-state system message repeats it to the agent.
     - Each edit the agent makes is logged with `change_request_id`. Nothing is applied without the agent's tools and the owner's turn.
   - **Decide:**
@@ -207,6 +209,17 @@ ANTHROPIC_API_KEY=… uv run zm-agent-eval  # all of them; --only 01 26 for some
 # or, on a Claude plan, with the API on :8000:
 export ZM_EVAL_TOKEN=$(uv run zm-api owners token --email owner@local.demo --name eval)
 uv run zm-agent-eval --driver claude-code
+```
+
+## Changed flows: the client's Workflow page and `/app/mcp`
+A client admin draws a change to their flow and sends it as a `change_flow` change request (`zm_api.flow_requests`). Nothing they do touches the client's draft or engine.
+- **Private copy:** `platform.flow_copies` (Alembic `0008`) keeps each admin's unsent edits as JSON patches on the release they were made on. When a newer release goes live they move onto it (`zm_api.rebase`: safe only if every list on the way kept its order and what is replaced is unchanged); otherwise the admin starts over.
+- **Routes** (client admins only, closed to previews): `GET /app/admin/workflow` (the live workflow, and `changed` when there are unsent edits), `POST …/ask` (our assistant edits the copy: at most 12 rounds or 90 seconds, 90 calls to Claude an hour per admin), `POST …/send {note?}`, `DELETE …/changes`, and `GET /app/admin/change-requests/{id}/workflow` to draw one that was sent.
+- **Tools:** `flow_requests.TOOLS`, an allow-list of `agent.tools` (flows, stages, steps, approvals, forms, fields, rules, dates). A tool outside it is refused, inside `apply_batch` too. A new agent tool is closed to clients until it is added there; add only tools that read nothing but `ctx.working`.
+- **The admin's own Claude:** `/app/mcp`, with a token from the client app's AI assistants page (`Authorization: Bearer zmcat_…`; `platform.client_tokens`, sha256 only, at most 10 each). The token fixes the client and the person: no tool takes a client id. It gets the tools above plus `check_changes`, `undo_last_change`, `start_over`, `send_request` and `list_requests`. Owner tokens don't work there and these don't work on `/mcp`; a person who is no longer an active client admin gets 401. No OAuth, so claude.ai in the browser can't connect yet.
+
+```bash
+claude mcp add --transport http matrix-retail http://localhost:8000/app/mcp --header "Authorization: Bearer zmcat_…"
 ```
 
 ## MCP (#179)

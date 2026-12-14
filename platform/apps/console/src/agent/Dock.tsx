@@ -4,22 +4,22 @@
 // events (stream.ts). A dropped stream can't be resumed (the API stops the turn and keeps its done
 // edits), so the dock reads the conversation back, with backoff and offline too, until the API says
 // no turn is running in it, then shows what was kept; the turn stays locked until then.
-import { ActionIcon, Button, Code, Group, List, Loader, Modal, NativeSelect, Paper, Pill, Popover, ScrollArea, SegmentedControl, Stack, Text, Textarea, Title } from "@mantine/core";
+import { ActionIcon, Button, Code, Group, List, Loader, Modal, NativeSelect, Paper, Popover, ScrollArea, SegmentedControl, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { formatNum, Notice, StatusPill, Workbench } from "@zm/ui";
-import { ArrowUp, ChevronDown, PanelRightClose, Sparkles } from "lucide-react";
-import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import type { Mention, View } from "@zm/blocks/canvas";
+import { Composer, formatNum, Notice, StatusPill, Workbench } from "@zm/ui";
+import { ChevronDown, PanelRightClose, Sparkles } from "lucide-react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PreviewPanel } from "../Preview";
 import { PublishDialog } from "../Publish";
 import { api, must } from "../session";
-import type { Picked, View } from "./Flows";
 import { EMPTY, readEvents, step, type Chat, type Entry, type Usage } from "./stream";
 
 // React Flow: loaded when Configure opens, not with the console
 const FlowCanvas = lazy(() => import("./Flows").then((m) => ({ default: m.FlowCanvas })));
-const DraftChanges = lazy(() => import("./Flows").then((m) => ({ default: m.DraftChanges })));
+const Changes = lazy(() => import("@zm/blocks/canvas").then((m) => ({ default: m.Changes })));
 
 type Mode = components["schemas"]["ConversationOut"]["mode"];
 
@@ -64,9 +64,6 @@ function inWords({ op, path, value }: Op): string {
   const what = named ? (named.label ?? named.name ?? named.id ?? named.key) : value;
   return `${DID[String(op)] ?? "Changed"} ${where || "the whole draft"}${typeof what === "string" || typeof what === "number" || typeof what === "boolean" ? `: ${what}` : ""}`;
 }
-
-/** What the owner pointed at on the canvas, by the keys the agent's tools take. */
-const about = ({ flow, stage, step, title }: Picked) => `“${title}” (${step ? `step ${step.id} of stage ` : stage ? "stage " : "flow "}${[flow.key, stage?.key].filter(Boolean).join(".")})`;
 
 /** `onResend` sends an unanswered message again; null while a turn runs. */
 function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: number) => void; onResend: ((text: string) => void) | null }) {
@@ -155,7 +152,7 @@ export function Dock({
   // what the canvas marks changes against: by version, so a publish reads the new one
   const live = useQuery({ queryKey: ["live", clientId, next], queryFn: async () => (await must(api.GET("/owner/clients/{client_id}/draft/live", path))) ?? null, enabled: next > 1 });
   const [view, setView] = useState<View>({ level: "stages" });
-  const [mentions, setMentions] = useState<Picked[]>([]); // picked on the canvas, named in the next message
+  const [mentions, setMentions] = useState<Mention[]>([]); // picked on the canvas, named in the next message
   const [side, setSide] = useState(true);
   const box = useRef<HTMLTextAreaElement>(null);
   // the picker's choices (#40); the list is the one the new-client form already loaded
@@ -226,11 +223,10 @@ export function Dock({
   }
 
   /** Sends the message box, or `again`: an unanswered message, the box left as it is. */
-  async function send(e?: FormEvent, again?: string) {
-    e?.preventDefault();
+  async function send(again?: string) {
     const typed = (again ?? said).trim();
     if (!typed || running !== null || sending.current) return;
-    const text = again === undefined && mentions.length > 0 ? `${typed}\n\nAbout ${mentions.map(about).join(", ")}.` : typed;
+    const text = again === undefined && mentions.length > 0 ? `${typed}\n\nAbout ${mentions.map((m) => m.about).join(", ")}.` : typed;
     sending.current = true;
     setRunning("");
     onTurn?.(true);
@@ -306,7 +302,7 @@ export function Dock({
     setSaid(message);
     setTimeout(() => box.current?.focus());
   }
-  function mention(picked: Picked) {
+  function mention(picked: Mention) {
     setMentions((m) => (m.some((x) => x.id === picked.id) ? m : [...m, picked]));
     setSide(true);
     setTimeout(() => box.current?.focus());
@@ -399,7 +395,7 @@ export function Dock({
               <Group gap="xs" role="group" aria-label="Start from a template">
                 <Text size="sm">Or start from a template:</Text>
                 {templates.data?.map((t) => (
-                  <Button key={t.key} size="xs" variant="default" disabled={turning} onClick={() => void send(undefined, `Start from the ${t.name} template (${t.key}).`)}>
+                  <Button key={t.key} size="xs" variant="default" disabled={turning} onClick={() => void send(`Start from the ${t.name} template (${t.key}).`)}>
                     {t.name}
                   </Button>
                 ))}
@@ -410,7 +406,7 @@ export function Dock({
                 key={"change_id" in entry ? `change-${entry.change_id}` : i}
                 entry={entry}
                 onOpen={setShown}
-                onResend={turning ? null : (text) => void send(undefined, text)}
+                onResend={turning ? null : (text) => void send(text)}
               />
             ))}
           </Stack>
@@ -422,7 +418,7 @@ export function Dock({
           )}
           {draft.data && live.data && (
             <Suspense>
-              <DraftChanges draft={draft.data.workflow} live={live.data} view={view} onView={setView} />
+              <Changes before={live.data.workflow} after={draft.data.workflow} since={`since v${live.data.version}`} view={view} onView={setView} />
             </Suspense>
           )}
           {viaAssistant.length > 0 && (
@@ -444,43 +440,7 @@ export function Dock({
           )}
         </Stack>
       </ScrollArea>
-      <Paper component="form" onSubmit={(e: FormEvent) => void send(e)} withBorder radius="lg" p="xs" m="sm" mb={4}>
-        {mentions.length > 0 && (
-          <Pill.Group px={4} pb={6}>
-            {mentions.map((m) => (
-              <Pill key={m.id} withRemoveButton removeButtonProps={{ "aria-label": `Remove ${m.title}` }} onRemove={() => setMentions((all) => all.filter((x) => x.id !== m.id))}>
-                {m.title}
-              </Pill>
-            ))}
-          </Pill.Group>
-        )}
-        <Textarea
-          ref={box}
-          aria-label="Message"
-          placeholder="Describe a change"
-          variant="unstyled"
-          px={6}
-          autosize
-          minRows={2}
-          maxRows={8}
-          value={said}
-          onChange={(e) => setSaid(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        <Group justify="space-between" px={4} wrap="nowrap">
-          <Text size="xs" c="dimmed">
-            Enter sends; Shift+Enter starts a new line.
-          </Text>
-          <ActionIcon type="submit" size="lg" radius="xl" aria-label="Send" loading={turning}>
-            <ArrowUp size={17} aria-hidden />
-          </ActionIcon>
-        </Group>
-      </Paper>
+      <Composer ref={box} label="Message" placeholder="Describe a change" value={said} onChange={setSaid} mentions={mentions} onMentions={setMentions} busy={turning} onSend={() => void send()} />
       <Text size="xs" c="dimmed" px="md" pb="xs">
         Tokens: {chat.last && `last turn ${tokens(chat.last)}; `}this conversation {tokens(chat.usage)}.
       </Text>
