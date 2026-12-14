@@ -1,6 +1,7 @@
 import { Button, Group, Modal, Stack, Text, TextInput } from "@mantine/core";
 import { useState, type FormEvent } from "react";
 import { DataTable } from "./DataTable";
+import { timeText } from "./dates";
 import { Notice } from "./Notice";
 import { notifyError, notifyInfo } from "./SignIn";
 
@@ -8,7 +9,7 @@ type Token = { id: string; name: string; created_at: string; last_used_at: strin
 
 /** The API's words, else `fallback`: a lost connection's TypeError ("Failed to fetch") is the browser's, not ours. */
 const reason = (e: unknown, fallback: string) => (e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : fallback);
-const when = (at: string | null) => (at ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never");
+const when = (at: string | null) => (at ? timeText(at) : "Never");
 
 /** The new token, shown once: read-only, so it can be selected by hand when copying is refused.
  * Keyed by the token, so a second token starts at "Copy token"; focus lands on it. */

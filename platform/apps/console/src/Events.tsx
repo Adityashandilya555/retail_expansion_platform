@@ -4,7 +4,7 @@
 import { Button, Code, Group, Modal, PasswordInput, SegmentedControl, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, notifyError, notifyInfo } from "@zm/ui";
+import { DataTable, notifyError, notifyInfo, timeText } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
@@ -150,7 +150,7 @@ export function Events({ clientId }: { clientId: string }) {
         onRetry={() => void deliveries.refetch()}
         emptyText="None: every delivery found its case"
         columns={[
-          { key: "received_at", header: "Received", render: (d) => new Date(d.received_at).toLocaleString() },
+          { key: "received_at", header: "Received", render: (d) => timeText(d.received_at) },
           { key: "event", header: "Event", render: (d) => d.event },
           { key: "case_code", header: "Case", render: (d) => d.case_code ?? "none in the payload" },
           { key: "reason", header: "Why", render: (d) => d.reason ?? d.status },

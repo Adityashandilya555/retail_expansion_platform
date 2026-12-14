@@ -4,7 +4,7 @@ import { Anchor, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { PlainInput } from "@zm/blocks";
-import { DataTable, notifyError, notifyInfo, PageHeader } from "@zm/ui";
+import { DataTable, notifyError, notifyInfo, PageHeader, timeText } from "@zm/ui";
 import { useState } from "react";
 import { Link } from "react-router";
 import { must } from "./People";
@@ -78,7 +78,7 @@ function ByHand({ item, fields }: { item: Item; fields: NonNullable<Item["by_han
   const missing = fields.some((f) => values[f.key] === undefined);
   return (
     <>
-      <Button variant="default" size="compact-sm" onClick={() => setOpen(true)} aria-label={`Do ${item.case_code} by hand`}>
+      <Button variant="default" size="compact-sm" onClick={() => setOpen(true)} aria-label={`Do it by hand: ${item.case_code}`}>
         Do it by hand
       </Button>
       <Modal opened={open} onClose={close} title={`${item.step}: ${item.case_code}`}>
@@ -132,7 +132,7 @@ export function Attention() {
             key: "case_code",
             header: "Case",
             render: (i) => (
-              <Anchor component={Link} to={`/app/cases/${i.case_code}`}>
+              <Anchor component={Link} to={`/app/cases/${i.case_code}`} size="sm" style={{ whiteSpace: "nowrap" }}>
                 {i.case_code}
               </Anchor>
             ),
@@ -150,12 +150,12 @@ export function Attention() {
               </>
             ),
           },
-          { key: "since", header: "Since", render: (i) => new Date(i.since).toLocaleString() },
+          { key: "since", header: "Since", render: (i) => timeText(i.since) },
           {
             key: "retry",
             header: "Action",
             render: (i) => (
-              <Group gap="xs">
+              <Group gap="xs" wrap="nowrap">
                 <Retry item={i} />
                 {i.by_hand && <ByHand item={i} fields={i.by_hand} />}
               </Group>

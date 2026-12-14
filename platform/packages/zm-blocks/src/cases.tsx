@@ -5,7 +5,7 @@ import { Alert, Anchor, Badge, Button, Group, Skeleton, Stack, Text, VisuallyHid
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { typedText, type FieldSchema } from "@zm/forms";
-import { TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
+import { StatusPill, TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { useBlocksApi } from "./api";
@@ -189,6 +189,19 @@ export function overdueStage(c: CaseRow, flow: Flow, stage?: string): StageOut |
 
 /** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one. */
 export const ageStage = (c: CaseRow, flow: Flow): StageOut | undefined => overdueStage(c, flow) ?? currentStage(c.stages);
+
+/** What a stage is called where room is short (a pill, a tab, a metric card). */
+export const shortName = (flow: Flow, key: string): string => {
+  const s = flow.stages.find((x) => x.key === key);
+  return s?.short ?? s?.name ?? key;
+};
+
+/** A case's status, or the stage it is late in (which says it's open too). */
+export function CaseStatus({ c, flow }: { c: CaseRow; flow: Flow }) {
+  const late = overdueStage(c, flow);
+  if (!late) return <StatusPill tone={STATUS[c.status][0]}>{STATUS[c.status][1]}</StatusPill>;
+  return <StatusPill tone="warning">{`Overdue in ${shortName(flow, late.key)}`}</StatusPill>;
+}
 
 /** A case_table's `stages` scope: cases whose current stage is one of them (all without one). */
 export const inTableScope = (c: CaseRow, stages: readonly string[] | undefined): boolean =>

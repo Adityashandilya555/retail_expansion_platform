@@ -66,7 +66,7 @@ describe.each(Object.keys(PRESETS))("%s", (preset) => {
 test.each(["light", "dark"] as const)("the preset picker draws every look in %s and passes axe", async (scheme) => {
   renderWithZm(<PresetPicker label="Theme preset" value="warm" onChange={() => {}} />, { scheme, client: { theme: "quartz", accent: "plum" } });
   // each look's preview draws one amount in light and one in dark
-  expect(screen.getAllByText("₹42,50,000").length).toBe(2 * Object.keys(PRESETS).length);
+  expect(screen.getAllByText("₹42.5L").length).toBe(2 * Object.keys(PRESETS).length);
   const presets = within(screen.getByRole("radiogroup", { name: "Theme preset" }));
   expect(presets.getAllByRole("radio").map((r) => r.getAttribute("aria-checked"))).toEqual(Object.keys(PRESETS).map((k) => String(k === "warm")));
   await expectNoAxeViolations();

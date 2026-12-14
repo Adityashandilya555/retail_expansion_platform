@@ -336,6 +336,18 @@ describe("text is AA in every preset, on page, panel and hovered row (design QA,
     expect(contrast(css("--mantine-color-orange-light-color"), css("--mantine-color-orange-light"))).toBeGreaterThanOrEqual(4.5);
   });
 
+  test.each(Object.keys(PRESETS))("%s dark: every colour's pill stands out from the panel and its text is ≥ 4.5:1", (preset) => {
+    const vars = presetCssVariables(resolvePreset(preset), "slate", "dark");
+    const css = cssVariables(preset, "slate", "dark");
+    const names = Object.keys(vars).flatMap((v) => /^--mantine-color-(\w+)-light$/.exec(v)?.[1] ?? []).filter((n) => n !== "dark"); // the panel's own palette
+    expect(names.length).toBeGreaterThan(10);
+    for (const name of names) {
+      const fill = css(`--mantine-color-${name}-light`);
+      expect(contrast(css(`--mantine-color-${name}-light-color`), fill), name).toBeGreaterThanOrEqual(4.5);
+      expect(relativeLuminance(fill), name).toBeGreaterThan(relativeLuminance(css("--mantine-color-dark-7")) * 1.5);
+    }
+  });
+
   test("mixHex goes the given way between two colours", () => {
     const css = cssVariables("quartz", "slate", "light");
     const [white, black] = [css("--mantine-color-white"), css("--mantine-color-black")];

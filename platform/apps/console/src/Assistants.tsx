@@ -4,7 +4,7 @@
 import { Button, Code, Group, Modal, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, notifyError, notifyInfo, PageHeader, Tokens } from "@zm/ui";
+import { DataTable, notifyError, notifyInfo, PageHeader, timeText, Tokens } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
@@ -15,7 +15,7 @@ export const mcpUrl = () => new URL(`${(import.meta.env.VITE_API_BASE_URL ?? "ht
 
 /** The API's words, else `fallback`: a lost connection's TypeError ("Failed to fetch") is the browser's, not ours (as the Dock). */
 const reason = (e: unknown, fallback: string) => (e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : fallback);
-const when = (at: string | null) => (at ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never");
+const when = (at: string | null) => (at ? timeText(at) : "Never");
 
 function Steps({ token }: { token: string }) {
   const url = mcpUrl();

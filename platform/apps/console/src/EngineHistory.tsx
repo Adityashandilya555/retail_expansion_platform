@@ -3,7 +3,7 @@
 // when Supabase gives them, which count WAL and everything else on it; else the database alone).
 import { Stack, Text, Title } from "@mantine/core";
 import type { components } from "@zm/api-client";
-import { Notice } from "@zm/ui";
+import { Notice, timeText } from "@zm/ui";
 
 type EngineHistoryReading = components["schemas"]["EngineHistory"];
 
@@ -58,7 +58,7 @@ export function EngineHistory({ clientName, reading }: { clientName: string; rea
         Operaton schema {formatBytes(reading.operaton_bytes)} · database {formatBytes(reading.database_bytes)}
         {reading.disk_bytes !== null && percent !== null ? ` · ${percent}% of a ${formatBytes(reading.disk_bytes)} disk` : " · disk size unknown"}
         {" · measured "}
-        {new Date(reading.measured_at).toLocaleString()}
+        {timeText(reading.measured_at)}
       </Text>
       {reading.largest.length > 0 && (
         <Text size="sm" c="dimmed">

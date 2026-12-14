@@ -16,12 +16,12 @@ test.each(Object.values(PRESETS))("/dev/layouts draws the Sites page in $key", a
 test("/dev/layouts draws each layout with each block it takes, from fixtures", async () => {
   render(<DevLayouts />);
   // standard: kpi_strip in hero, stage_pipeline, case_table and flow_map in main, task_inbox in aside
-  expect(await screen.findByRole("button", { name: /^In Legal/ })).toBeDefined();
+  expect(await screen.findByRole("button", { name: /^In legal/i })).toBeDefined();
   const sites = await screen.findByRole("table", { name: "Sites" });
   await within(sites).findByText("Indiranagar");
   expect(within(sites).getAllByRole("row")).toHaveLength(4); // the header and three sites
   expect(screen.getByRole("heading", { name: "My work" })).toBeDefined();
-  await within(await screen.findByRole("table", { name: /MX-0001/ })).findByText("Fill DD checklist");
+  await within(await screen.findByRole("table", { name: "My work" })).findByText("Fill DD checklist");
   // case: case_header, then case_fields (+ flow_map), case_tasks, case_activity and document_checklist tabs
   const [nav] = screen.getAllByRole("button", { name: "MX-0001" });
   if (!nav) throw new Error("no MX-0001 nav item");
@@ -39,7 +39,7 @@ test("S3-40: /dev/layouts draws Home: the greeting, the trend, and the sites as 
   expect(await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening), Asha$/ })).toBeDefined();
   expect(await screen.findByRole("heading", { name: "Sites opened" })).toBeDefined();
   expect(await screen.findByRole("article", { name: /^MX-0001 / })).toBeDefined();
-  expect(screen.getByRole("list", { name: "MX-0001 stages" }).textContent).toContain("LEGAL");
+  expect(screen.getByRole("list", { name: "MX-0001 stages" }).textContent).toContain("Legal: open");
   expect(within(await screen.findByRole("list", { name: "Recent activity" })).getByText("BD qualification done")).toBeDefined();
 }, 20_000);
 

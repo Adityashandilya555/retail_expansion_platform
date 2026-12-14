@@ -3,7 +3,7 @@
 import { ActionIcon, Anchor, Button, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone } from "@zm/ui";
+import { DataTable, dayText, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone } from "@zm/ui";
 import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
@@ -335,7 +335,7 @@ export function ChangeRequests() {
   };
 
   return (
-    <>
+    <Stack gap="lg">
       <PageHeader
         title="Change requests"
         description={
@@ -381,7 +381,7 @@ export function ChangeRequests() {
             ),
           },
           { key: "review_note", header: "Review note", render: (r) => r.review_note ?? "—" },
-          { key: "created_at", header: "Sent", render: (r) => new Date(r.created_at).toLocaleDateString(), sortValue: (r) => r.created_at },
+          { key: "created_at", header: "Sent", render: (r) => dayText(r.created_at), sortValue: (r) => r.created_at },
         ]}
       />
       {requests.hasNextPage && (
@@ -405,6 +405,6 @@ export function ChangeRequests() {
           <Loader aria-label="Loading your forms" />
         )}
       </Modal>
-    </>
+    </Stack>
   );
 }

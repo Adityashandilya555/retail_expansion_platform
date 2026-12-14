@@ -8,7 +8,7 @@ import { ActionIcon, Button, Code, Group, List, Loader, Modal, NativeSelect, Pap
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import type { Mention, View } from "@zm/blocks/canvas";
-import { Composer, formatNum, Notice, StatusPill, Workbench } from "@zm/ui";
+import { Composer, formatNum, Notice, StatusPill, timeText, Workbench } from "@zm/ui";
 import { ChevronDown, PanelRightClose, Sparkles } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -323,7 +323,7 @@ export function Dock({
 
   const file = `${clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-workflow.json`;
   const bar = (
-    <Group gap="xs" wrap="nowrap">
+    <Group gap="xs">
       <Button variant="default" loading={busy} disabled={turning} onClick={() => void undo()}>
         Undo last change
       </Button>
@@ -383,7 +383,7 @@ export function Dock({
           }}
           data={[
             { value: "", label: "New conversation" },
-            ...(conversations.data ?? []).map((c) => ({ value: c.id, label: `${new Date(c.started_at).toLocaleString()} · ${MODES[c.mode]}` })),
+            ...(conversations.data ?? []).map((c) => ({ value: c.id, label: `${timeText(c.started_at)} · ${MODES[c.mode]}` })),
           ]}
         />
       </Stack>

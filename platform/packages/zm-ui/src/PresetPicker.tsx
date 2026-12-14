@@ -52,7 +52,7 @@ function MiniPage({ preset, accent, scheme }: { preset: Preset; accent: Accent; 
             Capex
           </Text>
           <Text size="sm" fw={600} truncate>
-            <Num value={4250000} currency />
+            <Num value={4250000} currency compact />
           </Text>
         </Paper>
       </SimpleGrid>
@@ -84,12 +84,12 @@ function MiniPage({ preset, accent, scheme }: { preset: Preset; accent: Accent; 
   );
 }
 
-/** A look in light and dark side by side. Loads the look's display font (the owner console shows every look).
+/** A look in light and dark, side by side where its card has the room. Loads the look's display font (the owner console shows every look).
  * Memoised: a pick re-renders the picker, but only an accent change redraws the 24 mini pages. */
 const Preview = memo(function Preview({ preset, accent }: { preset: Preset; accent: Accent }) {
   useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);
   return (
-    <SimpleGrid cols={2} spacing="xs" mt="sm" aria-hidden>
+    <SimpleGrid type="container" cols={{ base: 1, "260px": 2 }} spacing="xs" mt="sm" aria-hidden>
       <MiniPage preset={preset} accent={accent} scheme="light" />
       <MiniPage preset={preset} accent={accent} scheme="dark" />
     </SimpleGrid>
@@ -111,7 +111,7 @@ export function PresetPicker({
 }) {
   return (
     <Radio.Group label={label} value={value} onChange={onChange}>
-      <SimpleGrid cols={{ base: 1, sm: 2 }} mt="xs">
+      <SimpleGrid cols={{ base: 1, sm: 2, xl: 3 }} mt="xs">
         {Object.values(PRESETS).map((preset) => (
           <Radio.Card key={preset.key} value={preset.key} p="md">
             <Group wrap="nowrap" align="flex-start" gap="sm">

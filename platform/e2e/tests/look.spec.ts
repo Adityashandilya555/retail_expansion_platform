@@ -62,7 +62,7 @@ for (const scheme of SCHEMES) {
     try {
       const page = await people.as("bd2");
       await page.goto("/app");
-      await expect(page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code })).toBeVisible();
+      await expect(page.getByRole("region", { name: "My work" }).getByRole("row").filter({ hasText: code }).first()).toBeVisible();
       found.push(...(await check(page, info, `app-home-${scheme}`, scheme)));
       await page.goto("/app/sites");
       // S3-43: the template draws its Sites as cards

@@ -67,15 +67,16 @@ export function TrendChart({ props, ui }: BlockProps) {
               withLegend={!!plannedField && !kpiKey}
               withGradient
               tickLine="none"
-              gridAxis="y"
               series={[
-                { name: "done", label: kpiKey ? heading : stage ? `Through ${stage}` : "Opened", color: "var(--mantine-primary-color-filled)" },
+                { name: "done", label: kpiKey ? heading : stage ? `Through ${stage}` : "Opened", color: "var(--mantine-color-anchor)" },
                 ...(plannedField && !kpiKey ? [{ name: "planned", label: "Planned", color: NEUTRAL, strokeDasharray: "5 5" }] : []),
               ]}
-              // "Today" is often the last month: its label sits left of the line, and a right margin keeps the
-              // chart's top layer (labels, last tick) inside the card on a phone
+              // whole cases have no halves on the axis
+              yAxisProps={{ allowDecimals: false, width: 36 }}
+              // "Today" is often the last month: its label sits left of the line (recharts calls that the right), and
+              // a right margin keeps the chart's last tick inside the card on a phone
               areaChartProps={{ margin: { right: 16 } }}
-              referenceLines={[{ x: trend.today, label: "Today", labelPosition: "insideTopLeft", color: NEUTRAL }]}
+              referenceLines={[{ x: trend.today, label: "Today", labelPosition: "insideTopRight", color: NEUTRAL }]}
             />
           </div>
         )}

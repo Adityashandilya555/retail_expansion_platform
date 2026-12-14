@@ -5,7 +5,7 @@ import type { CSSProperties } from "react";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { useBrandImage } from "../../src/brand";
 import { Failed, type KpiTile, type Tile } from "../../src/cases";
-import { MetricCard, useMetrics } from "../../src/metrics";
+import { MetricCard, metricCols, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -57,11 +57,11 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
   if (summary === "tasks") {
     if (tasks.isError) told = <Failed message="Couldn't load your tasks." onRetry={() => void tasks.refetch()} />;
     else if (tasks.isPending) told = <Skeleton height={18} width={240} />;
-    else told = <Text size="lg">{waiting(tasks.data.rows.length)}</Text>;
+    else told = <Text>{waiting(tasks.data.rows.length)}</Text>;
   }
 
   return (
-    <Paper withBorder radius="md" p={{ base: "md", sm: "xl" }} style={backdrop(src)} component="section" aria-label="Welcome">
+    <Paper withBorder radius="md" p={{ base: "md", sm: "lg" }} style={backdrop(src)} component="section" aria-label="Welcome">
       <Stack gap="lg">
         <Group justify="space-between" align="flex-start" gap="sm">
           <Stack gap={4}>
@@ -69,7 +69,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
             <Title order={2}>{first ? `${greeting(now)}, ${first}` : greeting(now)}</Title>
             {told}
           </Stack>
-          <Badge variant="dot" color={TONE_COLORS.success} size="lg" style={{ textTransform: "none" }} bg="var(--mantine-color-body)">
+          <Badge variant="dot" color={TONE_COLORS.success} size="lg" fw={500} bg="var(--mantine-color-body)">
             {fetching ? "Updating…" : "Updated just now"}
           </Badge>
         </Group>
@@ -77,7 +77,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
           <Failed message="Couldn't load the figures." onRetry={failed.retry} />
         ) : (
           metrics.length > 0 && (
-            <SimpleGrid cols={{ base: 2, sm: metrics.length }}>
+            <SimpleGrid type="container" cols={metricCols(metrics.length)}>
               {metrics.map((m, i) => (
                 <Box key={i} c="var(--mantine-color-text)">
                   <MetricCard metric={m} />

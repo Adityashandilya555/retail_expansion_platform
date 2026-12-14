@@ -121,8 +121,8 @@ test("the shell hands the signed-in API to the blocks: Home's task_inbox loads t
           : problem(401, "Sign in again"),
     });
     renderAt("/app");
-    const site = await screen.findByRole("table", { name: /MX-0001/ });
-    expect(within(site).getByText("DD checklist")).toBeDefined();
+    const work = await screen.findByRole("table", { name: "My work" });
+    expect(await within(work).findByText("DD checklist")).toBeDefined();
   } finally {
     Object.assign(blocks, { task_inbox: testBlocks.task_inbox });
   }
@@ -1456,7 +1456,7 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   const user = userEvent.setup();
   await user.click(await screen.findByRole("combobox", { name: "What to import" }));
   await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
-  await user.upload(screen.getByLabelText("Sheet"), new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
   expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Dry run" }));
   expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
@@ -1471,7 +1471,7 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   await user.click(screen.getByRole("button", { name: "Undo this import" }));
   expect(await screen.findByText("Undone: 1 removed.")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Start over" }));
-  expect(await screen.findByLabelText("Sheet")).toBeDefined();
+  expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();
 });
 
 test("S3-59: a status's picks become where the case is", async () => {
@@ -1582,7 +1582,7 @@ test("#245: a connector's failed step is done by hand with the values it would h
   });
   renderAt("/app/admin/attention");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Do MX-0007 by hand" }));
+  await user.click(await screen.findByRole("button", { name: "Do it by hand: MX-0007" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Create vendor: MX-0007" }));
   const done = dialog.getByRole("button", { name: "Mark done" });
   expect((done as HTMLButtonElement).disabled).toBe(true); // the code is missing

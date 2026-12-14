@@ -315,7 +315,7 @@ export function SaveAsTemplate({ clientId, version }: { clientId: string; versio
 
   return (
     <>
-      <Button size="compact-sm" variant="default" onClick={() => setOpened(true)} aria-label={`Save v${version} as template`}>
+      <Button size="compact-sm" variant="default" onClick={() => setOpened(true)} aria-label={`Save as template: v${version}`}>
         Save as template
       </Button>
       <Modal opened={opened} onClose={close} title={`Save v${version} as a template`}>

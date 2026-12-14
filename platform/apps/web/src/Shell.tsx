@@ -122,19 +122,20 @@ function NotificationsBell({ me }: { me: Me }) {
   const emailOn = me.preferences.email_notifications !== "off";
   return (
     <Popover opened={opened} onChange={setOpened} position="bottom-end" width={360} shadow="md" withArrow>
-      <Popover.Target>
-        <ActionIcon
-          variant="subtle"
-          color="gray"
-          size="lg"
-          aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onClick={() => setOpened((o) => !o)} // a controlled popover doesn't toggle itself
-        >
-          <Indicator label={unread > 99 ? "99+" : unread} disabled={unread === 0} size={16} offset={2}>
+      {/* around the button, which would cut the count off at its edge */}
+      <Indicator label={unread > 99 ? "99+" : unread} disabled={unread === 0} size={16} offset={5}>
+        <Popover.Target>
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="lg"
+            aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+            onClick={() => setOpened((o) => !o)} // a controlled popover doesn't toggle itself
+          >
             <Bell size={18} strokeWidth={1.5} aria-hidden />
-          </Indicator>
-        </ActionIcon>
-      </Popover.Target>
+          </ActionIcon>
+        </Popover.Target>
+      </Indicator>
       <Popover.Dropdown>
         <Stack gap="xs">
           <Group justify="space-between">

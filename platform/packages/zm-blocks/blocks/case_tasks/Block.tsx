@@ -2,7 +2,7 @@ import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title }
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
-import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
+import { DataTable, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
@@ -423,7 +423,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                 { key: "outcome", header: "Outcome", render: (d) => d.outcome_label ?? d.outcome ?? "—" },
                 { key: "reason", header: "Reason", render: (d) => d.reason_label ?? "" },
                 { key: "comment", header: "Comment", render: (d) => d.comment ?? "" },
-                { key: "at", header: "When", render: (d) => new Date(d.at).toLocaleString(), sortValue: (d) => d.at },
+                { key: "at", header: "When", render: (d) => timeText(d.at), sortValue: (d) => d.at },
               ]}
             />
           </Stack>

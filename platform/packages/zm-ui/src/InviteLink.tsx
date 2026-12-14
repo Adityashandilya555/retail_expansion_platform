@@ -1,12 +1,13 @@
 import { Button, Group, Stack, Text, TextInput } from "@mantine/core";
 import { useClipboard } from "@mantine/hooks";
+import { timeText } from "./dates";
 
 /** A one-time invite link (S3-01) for the inviter to copy and hand over, shown once, right after the
  * invite: the API never answers it again. Read-only, so it can still be selected by hand when the
  * browser has no clipboard (plain http) or refuses it, which the panel then says. */
 export function InviteLink({ url, expiresAt }: { url: string; expiresAt: string }) {
   const clipboard = useClipboard();
-  const until = new Date(expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const until = timeText(expiresAt);
   return (
     <Stack gap="xs">
       <Group align="flex-end" wrap="nowrap" gap="xs">

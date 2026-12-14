@@ -4,6 +4,7 @@ import { useFieldHistory } from "../../src/FieldHistory";
 import { Failed, flowOf, Loading, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import type { FieldSchema } from "@zm/forms";
+import { timeText } from "@zm/ui";
 
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
@@ -27,7 +28,7 @@ function Changes({ code }: { code: string }) {
       {found.data.map((e, i) => (
         <Timeline.Item key={i} role="listitem" title={`${e.by_name ?? "The system"} changed ${e.label}${e.step_name ? ` at ${e.step_name}` : ""}`}>
           <Text size="sm" c="dimmed">
-            <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+            <time dateTime={e.at}>{timeText(e.at)}</time>
           </Text>
         </Timeline.Item>
       ))}
@@ -85,7 +86,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
                 <Timeline.Item key={i} role="listitem" title={title(e, label, c)}>
                   <Text size="sm" c="dimmed">
                     {e.by_name && `${e.by_name} · `}
-                    <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+                    <time dateTime={e.at}>{timeText(e.at)}</time>
                   </Text>
                 </Timeline.Item>
               ))}

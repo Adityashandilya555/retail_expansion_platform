@@ -1,7 +1,7 @@
 import { Badge, Button, Group, Paper, SimpleGrid, Stack, Text } from "@mantine/core";
-import { StageStrip, StatusPill } from "@zm/ui";
+import { StageTracker } from "@zm/ui";
 import { useNavigate } from "react-router";
-import { currentStage, Failed, Loading, overdueStage, startFieldText, STATUS, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
+import { CaseStatus, currentStage, Failed, Loading, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
 
 type Flow = NonNullable<FlowOf>;
 
@@ -16,15 +16,15 @@ function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitl
     .map((key) => startFieldText(flow, key, c.fields[key]))
     .join(" · ");
   const at = currentStage(c.stages);
-  const late = overdueStage(c, flow);
+  const n = flow.stages.findIndex((s) => s.key === at?.key) + 1;
   return (
     <Paper component="article" withBorder p="md" aria-label={`${c.code} ${c.title}`}>
       <Stack gap="xs">
-        <Group justify="space-between" wrap="nowrap" gap="xs">
-          <Badge variant="light" radius="sm" tt="none" ff="monospace">
+        <Group justify="space-between" gap="xs">
+          <Badge variant="light" ff="monospace">
             {c.code}
           </Badge>
-          {late ? <StatusPill tone="warning">{`Overdue in ${late.name}`}</StatusPill> : <StatusPill tone={STATUS[c.status][0]}>{STATUS[c.status][1]}</StatusPill>}
+          <CaseStatus c={c} flow={flow} />
         </Group>
         <div>
           <Text fw={600} lineClamp={1}>
@@ -36,8 +36,17 @@ function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitl
             </Text>
           )}
         </div>
-        <Text size="sm">{at ? `At ${flow.stages.find((s) => s.key === at.key)?.short ?? at.name}` : "Not started"}</Text>
-        <StageStrip stages={trackerStages(c.stages, flow)} label={`${c.code} stages`} />
+        <div>
+          <Group justify="space-between" wrap="nowrap" gap="xs">
+            <Text size="sm">{at ? `At ${shortName(flow, at.key)}` : "Not started"}</Text>
+            {n > 0 && (
+              <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+                {`${n} of ${flow.stages.length}`}
+              </Text>
+            )}
+          </Group>
+          <StageTracker compact stages={trackerStages(c.stages, flow)} label={`${c.code} stages`} />
+        </div>
         <Group justify="flex-end" gap="xs">
           <Button size="xs" variant="subtle" onClick={() => navigate(`${casePath(c.code)}?tab=activity`)} aria-label={`History of ${c.code}`}>
             History

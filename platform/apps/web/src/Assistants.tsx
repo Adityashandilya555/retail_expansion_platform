@@ -91,7 +91,7 @@ export function Assistants({ client }: { client: string }) {
             Connect
           </Title>
           <Text size="sm">Claude Code: run this{token ? "" : " with your token in place"}.</Text>
-          <Code block style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{`claude mcp add --transport http ${client} ${url} --header "Authorization: Bearer ${secret}"`}</Code>
+          <Code block>{`claude mcp add --transport http ${client} ${url} --header "Authorization: Bearer ${secret}"`}</Code>
           <Text size="sm">Claude Desktop: add this server to its config (needs Node).</Text>
           <Code block>
             {JSON.stringify({ mcpServers: { [client]: { command: "npx", args: ["mcp-remote", url, "--header", "Authorization:${ZM_TOKEN}"], env: { ZM_TOKEN: `Bearer ${secret}` } } } }, null, 2)}
