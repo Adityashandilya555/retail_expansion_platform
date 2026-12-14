@@ -1,13 +1,16 @@
 // /dev/layouts (dev server only, never in production builds): each layout with each block it takes
 // (#37), drawn by the real blocks from the Sprint 1 demo's fixtures: the Sites list (`standard`, with
 // batch 2's stage pipeline and flow map) and MX-0001's case page (`case`, its documents too). No API: requests are answered from fixtures, and submitting the DD
-// checklist moves MX-0001 on (its tasks, history and activity), as the API would.
+// checklist moves MX-0001 on (its tasks, history and activity), as the API would. Workflow is the owner console's
+// canvas in its Workbench, on the matrix-retail template.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, type UiPage } from "@zm/blocks";
+import { NodePanel, read, WorkflowCanvas, type Level, type Picked } from "@zm/blocks/canvas";
 import { fixtureApi, sampleCase, sampleCases, sampleMe, sampleTask, sampleUi } from "@zm/blocks/test";
-import { AppFrame, PageHeader, ZmProvider, type ZmClientLook } from "@zm/ui";
+import { AppFrame, PageHeader, Workbench, ZmProvider, type ZmClientLook } from "@zm/ui";
 import { useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
+import template from "../../../../packages/templates/matrix-retail/workflow.json";
 
 const sites: UiPage = {
   key: "sites",
@@ -68,7 +71,20 @@ const FEED = [
 const SAMPLE_FILES = [
   { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z" },
 ];
-const VIEWS = { sites: "/app/sites", home: "/app/home", site: "/app/cases/MX-0001?tab=tasks&task=t-dd" };
+const VIEWS = { sites: "/app/sites", home: "/app/home", site: "/app/cases/MX-0001?tab=tasks&task=t-dd", workflow: "/app/workflow" };
+const workflow = read(template);
+
+function Workflow() {
+  const [level, setLevel] = useState<Level>("stages");
+  const [picked, setPicked] = useState<Picked>();
+  return (
+    <Workbench top={190} sideLabel="Beside the canvas" side="The assistant goes here.">
+      <WorkflowCanvas workflow={workflow} level={level} onLevel={setLevel} picked={picked?.id} onPick={setPicked}>
+        {picked && <NodePanel picked={picked} workflow={workflow} onClose={() => setPicked(undefined)} onPick={setPicked} />}
+      </WorkflowCanvas>
+    </Workbench>
+  );
+}
 
 /** The fixture API; a submitted DD checklist leaves MX-0001's tasks and joins its history. */
 function demoApi() {
@@ -120,6 +136,7 @@ export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLoo
               { key: "sites", label: "Sites" },
               { key: "home", label: "Home" },
               { key: "site", label: "MX-0001" },
+              { key: "workflow", label: "Workflow" },
             ]}
             activeKey={view}
             onNavigate={(key) => setView(key in VIEWS ? (key as keyof typeof VIEWS) : "sites")}
@@ -127,11 +144,12 @@ export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLoo
           >
             <PageHeader
               title="/dev/layouts"
-              description="Each layout with each block it takes: the Sites list with its counts above and My work beside it, Home with its greeting, trend and site cards, and MX-0001's case page, drawn by the real blocks from fixtures (no API). Switch scheme and accent in the top bar."
+              description="Each layout with each block it takes: the Sites list with its counts above and My work beside it, Home with its greeting, trend and site cards, MX-0001's case page, and the workflow canvas, drawn by the real blocks from fixtures (no API). Switch scheme and accent in the top bar."
             />
             <MemoryRouter key={view} initialEntries={[VIEWS[view]]}>
               <Routes>
                 <Route path="/app/cases/:code" element={<PageRenderer page={site} ui={ui} />} />
+                <Route path="/app/workflow" element={<Workflow />} />
                 <Route path="/app/home" element={<PageRenderer page={home} ui={ui} />} />
                 <Route path="*" element={<PageRenderer page={sites} ui={ui} />} />
               </Routes>

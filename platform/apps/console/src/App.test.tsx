@@ -130,7 +130,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   await user.keyboard("long-password{Enter}");
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
-  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients"]);
+  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests"]);
 });
 
 test("a wrong password shows a generic error", async () => {

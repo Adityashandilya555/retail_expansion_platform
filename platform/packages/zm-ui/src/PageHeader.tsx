@@ -5,18 +5,21 @@ import type { ReactNode } from "react";
 export function PageHeader({
   title,
   description,
+  tabs,
   actions,
   onBack,
   backLabel = "Back",
 }: {
   title: string;
   description?: ReactNode;
+  /** The page's tab list, beside the title. */
+  tabs?: ReactNode;
   actions?: ReactNode;
   onBack?: () => void;
   backLabel?: string;
 }) {
   return (
-    <Group justify="space-between" align="flex-start" wrap="nowrap" mb="lg">
+    <Group justify="space-between" align="flex-start" wrap={tabs ? "wrap" : "nowrap"} mb="lg">
       <Group gap="sm" align="flex-start" wrap="nowrap">
         {onBack && (
           <ActionIcon variant="subtle" color="gray" size="lg" aria-label={backLabel} onClick={onBack}>
@@ -33,6 +36,7 @@ export function PageHeader({
             </Text>
           )}
         </div>
+        {tabs}
       </Group>
       {actions && <Group gap="xs">{actions}</Group>}
     </Group>

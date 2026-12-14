@@ -12,7 +12,7 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
 ## Owner console (us)
 1. **Create client** — name, workspace code (we issue it), template. No public sign-up.
 2. **Provision** — the worker creates the client's own Supabase project + its own Operaton on Railway, registry row, nothing manual.
-3. **Configure with the agent** — we describe the client's flow on screen; the agent (Claude API, `claude-opus-5-5`) turns it into the client's draft **`workflow.json`**: departments/levels, flow and approvals, forms (fields), document types, apps/pages, KPIs. Typed tools, logged patches, undo.
+3. **Configure with the agent** — we describe the client's flow on screen; the agent (Claude API, `claude-opus-5-5`) turns it into the client's draft **`workflow.json`**: departments/levels, flow and approvals, forms (fields), document types, apps/pages, KPIs. Typed tools, logged patches, undo. Configure shows the draft's flows on a **canvas** (flows, stages, steps, and how one flow opens another) beside the agent, marks what changed since the live release, and downloads the whole draft as JSON. The canvas edits nothing itself: picking a step, "Add" and "Link two flows" write a message the owner sends to the agent.
 4. **Choose look** — pick one of our pre-built **theme presets** and the client's **default accent** (see UI below). No custom CSS, components or layouts.
 5. **Preview → publish** — a person clicks Publish; the compiler deploys release vN to that client's Operaton and stores UI config in that client's database.
 6. **Invite the client admin** by email (the one person per client who manages people).

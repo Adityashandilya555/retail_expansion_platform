@@ -2403,6 +2403,27 @@ export interface paths {
         patch: operations["set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch"];
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Live
+         * @description The active release's `workflow.json`, which the console's canvas marks the draft's changes
+         *     against; null before the first publish.
+         */
+        get: operations["get_live_owner_clients__client_id__draft_live_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -4984,6 +5005,15 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+        };
+        /** LiveOut */
+        LiveOut: {
+            /** Version */
+            version: number;
+            /** Workflow */
+            workflow: {
+                [key: string]: unknown;
+            };
         };
         /** LoginIn */
         LoginIn: {
@@ -10804,6 +10834,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_live_owner_clients__client_id__draft_live_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveOut"] | null;
                 };
             };
             /** @description Problem details (RFC 9457) */

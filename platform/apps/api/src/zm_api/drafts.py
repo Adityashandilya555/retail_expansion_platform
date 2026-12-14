@@ -20,6 +20,7 @@ exact earlier state without validating it again, so a state today's rules reject
 `/validate` and publish report it. The one exception is a release published since: an undo that
 would delete or retype one of its fields is a 409 too. `diff_vs_live` compares the draft with the
 active release.
+`/live` is that release's document.
 Owners reach all of it under `/owner/clients/{id}/draft`.
 """
 
@@ -100,6 +101,11 @@ class KeyChanges(BaseModel):
 class ValueChange(BaseModel):
     live: str | None
     draft: str | None
+
+
+class LiveOut(BaseModel):
+    version: int
+    workflow: dict[str, Any]
 
 
 class DraftDiff(BaseModel):
@@ -596,6 +602,15 @@ async def undo_change(ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
 async def get_diff(ctx: OwnedClient) -> DraftDiff:
     """The draft against the active release (everything is added before the first publish)."""
     return await diff_vs_live(ctx)
+
+
+@routes.get(DRAFT + "/live")
+async def get_live(ctx: OwnedClient) -> LiveOut | None:
+    """The active release's `workflow.json`, which the console's canvas marks the draft's changes
+    against; null before the first publish."""
+    async with ctx.db.connect() as conn:
+        live = await releases.active_release(conn)
+    return live and LiveOut(version=live.version, workflow=live.workflow)
 
 
 @routes.get(DRAFT + "/validate")

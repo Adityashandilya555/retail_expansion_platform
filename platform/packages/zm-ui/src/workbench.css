@@ -1,0 +1,40 @@
+.zm-bench {
+  display: flex;
+  height: calc(100dvh - var(--zm-bench-top));
+  min-height: 480px;
+  overflow: hidden;
+}
+
+.zm-bench-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.zm-bench-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 380px;
+  min-height: 0;
+  border-inline-start: 1px solid var(--mantine-color-default-border);
+}
+
+@media (max-width: 62em) {
+  .zm-bench {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .zm-bench-main {
+    flex: none;
+    height: 60dvh;
+    min-height: 360px;
+  }
+
+  .zm-bench-side {
+    width: auto;
+    border-block-start: 1px solid var(--mantine-color-default-border);
+    border-inline-start: 0;
+  }
+}

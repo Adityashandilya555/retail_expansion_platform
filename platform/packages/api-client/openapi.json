@@ -5309,6 +5309,25 @@
         "title": "ListOut",
         "type": "object"
       },
+      "LiveOut": {
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "workflow": {
+            "additionalProperties": true,
+            "title": "Workflow",
+            "type": "object"
+          }
+        },
+        "required": [
+          "version",
+          "workflow"
+        ],
+        "title": "LiveOut",
+        "type": "object"
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -16023,6 +16042,58 @@
           }
         },
         "summary": "Set Kpi Scope",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/live": {
+      "get": {
+        "description": "The active release's `workflow.json`, which the console's canvas marks the draft's changes\nagainst; null before the first publish.",
+        "operationId": "get_live_owner_clients__client_id__draft_live_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LiveOut"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Live Owner Clients  Client Id  Draft Live Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Live",
         "tags": [
           "owner"
         ]

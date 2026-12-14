@@ -416,6 +416,8 @@ export function ClientPage() {
   // ponytail: this page's own turn only; one in another tab, or another owner's, can still be published
   // mid-way. A client-wide lock that turns share and publish takes would close that.
   const [turning, setTurning] = useState(false);
+  const [tab, setTab] = useState<string | null>(applying ? "configure" : "overview");
+  const [actions, setActions] = useState<HTMLDivElement | null>(null); // the dock's Undo, Preview and Publish go here
   const waiting = useId();
 
   if (client.isPending) return null;
@@ -445,32 +447,40 @@ export function ClientPage() {
   }
 
   return (
-    <Stack gap="xl">
-      <PageHeader
-        title={c.name}
-        description={
-          <>
-            <Code>{c.workspace_code}</Code> · {c.slug} · template {c.template_key}
-          </>
-        }
-        actions={<Status of={CLIENT_STATUS} status={c.status} />}
-        onBack={() => navigate("/")}
-        backLabel="Back to clients"
-      />
-      {client.isError && (
-        <Notice tone="error" title="Couldn't refresh this client">
-          <Text size="sm">Last updated {new Date(client.dataUpdatedAt).toLocaleTimeString()}.</Text>
-        </Notice>
-      )}
-
-      <Tabs defaultValue={applying ? "configure" : "overview"}>
-        <Tabs.List>
-          <Tabs.Tab value="overview">Overview</Tabs.Tab>
-          <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
-            Configure
-          </Tabs.Tab>
-        </Tabs.List>
-        <Tabs.Panel value="overview" pt="lg">
+    <>
+      <Tabs value={tab} onChange={setTab} variant="pills">
+        <PageHeader
+          title={c.name}
+          tabs={
+            <Tabs.List>
+              <Tabs.Tab value="overview">Overview</Tabs.Tab>
+              <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
+                Configure
+              </Tabs.Tab>
+            </Tabs.List>
+          }
+          description={
+            tab !== "configure" && (
+              <>
+                <Code>{c.workspace_code}</Code> · {c.slug} · template {c.template_key}
+              </>
+            )
+          }
+          actions={
+            <>
+              {tab !== "configure" && <Status of={CLIENT_STATUS} status={c.status} />}
+              <div ref={setActions} hidden={tab !== "configure"} />
+            </>
+          }
+          onBack={() => navigate("/")}
+          backLabel="Back to clients"
+        />
+        {client.isError && (
+          <Notice tone="error" title="Couldn't refresh this client">
+            <Text size="sm">Last updated {new Date(client.dataUpdatedAt).toLocaleTimeString()}.</Text>
+          </Notice>
+        )}
+        <Tabs.Panel value="overview">
           <Stack gap="xl">
             <Stack gap="sm">
               <Group justify="space-between">
@@ -570,12 +580,12 @@ export function ClientPage() {
           </Stack>
         </Tabs.Panel>
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}
-        <Tabs.Panel value="configure" pt="lg">
-          {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} />}
+        <Tabs.Panel value="configure">
+          {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} actions={actions} />}
         </Tabs.Panel>
       </Tabs>
 
       <PublishDialog clientId={id} clientName={c.name} next={next} opened={confirming} onClose={() => setConfirming(false)} />
-    </Stack>
+    </>
   );
 }

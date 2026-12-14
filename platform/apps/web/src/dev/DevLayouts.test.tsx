@@ -42,3 +42,18 @@ test("S3-40: /dev/layouts draws Home: the greeting, the trend, and the sites as 
   expect(screen.getByRole("list", { name: "MX-0001 stages" }).textContent).toContain("LEGAL");
   expect(within(await screen.findByRole("list", { name: "Recent activity" })).getByText("BD qualification done")).toBeDefined();
 }, 20_000);
+
+test("/dev/layouts draws the workflow canvas beside its panel, and a stage opens its settings", async () => {
+  render(<DevLayouts />);
+  const user = userEvent.setup();
+  const [nav] = screen.getAllByRole("button", { name: "Workflow" });
+  if (!nav) throw new Error("no Workflow nav item");
+  await user.click(nav);
+  expect(screen.getByRole("complementary", { name: "Beside the canvas" })).toBeDefined();
+  expect(await screen.findByRole("radio", { name: "Stages" })).toBeDefined();
+  const [stage] = await screen.findAllByLabelText(/^Legal/);
+  if (!stage) throw new Error("no Legal stage");
+  stage.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("region", { name: /^Settings of Legal/ })).toBeDefined();
+}, 20_000);
