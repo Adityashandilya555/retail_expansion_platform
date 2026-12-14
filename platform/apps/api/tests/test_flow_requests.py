@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+import anthropic
 import httpx2
 import pytest
 from alembic import command
@@ -24,6 +25,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from zm_api import client_mcp, flow_requests
 from zm_api.agent import tools
+from zm_api.agent.loop import anthropic_client
 from zm_api.main import create_app
 from zm_api.releases import cache_clear
 
@@ -165,6 +167,25 @@ def test_the_assistant_stops_at_the_admins_limit_and_says_so() -> None:
     assert ask(Fake(*endless), use, lambda: next(left)) == flow_requests.CUT
     fake = Fake(*endless)
     assert ask(fake, use) == flow_requests.CUT and len(fake.requests) == flow_requests.ROUNDS
+
+
+def test_without_a_key_the_client_fails_as_an_anthropic_error(monkeypatch) -> None:
+    """Each assistant answers 503 to those; the SDK's own "no key" is a TypeError, a 500."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+    client = anthropic_client(request)
+    client = client.with_options(
+        max_retries=0,
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda r: httpx2.Response(401, json={}))
+        ),
+    )
+    with pytest.raises(anthropic.AnthropicError):
+        asyncio.run(
+            client.messages.create(
+                model="m", max_tokens=1, messages=[{"role": "user", "content": "x"}]
+            )
+        )
 
 
 # --- on the local stack ------------------------------------------------------------------------

@@ -447,7 +447,7 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
     const cols = Array.from({ length: columns }, (_, i) => drawn.filter((d) => columnOf.get(d.stage.key) === i + 1));
     const up = Math.max(TILE / 2, ...cols.map(above));
     const down = Math.max(TILE / 2 + LABEL, ...cols.map(below));
-    const height = 64 + up + down + 24;
+    const height = 64 + up + down + 40; // room for a name on two lines
     const right = Math.max(x0 + TILE, ...drawn.map((d) => (colX[columnOf.get(d.stage.key) ?? 1] ?? 0) + d.w)) + 72;
 
     // a flow that fits beside the one before it goes there, else on a new row

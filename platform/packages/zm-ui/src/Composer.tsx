@@ -52,7 +52,7 @@ export function Composer<M extends { id: string; label: string }>({
         aria-label={label}
         placeholder={placeholder}
         variant="unstyled"
-        px={6}
+        styles={{ input: { paddingInline: 6 } }}
         autosize
         minRows={2}
         maxRows={8}

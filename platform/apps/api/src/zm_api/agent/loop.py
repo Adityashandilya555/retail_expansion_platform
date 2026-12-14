@@ -32,6 +32,7 @@ stream ends, so a turn sent meanwhile is a 409 that calls nothing.
 
 import json
 import logging
+import os
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
@@ -765,7 +766,10 @@ def transcript(rows: list[Doc], changes: list[Doc], running: bool = False) -> Tr
 def anthropic_client(request: Request) -> anthropic.AsyncAnthropic:
     """The app's client (ANTHROPIC_API_KEY), made on first use; tests set a fake."""
     if getattr(request.app.state, "anthropic", None) is None:
-        request.app.state.anthropic = anthropic.AsyncAnthropic()
+        # "" when it isn't set: each call then fails as an AnthropicError, which every caller
+        # answers; with no key at all the SDK raises a TypeError instead
+        key = os.environ.get("ANTHROPIC_API_KEY", "")
+        request.app.state.anthropic = anthropic.AsyncAnthropic(api_key=key)
     return request.app.state.anthropic
 
 
