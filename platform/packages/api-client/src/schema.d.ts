@@ -25,6 +25,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/assistant-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tokens
+         * @description The calling admin's tokens that aren't revoked, newest first.
+         */
+        get: operations["list_tokens_app_admin_assistant_tokens_get"];
+        put?: never;
+        /**
+         * Create Token
+         * @description A new token for `/app/mcp`; `token` is in this answer only. 409 once the admin holds 10.
+         */
+        post: operations["create_token_app_admin_assistant_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/assistant-tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Token
+         * @description Revoke one of the calling admin's tokens; `/app/mcp` refuses it from now on. 404 for
+         *     anyone else's, or one already revoked.
+         */
+        delete: operations["revoke_token_app_admin_assistant_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/attention": {
         parameters: {
             query?: never;
@@ -267,6 +312,27 @@ export interface paths {
          * @description Another client's request is a 404, like one that doesn't exist.
          */
         get: operations["get_change_request_app_admin_change_requests__change_request_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/change-requests/{change_request_id}/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Requested
+         * @description A sent changed flow, drawn: the release it was made on and that release with the changes.
+         *     404 for another client's request, or one of another kind.
+         */
+        get: operations["requested_app_admin_change_requests__change_request_id__workflow_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -598,6 +664,88 @@ export interface paths {
          *     is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.
          */
         patch: operations["update_user_app_admin_users__user_id__patch"];
+        trace?: never;
+    };
+    "/app/admin/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workflow
+         * @description The whole published workflow, and this admin's unsent changes; 409 before the first
+         *     publish.
+         */
+        get: operations["get_workflow_app_admin_workflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/workflow/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask
+         * @description Our assistant draws what the admin describes on their working copy. Nothing is sent: the
+         *     admin looks at it and sends it, or throws it away. 503 when Claude can't answer.
+         */
+        post: operations["ask_app_admin_workflow_ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/workflow/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard
+         * @description Throw the unsent changes away.
+         */
+        delete: operations["discard_app_admin_workflow_changes_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/workflow/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send
+         * @description The changes as a change request for review; the live workflow stays as it is.
+         */
+        post: operations["send_app_admin_workflow_send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/app/cases": {
@@ -1802,6 +1950,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/change-requests/{change_request_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply
+         * @description Put a changed flow in the client's draft, as one edit linked to the request, and the request
+         *     `in_review`. 409 when it is another kind (the agent applies those), already in the draft or
+         *     decided, or the draft changed in the same place; 422 when the draft would be invalid.
+         */
+        post: operations["apply_owner_change_requests__change_request_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/change-requests/{change_request_id}/approve": {
         parameters: {
             query?: never;
@@ -2403,6 +2573,27 @@ export interface paths {
         patch: operations["set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch"];
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Live
+         * @description The active release's `workflow.json`, which the console's canvas marks the draft's changes
+         *     against; null before the first publish.
+         */
+        get: operations["get_live_owner_clients__client_id__draft_live_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -2938,6 +3129,35 @@ export interface components {
         ApproveIn: {
             /** Note */
             note?: string | null;
+        };
+        /** AskIn */
+        AskIn: {
+            /**
+             * Messages
+             * @description The conversation so far, the new message last: the page keeps it, we don't.
+             */
+            messages: components["schemas"]["Said-Input"][];
+        };
+        /** AskOut */
+        AskOut: {
+            /** @description What this admin is changing and hasn't sent, drawn here or by their own Claude. */
+            changed: components["schemas"]["ChangedFlow"] | null;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Reply */
+            reply: string;
+            /** Version */
+            version: number;
+            /**
+             * Workflow
+             * @description What runs today.
+             */
+            workflow: {
+                [key: string]: unknown;
+            };
         };
         /** Asked */
         Asked: {
@@ -3630,12 +3850,13 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
             /** Note */
             note: string | null;
             /**
              * Payload
-             * @description The `Payload` as sent, `kind` included.
+             * @description The `Payload` as sent, `kind` included; a `change_flow`'s is `zm_api.flow_requests`' (its
+             *     patch is left out: GET …/{id}/workflow draws it).
              */
             payload: {
                 [key: string]: unknown;
@@ -3667,6 +3888,26 @@ export interface components {
             field_types: ("text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info" | "lookup")[];
             /** Forms */
             forms: components["schemas"]["TargetForm"][];
+        };
+        /** ChangedFlow */
+        ChangedFlow: {
+            /**
+             * Changes
+             * @description Each edit in words, oldest first.
+             */
+            changes: string[];
+            /**
+             * Problems
+             * @description Why it can't be sent as it is; empty when it can.
+             */
+            problems: components["schemas"]["FieldError"][];
+            /**
+             * Workflow
+             * @description The live workflow with the changes.
+             */
+            workflow: {
+                [key: string]: unknown;
+            };
         };
         /** Chip */
         Chip: {
@@ -3785,6 +4026,31 @@ export interface components {
             status: "new" | "provisioning" | "ready" | "failed" | "suspended";
             users: components["schemas"]["UserCounts"] | null;
         };
+        /** ClientTokenIn */
+        ClientTokenIn: {
+            /**
+             * Name
+             * @description What it's for, e.g. "Claude on my laptop".
+             */
+            name: string;
+        };
+        /** ClientTokenOut */
+        ClientTokenOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+        };
         /** ColumnOut */
         ColumnOut: {
             /** Key */
@@ -3889,7 +4155,7 @@ export interface components {
         ConversationIn: {
             /**
              * Change Request Id
-             * @description Apply with agent (#46): the client's open change request this conversation applies; it
+             * @description Edit with assistant (#46): the client's open change request this conversation applies; it
              *     goes `in_review`, and the conversation's edits are linked to it.
              */
             change_request_id?: string | null;
@@ -4985,6 +5251,15 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** LiveOut */
+        LiveOut: {
+            /** Version */
+            version: number;
+            /** Workflow */
+            workflow: {
+                [key: string]: unknown;
+            };
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -5103,6 +5378,28 @@ export interface components {
              * @description `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
              */
             visible_to: string[];
+        };
+        /** NewClientToken */
+        NewClientToken: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Token
+             * @description Shown only in this answer: only its sha256 is kept.
+             */
+            token: string;
         };
         /** NewField */
         NewField: {
@@ -5672,8 +5969,35 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** RequestedFlow */
+        RequestedFlow: {
+            /** After */
+            after: {
+                [key: string]: unknown;
+            };
+            /** Before */
+            before: {
+                [key: string]: unknown;
+            };
+            /** Version */
+            version: number;
+        };
         /** ReviewDetail */
         ReviewDetail: {
+            /**
+             * After
+             * @description `before` with the request applied; null when it no longer fits.
+             */
+            after?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Before
+             * @description The workflow without the request: the release a changed flow was drawn on, else the draft.
+             */
+            before?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Client Id
              * Format: uuid
@@ -5699,7 +6023,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
             /**
              * Linked Changes
              * @description Edits in the draft linked to this request (undone ones don't count).
@@ -5756,7 +6080,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
             /** Note */
             note: string | null;
             /** Payload */
@@ -5900,7 +6224,17 @@ export interface components {
             stages: string[];
         };
         /** Said */
-        Said: {
+        "Said-Input": {
+            /** Text */
+            text: string;
+            /**
+             * Who
+             * @enum {string}
+             */
+            who: "me" | "assistant";
+        };
+        /** Said */
+        "Said-Output": {
             /**
              * Kind
              * @constant
@@ -5942,6 +6276,14 @@ export interface components {
             name: string;
             /** Task Id */
             task_id: string;
+        };
+        /** SendIn */
+        SendIn: {
+            /**
+             * Note
+             * @description Why, for the reviewer.
+             */
+            note?: string | null;
         };
         /** SetRequired */
         SetRequired: {
@@ -6356,7 +6698,7 @@ export interface components {
              * Entries
              * @description In order: the owner's and the agent's texts, each done edit's change chip, refusals.
              */
-            entries: (components["schemas"]["Asked"] | components["schemas"]["Said"] | components["schemas"]["Chip"] | components["schemas"]["Refused"])[];
+            entries: (components["schemas"]["Asked"] | components["schemas"]["Said-Output"] | components["schemas"]["Chip"] | components["schemas"]["Refused"])[];
             /**
              * Running
              * @description Whether a turn is running in it: what it stores until it ends isn't here yet.
@@ -6595,6 +6937,25 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** WorkflowOut */
+        WorkflowOut: {
+            /** @description What this admin is changing and hasn't sent, drawn here or by their own Claude. */
+            changed: components["schemas"]["ChangedFlow"] | null;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Version */
+            version: number;
+            /**
+             * Workflow
+             * @description What runs today.
+             */
+            workflow: {
+                [key: string]: unknown;
+            };
+        };
         /** WorkspaceIn */
         WorkspaceIn: {
             /** Workspace Code */
@@ -6639,6 +7000,97 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ActivityOut"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_tokens_app_admin_assistant_tokens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientTokenOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_token_app_admin_assistant_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewClientToken"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_token_app_admin_assistant_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -7052,6 +7504,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeRequestOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    requested_app_admin_change_requests__change_request_id__workflow_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestedFlow"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -7691,6 +8174,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_workflow_app_admin_workflow_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ask_app_admin_workflow_ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discard_app_admin_workflow_changes_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_app_admin_workflow_send_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequestOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -9745,6 +10350,37 @@ export interface operations {
             };
         };
     };
+    apply_owner_change_requests__change_request_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     approve_owner_change_requests__change_request_id__approve_post: {
         parameters: {
             query?: never;
@@ -10804,6 +11440,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_live_owner_clients__client_id__draft_live_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveOut"] | null;
                 };
             };
             /** @description Problem details (RFC 9457) */

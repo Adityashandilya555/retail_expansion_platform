@@ -220,10 +220,11 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
   const user = renderDock();
 
+  await user.click(await screen.findByRole("button", { name: "Preview as" }));
   const changes = await screen.findByRole("list", { name: "Changes against the live release" });
   expect(within(changes).getByText("Fields: added fire_noc")).toBeDefined();
   await screen.findByRole("option", { name: "Legal L2" });
-  await user.selectOptions(screen.getByLabelText("Preview as"), "Legal L1");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "Legal L1");
   await user.click(screen.getByRole("button", { name: "Preview" }));
 
   await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview#p1"));
@@ -238,6 +239,7 @@ test("a draft that can't be previewed says why, and closes the tab it opened", a
   const tab = { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
   vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
   const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Preview as" }));
   await screen.findByRole("option", { name: "Legal L2" });
   await user.click(screen.getByRole("button", { name: "Preview" }));
   expect((await screen.findByRole("alert")).textContent).toBe("The draft can't be published: unknown stage 'fitout'");
@@ -590,6 +592,78 @@ function renderClientPage(routes: Record<string, Handler> = {}) {
 }
 
 const reason = (button: HTMLElement) => document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent;
+
+/** A draft with two flows; `rent` is what the live release hadn't got. */
+const task = (id: string, name: string) => ({ id, name, performer: { department: "legal", level: 1 } });
+const FLOWS = (rent: boolean) => ({
+  org: ORG,
+  fields: { lease_ends: { type: "date", label: "Lease ends on" } },
+  flows: [
+    { key: "launch", name: "Site launch", case_label: "Site", start: { performers: [], form: "new" }, stages: [{ key: "legal", name: "Legal", department: "legal", tasks: [task("review", "Review the lease"), ...(rent ? [task("rent", "Approve the rent")] : [])] }] },
+    { key: "renewal", name: "Lease renewal", case_label: "Renewal", start: { performers: [], form: "new" }, stages: [{ key: "terms", name: "Terms", department: "legal", tasks: [task("agree", "Agree the terms")] }] },
+  ],
+});
+const withFlows = (routes: Record<string, Handler> = {}) =>
+  dockApi({
+    [`GET ${CLIENT}/draft`]: () => json({ workflow: FLOWS(true), template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
+    [`GET ${CLIENT}/draft/live`]: () => json({ version: 2, workflow: FLOWS(false) }),
+    ...routes,
+  });
+
+test("the draft's flows show on the canvas beside the assistant, with what changed since the live release", async () => {
+  withFlows();
+  const user = renderDock();
+  const changes = await screen.findByRole("region", { name: "Changes since v2" });
+  expect(within(changes).getByText("1 change since v2")).toBeDefined();
+  await user.click(within(changes).getByRole("button", { name: /Approve the rent/ }));
+
+  const settings = await screen.findByRole("region", { name: "Settings of Approve the rent" });
+  expect(within(settings).getByText("New")).toBeDefined();
+  expect(settings.textContent).toContain("Done byExecutive");
+  await expectNoAxeViolations();
+});
+
+test("a step picked on the canvas is named in the next message, by the keys the agent's tools take", async () => {
+  const turn = sse();
+  let sent: unknown;
+  withFlows({
+    [`POST ${AGENT}/${CID}/messages`]: async (r) => {
+      sent = await r.json();
+      return turn.response();
+    },
+  });
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: /Approve the rent/ }));
+  await user.click(await screen.findByRole("button", { name: "Change this with the assistant" }));
+  await say(user, "Let the CFO do this");
+  await waitFor(() => expect(sent).toEqual({ text: "Let the CFO do this\n\nAbout “Approve the rent” (step rent of stage launch.legal)." }));
+  expect(screen.queryByRole("button", { name: "Remove Approve the rent" })).toBeNull(); // sent: the next message starts clean
+});
+
+test("Link two flows writes a message to check and send; nothing is sent or edited by itself", async () => {
+  const calls = withFlows();
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Add" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Link two flows" }));
+  const dialog = await screen.findByRole("dialog", { name: "Link two flows" });
+  await user.selectOptions(within(dialog).getByLabelText("When"), "A date comes near");
+  await user.click(within(dialog).getByRole("button", { name: "Write the message" }));
+  expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+    "30 days before “Lease ends on” of a Site, open a new Renewal in Lease renewal and copy the details it needs.",
+  );
+  expect(calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
+});
+
+test("the whole draft downloads as JSON, not only what the canvas draws", async () => {
+  withFlows();
+  let saved: Blob | undefined;
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: (b: Blob) => ((saved = b), "blob:x"), revokeObjectURL: () => undefined }));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Download the whole workflow (JSON)" }));
+  expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe("pilot-workflow.json");
+  expect(JSON.parse((await saved?.text()) ?? "")).toEqual(FLOWS(true));
+});
 
 test("the client page's Configure tab opens the dock", async () => {
   const user = renderClientPage();

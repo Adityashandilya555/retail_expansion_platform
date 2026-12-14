@@ -1,13 +1,14 @@
 import { Center, Loader, Menu } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
+import { Bot, Building2, FilePen } from "lucide-react";
 import { useState } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { AssistantsPage } from "./Assistants";
 import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
-import { currentOwner, signIn, signOut } from "./session";
+import { api, currentOwner, must, signIn, signOut } from "./session";
 
 /** Where sign-in returns to: a path in the console only, never another site. */
 const inside = (next: string | null) => (next?.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/");
@@ -37,9 +38,9 @@ function Login() {
 
 /** Everything behind sign-in (silently from the refresh cookie after a reload), in the app frame. */
 const NAV = [
-  { key: "clients", label: "Clients", to: "/" },
-  { key: "change-requests", label: "Change requests", to: "/change-requests" },
-  { key: "assistants", label: "AI assistants", to: "/assistants" },
+  { key: "clients", label: "Clients", to: "/", icon: Building2 },
+  { key: "change-requests", label: "Change requests", to: "/change-requests", icon: FilePen },
+  { key: "assistants", label: "AI assistants", to: "/assistants", icon: Bot },
 ];
 
 function SignedIn({ framed = true }: { framed?: boolean }) {
@@ -47,6 +48,12 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
   const { pathname, search } = useLocation();
   const queries = useQueryClient();
   const owner = useQuery({ queryKey: ["owner"], queryFn: currentOwner });
+  // requests nobody has opened yet: the same read as the queue filtered by "Submitted"
+  const waiting = useQuery({
+    queryKey: ["change-requests", "submitted", ""],
+    queryFn: () => must(api.GET("/owner/change-requests", { params: { query: { status: "submitted" } } })),
+    enabled: framed && !!owner.data,
+  });
   if (owner.data === null) return <Navigate to={pathname === "/" ? "/login" : `/login?next=${encodeURIComponent(pathname + search)}`} replace />;
   if (!owner.data) {
     return (
@@ -59,7 +66,7 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
   return (
     <AppFrame
       clientName="Z-Matrix owner console"
-      nav={NAV.map(({ key, label }) => ({ key, label }))}
+      nav={NAV.map(({ key, label, icon }) => ({ key, label, icon, badge: key === "change-requests" ? waiting.data?.length : undefined }))}
       activeKey={NAV.find((n) => n.to !== "/" && pathname.startsWith(n.to))?.key ?? "clients"}
       onNavigate={(key) => navigate(NAV.find((n) => n.key === key)?.to ?? "/")}
       user={{ name: owner.data.name, email: owner.data.email }}

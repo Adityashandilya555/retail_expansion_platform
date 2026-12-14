@@ -21,6 +21,8 @@ let previewAsk: PreviewAsk = {}; // the preview studio's switches (S3-42)
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 export const api = createApiClient(API_BASE, () => token);
+/** `/app/mcp` on the API, absolute even when VITE_API_BASE_URL is a path (a Vercel `/api` rewrite). */
+export const assistantUrl = () => new URL(`${API_BASE.replace(/\/$/, "")}/app/mcp`, window.location.origin).href;
 
 type BrandOut = components["schemas"]["BrandOut"];
 

@@ -36,5 +36,11 @@ class ResizeObserver {
 }
 window.ResizeObserver = ResizeObserver;
 
+// React Flow reads its zoom from a CSS transform; jsdom has no matrices and no layout, so 1 is right
+class Matrix {
+  m22 = 1;
+}
+window.DOMMatrixReadOnly = Matrix as unknown as typeof DOMMatrixReadOnly;
+
 // Textarea autosize listens for font loads.
 Object.defineProperty(document, "fonts", { configurable: true, value: new EventTarget() });

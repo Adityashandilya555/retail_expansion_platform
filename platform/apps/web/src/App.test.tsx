@@ -1602,3 +1602,95 @@ test("#245: every admin page is the current one in the nav", async () => {
   expect(nav().getByRole("button", { name: "Holidays" }).getAttribute("aria-current")).toBe("page");
   expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined(); // nothing stuck: no count
 });
+
+// --- workflow canvas and the admin's own Claude ----------------------------------------------------
+
+const FLOW = {
+  org: { departments: [{ key: "legal", name: "Legal", levels: [{ level: 1, name: "Executive" }] }] },
+  flows: [{ key: "launch", name: "Site launch", case_label: "Site", stages: [{ key: "legal", name: "Legal", after: [], tasks: [{ id: "dd", name: "Due diligence", performer: { department: "legal", level: 1 }, form: "dd" }] }] }],
+  fields: {},
+  forms: {},
+};
+const DRAWN = { ...FLOW, flows: FLOW.flows.map((f) => ({ ...f, stages: [...f.stages, { key: "env", name: "Environment check", after: ["legal"], tasks: [] }] })) };
+const RUNNING = { version: 3, published_at: "2026-12-12T09:00:00Z", workflow: FLOW, changed: null };
+const CHANGED = { ...RUNNING, changed: { workflow: DRAWN, changes: ["Add stage env (Environment check)"], problems: [] } };
+
+test("a client admin asks for a change, sees it drawn, and sends it for review", async () => {
+  let now: object = RUNNING;
+  const seen = adminApi({
+    "GET /app/admin/workflow": () => json(now),
+    "POST /app/admin/workflow/ask": () => ((now = CHANGED), json({ ...CHANGED, reply: "Environment check now starts after Legal." })),
+    "POST /app/admin/workflow/send": () => ((now = RUNNING), json({ ...REQUESTED, id: "c9", kind: "change_flow", payload: {}, status: "submitted" }, 201)),
+  });
+  renderAt("/app/admin/workflow");
+  const user = userEvent.setup();
+  expect(await screen.findByText(/Version 3, live since/)).toBeDefined();
+  expect(nav().getByRole("button", { name: "Workflow" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("button", { name: "Send for review" })).toBeNull(); // nothing to send yet
+
+  await user.type(screen.getByRole("textbox", { name: "What should change?" }), "Add an environment check after Legal{Enter}");
+  expect(await screen.findByText("Environment check now starts after Legal.")).toBeDefined();
+  expect(await screen.findByRole("region", { name: "Changes not sent yet" })).toBeDefined();
+  await user.type(screen.getByRole("textbox", { name: "Note for the reviewer" }), "The municipality asks for it");
+  await user.click(screen.getByRole("button", { name: "Send for review" }));
+  expect(await screen.findByText(/We have your change/)).toBeDefined();
+  await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Changes not sent yet" })).toBeNull());
+  expect(await bodies(seen, "POST")).toEqual([{ messages: [{ who: "me", text: "Add an environment check after Legal" }] }, { note: "The municipality asks for it" }]);
+});
+
+test("an assistant that can't answer leaves the message in the box; a change that no longer fits can't be sent", async () => {
+  const stuck = { ...CHANGED, changed: { ...CHANGED.changed, problems: [{ path: "", message: "The live workflow changed in the same place. Start over." }] } };
+  const seen = adminApi({
+    "GET /app/admin/workflow": () => json(stuck),
+    "POST /app/admin/workflow/ask": () => problem(503, "The assistant can't answer right now"),
+    "DELETE /app/admin/workflow/changes": () => new Response(null, { status: 204 }),
+  });
+  renderAt("/app/admin/workflow");
+  const user = userEvent.setup();
+  expect(await screen.findByText("The live workflow changed in the same place. Start over.")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Send for review" })).toHaveProperty("disabled", true);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "What should change?" });
+  await user.type(box, "Rename Legal{Enter}");
+  expect(await screen.findByText("The assistant can't answer right now")).toBeDefined();
+  await vi.waitFor(() => expect(box.value).toBe("Rename Legal"));
+
+  await user.click(screen.getByRole("button", { name: "Start over" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Throw these changes away?" })).getByRole("button", { name: "Throw away" }));
+  await vi.waitFor(() => expect(seen.some((r) => r.method === "DELETE")).toBe(true));
+});
+
+test("a sent workflow change opens on the canvas from Change requests, with our answer", async () => {
+  const flow = { ...REQUESTED, id: "c9", kind: "change_flow", payload: { kind: "change_flow", base_version: 3, changes: ["Add stage env (Environment check)"] }, status: "rejected", review_note: "Legal already checks this" };
+  changesApi({
+    "GET /app/admin/change-requests": () => json([flow]),
+    "GET /app/admin/change-requests/c9": () => json(flow),
+    "GET /app/admin/change-requests/c9/workflow": () => json({ version: 3, before: FLOW, after: DRAWN }),
+  });
+  renderAt("/app/admin/change-requests");
+  await userEvent.setup().click(await screen.findByRole("link", { name: "Workflow: Add stage env (Environment check)" }));
+  expect(await screen.findByRole("heading", { name: "Requested change" })).toBeDefined();
+  expect(screen.getByText("Legal already checks this")).toBeDefined();
+  expect(await screen.findByRole("region", { name: "Changes asked for" })).toBeDefined();
+  expect(screen.queryByRole("textbox")).toBeNull(); // to look at only
+});
+
+test("a client admin connects their own Claude: the token shows once, in the command, for /app/mcp", async () => {
+  const made = { id: "t9", name: "Claude", created_at: "2026-12-14T09:00:00Z", last_used_at: null };
+  let tokens: object[] = [];
+  adminApi({
+    "GET /app/admin/assistant-tokens": () => json(tokens),
+    "POST /app/admin/assistant-tokens": () => ((tokens = [made]), json({ ...made, token: "zmcat_s3cret" }, 201)),
+    "DELETE /app/admin/assistant-tokens/t9": () => ((tokens = []), new Response(null, { status: 204 })),
+  });
+  renderAt("/app/admin/assistants");
+  const user = userEvent.setup();
+  expect(await screen.findByText("Change the live workflow")).toBeDefined(); // under "It can't"
+  await user.type(screen.getByRole("textbox", { name: /Token name/ }), "Claude");
+  await user.click(screen.getByRole("button", { name: "Create token" }));
+  expect(await screen.findByDisplayValue("zmcat_s3cret")).toBeDefined();
+  expect(screen.getByText(/^claude mcp add --transport http .+\/app\/mcp --header "Authorization: Bearer zmcat_s3cret"$/)).toBeDefined();
+  await user.click(await screen.findByRole("button", { name: "Revoke Claude" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Revoke Claude?" })).getByRole("button", { name: "Revoke" }));
+  await vi.waitFor(() => expect(screen.queryByDisplayValue("zmcat_s3cret")).toBeNull());
+  expect(screen.queryByText(/zmcat_s3cret/)).toBeNull(); // a dead token isn't offered
+});

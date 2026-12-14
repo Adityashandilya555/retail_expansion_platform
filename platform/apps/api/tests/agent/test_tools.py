@@ -1402,6 +1402,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return [{}] * state.tasks.get(query["candidateGroups"][0], 0)
 
     state.ctx = SimpleNamespace(
+        working=None,
         db=FakeDb(),
         client=SimpleNamespace(slug="held"),
         sources=None,

@@ -4,7 +4,7 @@ import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loade
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider } from "@zm/ui";
-import { Bell, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users } from "lucide-react";
+import { Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
@@ -25,6 +25,7 @@ function adminPage<P extends object>(pick: (pages: typeof import("./admin")) => 
     );
   };
 }
+const Assistants = adminPage((pages) => pages.Assistants);
 const Attention = adminPage((pages) => pages.Attention);
 const Bulk = adminPage((pages) => pages.Bulk);
 const ChangeRequests = adminPage((pages) => pages.ChangeRequests);
@@ -32,11 +33,14 @@ const Holidays = adminPage((pages) => pages.Holidays);
 const Import = adminPage((pages) => pages.Import);
 const Lists = adminPage((pages) => pages.Lists);
 const People = adminPage((pages) => pages.People);
+const Workflow = adminPage((pages) => pages.Workflow);
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const ATTENTION = "admin/attention";
 const PEOPLE = "admin/people";
+const WORKFLOW = "admin/workflow";
 const CHANGES = "admin/change-requests";
+const ASSISTANTS = "admin/assistants";
 const LISTS = "admin/lists";
 const HOLIDAYS = "admin/holidays";
 const BULK = "admin/bulk";
@@ -51,7 +55,9 @@ const ADMIN_NAV = [
   { key: HOLIDAYS, label: "Holidays", icon: CalendarOff },
   { key: BULK, label: "Bulk actions", icon: Layers },
   { key: IMPORT, label: "Import", icon: ListTree },
+  { key: WORKFLOW, label: "Workflow", icon: FlowIcon },
   { key: CHANGES, label: "Change requests", icon: FilePen },
+  { key: ASSISTANTS, label: "AI assistants", icon: Bot },
 ];
 
 function NotFound() {
@@ -300,8 +306,12 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Bulk ui={release} />
         ) : admin && path === IMPORT ? (
           <Import ui={release ?? null} />
+        ) : admin && path === WORKFLOW ? (
+          <Workflow />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
+        ) : admin && path === ASSISTANTS ? (
+          <Assistants client={me.data.client.slug} />
         ) : ui.isError ? (
           <Alert color="red" title="Couldn't load this workspace.">
             <Button mt="sm" variant="default" onClick={() => void ui.refetch()}>

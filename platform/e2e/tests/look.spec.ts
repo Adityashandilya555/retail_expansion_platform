@@ -91,9 +91,11 @@ for (const scheme of SCHEMES) {
 
       await page.getByRole("table", { name: "Clients" }).getByRole("row").filter({ hasText: client("pilot").code }).click();
       await page.getByRole("tab", { name: /Configure/ }).click();
+      await expect(page.locator(".react-flow__node").first()).toBeVisible(); // the canvas
+      found.push(...(await check(page, info, `console-dock-${scheme}`, scheme)));
+      await page.getByRole("button", { name: "Preview as" }).click();
       const preview = page.getByRole("button", { name: "Preview", exact: true });
       await expect(preview).toBeEnabled();
-      found.push(...(await check(page, info, `console-dock-${scheme}`, scheme)));
 
       const [tab] = await Promise.all([context.waitForEvent("page"), preview.click()]);
       await tab.waitForURL("**/app**");

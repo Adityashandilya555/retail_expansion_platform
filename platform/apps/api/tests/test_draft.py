@@ -314,6 +314,7 @@ ROUTES = (
     ("get", "/changes"),
     ("post", "/undo"),
     ("get", "/diff"),
+    ("get", "/live"),
     ("get", "/validate"),
     ("patch", "/theme"),
 )
@@ -444,6 +445,7 @@ def test_the_diff_is_against_the_active_release(pilot: Clients) -> None:
     api, auth, url = owner_api(pilot)
     with api:
         empty = api.get(f"{url}/diff", headers=auth).json()
+        published = api.get(f"{url}/live", headers=auth).json()
 
         async def add_field() -> None:
             async with Stack(pilot) as stack:
@@ -463,6 +465,7 @@ def test_the_diff_is_against_the_active_release(pilot: Clients) -> None:
     }
     assert one["fields"] == {"added": ["gst_no"], "removed": [], "changed": []}
     assert {**one, "fields": empty["fields"]} == empty
+    assert published == {"version": 1, "workflow": live(matrix_retail())}
 
 
 @pytest.mark.integration

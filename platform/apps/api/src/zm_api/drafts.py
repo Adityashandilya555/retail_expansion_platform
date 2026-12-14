@@ -20,9 +20,11 @@ exact earlier state without validating it again, so a state today's rules reject
 `/validate` and publish report it. The one exception is a release published since: an undo that
 would delete or retype one of its fields is a 409 too. `diff_vs_live` compares the draft with the
 active release.
+`/live` is that release's document.
 Owners reach all of it under `/owner/clients/{id}/draft`.
 """
 
+import copy
 import json
 import re
 from collections import Counter
@@ -102,6 +104,11 @@ class ValueChange(BaseModel):
     draft: str | None
 
 
+class LiveOut(BaseModel):
+    version: int
+    workflow: dict[str, Any]
+
+
 class DraftDiff(BaseModel):
     """What publishing the draft would change; every list empty and both looks null = nothing."""
 
@@ -151,10 +158,11 @@ def _invalid(errors: list[Error]) -> UnprocessableContent:
 
 
 def _apply(doc: dict[str, Any], patch: Patch) -> dict[str, Any]:
-    """`doc` with `patch` applied; `doc` itself is left alone. A patch that doesn't apply is a
-    422, malformed ones too (jsonpatch raises TypeError for e.g. `"from": 3`)."""
+    """`doc` with `patch` applied; both are left alone (jsonpatch puts the patch's own values in
+    the result, so a later operation inside one would change the patch, as logged). A patch that
+    doesn't apply is a 422, malformed ones too (jsonpatch raises TypeError for e.g. `"from": 3`)."""
     try:
-        return jsonpatch.apply_patch(doc, patch)
+        return jsonpatch.apply_patch(doc, copy.deepcopy(patch))
     except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException, TypeError) as e:
         raise _invalid([Error("$", f"the patch doesn't apply: {e}")]) from None
 
@@ -596,6 +604,15 @@ async def undo_change(ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
 async def get_diff(ctx: OwnedClient) -> DraftDiff:
     """The draft against the active release (everything is added before the first publish)."""
     return await diff_vs_live(ctx)
+
+
+@routes.get(DRAFT + "/live")
+async def get_live(ctx: OwnedClient) -> LiveOut | None:
+    """The active release's `workflow.json`, which the console's canvas marks the draft's changes
+    against; null before the first publish."""
+    async with ctx.db.connect() as conn:
+        live = await releases.active_release(conn)
+    return live and LiveOut(version=live.version, workflow=live.workflow)
 
 
 @routes.get(DRAFT + "/validate")

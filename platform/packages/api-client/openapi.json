@@ -363,6 +363,69 @@
         "title": "ApproveIn",
         "type": "object"
       },
+      "AskIn": {
+        "additionalProperties": false,
+        "properties": {
+          "messages": {
+            "description": "The conversation so far, the new message last: the page keeps it, we don't.",
+            "items": {
+              "$ref": "#/components/schemas/Said-Input"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Messages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "messages"
+        ],
+        "title": "AskIn",
+        "type": "object"
+      },
+      "AskOut": {
+        "properties": {
+          "changed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangedFlow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this admin is changing and hasn't sent, drawn here or by their own Claude."
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "reply": {
+            "title": "Reply",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "workflow": {
+            "additionalProperties": true,
+            "description": "What runs today.",
+            "title": "Workflow",
+            "type": "object"
+          }
+        },
+        "required": [
+          "version",
+          "published_at",
+          "workflow",
+          "changed",
+          "reply"
+        ],
+        "title": "AskOut",
+        "type": "object"
+      },
       "Asked": {
         "properties": {
           "kind": {
@@ -1814,7 +1877,8 @@
               "rename_field_label",
               "add_document_type",
               "set_required",
-              "add_select_option"
+              "add_select_option",
+              "change_flow"
             ],
             "title": "Kind",
             "type": "string"
@@ -1832,7 +1896,7 @@
           },
           "payload": {
             "additionalProperties": true,
-            "description": "The `Payload` as sent, `kind` included.",
+            "description": "The `Payload` as sent, `kind` included; a `change_flow`'s is `zm_api.flow_requests`' (its\npatch is left out: GET \u2026/{id}/workflow draws it).",
             "title": "Payload",
             "type": "object"
           },
@@ -1934,6 +1998,39 @@
           "field_types"
         ],
         "title": "ChangeTargets",
+        "type": "object"
+      },
+      "ChangedFlow": {
+        "properties": {
+          "changes": {
+            "description": "Each edit in words, oldest first.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "problems": {
+            "description": "Why it can't be sent as it is; empty when it can.",
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "workflow": {
+            "additionalProperties": true,
+            "description": "The live workflow with the changes.",
+            "title": "Workflow",
+            "type": "object"
+          }
+        },
+        "required": [
+          "workflow",
+          "changes",
+          "problems"
+        ],
+        "title": "ChangedFlow",
         "type": "object"
       },
       "Chip": {
@@ -2269,6 +2366,61 @@
         "title": "ClientOverview",
         "type": "object"
       },
+      "ClientTokenIn": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "What it's for, e.g. \"Claude on my laptop\".",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ClientTokenIn",
+        "type": "object"
+      },
+      "ClientTokenOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "ClientTokenOut",
+        "type": "object"
+      },
       "ColumnOut": {
         "properties": {
           "key": {
@@ -2573,7 +2725,7 @@
                 "type": "null"
               }
             ],
-            "description": "Apply with agent (#46): the client's open change request this conversation applies; it\ngoes `in_review`, and the conversation's edits are linked to it.",
+            "description": "Edit with assistant (#46): the client's open change request this conversation applies; it\ngoes `in_review`, and the conversation's edits are linked to it.",
             "title": "Change Request Id"
           },
           "mode": {
@@ -5309,6 +5461,25 @@
         "title": "ListOut",
         "type": "object"
       },
+      "LiveOut": {
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "workflow": {
+            "additionalProperties": true,
+            "title": "Workflow",
+            "type": "object"
+          }
+        },
+        "required": [
+          "version",
+          "workflow"
+        ],
+        "title": "LiveOut",
+        "type": "object"
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -5618,6 +5789,50 @@
           "visible_to"
         ],
         "title": "NavItem",
+        "type": "object"
+      },
+      "NewClientToken": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "token": {
+            "description": "Shown only in this answer: only its sha256 is kept.",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "last_used_at",
+          "token"
+        ],
+        "title": "NewClientToken",
         "type": "object"
       },
       "NewField": {
@@ -7021,8 +7236,59 @@
         "title": "RepairStageOut",
         "type": "object"
       },
+      "RequestedFlow": {
+        "properties": {
+          "after": {
+            "additionalProperties": true,
+            "title": "After",
+            "type": "object"
+          },
+          "before": {
+            "additionalProperties": true,
+            "title": "Before",
+            "type": "object"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "before",
+          "after"
+        ],
+        "title": "RequestedFlow",
+        "type": "object"
+      },
       "ReviewDetail": {
         "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`before` with the request applied; null when it no longer fits.",
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workflow without the request: the release a changed flow was drawn on, else the draft.",
+            "title": "Before"
+          },
           "client_id": {
             "format": "uuid",
             "title": "Client Id",
@@ -7063,7 +7329,8 @@
               "rename_field_label",
               "add_document_type",
               "set_required",
-              "add_select_option"
+              "add_select_option",
+              "change_flow"
             ],
             "title": "Kind",
             "type": "string"
@@ -7184,7 +7451,8 @@
               "rename_field_label",
               "add_document_type",
               "set_required",
-              "add_select_option"
+              "add_select_option",
+              "change_flow"
             ],
             "title": "Kind",
             "type": "string"
@@ -7545,7 +7813,32 @@
         "title": "RunningOut",
         "type": "object"
       },
-      "Said": {
+      "Said-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "who": {
+            "enum": [
+              "me",
+              "assistant"
+            ],
+            "title": "Who",
+            "type": "string"
+          }
+        },
+        "required": [
+          "who",
+          "text"
+        ],
+        "title": "Said",
+        "type": "object"
+      },
+      "Said-Output": {
         "properties": {
           "kind": {
             "const": "agent",
@@ -7649,6 +7942,26 @@
           "name"
         ],
         "title": "SendBackTargetOut",
+        "type": "object"
+      },
+      "SendIn": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why, for the reviewer.",
+            "title": "Note"
+          }
+        },
+        "title": "SendIn",
         "type": "object"
       },
       "SetRequired": {
@@ -8644,7 +8957,7 @@
                   "$ref": "#/components/schemas/Asked"
                 },
                 {
-                  "$ref": "#/components/schemas/Said"
+                  "$ref": "#/components/schemas/Said-Output"
                 },
                 {
                   "$ref": "#/components/schemas/Chip"
@@ -9372,6 +9685,44 @@
         "title": "WithdrawIn",
         "type": "object"
       },
+      "WorkflowOut": {
+        "properties": {
+          "changed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangedFlow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this admin is changing and hasn't sent, drawn here or by their own Claude."
+          },
+          "published_at": {
+            "format": "date-time",
+            "title": "Published At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "workflow": {
+            "additionalProperties": true,
+            "description": "What runs today.",
+            "title": "Workflow",
+            "type": "object"
+          }
+        },
+        "required": [
+          "version",
+          "published_at",
+          "workflow",
+          "changed"
+        ],
+        "title": "WorkflowOut",
+        "type": "object"
+      },
       "WorkspaceIn": {
         "properties": {
           "workspace_code": {
@@ -9490,6 +9841,119 @@
           }
         },
         "summary": "List Activity",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/assistant-tokens": {
+      "get": {
+        "description": "The calling admin's tokens that aren't revoked, newest first.",
+        "operationId": "list_tokens_app_admin_assistant_tokens_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClientTokenOut"
+                  },
+                  "title": "Response List Tokens App Admin Assistant Tokens Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Tokens",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "A new token for `/app/mcp`; `token` is in this answer only. 409 once the admin holds 10.",
+        "operationId": "create_token_app_admin_assistant_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientTokenIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewClientToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Create Token",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/assistant-tokens/{token_id}": {
+      "delete": {
+        "description": "Revoke one of the calling admin's tokens; `/app/mcp` refuses it from now on. 404 for\nanyone else's, or one already revoked.",
+        "operationId": "revoke_token_app_admin_assistant_tokens__token_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Token Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Revoke Token",
         "tags": [
           "app"
         ]
@@ -10063,6 +10527,50 @@
           }
         },
         "summary": "Get Change Request",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/change-requests/{change_request_id}/workflow": {
+      "get": {
+        "description": "A sent changed flow, drawn: the release it was made on and that release with the changes.\n404 for another client's request, or one of another kind.",
+        "operationId": "requested_app_admin_change_requests__change_request_id__workflow_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestedFlow"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Requested",
         "tags": [
           "app"
         ]
@@ -10966,6 +11474,147 @@
           }
         },
         "summary": "Update User",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/workflow": {
+      "get": {
+        "description": "The whole published workflow, and this admin's unsent changes; 409 before the first\npublish.",
+        "operationId": "get_workflow_app_admin_workflow_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Workflow",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/workflow/ask": {
+      "post": {
+        "description": "Our assistant draws what the admin describes on their working copy. Nothing is sent: the\nadmin looks at it and sends it, or throws it away. 503 when Claude can't answer.",
+        "operationId": "ask_app_admin_workflow_ask_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Ask",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/workflow/changes": {
+      "delete": {
+        "description": "Throw the unsent changes away.",
+        "operationId": "discard_app_admin_workflow_changes_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Discard",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/workflow/send": {
+      "post": {
+        "description": "The changes as a change request for review; the live workflow stays as it is.",
+        "operationId": "send_app_admin_workflow_send_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeRequestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Send",
         "tags": [
           "app"
         ]
@@ -14220,6 +14869,50 @@
         ]
       }
     },
+    "/owner/change-requests/{change_request_id}/apply": {
+      "post": {
+        "description": "Put a changed flow in the client's draft, as one edit linked to the request, and the request\n`in_review`. 409 when it is another kind (the agent applies those), already in the draft or\ndecided, or the draft changed in the same place; 422 when the draft would be invalid.",
+        "operationId": "apply_owner_change_requests__change_request_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Apply",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/change-requests/{change_request_id}/approve": {
       "post": {
         "description": "Once the agent's edits for it are in the draft (409 before). The next publish ships it;\nif a release already carries the edits, it is shipped at once, in that release.",
@@ -16023,6 +16716,58 @@
           }
         },
         "summary": "Set Kpi Scope",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/live": {
+      "get": {
+        "description": "The active release's `workflow.json`, which the console's canvas marks the draft's changes\nagainst; null before the first publish.",
+        "operationId": "get_live_owner_clients__client_id__draft_live_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/LiveOut"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Live Owner Clients  Client Id  Draft Live Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Live",
         "tags": [
           "owner"
         ]
