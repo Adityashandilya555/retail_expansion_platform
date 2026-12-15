@@ -8551,6 +8551,14 @@
             "title": "Show Labels",
             "type": "object"
           },
+          "show_types": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The type of each field `show` may hold, from the release: how its value reads (a currency\nwith \u20b9, issue 338).",
+            "title": "Show Types",
+            "type": "object"
+          },
           "task": {
             "$ref": "#/components/schemas/TaskItem"
           }
@@ -8561,7 +8569,8 @@
           "editable",
           "form",
           "show",
-          "show_labels"
+          "show_labels",
+          "show_types"
         ],
         "title": "TaskDetail",
         "type": "object"

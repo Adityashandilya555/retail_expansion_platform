@@ -6616,6 +6616,14 @@ export interface components {
             show_labels: {
                 [key: string]: string;
             };
+            /**
+             * Show Types
+             * @description The type of each field `show` may hold, from the release: how its value reads (a currency
+             *     with ₹, issue 338).
+             */
+            show_types: {
+                [key: string]: string;
+            };
             task: components["schemas"]["TaskItem"];
         };
         /** TaskItem */

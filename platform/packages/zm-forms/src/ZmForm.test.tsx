@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import amounts from "../../schema/tests/fixtures/amount_cases.json";
 import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
 import vendorRules from "../../schema/tests/fixtures/vendor_rules.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
@@ -566,6 +567,112 @@ describe("field types", () => {
     yes.focus();
     await user.keyboard("{ArrowRight}");
     expect([yes.checked, no.checked]).toEqual([true, false]);
+  });
+});
+
+describe("issue 338: currency shorthand, the amount in words, ₹ on read-only amounts", () => {
+  const LEASE: FormSchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      rent: { type: "number", title: "Monthly rent", "x-zm-type": "currency", description: "Before GST" },
+      deposit: { type: "number", title: "Deposit", "x-zm-type": "currency" },
+    },
+  };
+  const rows = [{ key: "lease", title: "Lease", rows: [[{ field: "rent" }], [{ field: "deposit" }]] }];
+  const rent = () => screen.getByLabelText<HTMLInputElement>(/Monthly rent/);
+  const deposit = () => screen.getByLabelText<HTMLInputElement>(/Deposit/);
+  /** What a screen reader reads with the input after its name: its description and error. */
+  const described = (input: HTMLElement) => (input.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.textContent);
+  const sheetReads = (text: string) => amounts.cases.find((c) => c.text === text)?.amount;
+
+  test.each(["25L", "25 lakh", "25 lac"])("typing %s shows ₹ 25,00,000 and submits 2500000", async (text) => {
+    const { user, onSubmit } = renderForm({ schema: LEASE, layout: rows });
+    await user.type(rent(), text);
+    expect(rent().value).toBe("₹ 25,00,000");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ rent: 2500000 });
+  });
+
+  test.each([
+    ["2.5 cr", 25000000],
+    ["2.5 crore", 25000000],
+    ["50k", 50000],
+  ])("typing %s submits %d", async (text, amount) => {
+    const { user, onSubmit } = renderForm({ schema: LEASE, layout: rows });
+    await user.type(rent(), text);
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ rent: amount });
+  });
+
+  test.each(["25L", "2.5 cr", "2.5 crore", "Rs. 1.5 L", "₹ 2,20,000", "2 Cr"])("pasting %s submits what the sheet import reads for it", async (text) => {
+    const { user, onSubmit } = renderForm({ schema: LEASE, layout: rows, values: { rent: 40000 } });
+    await user.click(rent());
+    await user.paste(text);
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(sheetReads(text)).toEqual(expect.any(Number));
+    expect(onSubmit).toHaveBeenCalledWith({ rent: sheetReads(text) });
+  });
+
+  test("a paste that isn't an amount leaves the value as it was and says how to write one", async () => {
+    const { user, onSubmit } = renderForm({ schema: LEASE, layout: rows, values: { rent: 40000 } });
+    await user.click(rent());
+    await user.paste("about 25 lakhs approx");
+    expect(rent().value).toBe("₹ 40,000");
+    expect(rent().getAttribute("aria-invalid")).toBe("true");
+    expect(described(rent())).toContain("Enter an amount, like 25,00,000 or 25 L");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ rent: 40000 });
+    await user.type(rent(), "0"); // the next change clears it
+    expect(screen.queryByText("Enter an amount, like 25,00,000 or 25 L")).toBeNull();
+  });
+
+  test("a plain number pasted goes in where the cursor is, as before", async () => {
+    const { user, onSubmit } = renderForm({ schema: LEASE, layout: rows });
+    await user.click(rent());
+    await user.paste("2,50,000");
+    expect(rent().value).toBe("₹ 2,50,000");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ rent: 250000 });
+  });
+
+  test("the amount in words is part of the description, after the help, and not a live region", () => {
+    const { container } = renderForm({ schema: LEASE, layout: rows, values: { rent: 2500000, deposit: 25 } });
+    expect(described(rent())).toEqual(["Before GST₹25 lakh"]);
+    const words = screen.getByText("₹25 lakh");
+    expect(screen.getByText("Before GST").compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(described(deposit())).toEqual(["₹25"]);
+    expect(container.querySelector("[aria-live]")).toBeNull();
+  });
+
+  test("the words follow what is typed; an empty box has none", async () => {
+    const { user } = renderForm({ schema: LEASE, layout: rows });
+    expect(deposit().hasAttribute("aria-describedby")).toBe(false);
+    await user.type(deposit(), "25");
+    expect(described(deposit())).toEqual(["₹25"]);
+    await user.type(deposit(), "L");
+    expect(described(deposit())).toEqual(["₹25 lakh"]);
+    await user.clear(deposit());
+    expect(deposit().hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  test("an earlier step's amount reads ₹25,00,000 in the case data panel", () => {
+    renderForm({
+      schema: { type: "object", properties: {}, "x-zm-show": ["rent", "area"] },
+      layout: [],
+      caseLabel: "Site",
+      caseData: { rent: { label: "Monthly rent", value: 2500000, type: "currency" }, area: { label: "Carpet area", value: 1200, type: "number" } },
+    });
+    const panel = screen.getByRole("region", { name: "Site data" });
+    expect([...panel.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["₹25,00,000", "1,200"]);
+  });
+
+  test.each(["light", "dark"] as const)("has no axe violations with the words and a refused paste (%s)", async (scheme) => {
+    const { container, user } = renderForm({ schema: LEASE, layout: rows, values: { rent: 2500000 } }, scheme);
+    await user.click(deposit());
+    await user.paste("soon");
+    expect(screen.getByText("Enter an amount, like 25,00,000 or 25 L")).toBeDefined();
+    await expectNoAxeViolations(container);
   });
 });
 

@@ -47,7 +47,7 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
     "Sign-in form (AuthCard frames it on /, /login and the console's /login)",
     "Numbers",
     "Motion",
-    "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)",
+    "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed), lease amounts (currency in words)",
     "Mantine inputs (used directly, styled by the theme)",
   ]);
   expect(screen.getByRole("table", { name: "Sites" })).toBeDefined();
@@ -58,6 +58,10 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   expect(screen.getByRole("radiogroup", { name: "Power connected" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Item 1" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Capex with GST" })).toBeDefined();
+  // a currency with its amount in words, and an earlier amount read-only with ₹ (issue 338)
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: /Rent per month/ }).value).toBe("₹ 2,50,000");
+  expect(screen.getByText("₹2.5 lakh")).toBeDefined();
+  expect(screen.getByText("₹25,00,000")).toBeDefined();
   // the ApprovalBar (S2-11): send back to a chosen step, reject with a reason
   expect(screen.getAllByRole("button", { name: /^Send back/ }).some((b) => b.getAttribute("aria-haspopup") === "menu")).toBe(true);
 }, 20_000); // the whole preview page draws: slower than one component under a full parallel run

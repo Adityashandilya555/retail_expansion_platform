@@ -327,6 +327,19 @@ test("a step the user can't reassign shows no Reassign", async () => {
 });
 
 
+test("issue 338: an earlier step's amount reads ₹25,00,000 in the task's case data panel", async () => {
+  const withRent = {
+    ...sampleTask,
+    form: { ...sampleTask.form, schema: { ...sampleTask.form.schema, "x-zm-show": ["loi_file", "monthly_rent"] } },
+    show: { ...sampleTask.show, monthly_rent: 2500000 },
+    show_labels: { ...sampleTask.show_labels, monthly_rent: "Monthly rent" },
+    show_types: { ...sampleTask.show_types, monthly_rent: "currency" },
+  };
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks&task=t-dd`, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => withRent } });
+  await screen.findByRole("group", { name: "Fill DD checklist" });
+  expect(screen.getByText("Monthly rent").nextElementSibling?.textContent).toBe("₹25,00,000");
+});
+
 test("S2-11: an approval step shows the chain's progress and sends a rejection's reason; the history names it", async () => {
   const appr = {
     ...sampleTask,

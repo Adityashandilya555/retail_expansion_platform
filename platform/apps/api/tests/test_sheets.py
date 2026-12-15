@@ -2,7 +2,9 @@
 header matching."""
 
 import io
+import json
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
@@ -101,6 +103,17 @@ def test_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 )
 def test_numbers(cell: sheets.Cell, found: float | None) -> None:
     assert sheets.number(cell) == found
+
+
+AMOUNTS = json.loads(
+    (Path(__file__).parents[3] / "packages/schema/tests/fixtures/amount_cases.json").read_text()
+)
+
+
+@pytest.mark.parametrize("case", AMOUNTS["cases"], ids=lambda c: repr(c["text"]))
+def test_amounts_read_as_a_currency_field_reads_them(case: dict) -> None:
+    """#338: the cases @zm/forms' `amountOf` is held to, so an import and a typed amount agree."""
+    assert sheets.number(case["text"]) == case["amount"]
 
 
 @pytest.mark.parametrize(

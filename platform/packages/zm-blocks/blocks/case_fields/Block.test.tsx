@@ -90,6 +90,26 @@ test("a multi-select as chips, a range with its length, a percent, a rating, an 
   expect(value("Old address")).toBe("12th Main, Indiranagar"); // stored as {text} before S3-55: still shows
 });
 
+// issue 338: an amount reads with ₹, by its property or its type alone
+test("a currency reads ₹25,00,000", async () => {
+  const typed = () =>
+    sampleCase({
+      sections: [
+        {
+          key: "site",
+          title: "Site",
+          fields: [
+            { key: "rent", label: "Monthly rent", type: "currency", value: 2500000, since: null, property: { type: "number", "x-zm-type": "currency" } },
+            { key: "capex", label: "Capex", type: "currency", value: 150000.5, since: null },
+          ],
+        },
+      ],
+    });
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": typed } });
+  await screen.findByText("Monthly rent");
+  expect([value("Monthly rent"), value("Capex")]).toEqual(["₹25,00,000", "₹1,50,000.5"]);
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": withDocuments }, scheme });
   await screen.findByText("Signed LOI");
