@@ -2,8 +2,9 @@ import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, 
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
+import { CurrencyInput } from "./CurrencyInput";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
-import { addressText, rangeText, type Address } from "./format";
+import { addressText, rangeText, typedText, type Address } from "./format";
 import { Guidance } from "./Guidance";
 import { ListSelectField, LookupField, type LoadPicks } from "./LookupField";
 // date, date range (@mantine/dates), address and rating load with the first form that places one (S3-55): the client
@@ -27,8 +28,9 @@ export type ZmFormProps = {
   readOnly?: boolean;
   /** The flow's `case_label`, e.g. "Site": titles the panel of `x-zm-show` values. */
   caseLabel?: string;
-  /** The `x-zm-show` values with their labels, keyed by field. */
-  caseData?: Record<string, { label: string; value: unknown }>;
+  /** The `x-zm-show` values with their labels, keyed by field; with its field's type, a value reads as that type does
+   * (a currency with ₹, issue 338). */
+  caseData?: Record<string, { label: string; value: unknown; type?: string }>;
   /** Gets values that passed the schema (unanswered fields left out), and a rejection's reason on an approval step;
    * resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values, extra?: { reason?: string }) => Promise<FieldError[] | undefined> | Promise<void>;
@@ -235,6 +237,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
     ? { description, descriptionProps: { component: "div" }, inputWrapperOrder: ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[] }
     : {};
   const text = typeof value === "string" ? value : "";
+  const numeric = typeof value === "number" || typeof value === "string" ? value : "";
   if ((type === "select" || type === "multi_select") && field["x-zm-options-from"]) {
     return <ListSelectField {...common} {...described} name={name} multiple={type === "multi_select"} load={readOnly ? undefined : loadPicks} editable={!readOnly} value={value} onChange={onChange} />;
   }
@@ -251,20 +254,13 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
       );
     case "textarea":
       return <Textarea {...common} {...described} autosize minRows={3} value={text} onChange={onChange} />;
-    case "number":
     case "currency":
+      // takes 25 L / 2.5 cr and says the amount in words after the help (issue 338); the value stays rupees
+      return <CurrencyInput {...common} help={description} value={numeric} onChange={onChange} />;
+    case "number":
     case "percent":
       // a percent is stored as the number shown: 12.5 means 12.5 % (S3-55)
-      return (
-        <NumberInput
-          {...common}
-          {...described}
-          value={typeof value === "number" || typeof value === "string" ? value : ""}
-          onChange={onChange}
-          {...(type === "currency" && { prefix: "₹ ", thousandSeparator: ",", thousandsGroupStyle: "lakh" as const })}
-          {...(type === "percent" && { suffix: " %" })}
-        />
-      );
+      return <NumberInput {...common} {...described} value={numeric} onChange={onChange} {...(type === "percent" && { suffix: " %" })} />;
     case "select":
       return <Select {...common} {...described} clearable data={(field["x-zm-options"] ?? []).map((o) => ({ value: o.id, label: o.label }))} value={text || null} onChange={onChange} />;
     case "multi_select":
@@ -460,6 +456,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
               {show.map((k) => {
                 const label = caseData?.[k]?.label ?? k;
                 const value = caseData?.[k]?.value;
+                const type = caseData?.[k]?.type;
                 const file = isDocument(value) && files?.versions;
                 return (
                   // a document takes the whole row, so its preview is readable
@@ -468,7 +465,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       {label}
                     </Text>
                     <Box component="dd" m={0}>
-                      <Text size="sm">{display(value)}</Text>
+                      <Text size="sm">{typedText(type ? { "x-zm-type": type } : undefined, value) ?? display(value)}</Text>
                       {file && <FileVersions name={k} label={label} files={files} />}
                     </Box>
                   </div>

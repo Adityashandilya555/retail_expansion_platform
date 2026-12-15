@@ -1,7 +1,8 @@
 // Field types of batch 2 (S2-12): checklist, line items and computed. Each draws a compiled field's value and changes
 // it through `onChange`, like the other renderers in ZmForm.
-import { ActionIcon, Button, Group, Input, NumberInput, Radio, Stack, Table, Text, TextInput, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, Button, Group, Input, Radio, Stack, Table, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { useId, type ReactNode } from "react";
+import { CurrencyInput } from "./CurrencyInput";
 import type { FieldSchema } from "./validate";
 
 type Common = { label: string; withAsterisk: boolean; error?: ReactNode; readOnly: boolean };
@@ -44,8 +45,8 @@ export type LineItem = { label: string; amount?: number };
 
 const money = (n: number) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n);
 
-/** Rows of a label and an amount, with their total; rows can be added and removed. Amounts are numbers; a row left
- * without one fails the form's check, so a template row must be filled or removed. */
+/** Rows of a label and an amount, with their total; rows can be added and removed. Amounts are numbers (typed as 3 L
+ * too, issue 338); a row left without one fails the form's check, so a template row must be filled or removed. */
 export function LineItemsField({ value, onChange, label, withAsterisk, error, readOnly }: Common & { value: unknown; onChange: (v: LineItem[]) => void }) {
   const id = useId();
   const rows: LineItem[] = Array.isArray(value) ? (value as LineItem[]) : [];
@@ -72,15 +73,8 @@ export function LineItemsField({ value, onChange, label, withAsterisk, error, re
                 <TextInput aria-label={`Item ${i + 1}`} value={row.label} readOnly={readOnly} onChange={(e) => set(i, { ...row, label: e.currentTarget.value })} />
               </Table.Td>
               <Table.Td>
-                <NumberInput
-                  aria-label={`Amount ${i + 1}`}
-                  value={row.amount ?? ""}
-                  readOnly={readOnly}
-                  prefix="₹ "
-                  thousandSeparator=","
-                  thousandsGroupStyle="lakh"
-                  onChange={(v) => set(i, { ...row, amount: typeof v === "number" ? v : undefined })}
-                />
+                {/* takes 25 L / 2.5 cr like a currency field, with the amount in words (issue 338) */}
+                <CurrencyInput aria-label={`Amount ${i + 1}`} value={row.amount ?? ""} readOnly={readOnly} onChange={(v) => set(i, { ...row, amount: typeof v === "number" ? v : undefined })} />
               </Table.Td>
               {!readOnly && (
                 <Table.Td>

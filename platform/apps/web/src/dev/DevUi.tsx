@@ -24,7 +24,7 @@ import {
   Title,
 } from "@mantine/core";
 import { ZmForm } from "@zm/forms";
-import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleFitOut, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
+import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleFitOut, sampleLease, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
 import {
   AppFrame,
   BrandImage,
@@ -296,7 +296,7 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
             </MotionScope>
           </Section>
 
-          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)">
+          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed), lease amounts (currency in words)">
             <Stack gap="xl">
               <ZmForm
                 schema={sampleDdChecklist}
@@ -339,6 +339,15 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
                 loadPeople={samplePeople}
               />
               <ZmForm schema={sampleFitOut} layout={sampleFitOut["x-zm-layout"] ?? []} caseLabel="Store" onSubmit={onSubmit} />
+              <ZmForm
+                schema={sampleLease}
+                layout={sampleLease["x-zm-layout"] ?? []}
+                values={{ monthly_rent: 250000 }}
+                caseLabel="Site"
+                // an earlier step's amount, read-only with ₹ (issue 338)
+                caseData={{ capex_budget: { label: "Capex budget", value: 2500000, type: "currency" } }}
+                onSubmit={onSubmit}
+              />
               <Code block>Submitted: {submitted}</Code>
             </Stack>
           </Section>
