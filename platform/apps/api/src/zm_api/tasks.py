@@ -583,6 +583,13 @@ def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str
     return {f: known.get(f, {}).get("label") or f for f in fields}
 
 
+def field_types(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
+    """Each field's type in the release (a task's `show` panel reads a currency with ₹, #338); a
+    field the release doesn't have is left out."""
+    known = workflow.get("fields", {})
+    return {f: t for f in fields if (t := known.get(f, {}).get("type"))}
+
+
 def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
     """`values` without any value sent for a computed field (read-only, #53): validation never
     sees one, and `with_computed` adds the API's own after it."""

@@ -261,6 +261,7 @@ export const sampleTask: TaskDetail = {
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },
+  show_types: { loi_file: "document" },
   prefill: {},
 };
 

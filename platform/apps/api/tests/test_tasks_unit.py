@@ -66,6 +66,14 @@ def test_show_labels_come_from_the_releases_fields() -> None:
     assert labels == {"dd_notes": "Notes", "dd_title_doc": "Title document clear", "gone": "gone"}
 
 
+def test_show_types_come_from_the_releases_fields() -> None:
+    """The `show` panel reads each value by its field's type (a currency with ₹, #338); a field
+    the release doesn't have has none."""
+    doc = {"fields": {"rent": {"type": "currency", "label": "Rent"}, "notes": {"type": "textarea"}}}
+    types = tasks.field_types(doc, ["rent", "notes", "gone"])
+    assert types == {"rent": "currency", "notes": "textarea"}
+
+
 def test_a_section_hidden_below_l2_is_left_out_for_l1() -> None:
     full = form(with_hidden_section(matrix_retail()), "legal_dd_checklist")
     l1 = tasks.visible_form(full, {"legal": 1})
