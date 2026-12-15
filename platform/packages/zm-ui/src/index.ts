@@ -7,6 +7,7 @@ export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
 export { dayText, timeText } from "./dates";
 export { DataTable, type Column, type Paging, type Selection } from "./DataTable";
 export { CaughtUp } from "./illustrations/CaughtUp";
+export { CopyCode } from "./CopyCode";
 export { InviteLink } from "./InviteLink";
 export { BrandImage, BrandMark, FILLER_SEEDS, Monogram, initials, type BrandLook } from "./Monogram";
 export { MotionScope, motionOff, prefersReducedMotion, useMotionLevel, useViewTransition } from "./motion";

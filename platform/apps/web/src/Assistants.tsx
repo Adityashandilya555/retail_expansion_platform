@@ -1,8 +1,8 @@
 // `/app/admin/assistants`: a client admin connects their own Claude to `/app/mcp` with a personal token. It gets the flow
 // tools only, on that admin's private copy: it can draw a change and send it for review, nothing else.
-import { Code, List, Paper, SimpleGrid, Stack, Text, ThemeIcon, Title } from "@mantine/core";
+import { List, Paper, SimpleGrid, Stack, Text, ThemeIcon, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { PageHeader, Tokens } from "@zm/ui";
+import { CopyCode, PageHeader, Tokens } from "@zm/ui";
 import { Check, X } from "lucide-react";
 import { useState } from "react";
 import { must } from "./People";
@@ -91,11 +91,11 @@ export function Assistants({ client }: { client: string }) {
             Connect
           </Title>
           <Text size="sm">Claude Code: run this{token ? "" : " with your token in place"}.</Text>
-          <Code block>{`claude mcp add --transport http ${client} ${url} --header "Authorization: Bearer ${secret}"`}</Code>
+          <CopyCode label="Copy the Claude Code command">{`claude mcp add --transport http ${client} ${url} --header "Authorization: Bearer ${secret}"`}</CopyCode>
           <Text size="sm">Claude Desktop: add this server to its config (needs Node).</Text>
-          <Code block>
+          <CopyCode label="Copy the Claude Desktop config">
             {JSON.stringify({ mcpServers: { [client]: { command: "npx", args: ["mcp-remote", url, "--header", "Authorization:${ZM_TOKEN}"], env: { ZM_TOKEN: `Bearer ${secret}` } } } }, null, 2)}
-          </Code>
+          </CopyCode>
           <Text size="sm">Then ask Claude, for example: “Show me our workflow, add a budget check before the last stage, and send it as a change request.”</Text>
           <Text size="sm">What it draws also shows on your Workflow page, where you can look at it before it's sent. Claude in the browser (claude.ai) can't connect with a token yet.</Text>
         </Stack>
