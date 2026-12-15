@@ -11,6 +11,8 @@ export type FieldSchema = {
   readOnly?: boolean;
   "x-zm-type"?: string;
   "x-zm-options"?: { id: string; label: string }[];
+  /** A number or computed field's unit (issue 339), shown after its value. */
+  "x-zm-unit"?: string;
   [keyword: string]: unknown;
 };
 
@@ -36,7 +38,7 @@ export type FieldError = { path: string; message: string };
 /** Shared with @zm/blocks (manifest props). `strictTypes` off: compiled `then` branches carry `minLength` without `type`. */
 export const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 

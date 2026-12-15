@@ -116,6 +116,33 @@ export function amountWords(n: number): string {
   return `${n < 0 ? "-" : ""}₹${words.format(size / unit)}${name && ` ${name}`}`;
 }
 
+// --- units (issue 339): display only, the value stays a plain number ---------------------------
+
+/** How each unit reads after a value: one, many (an abbreviation reads the same either way). */
+const UNIT_WORDS: Readonly<Record<string, readonly [string, string]>> = {
+  sq_ft: ["sq ft", "sq ft"],
+  sq_m: ["sq m", "sq m"],
+  acre: ["acre", "acres"],
+  ft: ["ft", "ft"],
+  m: ["m", "m"],
+  km: ["km", "km"],
+  kg: ["kg", "kg"],
+  litre: ["litre", "litres"],
+  days: ["day", "days"],
+  months: ["month", "months"],
+  years: ["year", "years"],
+  people: ["person", "people"],
+};
+
+/** A unit as it reads after `n`: "month" for 1, "months" otherwise; one a later release adds reads as its name. */
+export function unitWord(unit: string, n: number): string {
+  const words = Object.hasOwn(UNIT_WORDS, unit) ? UNIT_WORDS[unit] : undefined;
+  return words ? words[n === 1 ? 0 : 1] : unit.replaceAll("_", " ");
+}
+
+/** A measured number with its unit: "1,200 sq ft", "1 month", "3 years". */
+export const unitText = (n: number, unit: string) => `${number(n)} ${unitWord(unit, n)}`;
+
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** A value as text by its field's type (`x-zm-type`) and options; null when the type doesn't decide it, so the caller
@@ -128,6 +155,11 @@ export function typedText(field: FieldSchema | undefined, value: unknown): strin
       return typeof value === "number" ? currencyText(value) : null;
     case "percent":
       return typeof value === "number" ? percentText(value) : null;
+    case "number":
+    case "computed": {
+      const unit = field?.["x-zm-unit"]; // without one the caller draws it, as before
+      return typeof value === "number" && typeof unit === "string" ? unitText(value, unit) : null;
+    }
     case "rating":
       return typeof value === "number" ? ratingText(value) : null;
     case "date_range":

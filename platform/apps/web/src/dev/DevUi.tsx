@@ -296,7 +296,7 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
             </MotionScope>
           </Section>
 
-          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed), lease amounts (currency in words)">
+          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed), lease amounts (currency in words) and measures (units)">
             <Stack gap="xl">
               <ZmForm
                 schema={sampleDdChecklist}
@@ -342,10 +342,10 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
               <ZmForm
                 schema={sampleLease}
                 layout={sampleLease["x-zm-layout"] ?? []}
-                values={{ monthly_rent: 250000 }}
+                values={{ monthly_rent: 250000, carpet_area: 1200 }}
                 caseLabel="Site"
-                // an earlier step's amount, read-only with ₹ (issue 338)
-                caseData={{ capex_budget: { label: "Capex budget", value: 2500000, type: "currency" } }}
+                // an earlier step's amount, read-only with ₹ (issue 338), and a measure with its unit (issue 339)
+                caseData={{ capex_budget: { label: "Capex budget", value: 2500000, type: "currency" }, frontage: { label: "Frontage", value: 40, type: "number", unit: "ft" } }}
                 onSubmit={onSubmit}
               />
               <Code block>Submitted: {submitted}</Code>

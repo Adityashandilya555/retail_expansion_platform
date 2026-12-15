@@ -73,9 +73,9 @@ export function display(value: unknown): string {
 }
 
 /** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else just
- * its workflow `type` (a value from a release before the API sent properties). */
-const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null): FieldSchema | undefined =>
-  property ?? (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ?? (type ? { "x-zm-type": type } : undefined);
+ * its workflow `type` and `unit` (a value from a release before the API sent properties, a computed field: issue 339). */
+const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null, unit?: string | null): FieldSchema | undefined =>
+  property ?? (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ?? (type ? { "x-zm-type": type, ...(unit && { "x-zm-unit": unit }) } : undefined);
 
 /** A start field's value as people read it: a select's option label (the start form's
  * `x-zm-options`), not its id, and a multi-select's labels joined (design QA, S2-19); a percent,
@@ -141,8 +141,8 @@ export function LookupValue({ field, value, caseCode }: { field: string; value: 
 
 /** A start field's value as `startFieldText` reads it, a multi-select's choices as chips (S3-55), a lookup's pick with
  * its current values when the case holding it is named (`caseCode`, S3-56). */
-export function FieldValue({ flow, field, value, property, type, caseCode }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null; caseCode?: string }) {
-  const schema = propertyOf(flow, field, property, type);
+export function FieldValue({ flow, field, value, property, type, unit, caseCode }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null; unit?: string | null; caseCode?: string }) {
+  const schema = propertyOf(flow, field, property, type, unit);
   if (schema?.["x-zm-type"] === "lookup" && isPick(value)) return <LookupValue field={field} value={value} caseCode={caseCode} />;
   if (schema?.["x-zm-type"] === "multi_select" && Array.isArray(value) && value.length > 0) {
     const label = (id: unknown) => schema["x-zm-options"]?.find((o) => o.id === id)?.label ?? String(id);

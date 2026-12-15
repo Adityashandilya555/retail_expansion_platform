@@ -262,6 +262,7 @@ export const sampleTask: TaskDetail = {
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },
   show_types: { loi_file: "document" },
+  show_units: {},
   prefill: {},
 };
 
