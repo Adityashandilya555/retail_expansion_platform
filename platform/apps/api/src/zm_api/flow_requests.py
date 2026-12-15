@@ -479,7 +479,7 @@ async def ask(body: AskIn, ctx: ClientCtx, uid: UserId, request: Request) -> Ask
             messages,
             lambda: limit.allow(key),
         )
-    except anthropic.AnthropicError as e:  # unreachable, out of credit, or no key set
+    except (anthropic.AnthropicError, ServiceUnavailable) as e:  # unreachable, no credit or key
         log.exception("changed-flow assistant failed", extra={"client": ctx.client.slug})
         raise ServiceUnavailable(UNAVAILABLE) from e
     out = await _out(_copy(request, ctx, uid), ctx)

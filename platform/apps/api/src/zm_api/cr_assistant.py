@@ -159,6 +159,6 @@ async def draft_change_requests(
         raise TooManyRequests(retry_after=300)
     try:
         return await draft(anthropic_client(request), wf, body.text, lambda: limit.allow(key))
-    except anthropic.AnthropicError as e:  # unreachable, out of credit, or no key set
+    except (anthropic.AnthropicError, ServiceUnavailable) as e:  # unreachable, no credit or key
         log.exception("change-request assistant failed", extra={"client": ctx.client.slug})
         raise ServiceUnavailable(UNAVAILABLE) from e

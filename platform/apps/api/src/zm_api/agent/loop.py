@@ -55,7 +55,7 @@ from zm_api import cr_review, drafts, settings, templates
 from zm_api.agent import tools
 from zm_api.context import VAULT_POOL, ClientContext, OwnerCtx, PlatformRegistry, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import Conflict, NotFound
+from zm_api.errors import Conflict, NotFound, ServiceUnavailable
 from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
@@ -763,12 +763,17 @@ def transcript(rows: list[Doc], changes: list[Doc], running: bool = False) -> Tr
     return Transcript(entries=entries, usage=Usage(**total), running=running)
 
 
+NO_KEY = "The assistant isn't set up: the API has no Anthropic API key (ANTHROPIC_API_KEY)."
+
+
 def anthropic_client(request: Request) -> anthropic.AsyncAnthropic:
-    """The app's client (ANTHROPIC_API_KEY), made on first use; tests set a fake."""
+    """The app's client (ANTHROPIC_API_KEY), made on first use; tests set a fake. 503 while the
+    key is unset or not one (a key has no spaces; an `.env` comment read as the value has), since
+    every call would then fail as a connection error."""
     if getattr(request.app.state, "anthropic", None) is None:
-        # "" when it isn't set: each call then fails as an AnthropicError, which every caller
-        # answers; with no key at all the SDK raises a TypeError instead
-        key = os.environ.get("ANTHROPIC_API_KEY", "")
+        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not key or any(c.isspace() for c in key):
+            raise ServiceUnavailable(NO_KEY)
         request.app.state.anthropic = anthropic.AsyncAnthropic(api_key=key)
     return request.app.state.anthropic
 
