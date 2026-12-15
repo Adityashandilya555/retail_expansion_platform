@@ -2904,6 +2904,7 @@ export interface paths {
         /**
          * Publish Client
          * @description Publish the client's draft as its next release (a person clicks Publish, never the agent).
+         *     With `move_running`, running sites follow it (issue 333).
          */
         post: operations["publish_client_owner_clients__client_id__publish_post"];
         delete?: never;
@@ -5505,10 +5506,24 @@ export interface components {
              */
             moved: number | null;
             /**
+             * Skipped
+             * @description Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
+             *     skip any.
+             * @default {}
+             */
+            skipped: {
+                [key: string]: components["schemas"]["SkippedStepOut"][];
+            };
+            /**
              * Started At
              * Format: date-time
              */
             started_at: string;
+            /**
+             * Started By
+             * @description The owner who confirmed it; null: moved automatically on publish (issue 333).
+             */
+            started_by?: string | null;
             /**
              * Status
              * @description `running` until every batch finished; `failed` when a batch has jobs Operaton gave up on
@@ -5953,6 +5968,17 @@ export interface components {
             status: string;
             /** Total */
             total: number;
+        };
+        /** PublishIn */
+        PublishIn: {
+            /**
+             * Move Running
+             * @description Issue 333: move running sites of older releases to this release once it is live (the
+             *     worker moves those that move cleanly; the rest stay, listed under Running sites). No body
+             *     means false.
+             * @default false
+             */
+            move_running: boolean;
         };
         /** PublishOut */
         PublishOut: {
@@ -6426,6 +6452,13 @@ export interface components {
              */
             problems: string[];
             /**
+             * Skipped
+             * @description Steps of the active release it would never reach once moved (issue 333): new steps in a
+             *     stage it finished, or earlier in the stage it is in.
+             * @default []
+             */
+            skipped: components["schemas"]["SkippedStepOut"][];
+            /**
              * Stages
              * @description The stages it is in now.
              */
@@ -6536,6 +6569,27 @@ export interface components {
             code: string;
             /** Why */
             why: string;
+        };
+        /**
+         * SkippedStepOut
+         * @description A step of the active release a moved case never reaches (issue 333): it passed the step's
+         *     place before the move. Reopening the stage (a repair) runs it.
+         */
+        SkippedStepOut: {
+            /** Name */
+            name: string;
+            /**
+             * Stage
+             * @description The stage's key, as a repair takes it.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
+            /**
+             * Task
+             * @description The step's id.
+             */
+            task: string;
         };
         /** StageDates */
         StageDates: {
@@ -12208,7 +12262,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PublishIn"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
