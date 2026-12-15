@@ -14,7 +14,7 @@ from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
-from zm_schema.approvals import manager_var, step_ids, up_var
+from zm_schema.approvals import manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import count_var, sum_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
@@ -156,8 +156,10 @@ def form_key(form_id: str) -> str:
 
 
 class _Compiler:
-    def __init__(self, wf: WorkflowV1, client_slug: str) -> None:
+    def __init__(self, wf: WorkflowV1, client_slug: str, doc: dict) -> None:
         self.wf = wf
+        self.doc = doc
+        """`wf` as JSON, for the rules shared with the API (`zm_schema.approvals.step_name`)."""
         self.slug = client_slug
         self.levels = {d.key: sorted(lv.n for lv in d.levels) for d in wf.org.departments}
         self.forms: dict[str, FormSpec] = {}
@@ -1116,38 +1118,24 @@ class _Compiler:
         assert t.approval is not None
         return f"{ids[i]}_when" if t.approval.chain[i].when is not None else ids[i]
 
-    def approver(self, t: Task, a: object) -> tuple[str, dict[str, str]]:
-        """An approval step's task name and its candidate groups or assignee (#217)."""
+    def approver(self, t: Task, a: object) -> dict[str, object]:
+        """An approval step's candidate groups or assignee (#217); its name is `step_name`'s."""
         if isinstance(a, RelativeApprover):
-            up = "one level" if a.up == 1 else f"{a.up} levels"
             # the group is the case's own: the API sets it at start from the initiator's level
-            return f"{t.name}: approval {up} above the initiator", {
-                "groups": f"${{{up_var(a.up)}}}"
-            }
+            return {"groups": f"${{{up_var(a.up)}}}"}
         if isinstance(a, FieldApprover):
-            label = self.wf.fields[a.from_field].label
-            who = a.from_field if any(e in label for e in ("${", "#{")) else label
-            return f"{t.name}: approval by {who}", {"assignee": f"${{{a.from_field}}}"}
+            return {"assignee": f"${{{a.from_field}}}"}
         if isinstance(a, ManagerApprover):  # issue 256: the person the API looked up
             var = manager_var(a.manager_of, a.up)
             if not FIELD_KEY.fullmatch(var):
                 raise CompileError(f"manager variable {var!r} of {t.id} is not allowed")
-            who = (
-                "the initiator"
-                if a.manager_of == "initiator"
-                else self.wf.fields[a.manager_of].label
-            )
-            if any(e in who for e in ("${", "#{")):
-                who = a.manager_of
-            boss = "manager" if a.up == 1 else "manager's manager"
-            name = f"{t.name}: approval by the {boss} of {who}"
             if a.fallback is None:
-                return name, {"users": f"${{{var}}}"}
+                return {"users": f"${{{var}}}"}
             group = group_id(a.fallback.department, a.fallback.level)
             if not GROUP_ID.fullmatch(group):
                 raise CompileError(f"fallback group {group!r} of {t.id} is not allowed")
             # no manager: the API set the variable to '', and the fallback level gets the step
-            return name, {
+            return {
                 "task_listeners": [
                     (
                         "create",
@@ -1159,23 +1147,15 @@ class _Compiler:
         if isinstance(a, RegionApprover):  # issue 256: the region's group, from the case
             if not FIELD_KEY.fullmatch(a.region_from):
                 raise CompileError(f"region field {a.region_from!r} of {t.id} is not a field key")
-            dept = next(d for d in self.wf.org.departments if d.key == a.department)
-            group = region_group(a.department, a.level, f"${{{a.region_from}}}")
-            return f"{t.name}: {dept.name} L{a.level} approval (by region)", {"groups": group}
+            return {"groups": region_group(a.department, a.level, f"${{{a.region_from}}}")}
         if isinstance(a, RuleApprover):  # #228: the group the table gave, set by its rule step
-            table = self.wf.rules[a.rule]
-            row = default_row(table)
+            row = default_row(self.wf.rules[a.rule])
             assert row is not None  # the validator's rule
             # unset (the step was skipped, or the case moved here past it) or null: the default
             got = f"execution.getVariable('{rule_var(a.rule, a.output)}')"
-            groups = f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"
-            return f"{t.name}: approval by {table.name}", {"groups": groups}
+            return {"groups": f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"}
         assert isinstance(a, DeptLevel)
-        dept = next(d for d in self.wf.org.departments if d.key == a.department)
-        return (
-            f"{t.name}: {dept.name} L{a.level} approval",
-            {"groups": group_id(a.department, a.level)},
-        )
+        return {"groups": group_id(a.department, a.level)}
 
     def judged(self, t: Task) -> list[str]:
         """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
@@ -1224,12 +1204,12 @@ class _Compiler:
                 p.node(aid + "_when", "xor", "Needed?")
                 p.flow(aid + "_when", aid, f"${{{c}}}")
                 p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
-            name, who = self.approver(t, step.approver)
+            name = step_name(self.doc, t.name, step.model_dump(mode="json", exclude_none=True))
+            who = self.approver(t, step.approver)
             many: dict[str, object] = {}
             if step.mode != "one":  # issue 218: N of M, each a different person (the API's check)
                 assert step.of is not None
                 k = step.of if step.mode == "all" else step.k
-                name += f" (all {step.of})" if step.mode == "all" else f" ({k} of {step.of})"
                 ap, rj, out = f"{aid}_ap", f"{aid}_rj", f"{aid}_outcome"
                 many = {
                     # checked on the instance that just ended
@@ -1383,10 +1363,11 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
     `legacy` rules (`zm_schema.validate`): only for releases already live (the deploy gate)."""
     if not SLUG.fullmatch(client_slug):
         raise CompileError(f"client slug {client_slug!r} must match {SLUG.pattern}")
-    errors = validate(wf.model_dump(mode="json", by_alias=True, exclude_unset=True), rules=rules)
+    doc = wf.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    errors = validate(doc, rules=rules)
     if errors:
         raise CompileError("invalid workflow: " + "; ".join(str(e) for e in errors))
-    c = _Compiler(wf, client_slug)
+    c = _Compiler(wf, client_slug, doc)
     bpmn: dict[str, bytes] = {}
     keys: dict[str, str] = {}
     subflow_keys: dict[str, str] = {}

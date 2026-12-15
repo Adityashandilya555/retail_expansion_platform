@@ -2806,6 +2806,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/preview/personas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Personas
+         * @description Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);
+         *     422 when the draft can't be published yet.
+         */
+        get: operations["preview_personas_owner_clients__client_id__preview_personas_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/provisioning/retry": {
         parameters: {
             query?: never;
@@ -11835,6 +11856,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TokenOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_personas_owner_clients__client_id__preview_personas_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewPersonaOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

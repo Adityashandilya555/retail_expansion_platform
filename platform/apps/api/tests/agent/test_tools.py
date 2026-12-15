@@ -1664,7 +1664,7 @@ def test_load_template_only_replaces_an_untouched_draft(held: SimpleNamespace) -
 def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -> None:
     sla = {"due": "P2D", "remind": ["PT4H"], "on_breach": {"after": "P3D", "do": "close_case"}}
     done = call(held, "set_sla", {**ARGS["set_sla"], "sla": sla})
-    assert done["ok"] and done["summary"] == "SLA set on bd_upload_loi"
+    assert done["ok"] and done["summary"] == "SLA set on Upload LOI"
     assert task(held.doc, "bd_upload_loi")["sla"] == sla
     briefs = [
         b
@@ -1689,7 +1689,8 @@ def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -
     # null clears each, and clearing again changes nothing
     for args in (ARGS["set_sla"], on_approval):
         cleared = call(held, "set_sla", {**args, "sla": None})
-        assert cleared["ok"] and cleared["summary"] == f"SLA cleared on {args['task_id']}"
+        name = task(held.doc, args["task_id"])["name"]
+        assert cleared["ok"] and cleared["summary"] == f"SLA cleared on {name}"
     assert "sla" not in task(held.doc, "bd_upload_loi")
     assert "sla" not in task(held.doc, "fc_send")["approval"]
     assert call(held, "set_sla", {**ARGS["set_sla"], "sla": None})["summary"] == "Nothing changed"
@@ -1720,7 +1721,7 @@ def test_an_approval_step_takes_a_rule_and_an_approver_the_case_names(
     result = call(held, "set_approval_chain", {**args, "chain": steps})
     assert result["ok"], result
     assert result["summary"] == (
-        "Approval of fin_ca_entry: 1 level above the initiator → management L1"
+        "Approval of Enter CA code, KYC and amount: 1 level above the initiator → management L1"
         " when ca_amount is more than 5"
     )
     assert task(held.doc, "fin_ca_entry")["approval"]["chain"] == [
@@ -3001,10 +3002,10 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
 def test_set_delegable(held: SimpleNamespace) -> None:
     args = {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False}
     done = call(held, "set_delegable", sent("set_delegable", args))
-    assert done["summary"] == "Task bd_upload_loi cannot be delegated"
+    assert done["summary"] == "Task Upload LOI cannot be delegated"
     assert task(held.doc, "bd_upload_loi")["delegable"] is False
     back = call(held, "set_delegable", sent("set_delegable", {**args, "delegable": True}))
-    assert back["summary"] == "Task bd_upload_loi can be delegated"
+    assert back["summary"] == "Task Upload LOI can be delegated"
     assert "delegable" not in task(held.doc, "bd_upload_loi")  # the default: the member goes
     again = call(held, "set_delegable", sent("set_delegable", {**args, "delegable": True}))
     assert again["summary"] == "Nothing changed"
@@ -4227,7 +4228,7 @@ def test_set_skip_if_takes_a_total_is_checked_and_clears(held: SimpleNamespace) 
     cleared = call(
         held, "set_skip_if", sent("set_skip_if", {"task_id": "nso_comms", "condition": None})
     )
-    assert cleared["summary"] == "Skip rule of nso_comms: none"
+    assert cleared["summary"] == "Skip rule of Float launch communications: none"
     assert "skip_if" not in task(held.doc, "nso_comms")
 
 

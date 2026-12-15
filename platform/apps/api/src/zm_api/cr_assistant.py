@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError
 
 from zm_api import settings
-from zm_api.agent.loop import BETAS, PROMPTS, anthropic_client
+from zm_api.agent.loop import BETAS, PROMPTS, admin_client
 from zm_api.change_requests import ChangeRequestIn, _released, target_error, target_forms
 from zm_api.context import ClientCtx, UserId, client_context
 from zm_api.errors import Conflict, ServiceUnavailable, TooManyRequests
@@ -154,11 +154,12 @@ async def draft_change_requests(
     wf = await _released(ctx)
     if wf is None:
         raise Conflict("Nothing is published yet, so there's nothing to change")
+    claude = admin_client(request)
     limit, key = request.app.state.draft_limit, f"{ctx.client.id}/{uid}"
     if not limit.allow(key):  # every Claude call counts, the fixes too (`draft`)
         raise TooManyRequests(retry_after=300)
     try:
-        return await draft(anthropic_client(request), wf, body.text, lambda: limit.allow(key))
-    except anthropic.AnthropicError as e:  # unreachable, out of credit, or no key set
+        return await draft(claude, wf, body.text, lambda: limit.allow(key))
+    except anthropic.AnthropicError as e:  # unreachable or out of credit
         log.exception("change-request assistant failed", extra={"client": ctx.client.slug})
         raise ServiceUnavailable(UNAVAILABLE) from e

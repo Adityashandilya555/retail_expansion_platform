@@ -93,7 +93,8 @@ api.use({
   },
 });
 
-const PERSONA = /^(initiator|[a-z][a-z0-9_]*:[1-9]\d?)$/;
+/** `X-Preview-As` (zm_api.context.PREVIEW_AS): `initiator`, or `<department>:<level>[@<region>][+<role>]`. */
+const PERSONA = /^(initiator|[a-z][a-z0-9_]*:[1-9]\d?(@[a-z][a-z0-9]*)?(\+[a-z][a-z0-9_]*)?)$/;
 
 /** What `/preview?as=&seed=&release=&theme=&accent=&scheme=` asks for (S3-42): the owner
  * console's compare grid opens each cell with its own. Anything malformed is left out. */

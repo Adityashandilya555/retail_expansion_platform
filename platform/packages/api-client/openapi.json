@@ -17377,6 +17377,54 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/preview/personas": {
+      "get": {
+        "description": "Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);\n422 when the draft can't be published yet.",
+        "operationId": "preview_personas_owner_clients__client_id__preview_personas_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PreviewPersonaOut"
+                  },
+                  "title": "Response Preview Personas Owner Clients  Client Id  Preview Personas Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Personas",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/provisioning/retry": {
       "post": {
         "description": "Re-queue the first failed (or `needs_human`) step only; every other step is left alone.\n\nShould the worker carry on past a stuck step, a later stuck one waits for the next retry.",

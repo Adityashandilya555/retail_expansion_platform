@@ -39,6 +39,13 @@ const ORG = {
     { key: "legal", name: "Legal", levels: [{ n: 1, name: "Executive" }, { n: 2, name: "Supervisor" }] },
   ],
 };
+const PERSONAS = [
+  { key: "bd:1", label: "Business development L1" },
+  { key: "legal:1", label: "Legal L1" },
+  { key: "legal:2", label: "Legal L2" },
+  { key: "legal:2+cfo", label: "CFO (Legal L2)" },
+  { key: "initiator", label: "Initiator only" },
+];
 
 function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () => []): string[] {
   const calls: string[] = [];
@@ -46,6 +53,7 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${AGENT}`]: () => json([]),
     [`POST ${AGENT}`]: async (r) => json({ id: CID, owner_id: OWNER, mode: ((await r.json()) as { mode: string }).mode, started_at: AT }, 201),
     [`GET ${CLIENT}/draft/validate`]: () => json([]),
+    [`GET ${CLIENT}/preview/personas`]: () => json(PERSONAS),
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
       json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, blocks: [], theme: null, accent: null }),
@@ -227,11 +235,30 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "Legal L1");
   await user.click(screen.getByRole("button", { name: "Preview" }));
 
-  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview#p1"));
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A1#p1"));
   expect(open).toHaveBeenCalledWith("", "_blank");
   expect(tab.opener).toBeNull();
   expect(asked).toEqual({ as: { department: "legal", level: 1 } });
   expect(calls).toContain(`POST ${CLIENT}/preview-token`);
+});
+
+test("Preview as a role holder takes the token for their level and shows the role by the URL", async () => {
+  let asked: unknown;
+  dockApi({
+    [`POST ${CLIENT}/preview-token`]: async (r) => {
+      asked = await r.json();
+      return json({ access_token: "p1", token_type: "bearer", expires_in: 900 });
+    },
+  });
+  const tab = { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
+  vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Preview as" }));
+  await screen.findByRole("option", { name: "CFO (Legal L2)" });
+  await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "CFO (Legal L2)");
+  await user.click(screen.getByRole("button", { name: "Preview" }));
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A2%2Bcfo#p1"));
+  expect(asked).toEqual({ as: { department: "legal", level: 2 } });
 });
 
 test("a draft that can't be previewed says why, and closes the tab it opened", async () => {

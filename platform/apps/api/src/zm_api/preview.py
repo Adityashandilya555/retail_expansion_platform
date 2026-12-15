@@ -9,12 +9,13 @@ live release, Operaton and the client's cases:
   `publish.release_values`) into a release row that is never stored, so `GET /app/ui` and the
   forms are what users get after publish. A draft that can't be published can't be previewed (422).
 - The token's role is only the default persona: the studio's headers (`context.PREVIEW_HEADERS`)
-  switch the persona (any department and level of the release, or "initiator only"), the mock
-  data's seed, and the release (`live`: the active one over the same mock data, for before and
-  after), with no new token.
+  switch the persona (a department level, in a region and holding a role when the release has
+  them, or "initiator only"), the mock data's seed, and the release (`live`: the active one over
+  the same mock data, for before and after), with no new token.
 - Cases, tasks, people and their activity come from `preview_mock`: about 40 cases per flow over
-  the past year. What the persona sees of them follows the live rules: a step is theirs by its
-  candidate groups (`_sees`, the compiler's `level_groups`), and held by someone else it is only
+  the past year. What the persona sees of them follows the live rules, over the persona's groups
+  as `tasks.Person` gives a user's (`_how`): a step is theirs when it is named for them, or when
+  nobody holds it yet and one of its candidate groups is theirs; held by someone else it is only
   their team's; their scope (#56) picks the cases; hidden fields stay hidden. A task's id is
   `<step id>~<case code>`.
 - KPIs (S3-41) are computed by `kpis.compute`, as live, over the mock cases' stage history.
@@ -41,8 +42,8 @@ from zm_api.drafts import NO_DRAFT, OwnedClient
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import Client
 from zm_api.releases import ReleaseRow
-from zm_compiler import level_groups
-from zm_schema import group_id
+from zm_schema import approvals as policy
+from zm_schema.blocks import stage_steps, tasks_in
 
 # --- the draft as a release ------------------------------------------------------------------
 
@@ -131,33 +132,101 @@ class View:
         """The mock person the persona is: the first of their department and level."""
         return self.data.people[(self.who.department, self.who.level)][0]
 
+    @property
+    def person(self) -> tasks.Person:
+        """The persona as the live rules read a user: their level, its region and their role."""
+        who = self.who
+        roles = frozenset({who.role} if who.role else ())
+        regions = {who.department: who.region} if who.region else {}
+        return tasks.Person(self.me.id, self.levels, roles, regions)
+
+
+def key(who: Preview) -> str:
+    """The persona as `X-Preview-As` names it."""
+    if who.initiator:
+        return "initiator"
+    region = f"@{who.region}" if who.region else ""
+    return f"{who.department}:{who.level}{region}" + (f"+{who.role}" if who.role else "")
+
+
+def _keyed(items: list[dict[str, Any]], wanted: str | None, what: str) -> dict[str, Any] | None:
+    """The item of `items` keyed `wanted`; 422 naming `what` when there's none."""
+    found = next((x for x in items if x["key"] == wanted), None)
+    if found is None and wanted is not None:
+        error = FieldError(path=f"/as/{what}", message=f"The release has no such {what}")
+        raise UnprocessableContent("The release has no such persona", errors=[error])
+    return found
+
+
+def _role_home(workflow: Mapping[str, Any], role: Mapping[str, Any]) -> tuple[str, int]:
+    """The membership a role's persona has: the role's department, else that of the first stage
+    with a step for the role, else the first department, at its top level."""
+    home = role.get("department") or next(
+        (
+            stage["department"]
+            for flow in tasks.flat_flows(workflow)
+            for stage in flow["stages"]
+            for t in tasks_in(stage_steps(stage))
+            if t["performer"].get("role") == role["key"]
+        ),
+        workflow["org"]["departments"][0]["key"],
+    )
+    found = next(d for d in workflow["org"]["departments"] if d["key"] == home)
+    return home, max(lv["n"] for lv in found["levels"])
+
+
+def _regional(workflow: Mapping[str, Any]) -> list[tuple[str, int]]:
+    """The department levels a region approver (issue 256) names: each is a persona per region."""
+    return sorted(
+        {
+            (a["department"], a["level"])
+            for flow in tasks.flat_flows(workflow)
+            for stage in flow["stages"]
+            for t in tasks_in(stage_steps(stage))
+            for link in (t.get("approval") or {}).get("chain", [])
+            for a in [policy.approver(link)]
+            if "region_from" in a
+        }
+    )
+
 
 def personas(workflow: Mapping[str, Any]) -> list[auth.PreviewPersonaOut]:
-    """Every department and level of `workflow`, then "Initiator only" (S3-42)."""
-    return [
-        auth.PreviewPersonaOut(key=f"{d['key']}:{lv['n']}", label=f"{d['name']} L{lv['n']}")
-        for d in workflow["org"]["departments"]
-        for lv in d["levels"]
-    ] + [auth.PreviewPersonaOut(key="initiator", label="Initiator only")]
+    """Every department level of `workflow`; each level a region approver names, in each region;
+    a holder of each role; then "Initiator only" (S3-42)."""
+    org = workflow["org"]
+    found = [Preview(d["key"], lv["n"], "") for d in org["departments"] for lv in d["levels"]]
+    found += [
+        Preview(d, n, "", region=r["key"])
+        for d, n in _regional(workflow)
+        for r in org.get("regions", [])
+    ]
+    found += [Preview(*_role_home(workflow, r), "", role=r["key"]) for r in org.get("roles", [])]
+    out = [auth.PreviewPersonaOut(key=key(p), label=persona(workflow, p).label) for p in found]
+    return [*out, auth.PreviewPersonaOut(key="initiator", label="Initiator only")]
 
 
 def persona(workflow: Mapping[str, Any], who: Preview) -> Preview:
-    """`who` checked against the release, named as the banner shows it; "initiator only" takes
-    the first flow's starter group. 422 for a department or level the release doesn't have."""
+    """`who` checked against the release, named as the banner shows it ("Legal L2 · West", "CFO
+    (Finance L2)"); "initiator only" takes the first flow's starter group. 422 for a department,
+    level, region or role the release doesn't have."""
     if who.initiator:
         flows = tasks.flat_flows(workflow)
         if not flows:
             raise UnprocessableContent("The release has no flow to start")
         department, level = preview_mock._starter_groups(workflow, flows[0])[0]
         return replace(who, department=department, level=level, label="Initiator only")
-    found = next((d for d in workflow["org"]["departments"] if d["key"] == who.department), None)
-    if found is None:
-        error = FieldError(path="/as/department", message="The release has no such department")
-        raise UnprocessableContent("The release has no such persona", errors=[error])
+    org = workflow["org"]
+    found = _keyed(org["departments"], who.department, "department")
+    assert found is not None
     if who.level not in {lv["n"] for lv in found["levels"]}:
         error = FieldError(path="/as/level", message="The department has no such level")
         raise UnprocessableContent("The release has no such persona", errors=[error])
-    return replace(who, label=f"{found['name']} L{who.level}")
+    label = f"{found['name']} L{who.level}"
+    if region := _keyed(org.get("regions", []), who.region, "region"):
+        label += f" · {region['name']}"
+    if role := _keyed(org.get("roles", []), who.role, "role"):
+        label = f"{role['name']} ({label})"
+    return replace(who, label=label)
 
 
 def view_of(slug: str, release: ReleaseRow, who: Preview, now: datetime | None = None) -> View:
@@ -189,11 +258,15 @@ def me(client: Client, view: View) -> auth.Me:
         name=person.name,
         is_client_admin=False,
         client=auth.ClientInfo(slug=client.slug, name=client.name),
-        memberships=[auth.Membership(department=who.department, level=who.level, scope="own")],
+        memberships=[
+            auth.Membership(
+                department=who.department, level=who.level, scope="own", region=who.region
+            )
+        ],
         preferences=auth.Preferences(),
         preview=True,
         preview_as=auth.PreviewStudioOut(
-            persona="initiator" if who.initiator else f"{who.department}:{who.level}",
+            persona=key(who),
             role=who.label,
             personas=personas(view.workflow),
             release="live" if who.live else "draft",
@@ -208,51 +281,23 @@ def me(client: Client, view: View) -> auth.Me:
 How = Literal["mine", "team"]
 
 
-def _sees(
-    workflow: Mapping[str, Any], flow: Mapping[str, Any], task: Mapping[str, Any], who: Preview
-) -> How | None:
-    """How the role meets a task: `mine` (they can do it), `team` (level 2+ reads their
-    department's), or not at all. The candidate-group rule is the compiler's (`level_groups`);
-    a step assigned from a field is `mine` for the department its picker lists
-    (`tasks.pickable_department`), since any of them could be the one picked (#171).
-    # ponytail: approval-chain steps aren't generated; add them when a preview has to show an
-    # approver's inbox."""
-    performer = task["performer"]
-    me = group_id(who.department, who.level)
-    if performer.get("initiator"):  # the role is the one who started the case
-        return "mine" if me in tasks.starter_groups(workflow, flow) else None
-    if "role" in performer:  # the owner previews as if holding every role
+def _how(view: View, task: preview_mock.MockTask) -> How | None:
+    """How the persona meets an open step, as live: `mine` when it is named for them, or nobody
+    holds it yet and one of its candidate groups is theirs; at level 2+, `team` when its group is
+    one of their department's levels or someone of their department holds it (#250); else not
+    at all. "Initiator only" has the steps that go back to them in the cases they started."""
+    me, holder = view.me, task.assignee
+    if view.who.initiator:
+        theirs = task.step.get("performer", {}).get("initiator") and holder == me
+        return "mine" if theirs else None
+    person = view.person
+    if holder == me or (holder is None and task.groups & person.groups):
         return "mine"
-    if "from_field" in performer:
-        # NOTE: preview shows such a step only to the picker's department (`fc_actuals`, in the
-        # Management stage, only to Project); at runtime level 2+ of the step's own stage
-        # department can also open it read-only (`tasks.may_open`)
-        picked = tasks.pickable_department(flow, performer["from_field"]) == who.department
-        return "mine" if picked else None
-    if performer.get("department") != who.department:
+    if view.who.level < 2:
         return None
-    groups = level_groups(
-        tasks._org_levels(workflow),
-        performer["department"],
-        performer["level"],
-        performer.get("or_above", False),
-    )
-    return "mine" if me in groups else "team" if who.level >= 2 else None
-
-
-def _how(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase, task: Any) -> How | None:
-    """`_sees`, then as live: a step someone else holds is no longer the persona's to do (their
-    team's, at level 2+ of its department); "initiator only" has the steps of the cases they
-    started that go back to their initiator, and nothing else."""
-    who, me, performer = view.who, view.me, task.step["performer"]
-    if who.initiator:
-        mine = performer.get("initiator") and case.initiator.id == me.id
-        return "mine" if mine else None
-    how = _sees(view.workflow, flow, task.step, who)
-    if how == "mine" and task.assignee is not None and task.assignee.id != me.id:
-        theirs = performer.get("department") == who.department and who.level >= 2
-        return "team" if theirs else None
-    return how
+    if task.groups & tasks.team_groups(view.workflow, person):
+        return "team"
+    return "team" if holder is not None and holder.department == view.who.department else None
 
 
 @dataclass(frozen=True)
@@ -290,7 +335,7 @@ def _seen(view: View) -> list[_Seen]:
         shown = cases.masked_start_values(start, case.values, view.levels)
         open_tasks = []
         for t in case.open:
-            how = _how(view, flow, case, t)
+            how = _how(view, t)
             if how is not None:
                 holder = None if t.assignee is None else str(t.assignee.id)
                 name = t.step.get("name", t.step["id"])
@@ -383,7 +428,7 @@ def open_task(view: View, task_id: str) -> tuple[tasks.TaskView, dict]:
             process_instance_id="preview",
             created_at=s.row.created_at,
         )
-        me = tasks.Person(view.me.id, view.levels)
+        me = view.person
         hidden = tasks.hidden_fields(view.workflow, me.levels)
         shown = [f for f in form["schema"].get("x-zm-show", []) if f not in hidden]
         item = _item(s.row, found)
@@ -439,3 +484,10 @@ async def preview_token(
     label = f"{department['name']} L{body.role.level}"
     role = Preview(body.role.department, body.role.level, label)
     return auth.preview_token(owner.owner_id, ctx.client.slug, role)
+
+
+@routes.get("/clients/{client_id}/preview/personas")
+async def preview_personas(client_id: UUID, ctx: OwnedClient) -> list[auth.PreviewPersonaOut]:
+    """Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);
+    422 when the draft can't be published yet."""
+    return personas((await draft_release(ctx)).workflow)

@@ -76,6 +76,39 @@ def step_ids(task_id: str, chain: Iterable[Mapping[str, Any]]) -> list[str]:
     return ids
 
 
+def _label(workflow: Mapping[str, Any], field: str) -> str:
+    """A field's label, or its key when the label holds an expression, which the BPMN would run."""
+    label = workflow["fields"][field]["label"]
+    return field if any(e in label for e in ("${", "#{")) else label
+
+
+def step_name(workflow: Mapping[str, Any], task_name: str, link: Mapping[str, Any]) -> str:
+    """The approval step's name, e.g. "Licences: Legal L2 approval (2 of 3)": the task name the
+    compiler writes into the BPMN and the preview shows in an inbox."""
+    a = approver(link)
+    if "relative" in a:
+        up = "one level" if a["up"] == 1 else f"{a['up']} levels"
+        name = f"{task_name}: approval {up} above the initiator"
+    elif "from_field" in a:
+        name = f"{task_name}: approval by {_label(workflow, a['from_field'])}"
+    elif "manager_of" in a:
+        who = a["manager_of"]
+        who = "the initiator" if who == "initiator" else _label(workflow, who)
+        boss = "manager" if a.get("up", 1) == 1 else "manager's manager"
+        name = f"{task_name}: approval by the {boss} of {who}"
+    elif "rule" in a:
+        name = f"{task_name}: approval by {workflow['rules'][a['rule']]['name']}"
+    else:
+        dept = next(d for d in workflow["org"]["departments"] if d["key"] == a["department"])
+        name = f"{task_name}: {dept['name']} L{a['level']} approval"
+        name += " (by region)" if "region_from" in a else ""
+    if mode(link) == "all":
+        name += f" (all {link['of']})"
+    elif mode(link) == "at_least":
+        name += f" ({link['k']} of {link['of']})"
+    return name
+
+
 def allows_self(approval: Mapping[str, Any], schema_version: int | None) -> bool:
     """Whether whoever submitted the task may approve it too: an approval of a release before v3
     always could (a running case isn't refused halfway)."""

@@ -1184,6 +1184,7 @@ test("S3-42: /preview reads the compare grid's persona, seed, release and look; 
     look: { theme: "espresso", accent: "blue", scheme: "light" },
   });
   expect(previewAskFrom("?as=initiator")).toEqual({ as: "initiator" });
+  expect(previewAskFrom("?as=legal:2%40west%2Blegal_head")).toEqual({ as: "legal:2@west+legal_head" });
   expect(previewAskFrom("?as=Legal%20L1&seed=-1&release=v2&scheme=sepia")).toEqual({});
 });
 

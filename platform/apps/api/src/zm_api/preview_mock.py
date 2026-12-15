@@ -7,7 +7,11 @@ stages, and of the open ones about `OVERDUE` past their stage's `sla_days`. Ever
 started has start and end times; values follow each field's type and label (Indian store names,
 neighbourhoods, cities and amounts; dates around the case's life; planned dates ahead for an open
 case's start dates); mock people per department and level hold the open steps and sign the
-activity.
+activity. Each open step carries the candidate groups the compiler gives it, resolved for its
+case as the engine and the API resolve them, and the person it is named for, if any; an approval
+chain's steps (#217) follow their task, named as the compiler names them. The mock org has a
+reporting line (issue 256): a person's manager is the first person of their department's next
+level up.
 
 Nothing here reads a database or Operaton, and nothing is random between calls: each case is
 seeded by (client, seed, flow, case number) and each value by its field too, so the same inputs
@@ -21,14 +25,19 @@ import json
 import random
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from zm_api import cases, kpis, tasks
 from zm_compiler.forms import percent_checks
+from zm_schema import approvals as policy
+from zm_schema import group_id, role_group
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.groups import level_groups, region_group
+from zm_schema.models import RuleTable
+from zm_schema.rules import default_row
 
 PER_FLOW = 40
 """Cases per flow."""
@@ -341,6 +350,8 @@ class MockTask:
     created: datetime
     due: datetime | None
     assignee: Person | None
+    groups: frozenset[str] = frozenset()
+    """Its candidate groups, as the engine holds them for its case."""
 
 
 @dataclass
@@ -464,31 +475,119 @@ def _plan(stages: list[Mapping[str, Any]], now: datetime, rng: random.Random) ->
     return _Plan(status, done, running, closed, start, end, origin)
 
 
+def _manager(group: dict[Group, list[Person]], person: Person, up: int) -> Person | None:
+    """`person`'s manager `up` levels up: the first person of their department's level that many
+    above theirs, if it has one."""
+    levels = sorted(n for d, n in group if d == person.department)
+    i = levels.index(person.level) + up
+    return group[(person.department, levels[i])][0] if i < len(levels) else None
+
+
+def _approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The steps of `task`'s approval chain, as the compiler makes them: id, name and approver."""
+    chain = (task.get("approval") or {}).get("chain") or []
+    return [
+        {"id": aid, "name": policy.step_name(workflow, task["name"], link), "approver": a}
+        for aid, link in zip(policy.step_ids(task["id"], chain), chain, strict=True)
+        for a in [dict(policy.approver(link))]
+    ]
+
+
 @dataclass(frozen=True)
 class _Cast:
     """Who works on a case."""
 
+    workflow: Mapping[str, Any]
+    flow: Mapping[str, Any]
     group: dict[Group, list[Person]]
     initiator: Person
+    values: Mapping[str, Any]
     rng: random.Random
+    picked: dict[str, Person] = field(default_factory=dict)
 
-    def holder(self, step: Mapping[str, Any]) -> Person | None:
-        """Who holds a step: half the time the first of its group (whom a preview as that group
-        is), a quarter another of it, else nobody yet (the group's unclaimed queue)."""
-        performer = step.get("performer", {})
-        if performer.get("initiator"):
-            return self.initiator
-        found = self.group.get((performer.get("department", ""), performer.get("level", 0)))
-        if not found:
-            return None
+    def chosen(self, user_field: str) -> Person:
+        """Whom a `user` field names in this case: someone of the department its picker lists
+        (`tasks.pickable_department`), half the time the first of its first level."""
+        if user_field not in self.picked:
+            department = tasks.pickable_department(self.flow, user_field)
+            pool = [
+                p
+                for (d, _), ps in sorted(self.group.items())
+                if department in (None, d)
+                for p in ps
+            ]
+            first = self.rng.random() < 0.5
+            self.picked[user_field] = pool[0] if first else self.rng.choice(pool)
+        return self.picked[user_field]
+
+    def _candidates(self, step: Mapping[str, Any]) -> tuple[frozenset[str], Person | None]:
+        """The step's candidate groups and the person it is named for, as the compiler sets them
+        and the engine and the API resolve them for this case."""
+        found = step.get("performer") or step["approver"]
+        if found.get("initiator"):
+            return frozenset(), self.initiator
+        if "role" in found:
+            return frozenset({role_group(found["role"])}), None
+        user_field = found.get("from_field") or found.get("people_from_field")
+        if user_field:
+            return frozenset(), self.chosen(user_field)
+        if "relative" in found:
+            groups = {group_id(self.initiator.department, self.initiator.level)}
+            department = next(
+                d
+                for d in self.workflow["org"]["departments"]
+                if d["key"] == self.initiator.department
+            )
+            try:
+                return frozenset(
+                    policy.initiator_ups(department, groups, [found["up"]]).values()
+                ), None
+            except ValueError:  # nobody above: the top level, as `tasks.initiator_up` gives
+                return frozenset({policy.top_group(department)}), None
+        if "manager_of" in found:
+            whose = found["manager_of"]
+            person = self.initiator if whose == "initiator" else self.chosen(whose)
+            boss = _manager(self.group, person, found.get("up", 1))
+            if boss is not None:
+                return frozenset(), boss
+            back = found.get("fallback")
+            return frozenset({group_id(back["department"], back["level"])} if back else ()), None
+        if "region_from" in found:
+            region = self.values.get(found["region_from"])
+            if not isinstance(region, str):
+                return frozenset(), None
+            return frozenset({region_group(found["department"], found["level"], region)}), None
+        if "rule" in found:
+            # ponytail: the table isn't evaluated over the mock values; its default row's group
+            # stands in. Evaluate it in Python if a preview has to route by rule
+            row = default_row(RuleTable.model_validate(self.workflow["rules"][found["rule"]]))
+            return frozenset({str(row.then[found["output"]])} if row else ()), None
+        levels = {
+            d["key"]: [lv["n"] for lv in d["levels"]] for d in self.workflow["org"]["departments"]
+        }
+        groups = level_groups(
+            levels, found["department"], found["level"], found.get("or_above", False)
+        )
+        return frozenset(groups), None
+
+    def holder(self, step: Mapping[str, Any]) -> tuple[frozenset[str], Person | None]:
+        """The step's candidate groups and who holds it: the person it is named for; else, for a
+        step of a department level, half the time the first of that level (whom a preview as it
+        is), a quarter another of it, else nobody yet (the level's unclaimed queue)."""
+        groups, named = self._candidates(step)
+        if named is not None:
+            return groups, named
+        found = next(
+            (ps for (d, n), ps in sorted(self.group.items()) if group_id(d, n) in groups), None
+        )
         roll = self.rng.random()
-        if roll < 0.5:
-            return found[0]
-        return self.rng.choice(found[1:]) if roll < 0.75 else None
+        if not found or roll >= 0.75:
+            return groups, None
+        return groups, found[0] if roll < 0.5 else self.rng.choice(found[1:])
 
 
 def _submitted(cast: _Cast, step: Mapping[str, Any], stage: str, at: datetime) -> cases.Event:
-    by = cast.holder(step) or cast.initiator
+    by = cast.holder(step)[1] or cast.initiator
     return cases.Event(
         "submitted",
         at,
@@ -514,7 +613,11 @@ def _activity(
             continue
         began = plan.at(plan.start[k])
         events.append(cases.Event("stage_started", began, stage=k))
-        steps = list(tasks_in(stage_steps(s)))
+        steps = [
+            step
+            for t in tasks_in(stage_steps(s))
+            for step in (t, *_approval_steps(cast.workflow, t))
+        ]
         if k in plan.end:
             ended = plan.at(plan.end[k])
             span = ended - began
@@ -530,7 +633,8 @@ def _activity(
             sla = s.get("sla_days")
             due = began + timedelta(days=sla) if sla else None
             step = steps[j]
-            open_steps.append(MockTask(step["id"], step, k, began, due, cast.holder(step)))
+            groups, holder = cast.holder(step)
+            open_steps.append(MockTask(step["id"], step, k, began, due, holder, groups))
     return sorted(events, key=lambda e: e.at), open_steps
 
 
@@ -543,7 +647,6 @@ def _case(
     plan = _plan(stages, now, rng)
     pool = group.get(_starter_groups(workflow, flow)[0]) or next(iter(group.values()))
     initiator = pool[0] if rng.random() < 0.35 else rng.choice(pool)
-    cast = _Cast(group, initiator, rng)
     where = place(rng)
     starts = set(cases.start_fields(workflow, flow))
     created = plan.origin
@@ -555,6 +658,7 @@ def _case(
         found = value(f, ctx, _rng(slug, seed, flow["key"], i, key))
         if found is not None:
             values[key] = found
+    cast = _Cast(workflow, flow, group, initiator, values, rng)
     events, open_steps = _activity(stages, plan, cast, now)
     created_event = cases.Event("created", created, by=initiator.id, by_name=initiator.name)
     involved = (
@@ -620,10 +724,7 @@ def _make(
         key = tasks.counter_key(patterns[c.flow])
         seqs[key] += 1
         c.code = tasks.case_code(patterns[c.flow], seqs[key])
-        c.open = [
-            MockTask(f"{t.step['id']}~{c.code}", t.step, t.stage, t.created, t.due, t.assignee)
-            for t in c.open
-        ]
+        c.open = [replace(t, id=f"{t.step['id']}~{c.code}") for t in c.open]
     found.sort(key=lambda c: c.created_at, reverse=True)  # newest first, as the case list
     return Dataset(group, found, _facts(found), now)
 

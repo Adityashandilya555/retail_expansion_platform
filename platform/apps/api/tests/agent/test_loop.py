@@ -346,7 +346,10 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
             },
         ),
         ("tool_call", {"name": "set_approval_chain"}),
-        ("change", {"change_id": 2, "summary": "Approval of legal_licensing: legal L2"}),
+        (
+            "change",
+            {"change_id": 2, "summary": "Approval of Update licensing (5 licences): legal L2"},
+        ),
         ("text_delta", {"text": "Done: Fire NOC upload with Legal L2 approval."}),
         ("done", {"usage": events[-1][1]["usage"]}),
     ]
@@ -1037,7 +1040,11 @@ def test_the_dock_reads_a_conversation_back_as_it_streamed(
             "change_id": 1,
             "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
         },
-        {"kind": "change", "change_id": 2, "summary": "Approval of legal_licensing: legal L2"},
+        {
+            "kind": "change",
+            "change_id": 2,
+            "summary": "Approval of Update licensing (5 licences): legal L2",
+        },
         {"kind": "agent", "text": "Done: Fire NOC upload with Legal L2 approval."},
         asked("Add a GST number"),
         {"kind": "refusal", "category": "cyber"},
@@ -1154,7 +1161,10 @@ def test_a_turn_edits_the_vaults_draft_and_stores_the_conversation(
             "change_id": changes[0][0],
             "summary": "Added: Fire NOC upload (in section Documents, visible to everyone)",
         },
-        {"change_id": changes[1][0], "summary": "Approval of legal_licensing: legal L2"},
+        {
+            "change_id": changes[1][0],
+            "summary": "Approval of Update licensing (5 licences): legal L2",
+        },
     ]
     assert {c for _, c in changes} == {cid}
     stored = vault_sql(
@@ -1257,7 +1267,7 @@ def test_the_dock_lists_an_owners_conversations_and_reads_one_back(agent_vault: 
     assert entries[0] == asked(FIRE_NOC)
     assert [(e["change_id"], e["summary"]) for e in entries if e["kind"] == "change"] == [
         (changes[0][0], "Added: Fire NOC upload (in section Documents, visible to everyone)"),
-        (changes[1][0], "Approval of legal_licensing: legal L2"),
+        (changes[1][0], "Approval of Update licensing (5 licences): legal L2"),
     ]
     assert read.json()["usage"]["output_tokens"] == 1200
     assert hidden.status_code == 404 and hidden.json()["detail"] == loop.NO_CONVERSATION
