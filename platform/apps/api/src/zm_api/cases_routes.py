@@ -96,6 +96,9 @@ class FieldOut(_Model):
     property: dict[str, Any] | None = None
     """The field's JSON-schema property in the case's own release (type, options, bounds), for an
     input of its kind; none for a document or computed field."""
+    unit: str | None = None
+    """A number or computed field's unit in that release ("1,200 sq ft", issue 339): a computed
+    field has no property to carry it."""
 
 
 class SectionOut(_Model):

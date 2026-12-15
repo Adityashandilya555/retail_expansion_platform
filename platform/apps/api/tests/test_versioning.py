@@ -47,6 +47,7 @@ NONE = {
     "seed_from": "",
     "formula": "",
     "help": "",
+    "unit": "",
     "validate": None,
     "visible_if": None,
     "required_if": None,

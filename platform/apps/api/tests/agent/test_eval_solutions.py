@@ -32,7 +32,7 @@ def rule(field: str, op: str, value: Any = None) -> Doc:
 
 def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tuple[str, Doc]:
     made = [{"id": o.lower(), "label": o} for o in options]
-    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": ""}
+    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     args = {"key": key, "type": type, "label": label, "required": True, "options": made}
     return "add_field", {**args, **empty, **rules}

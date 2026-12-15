@@ -1410,6 +1410,11 @@ def test_the_system_block_is_the_prompt_file_then_the_reference() -> None:
     ref = json.loads(body.split("Reference: ", 1)[1])["field_types"]
     assert ref == {t: {"v1_renders": True} for t in loop.get_args(loop.FieldType)}
     assert ref["document"] == {"v1_renders": True}  # uploads (#51)
+    # issue 339: a measured number takes a unit from the list, never one in its label
+    units = json.loads(body.split("Reference: ", 1)[1])["units"]
+    assert units == list(loop.get_args(loop.Unit))
+    said = " ".join(prompt.split())
+    assert "takes a `unit`" in said and "never a unit in its label" in said
 
 
 def test_a_turn_says_its_mode_and_whether_the_draft_is_still_an_untouched_template(
