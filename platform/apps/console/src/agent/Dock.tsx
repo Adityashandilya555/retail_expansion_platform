@@ -57,12 +57,16 @@ const WRAPS = { maw: "100%", h: "auto", py: 4, styles: { label: { whiteSpace: "n
 
 type Op = { op?: unknown; path?: unknown; value?: unknown };
 const DID: Record<string, string> = { add: "Added", remove: "Removed", replace: "Changed", move: "Moved", copy: "Copied" };
-/** A patch's operation in words: `Added fields › fire_noc: Fire NOC`. */
+/** A unit id as words: `sq_ft` → "sq ft" (issue 339). */
+const unitWords = (u: unknown) => String(u).replaceAll("_", " ");
+
+/** A patch's operation in words: `Added fields › fire_noc: Fire NOC`; a field's unit as `unit: sq ft` (issue 339). */
 function inWords({ op, path, value }: Op): string {
   const where = String(path ?? "").split("/").filter((p) => p && !/^(\d+|-)$/.test(p)).join(" › ");
   const named = value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
-  const what = named ? (named.label ?? named.name ?? named.id ?? named.key) : value;
-  return `${DID[String(op)] ?? "Changed"} ${where || "the whole draft"}${typeof what === "string" || typeof what === "number" || typeof what === "boolean" ? `: ${what}` : ""}`;
+  const what = named ? (named.label ?? named.name ?? named.id ?? named.key) : where.endsWith("› unit") ? unitWords(value) : value;
+  const unit = typeof named?.unit === "string" ? `, unit: ${unitWords(named.unit)}` : "";
+  return `${DID[String(op)] ?? "Changed"} ${where || "the whole draft"}${typeof what === "string" || typeof what === "number" || typeof what === "boolean" ? `: ${what}${unit}` : ""}`;
 }
 
 /** `onResend` sends an unanswered message again; null while a turn runs. */
