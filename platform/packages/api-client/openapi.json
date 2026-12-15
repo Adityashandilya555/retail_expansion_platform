@@ -2111,7 +2111,9 @@
               "provisioning",
               "ready",
               "failed",
-              "suspended"
+              "suspended",
+              "revoked",
+              "deleting"
             ],
             "title": "Status",
             "type": "string"
@@ -2247,7 +2249,9 @@
               "provisioning",
               "ready",
               "failed",
-              "suspended"
+              "suspended",
+              "revoked",
+              "deleting"
             ],
             "title": "Status",
             "type": "string"
@@ -2337,7 +2341,9 @@
               "provisioning",
               "ready",
               "failed",
-              "suspended"
+              "suspended",
+              "revoked",
+              "deleting"
             ],
             "title": "Status",
             "type": "string"
@@ -3091,6 +3097,19 @@
           "resolved_at"
         ],
         "title": "DelegationOut",
+        "type": "object"
+      },
+      "DeleteIn": {
+        "properties": {
+          "confirm": {
+            "title": "Confirm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "DeleteIn",
         "type": "object"
       },
       "DeliveryOut": {
@@ -16143,6 +16162,60 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/delete": {
+      "post": {
+        "description": "Queue the client's deletion: access off at once, then the worker's `delete` step removes its\nRailway service and Supabase project (vault, files, users) and last its registry row, which\ncascades to everything the platform keeps about it. Refused while a provisioning step runs,\nso nothing is created after the delete has passed it.",
+        "operationId": "delete_client_owner_clients__client_id__delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Delete Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/draft": {
       "get": {
         "description": "The client's draft `workflow.json`.",
@@ -17508,6 +17581,94 @@
           }
         },
         "summary": "Publish Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/resume": {
+      "post": {
+        "description": "Access back on for a revoked client, exactly as it was.",
+        "operationId": "resume_client_owner_clients__client_id__resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Resume Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/revoke": {
+      "post": {
+        "description": "Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the\nworker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep\nrunning and keep everything; `resume` turns it back on as it was.",
+        "operationId": "revoke_client_owner_clients__client_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Revoke Client",
         "tags": [
           "owner"
         ]

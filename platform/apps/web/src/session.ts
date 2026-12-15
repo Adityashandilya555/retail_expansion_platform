@@ -133,7 +133,9 @@ export async function findWorkspace(code: string): Promise<Outcome<Workspace>> {
     const message =
       response.status === 429
         ? "Too many attempts. Wait a minute and try again."
-        : "We couldn't find that workspace. Check the code and try again.";
+        : response.status === 403 // revoked by the owner (an unpaid bill): the API says so
+          ? "This workspace is paused. Ask your administrator."
+          : "We couldn't find that workspace. Check the code and try again.";
     return { ok: false, message };
   } catch {
     return { ok: false, message: OFFLINE };

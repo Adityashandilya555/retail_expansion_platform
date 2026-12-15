@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import settings
 from zm_api.brand import WORKSPACE_TTL, BrandOut, brand_out
 from zm_api.context import (
+    PAUSED,
     ClientCtx,
     OwnerCtx,
     Preview,
@@ -41,7 +42,7 @@ from zm_api.context import (
     client_router,
     owner_router,
 )
-from zm_api.errors import NotFound, TooManyRequests, Unauthorized
+from zm_api.errors import Forbidden, NotFound, TooManyRequests, Unauthorized
 from zm_api.registry import Client
 
 _hasher = PasswordHasher()  # argon2id
@@ -382,6 +383,8 @@ async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
     if not request.app.state.workspace_limit.allow(request.client.host if request.client else "-"):
         raise TooManyRequests(retry_after=60)
     row = await request.app.state.resolver.find_code(body.workspace_code)
+    if row is not None and row.status == "revoked":
+        raise Forbidden(PAUSED)
     if row is None or row.status != "ready":
         raise NotFound("Workspace not found")
     theme, accent, ui = await _look(request.app.state.resolver, row)
@@ -396,6 +399,9 @@ async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
 async def login(body: LoginIn, request: Request, response: Response) -> TokenOut:
     resolver: Resolver = request.app.state.resolver
     row = await resolver.find_code(body.workspace_code)
+    if row is not None and row.status == "revoked":
+        _verify(None, body.password)  # the same time as any refusal
+        raise Forbidden(PAUSED)
     if row is None or row.status != "ready":
         _verify(None, body.password)
         raise Unauthorized(WRONG_CLIENT)

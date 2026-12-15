@@ -41,6 +41,8 @@ from zm_api.templates import TemplateRow
 
 SERVICE_ACCOUNT = "zm-service"  # ZM_ADMIN_USER_ID on every client's Operaton (#25)
 VAULT_POOL = 5  # connections per client vault engine, in each API process
+PAUSED = "This workspace is paused. Ask your administrator."
+"""A revoked client (an unpaid bill): sign-in and every request say so, nothing else."""
 PREVIEW = "preview"
 """`Problem.code` of every 403 a preview token gets (#185): the shell says "off in preview"."""
 PREVIEW_ROUTES = frozenset(
@@ -229,6 +231,10 @@ class Resolver:
             self._rows[slug] = (self._clock(), row)
         return None if row is None else await self.context(row)
 
+    def forget(self, slug: str) -> None:
+        """Drop a client's cached row: its next request reads the registry (a status change)."""
+        self._rows.pop(slug, None)
+
     async def find_code(self, workspace_code: str) -> Client | None:
         """The client row for a workspace code (sign-in); always asks the registry."""
         row = await self._query(self._lookup.by_code(workspace_code))  # type: ignore[union-attr]
@@ -238,6 +244,8 @@ class Resolver:
 
     async def context(self, row: Client) -> ClientContext:
         """The live resources of a ready client; 503 while it isn't ready."""
+        if row.status == "revoked":
+            raise Forbidden(PAUSED)
         if row.status != "ready":
             raise ServiceUnavailable("This workspace isn't available yet")
         slug = row.slug
