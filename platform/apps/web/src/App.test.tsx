@@ -61,6 +61,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("a revoked workspace says it is paused", async () => {
+  api({ "POST /auth/workspace": () => problem(403, "This workspace is paused. Ask your administrator.") });
+  renderAt("/");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Workspace code/), "PILOT{Enter}");
+  expect(await screen.findByText("This workspace is paused. Ask your administrator.")).toBeDefined();
+});
+
 test("an unknown workspace code shows a generic error and stays on the landing page", async () => {
   api({ "POST /auth/workspace": () => problem(404, "Workspace not found") });
   renderAt("/");

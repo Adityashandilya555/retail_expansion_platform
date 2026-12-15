@@ -28,6 +28,7 @@ import { Attention } from "./Attention";
 import { Broadcasts } from "./Broadcasts";
 import { Connections } from "./Connections";
 import { Events } from "./Events";
+import { Lifecycle } from "./Lifecycle";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RunningSites } from "./RunningSites";
@@ -46,6 +47,8 @@ export const CLIENT_STATUS: Record<ClientOut["status"], [StatusTone, string]> = 
   ready: ["done", "Ready"],
   failed: ["closed", "Failed"],
   suspended: ["closed", "Suspended"],
+  revoked: ["warning", "Revoked"],
+  deleting: ["closed", "Deleting"],
 };
 const STEP_STATUS: Record<StepOut["status"], [StatusTone, string]> = {
   pending: ["queued", "Pending"],
@@ -409,7 +412,8 @@ export function ClientPage() {
   const client = useQuery({
     queryKey: ["client", id],
     queryFn: () => must(api.GET("/owner/clients/{client_id}", { params: { path: { client_id: id } } })),
-    refetchInterval: (q) => (q.state.data?.status === "ready" ? false : 5000), // publish refetches it
+    // provisioning and deleting move on their own; publish and the lifecycle buttons refetch it
+    refetchInterval: (q) => (q.state.data?.status === "ready" || q.state.data?.status === "revoked" ? false : 5000),
   });
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -576,6 +580,8 @@ export function ClientPage() {
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
             {c.status === "ready" && <ClientAdmin clientId={id} />}
+
+            <Lifecycle client={c} />
           </Stack>
         </Tabs.Panel>
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}

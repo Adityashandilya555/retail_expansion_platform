@@ -5,6 +5,10 @@ transaction; the provisioning worker (#24, #25) picks the steps up. Provisioning
 moment the client exists, so the workspace code is editable only in the create form, where the
 console suggests one; after that it never changes. Publishing is `POST /owner/clients/{id}/publish`
 (#23, `zm_api.publish`). `GET /owner/clients/overview` is the owner dashboard (#47).
+
+Lifecycle: `revoke` turns a ready client's access off and keeps every byte (sign-in, the client
+app, its tokens and the worker's jobs all serve `ready` clients only), `resume` turns it back on,
+and `delete` queues the worker's `delete` step, which removes everything the client has.
 """
 
 import asyncio
@@ -52,11 +56,15 @@ STEPS = (
     "seed_draft",
 )
 """Provisioning steps in `seq` order; each is idempotent, and the worker runs them in order."""
+DELETE_STEP = "delete"
+"""The worker's step that removes a client; the console's Delete queues it alone."""
 
 SLUG_MAX = 40  # ends up in `zm-<slug>` and `operaton-<slug>.railway.internal`
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")]
 WorkspaceCode = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{2,63}$")]
-ClientStatus = Literal["new", "provisioning", "ready", "failed", "suspended"]
+ClientStatus = Literal["new", "provisioning", "ready", "failed", "suspended", "revoked", "deleting"]
+"""`revoked`: access off, data kept (an unpaid bill); `deleting`: queued for the worker's
+`delete` step, which removes the client's Railway service, Supabase project and this row."""
 StepStatus = Literal["pending", "running", "done", "failed", "needs_human"]
 _log = logging.getLogger("zm_api.clients")
 
@@ -712,5 +720,115 @@ async def retry_provisioning(client_id: UUID, request: Request) -> ClientDetail:
             {"id": client_id},
         )
         detail = await _detail(conn, client_id)
+    forget_overview(request)
+    return detail
+
+
+# --- lifecycle: revoke, resume, delete ------------------------------------------------------
+
+
+class DeleteIn(BaseModel):
+    confirm: str
+    """The client's slug, typed by the owner: a delete removes everything and can't be undone."""
+
+
+async def _set_status(
+    request: Request, client_id: UUID, to: str, only_from: str, refusal: str
+) -> ClientDetail:
+    async with _platform(request).begin() as conn:
+        slug = (
+            await conn.execute(
+                text("select slug from platform.clients where id = :id"), {"id": client_id}
+            )
+        ).scalar_one_or_none()
+        if slug is None:
+            raise NotFound("No such client")
+        changed = await conn.execute(
+            text(
+                "update platform.clients set status = cast(:to as platform.client_status),"
+                " updated_at = now() where id = :id and status = cast(:from as"
+                " platform.client_status) returning 1"
+            ),
+            {"id": client_id, "to": to, "from": only_from},
+        )
+        if changed.first() is None:
+            raise Conflict(refusal)
+        detail = await _detail(conn, client_id)
+    # this process at once; other API processes within the resolver's row TTL (60 s)
+    request.app.state.resolver.forget(slug)
+    forget_overview(request)
+    return detail
+
+
+@routes.post("/clients/{client_id}/revoke")
+async def revoke_client(client_id: UUID, request: Request) -> ClientDetail:
+    """Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the
+    worker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep
+    running and keep everything; `resume` turns it back on as it was."""
+    return await _set_status(
+        request, client_id, "revoked", "ready", "Only a ready client can be revoked"
+    )
+
+
+@routes.post("/clients/{client_id}/resume")
+async def resume_client(client_id: UUID, request: Request) -> ClientDetail:
+    """Access back on for a revoked client, exactly as it was."""
+    return await _set_status(request, client_id, "ready", "revoked", "This client isn't revoked")
+
+
+@routes.post("/clients/{client_id}/delete", status_code=202)
+async def delete_client(client_id: UUID, body: DeleteIn, request: Request) -> ClientDetail:
+    """Queue the client's deletion: access off at once, then the worker's `delete` step removes its
+    Railway service and Supabase project (vault, files, users) and last its registry row, which
+    cascades to everything the platform keeps about it. Refused while a provisioning step runs,
+    so nothing is created after the delete has passed it."""
+    async with _platform(request).begin() as conn:
+        row = (
+            (
+                await conn.execute(
+                    text("select slug, status from platform.clients where id = :id for update"),
+                    {"id": client_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise NotFound("No such client")
+        if body.confirm != row["slug"]:
+            raise UnprocessableContent(
+                "Type the client's slug to delete it",
+                errors=_field("/confirm", f"Type {row['slug']} to confirm"),
+            )
+        if row["status"] == "deleting":
+            raise Conflict("This client is already being deleted")
+        running = await conn.execute(
+            text(
+                "select 1 from platform.provisioning_steps where client_id = :id"
+                " and status = 'running' limit 1"
+            ),
+            {"id": client_id},
+        )
+        if running.first() is not None:
+            raise Conflict("A provisioning step is running; delete once it ends")
+        await conn.execute(
+            text(
+                "update platform.clients set status = 'deleting', updated_at = now() where id = :id"
+            ),
+            {"id": client_id},
+        )
+        # the provisioning that's left would rebuild what the delete removes
+        await conn.execute(
+            text("delete from platform.provisioning_steps where client_id = :id"), {"id": client_id}
+        )
+        await conn.execute(
+            text(
+                "insert into platform.provisioning_steps (client_id, step, seq)"
+                " values (:id, :step, 1)"
+            ),
+            {"id": client_id, "step": DELETE_STEP},
+        )
+        detail = await _detail(conn, client_id)
+    request.app.state.resolver.forget(row["slug"])
     forget_overview(request)
     return detail

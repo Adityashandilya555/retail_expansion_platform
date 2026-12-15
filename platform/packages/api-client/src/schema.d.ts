@@ -2387,6 +2387,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Client
+         * @description Queue the client's deletion: access off at once, then the worker's `delete` step removes its
+         *     Railway service and Supabase project (vault, files, users) and last its registry row, which
+         *     cascades to everything the platform keeps about it. Refused while a provisioning step runs,
+         *     so nothing is created after the delete has passed it.
+         */
+        post: operations["delete_client_owner_clients__client_id__delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft": {
         parameters: {
             query?: never;
@@ -2863,6 +2886,48 @@ export interface paths {
          * @description Publish the client's draft as its next release (a person clicks Publish, never the agent).
          */
         post: operations["publish_client_owner_clients__client_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Client
+         * @description Access back on for a revoked client, exactly as it was.
+         */
+        post: operations["resume_client_owner_clients__client_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Client
+         * @description Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the
+         *     worker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep
+         *     running and keep everything; `resume` turns it back on as it was.
+         */
+        post: operations["revoke_client_owner_clients__client_id__revoke_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3967,7 +4032,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "new" | "provisioning" | "ready" | "failed" | "suspended";
+            status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             /** Steps */
             steps: components["schemas"]["StepOut"][];
             /** Template Key */
@@ -4015,7 +4080,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "new" | "provisioning" | "ready" | "failed" | "suspended";
+            status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             /** Template Key */
             template_key: string;
             /** Workspace Code */
@@ -4044,7 +4109,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "new" | "provisioning" | "ready" | "failed" | "suspended";
+            status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             users: components["schemas"]["UserCounts"] | null;
         };
         /** ClientTokenIn */
@@ -4328,6 +4393,11 @@ export interface components {
             values: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** DeleteIn */
+        DeleteIn: {
+            /** Confirm */
+            confirm: string;
         };
         /** DeliveryOut */
         DeliveryOut: {
@@ -11134,6 +11204,41 @@ export interface operations {
             };
         };
     };
+    delete_client_owner_clients__client_id__delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_draft_owner_clients__client_id__draft_get: {
         parameters: {
             query?: never;
@@ -11949,6 +12054,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resume_client_owner_clients__client_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_client_owner_clients__client_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
                 };
             };
             /** @description Problem details (RFC 9457) */
