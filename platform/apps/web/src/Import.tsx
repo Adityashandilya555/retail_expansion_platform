@@ -45,6 +45,15 @@ function put<T>(record: Record<string, T>, key: string, value: T | null): Record
   return value === null ? rest : { ...rest, [key]: value };
 }
 
+/** The ticks of one status row after a click: the box just ticked wins. "Completed" and "Closed in …" each stand
+ * alone, so ticking one clears the rest; ticking a stage clears them, but keeps other stages (parallel work). */
+export function nextPicks(before: string[], after: string[]): string[] {
+  const added = after.find((p) => !before.includes(p));
+  if (added === undefined) return after; // a box was unticked
+  if (added === COMPLETED || added.startsWith(CLOSED)) return [added];
+  return after.filter((p) => p !== COMPLETED && !p.startsWith(CLOSED));
+}
+
 function picksOf(m: StatusMap | undefined): string[] {
   if (!m) return [];
   if (m.outcome === "completed") return [COMPLETED];
@@ -153,7 +162,7 @@ function Mapping({ found, mapping, onChange }: { found: ImportOut; mapping: Impo
               key={value}
               label={value}
               value={picksOf(mapping.statuses?.[value])}
-              onChange={(picks) => set({ statuses: put(mapping.statuses, value, statusOf(picks)) })}
+              onChange={(picks) => set({ statuses: put(mapping.statuses, value, statusOf(nextPicks(picksOf(mapping.statuses?.[value]), picks))) })}
             >
               <Group gap="sm" mt={4}>
                 {outcomes.map((o) => (
