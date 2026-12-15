@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { addressText, composeAddress, dateText, rangeLength, rangeText, typedText } from "./format";
+import amounts from "../../schema/tests/fixtures/amount_cases.json";
+import { addressText, amountOf, amountWords, composeAddress, currencyText, dateText, isScaleStart, rangeLength, rangeText, typedText } from "./format";
 
 // S3-55: how the six types' values read wherever a value is shown
 test("a date range: both dates and how long it lasts, both days counted", () => {
@@ -32,7 +33,40 @@ test("each type by its x-zm-type; other types are left to the caller", () => {
   expect(typedText({ "x-zm-type": "multi_select", "x-zm-options": options }, ["parking", "gone"])).toBe("Parking, gone");
   expect(typedText({ "x-zm-type": "date_range" }, { from: "2027-04-01", to: "2030-03-31" })).toBe("1 Apr 2027 – 31 Mar 2030 (3 yrs)");
   expect(typedText({ "x-zm-type": "address" }, { text: "12th Main" })).toBe("12th Main");
+  expect(typedText({ "x-zm-type": "currency" }, 2500000)).toBe("₹25,00,000");
+  expect(typedText({ "x-zm-type": "currency" }, "x")).toBeNull();
   expect(typedText({ "x-zm-type": "text" }, "x")).toBeNull();
   expect(typedText(undefined, 5)).toBeNull();
   expect(typedText({ "x-zm-type": "percent" }, null)).toBeNull();
+});
+
+// issue 338: the cases zm_api.sheets.number is held to, so a typed amount is the amount an import reads
+test.each(amounts.cases)("amountOf($text) is $amount", ({ text, amount }) => {
+  expect(amountOf(text)).toBe(amount);
+});
+
+test("an amount in words: crore, lakh, thousand, and the rupees below ₹1,000", () => {
+  expect(amountWords(2500000)).toBe("₹25 lakh");
+  expect(amountWords(25000000)).toBe("₹2.5 crore");
+  expect(amountWords(50000)).toBe("₹50 thousand");
+  expect(amountWords(25)).toBe("₹25");
+  expect(amountWords(100000)).toBe("₹1 lakh");
+  expect(amountWords(1000)).toBe("₹1 thousand");
+  expect(amountWords(999.5)).toBe("₹999.5");
+  expect(amountWords(0)).toBe("₹0");
+  expect(amountWords(-2500000)).toBe("-₹25 lakh");
+  // never more than it is: two decimals at most, cut, not rounded up to the next unit
+  expect(amountWords(257399)).toBe("₹2.57 lakh");
+  expect(amountWords(99999999)).toBe("₹9.99 crore");
+  expect(amountWords(1e11)).toBe("₹10,000 crore");
+});
+
+test("a currency read-only: ₹ and lakh grouping", () => {
+  expect(currencyText(2500000)).toBe("₹25,00,000");
+  expect(currencyText(150000.5)).toBe("₹1,50,000.5");
+});
+
+test("the start of a scale word, as it is typed", () => {
+  for (const w of ["l", "la", "lak", "lakh", "lakhs", "lac", "lacs", "c", "cr", "cro", "crore", "crores", "k"]) expect(isScaleStart(w)).toBe(true);
+  for (const w of ["", "x", "lx", "lakhss", "kk", "m"]) expect(isScaleStart(w)).toBe(false);
 });
