@@ -9,7 +9,9 @@ sets their department levels and deactivates them. They can't change the flow, f
   carries `invite_path` with `Cache-Control: no-store`, so it works without email. No GET answers
   it, and the request log records route templates only. Inviting again kills the old link, so
   only the owner may (re-)invite a client admin; the client admin's route answers 403.
-- Memberships may only name departments and levels of the active release's org (else 422).
+- Memberships may only name departments and levels of the active release's org (else 422),
+  except one the person already holds, sent back unchanged (issue 333): a retired membership
+  doesn't block reassigning them, and dropping it is a change like any other.
   Every change is mirrored into the client's Operaton at once (`users.sync_user`), and retried by
   the reconciler if that fails; requests read memberships from the database, so a new level
   applies on the person's next request.
@@ -190,12 +192,26 @@ async def departments(conn: AsyncConnection) -> list[Department]:
 
 
 def membership_errors(
-    org: list[Department], memberships: list[Membership], regions: list[Region] | None = None
+    org: list[Department],
+    memberships: list[Membership],
+    regions: list[Region] | None = None,
+    held: list[Membership] | None = None,
 ) -> list[FieldError]:
+    """Why each membership can't be saved. A new or changed one must name a department, level
+    and region of the live release; one the person already holds (`held`) may come back
+    unchanged even when the release retired it (issue 333), so their row saves with it on."""
     levels = {d.key: {lv.n for lv in d.levels} for d in org}
     keys = {r.key for r in regions or []}
+    kept = {_same(m) for m in held or []}
     errors, seen = [], set()
     for i, m in enumerate(memberships):
+        if _same(m) in kept:
+            if m.department in seen:
+                errors.append(
+                    FieldError(path=f"/memberships/{i}", message=f"{m.department} is listed twice")
+                )
+            seen.add(m.department)
+            continue
         if m.region is not None and m.region not in keys:  # issue 256
             message = (
                 f"{m.region} isn't a region in the published release"
@@ -217,6 +233,11 @@ def membership_errors(
     return errors
 
 
+def _same(m: Membership) -> tuple[str, int, str, str | None]:
+    """What makes a membership unchanged: its department, level, scope and region."""
+    return (m.department, m.level, m.scope, m.region)
+
+
 async def regions_of_release(conn: AsyncConnection) -> list[Region]:
     """Issue 256: the active release's regions; none unless the client set them."""
     release = await releases.active_release(conn)
@@ -224,8 +245,21 @@ async def regions_of_release(conn: AsyncConnection) -> list[Region]:
     return [Region.model_validate(r) for r in org]
 
 
+async def _held(conn: AsyncConnection, user_id: UUID) -> list[Membership]:
+    rows = await conn.execute(
+        text("select department, level, scope, region from app.memberships where user_id = :id"),
+        {"id": user_id},
+    )
+    return [Membership(**r) for r in rows.mappings()]
+
+
 async def _set_memberships(conn: AsyncConnection, user_id: UUID, ms: list[Membership]) -> None:
-    errors = membership_errors(await departments(conn), ms, await regions_of_release(conn))
+    """Replaces every membership. One the person holds may stay as it is though the live release
+    retired it (issue 333): it keeps its Operaton groups (`users.sync_user` mirrors every
+    membership), so open tasks of sites still on an older release stay theirs."""
+    errors = membership_errors(
+        await departments(conn), ms, await regions_of_release(conn), await _held(conn, user_id)
+    )
     if errors:
         raise UnprocessableContent("Some memberships are not valid", errors=errors)
     await conn.execute(text("delete from app.memberships where user_id = :id"), {"id": user_id})
