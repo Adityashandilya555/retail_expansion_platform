@@ -4799,6 +4799,16 @@ def _fit(result: Result) -> Result:
     return result
 
 
+def _named(doc: Doc, a: BaseModel) -> BaseModel:
+    """`a` with the task it names given by its name, for the change chip a person reads ("Outcomes
+    of Activate store", not of `ma_activate`)."""
+    ids = {k: v for k in ("task_id", "task") if isinstance(v := getattr(a, k, None), str)}
+    if not ids:
+        return a
+    names = {t["id"]: t["name"] for _, t in _tasks(doc, steps=True) if t.get("name")}
+    return a.model_copy(update={k: names[v] for k, v in ids.items() if v in names})
+
+
 async def call(
     ctx: ClientContext,
     author: UUID,
@@ -4833,12 +4843,11 @@ async def _call(
             return await tool.act(ctx, author, a)
         if tool.read is not None:
             return await tool.read(ctx, a)
-        summary = tool.summary(a)
-        if tool.explain is not None:
-            # the draft as it is now; apply_change refuses it if another is there by then
-            doc, _ = await _draft(ctx)
-            if found := tool.explain(doc, a):
-                summary = f"{summary} ({found})"
+        # the draft as it is now; apply_change refuses it if another is there by then
+        doc, _ = await _draft(ctx)
+        summary = tool.summary(_named(doc, a))
+        if tool.explain is not None and (found := tool.explain(doc, a)):
+            summary = f"{summary} ({found})"
         note = await tool.check(ctx, a) if tool.check else ""
         if ctx.working is not None:
             change = await ctx.working.apply(
