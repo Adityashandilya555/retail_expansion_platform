@@ -31,6 +31,28 @@ const FILTERS = [
   { value: "deactivated", label: "Deactivated" },
 ];
 
+/** #332: in no department of the live release, or in one a release retired ("Needs a department"). */
+export function needsDepartment(user: UserOut): boolean {
+  return Boolean(user.unassigned) || user.memberships.some((m) => m.retired);
+}
+
+/** A membership as saved: the `retired` flag is the API's reading, never sent back. */
+const asSaved = ({ department, level, scope, region }: Membership): Membership => ({ department, level, scope, region });
+
+/** The people column's flags (#332): the badge and the release that last moved them. */
+function MoveFlags({ user }: { user: UserOut }) {
+  return (
+    <>
+      {needsDepartment(user) && <StatusPill tone="warning">Needs a department</StatusPill>}
+      {user.moved_in != null && (
+        <Text size="xs" c="dimmed">
+          Moved by release v{user.moved_in}
+        </Text>
+      )}
+    </>
+  );
+}
+
 export async function must<T>(call: Promise<{ data?: T; error?: Problem }>): Promise<T> {
   const { data, error } = await call;
   if (data === undefined) throw new Error(error?.detail ?? "Request failed");
@@ -196,7 +218,8 @@ function EditPerson({
   onInvited: () => void;
   onDone: () => void;
 }) {
-  const [memberships, setMemberships] = useState(user.memberships);
+  const [memberships, setMemberships] = useState<Membership[]>(() => user.memberships.map(asSaved));
+  const retired = user.memberships.filter((m) => m.retired);
   const [manager, setManager] = useState<string | null>(user.reports_to ?? null);
   const managers = people.filter((p) => p.id !== user.id && (p.status !== "deactivated" || p.id === user.reports_to)).map((p) => ({ value: p.id, label: p.name }));
   const [roles, setRoles] = useState(user.roles);
@@ -245,6 +268,19 @@ function EditPerson({
         <StatusPill tone={STATUS[user.status][0]}>{STATUS[user.status][1]}</StatusPill>
       </Group>
       {sent && <SentLink invite={sent} />}
+      {needsDepartment(user) && (
+        <Alert color={TONE_COLORS.warning} title="Needs a department">
+          {retired.length > 0
+            ? `${retired.map((m) => `${departments.find((d) => d.key === m.department)?.name ?? m.department} L${m.level}`).join(", ")} isn't in the live release. `
+            : "They're in no department yet. "}
+          Give them their department and level below, then save.
+        </Alert>
+      )}
+      {user.moved_in != null && (
+        <Text size="sm" c="dimmed">
+          Moved by release v{user.moved_in}
+        </Text>
+      )}
       <MembershipsInput departments={departments} regions={regions} value={memberships} onChange={setMemberships} errors={errors} />
       <Select
         label="Manager"
@@ -373,7 +409,12 @@ export function People({ selfId }: { selfId: string }) {
           {
             key: "memberships",
             header: "Department and level",
-            render: (u) => u.memberships.map((m) => `${names.get(m.department) ?? m.department} L${m.level}`).join(", ") || "—",
+            render: (u) => (
+              <Stack gap={4} align="flex-start">
+                <span>{u.memberships.map((m) => `${names.get(m.department) ?? m.department} L${m.level}`).join(", ") || "—"}</span>
+                <MoveFlags user={u} />
+              </Stack>
+            ),
           },
           ...(regions.length > 0
             ? [

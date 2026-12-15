@@ -1,6 +1,6 @@
 // The Publish dialog (#43, S2-09): what changes against the live release, the owner's migration decisions (#66),
 // what must be fixed first, then the confirm. Publishing itself is S1-08b's endpoint; it checks the draft again, so
-// a check that couldn't run here doesn't block it.
+// a check that couldn't run here doesn't block it. Who the draft's org moves take where is listed before Publish (#332).
 import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
@@ -13,6 +13,7 @@ type KeyChanges = components["schemas"]["KeyChanges"];
 type FieldDecisionOut = components["schemas"]["FieldDecisionOut"];
 type Choice = NonNullable<FieldDecisionOut["choice"]>;
 type EngineMessage = components["schemas"]["EngineMessage"];
+type MovesOut = components["schemas"]["OrgMovesOut"];
 
 function keyed(label: string, changes: KeyChanges): string[] {
   const parts = (["added", "changed", "removed"] as const)
@@ -32,6 +33,17 @@ export function summary(diff: DraftDiff): string[] {
     ...(diff.theme ? [`Theme: ${diff.theme.live ?? "none"} → ${diff.theme.draft ?? "none"}`] : []),
     ...(diff.accent ? [`Accent: ${diff.accent.live ?? "none"} → ${diff.accent.draft ?? "none"}`] : []),
   ];
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** One line per level the draft's org moves take somewhere (#332): who moves now and the open tasks that follow. */
+export function moveLines(found: MovesOut): string[] {
+  return found.moves.map((m) => {
+    const who = m.people ? count(m.people, "person", "people") : "Nobody now";
+    const tasks = m.tasks ? `; ${count(m.tasks, "open task follows", "open tasks follow")} them` : "";
+    return `${who}: ${m.from.name} → ${m.to.name}${tasks}`;
+  });
 }
 
 /** The owner's decisions the draft asks for (#66): a type change to confirm, and who a newly required field binds. */
@@ -129,6 +141,13 @@ export function PublishDialog({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/decisions", path)),
     enabled: opened,
   });
+  const moves = useQuery({
+    queryKey: ["org-moves", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/moves", path)),
+    enabled: opened,
+  });
+  const moved = moves.data ? moveLines(moves.data) : [];
+  const stuck = moves.data?.problems ?? [];
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   // why the client's engine refused the release (#213): owner-only, never shown in the client app
@@ -140,7 +159,8 @@ export function PublishDialog({
   const lines = diff.data ? summary(diff.data) : [];
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
-  const blocked = problems.isFetching || diff.isFetching || decisions.isFetching || (problems.data?.length ?? 0) > 0;
+  const blocked =
+    problems.isFetching || diff.isFetching || decisions.isFetching || moves.isFetching || (problems.data?.length ?? 0) > 0 || stuck.length > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
   const listed = (problems.data ?? []).filter((p) => !asked.has(p.path));
@@ -163,8 +183,9 @@ export function PublishDialog({
         setEngine(error?.engine ?? []);
         throw new Error(error?.detail ?? "Request failed");
       }
-      await Promise.all(["client", "diff", "draft", "decisions", "migration"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
-      if (done.created) notifyInfo("Published", `Release v${done.version} is live.`);
+      await Promise.all(["client", "diff", "draft", "decisions", "migration", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
+      if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
       else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
       if (done.warnings?.length) {
         setPublished({ version: done.version, created: done.created });
@@ -221,6 +242,33 @@ export function PublishDialog({
           ) : (
             <Text size="sm">{live ? `No changes since v${live}.` : "The draft is empty."}</Text>
           ))}
+
+        {moved.length > 0 && (
+          <Stack gap={4}>
+            <Text size="sm" fw={500}>
+              People who move on Publish
+            </Text>
+            <List size="sm" aria-label="People who move on Publish">
+              {moved.map((line) => (
+                <List.Item key={line}>{line}</List.Item>
+              ))}
+            </List>
+          </Stack>
+        )}
+        {stuck.length > 0 && (
+          <Notice tone="error" title="These org moves can't be applied">
+            <List size="sm" aria-label="Org moves that can't be applied">
+              {stuck.map((line) => (
+                <List.Item key={line}>{line}</List.Item>
+              ))}
+            </List>
+          </Notice>
+        )}
+        {moves.isError && (
+          <Notice tone="warning" title="Couldn't load who moves">
+            <Text size="sm">Publishing checks the org moves again.</Text>
+          </Notice>
+        )}
 
         {problems.isError && (
           <Notice tone="warning" title="Couldn't check the draft">

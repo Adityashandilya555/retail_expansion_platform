@@ -313,6 +313,12 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <ChangeRequests />
         ) : admin && path === ASSISTANTS ? (
           <Assistants client={me.data.client.slug} />
+        ) : me.data.access_pending && !admin && !me.data.preview ? (
+          // #332: a release moved their department away; signing in still works
+          <Alert title="Your access is being set up, ask your admin">
+            Your department or level changed in the latest release. Your admin gives you your new
+            place on People, and your pages and tasks appear here.
+          </Alert>
         ) : ui.isError ? (
           <Alert color="red" title="Couldn't load this workspace.">
             <Button mt="sm" variant="default" onClick={() => void ui.refetch()}>
