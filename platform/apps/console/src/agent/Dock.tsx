@@ -179,9 +179,11 @@ export function Dock({
   const [shown, setShown] = useState<number | null>(null); // the change whose patch is open
   const [confirming, setConfirming] = useState(false);
   const end = useRef<HTMLDivElement>(null);
+  // the newest message sits at the bottom: keep it in view as the chat grows and as the change
+  // summaries above it load or change height
   useEffect(() => {
     if (end.current) end.current.scrollTop = end.current.scrollHeight;
-  }, [chat, running]);
+  }, [chat, running, changes.data, draft.data, live.data]);
   const ids = { invalid: useId(), turning: useId(), unchecked: useId(), assistant: useId() };
 
   const add = (entry: Entry) => setChat((c) => ({ ...c, open: false, entries: [...c.entries, entry] }));
@@ -312,7 +314,7 @@ export function Dock({
   const unchecked = problems.isError ? reason(problems.error, OFFLINE) : null;
   const diff = changes.data?.find((c) => c.id === shown);
   // edits an outside assistant made over /mcp (#179, #181): logged as `mcp:<tool>`, undone like any other
-  const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20);
+  const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20).reverse(); // the API sends newest first; shown oldest first, like the chat
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   const turning = running !== null;
   // an empty draft (#40): nothing published, nothing changed; a configure session opens with the template picker
@@ -389,6 +391,29 @@ export function Dock({
       </Stack>
       <ScrollArea flex={1} mih={160} type="auto" scrollbars="y" px="md" viewportRef={end} viewportProps={{ tabIndex: 0, role: "region", "aria-label": "Conversation and changes" }}>
         <Stack gap="md" py="md">
+          {/* what the draft holds first, the conversation last: new messages land right above the composer, like any chat */}
+          {draft.data && live.data && (
+            <Suspense>
+              <Changes before={live.data.workflow} after={draft.data.workflow} since={`since v${live.data.version}`} view={view} onView={setView} />
+            </Suspense>
+          )}
+          {viaAssistant.length > 0 && (
+            <Stack gap={4}>
+              <Text size="sm" fw={600} id={ids.assistant}>
+                Via assistant
+              </Text>
+              <Group gap="xs" role="list" aria-labelledby={ids.assistant}>
+                {viaAssistant.map((c) => (
+                  <Group key={c.id} gap={4} role="listitem" maw="100%">
+                    {undone.has(c.id) && <StatusPill tone="queued">Undone</StatusPill>}
+                    <Button variant="light" size="compact-sm" {...WRAPS} onClick={() => setShown(c.id)}>
+                      {c.summary}
+                    </Button>
+                  </Group>
+                ))}
+              </Group>
+            </Stack>
+          )}
           <Stack gap="sm" role="log" aria-live="polite" aria-label="Chat">
             {chat.entries.length === 0 && <Text size="sm">Describe the client's process, or what to change; the agent edits the draft. Pick a step on the canvas to point at it.</Text>}
             {untouched && chat.entries.length === 0 && (templates.data?.length ?? 0) > 0 && (
@@ -415,28 +440,6 @@ export function Dock({
               <Loader size="xs" aria-hidden />
               <Text size="sm">{waiting ? WAITING : running ? `Running ${running}…` : "The agent is working…"}</Text>
             </Group>
-          )}
-          {draft.data && live.data && (
-            <Suspense>
-              <Changes before={live.data.workflow} after={draft.data.workflow} since={`since v${live.data.version}`} view={view} onView={setView} />
-            </Suspense>
-          )}
-          {viaAssistant.length > 0 && (
-            <Stack gap={4}>
-              <Text size="sm" fw={600} id={ids.assistant}>
-                Via assistant
-              </Text>
-              <Group gap="xs" role="list" aria-labelledby={ids.assistant}>
-                {viaAssistant.map((c) => (
-                  <Group key={c.id} gap={4} role="listitem" maw="100%">
-                    {undone.has(c.id) && <StatusPill tone="queued">Undone</StatusPill>}
-                    <Button variant="light" size="compact-sm" {...WRAPS} onClick={() => setShown(c.id)}>
-                      {c.summary}
-                    </Button>
-                  </Group>
-                ))}
-              </Group>
-            </Stack>
           )}
         </Stack>
       </ScrollArea>
