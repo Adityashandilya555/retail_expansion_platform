@@ -24,6 +24,8 @@
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
+   The release records the owner's "Move running sites" choice (`move_running`, issue 333): the
+   worker then moves the running sites of older releases to it (`migration.auto_move`).
 6. Mirror the people the moves moved into Operaton and apply the planned task changes; either
    failing is a warning, not a failed publish (the reconciler finishes both), and publishing
    again finishes the task changes too. People still in a department or level the release lacks
@@ -271,7 +273,10 @@ def _index_conflict_sql() -> str:
 
 
 async def publish(
-    ctx: ClientContext, platform: AsyncEngine, published_by: UUID | None
+    ctx: ClientContext,
+    platform: AsyncEngine,
+    published_by: UUID | None,
+    move_running: bool = False,
 ) -> PublishResult:
     slug = ctx.client.slug
     try:
@@ -333,6 +338,12 @@ async def publish(
                 row = await releases.activate(conn, row.version)
             await conn.execute(
                 text("update app.drafts set base_version = :v where id = 1"), {"v": row.version}
+            )
+            # issue 333: the worker moves the running sites to it (`migration.auto_move`); written
+            # on every publish, so publishing again unchecked (or with no body) stops it
+            await conn.execute(
+                text("update app.releases set move_running = :m where version = :v"),
+                {"m": move_running, "v": row.version},
             )
             # read on every publish, not only a new release: a retry after the control plane
             # failed still ships them (`ship` only touches approved requests)
@@ -426,6 +437,15 @@ async def _follow_moves(ctx: ClientContext, applied: org_moves.Applied) -> tuple
 # --- API: POST /owner/clients/{client_id}/publish ---------------------------------------------
 
 
+class PublishIn(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    move_running: bool = False
+    """Issue 333: move running sites of older releases to this release once it is live (the
+    worker moves those that move cleanly; the rest stay, listed under Running sites). No body
+    means false."""
+
+
 class PublishOut(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -445,14 +465,18 @@ routes = owner_router()
 
 
 @routes.post("/clients/{client_id}/publish")
-async def publish_client(client_id: UUID, owner: OwnerCtx, request: Request) -> PublishOut:
-    """Publish the client's draft as its next release (a person clicks Publish, never the agent)."""
+async def publish_client(
+    client_id: UUID, owner: OwnerCtx, request: Request, body: PublishIn | None = None
+) -> PublishOut:
+    """Publish the client's draft as its next release (a person clicks Publish, never the agent).
+    With `move_running`, running sites follow it (issue 333)."""
     platform = request.app.state.platform.engine()
     async with platform.connect() as conn:
         row = await get_client(conn, "id", client_id)
     if row is None:
         raise NotFound("No such client")
     ctx = await request.app.state.resolver.context(row)
-    result = await publish(ctx, platform, owner.owner_id)
+    move_running = body.move_running if body is not None else False
+    result = await publish(ctx, platform, owner.owner_id, move_running)
     forget_overview(request)  # the dashboard shows the new release
     return PublishOut(**result.__dict__)

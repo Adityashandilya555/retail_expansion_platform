@@ -1,6 +1,8 @@
 // Running sites on older releases (#66, blueprint §11): the impact screen, then the owner's confirmed move to the
 // active release. Nothing moves until the owner confirms; Operaton runs the move in batches, and this polls the move
-// until it finished (reading it records the cases that moved).
+// until it finished (reading it records the cases that moved). A release published with "Move running sites" has the
+// worker move them instead (issue 333): such a move has no owner ("Moved automatically on publish"). A moved site never
+// runs the new steps before the point it was at; they are listed per site with a "Reopen stage" repair.
 import { Button, Checkbox, Group, Menu, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
@@ -11,6 +13,7 @@ import { api, must } from "./session";
 type RunningOut = components["schemas"]["RunningOut"];
 type FromReleaseOut = components["schemas"]["FromReleaseOut"];
 type MoveOut = components["schemas"]["MoveOut"];
+type SkippedStepOut = components["schemas"]["SkippedStepOut"];
 
 /** One line for a move, as the owner reads it. */
 export function moveLine(m: MoveOut): string {
@@ -22,6 +25,22 @@ export function moveLine(m: MoveOut): string {
   }
   if (m.status === "failed") return `Move ${what} stopped: ${m.moved ?? 0} moved; Operaton kept the jobs it couldn't run`;
   return `Moved ${what}: ${m.moved ?? 0} on v${m.to_version} now`;
+}
+
+/** Who started a move: nobody for the worker's move on publish (issue 333). */
+export function startedBy(m: MoveOut): string | null {
+  return m.started_by ? null : m.status === "running" ? "Moving automatically on publish" : "Moved automatically on publish";
+}
+
+/** A site's skipped steps by stage, in flow order: one "Reopen stage" each (issue 333). */
+export function byStage(steps: SkippedStepOut[]): { stage: string; stageName: string; line: string }[] {
+  const out = new Map<string, { stage: string; stageName: string; names: string[] }>();
+  for (const s of steps) {
+    const found = out.get(s.stage) ?? { stage: s.stage, stageName: s.stage_name, names: [] };
+    found.names.push(s.name);
+    out.set(s.stage, found);
+  }
+  return [...out.values()].map((g) => ({ stage: g.stage, stageName: g.stageName, line: g.names.map((n) => `${n} (${g.stageName})`).join(", ") }));
 }
 
 type RepairAction = "move" | "skip" | "reopen";
@@ -117,6 +136,122 @@ function RepairSite({ clientId, code, label = "Repair", disabled = false }: { cl
   );
 }
 
+/** "Reopen stage" for a step a moved site skipped (issue 333), through the repair's preview → confirm. A running site
+ * goes back to the stage (`move`); a closed one is reopened at it (`reopen`, which refuses an open case). */
+function ReopenStage({ clientId, code, stage, stageName }: { clientId: string; code: string; stage: string; stageName: string }) {
+  const queries = useQueryClient();
+  const [opened, setOpened] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string | undefined>();
+  const path = { client_id: clientId, code };
+  const found = useQuery({
+    queryKey: ["repair-stages", clientId, code],
+    enabled: opened,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/stages", { params: { path } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't read this case's stages.");
+      return data;
+    },
+  });
+  const stages = found.data?.length ? found.data.map((st) => ({ value: st.key, label: st.name })) : [{ value: stage, label: stageName }];
+  const preview = useQuery({
+    queryKey: ["repair-reopen", clientId, code, stage],
+    enabled: opened,
+    retry: false,
+    queryFn: async () => {
+      for (const action of ["move", "reopen"] as const) {
+        const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/preview", { params: { path, query: { action, stage } } });
+        if (data) return { action, preview: data };
+        // a closed site can't be moved: reopen it at the stage instead
+        if (action === "move" && error?.detail?.startsWith("Only an open case")) continue;
+        throw new Error(error?.detail ?? "Couldn't check this repair.");
+      }
+      throw new Error("Couldn't check this repair.");
+    },
+  });
+  const close = () => {
+    setOpened(false);
+    setRefused(undefined);
+  };
+  async function send(reason: string) {
+    const action = preview.data?.action;
+    if (!action || sending) return;
+    setSending(true);
+    setRefused(undefined);
+    try {
+      const { data, error } = await api.POST("/owner/clients/{client_id}/cases/{code}/repair", { params: { path }, body: { action, stage, reason } });
+      if (!data) {
+        const message = error?.detail ?? "Couldn't reopen the stage.";
+        setRefused(message);
+        notifyError(message);
+        return;
+      }
+      notifyInfo("Reopened", `${code}: ${stageName} runs again.`);
+      close();
+      await queries.invalidateQueries({ queryKey: ["migration", clientId] });
+    } finally {
+      setSending(false);
+    }
+  }
+  return (
+    <>
+      <Button variant="default" size="compact-sm" aria-label={`Reopen ${stageName} for ${code}`} onClick={() => setOpened(true)}>
+        Reopen stage
+      </Button>
+      <RepairDialog
+        opened={opened}
+        onClose={close}
+        title={`Reopen ${stageName}: ${code}`}
+        stages={stages}
+        stage={stage}
+        onStage={() => undefined}
+        preview={preview.data?.preview}
+        previewLoading={preview.isFetching}
+        error={refused ?? (preview.isError ? preview.error.message : undefined)}
+        busy={sending}
+        onConfirm={(reason) => void send(reason)}
+      />
+    </>
+  );
+}
+
+/** The recent moves' sites that skipped new steps, each stage with "Reopen stage" (issue 333). Nothing reopens on its
+ * own. */
+function SkippedSteps({ clientId, moves }: { clientId: string; moves: MoveOut[] }) {
+  const sites = moves
+    .filter((m) => m.status !== "running")
+    .flatMap((m) => Object.entries(m.skipped ?? {}).map(([code, steps]) => ({ code, to: m.to_version, stages: byStage(steps) })))
+    .filter((s) => s.stages.length > 0);
+  if (sites.length === 0) return null;
+  return (
+    <Stack gap="xs">
+      <Title order={3} size="h4">
+        Steps moved sites skipped
+      </Title>
+      <Text size="sm">
+        These sites had passed the place of these new steps before they moved, so the steps don't run for them. Reopening the
+        stage runs it again; check what it cancels first.
+      </Text>
+      <Stack component="ul" gap="xs" m={0} p={0} style={{ listStyle: "none" }} aria-label="Skipped steps">
+        {sites.map((site) => (
+          <li key={`${site.to}/${site.code}`}>
+            <Text size="sm" fw={600}>
+              {site.code} (on v{site.to})
+            </Text>
+            {site.stages.map((g) => (
+              <Group key={g.stage} gap="xs" wrap="nowrap">
+                <Text size="sm">{g.line}</Text>
+                <ReopenStage clientId={clientId} code={site.code} stage={g.stage} stageName={g.stageName} />
+              </Group>
+            ))}
+          </li>
+        ))}
+      </Stack>
+    </Stack>
+  );
+}
+
 function FromRelease({ clientId, group, to, busy }: { clientId: string; group: FromReleaseOut; to: number; busy: boolean }) {
   const queries = useQueryClient();
   const movable = group.cases.filter((c) => c.moves).map((c) => c.code);
@@ -194,6 +329,9 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
                     {line}
                   </Text>
                 ))}
+                {(c.skipped ?? []).length > 0 && (
+                  <Text size="xs">{`Skips ${byStage(c.skipped ?? []).map((g) => g.line).join(", ")}: they don't run once it moves`}</Text>
+                )}
               </Stack>
             ),
           },
@@ -274,21 +412,29 @@ export function RunningSites({ clientId }: { clientId: string }) {
         </Button>
       </Group>
       <Text size="sm">
-        Running sites finish on the release they started on. Sites that move continue on the active release; the check below
-        says, per site, whether its stage and open steps are still in it.
+        Running sites finish on the release they started on, unless the release was published with "Move running sites".
+        Sites that move continue on the active release; the check below says, per site, whether its stage and open steps
+        are still in it.
       </Text>
       <RepairByCode clientId={clientId} />
       {latest &&
         (latest.status === "failed" ? (
           <Notice tone="error" title="Last move stopped">
             <Text size="sm">{moveLine(latest)}</Text>
+            {startedBy(latest) && <Text size="sm">{startedBy(latest)}</Text>}
           </Notice>
         ) : (
           <Group gap="xs" role="status">
             <StatusPill tone={latest.status === "running" ? "open" : "done"}>{latest.status === "running" ? "Moving" : "Moved"}</StatusPill>
             <Text size="sm">{moveLine(latest)}</Text>
+            {startedBy(latest) && (
+              <Text size="sm" c="dimmed">
+                {startedBy(latest)}
+              </Text>
+            )}
           </Group>
         ))}
+      {moves.data && <SkippedSteps clientId={clientId} moves={moves.data} />}
       {impact.isError && (
         <Notice tone="error" title="Couldn't check the running sites">
           <Text size="sm">{impact.error.message}</Text>

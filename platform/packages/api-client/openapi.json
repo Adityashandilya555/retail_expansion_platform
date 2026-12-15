@@ -5826,10 +5826,35 @@
             "description": "How many cases run on `to_version` now; null while running.",
             "title": "Moved"
           },
+          "skipped": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/SkippedStepOut"
+              },
+              "type": "array"
+            },
+            "default": {},
+            "description": "Case code \u2192 the steps of `to_version` it never reaches (issue 333); only the cases that\nskip any.",
+            "title": "Skipped",
+            "type": "object"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",
             "type": "string"
+          },
+          "started_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The owner who confirmed it; null: moved automatically on publish (issue 333).",
+            "title": "Started By"
           },
           "status": {
             "description": "`running` until every batch finished; `failed` when a batch has jobs Operaton gave up on\n(the cases it did move are recorded).",
@@ -6926,6 +6951,18 @@
         "title": "ProgressOut",
         "type": "object"
       },
+      "PublishIn": {
+        "properties": {
+          "move_running": {
+            "default": false,
+            "description": "Issue 333: move running sites of older releases to this release once it is live (the\nworker moves those that move cleanly; the rest stay, listed under Running sites). No body\nmeans false.",
+            "title": "Move Running",
+            "type": "boolean"
+          }
+        },
+        "title": "PublishIn",
+        "type": "object"
+      },
       "PublishOut": {
         "properties": {
           "created": {
@@ -7993,6 +8030,15 @@
             "title": "Problems",
             "type": "array"
           },
+          "skipped": {
+            "default": [],
+            "description": "Steps of the active release it would never reach once moved (issue 333): new steps in a\nstage it finished, or earlier in the stage it is in.",
+            "items": {
+              "$ref": "#/components/schemas/SkippedStepOut"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
           "stages": {
             "description": "The stages it is in now.",
             "items": {
@@ -8271,6 +8317,37 @@
           "why"
         ],
         "title": "Skipped",
+        "type": "object"
+      },
+      "SkippedStepOut": {
+        "description": "A step of the active release a moved case never reaches (issue 333): it passed the step's\nplace before the move. Reopening the stage (a repair) runs it.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "description": "The stage's key, as a repair takes it.",
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_name": {
+            "title": "Stage Name",
+            "type": "string"
+          },
+          "task": {
+            "description": "The step's id.",
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "stage_name",
+          "task",
+          "name"
+        ],
+        "title": "SkippedStepOut",
         "type": "object"
       },
       "StageDates": {
@@ -17807,7 +17884,7 @@
     },
     "/owner/clients/{client_id}/publish": {
       "post": {
-        "description": "Publish the client's draft as its next release (a person clicks Publish, never the agent).",
+        "description": "Publish the client's draft as its next release (a person clicks Publish, never the agent).\nWith `move_running`, running sites follow it (issue 333).",
         "operationId": "publish_client_owner_clients__client_id__publish_post",
         "parameters": [
           {
@@ -17821,6 +17898,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PublishIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

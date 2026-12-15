@@ -1,6 +1,8 @@
 // The Publish dialog (#43, S2-09): what changes against the live release, the owner's migration decisions (#66),
 // what must be fixed first, then the confirm. Publishing itself is S1-08b's endpoint; it checks the draft again, so
 // a check that couldn't run here doesn't block it. Who the draft's org moves take where is listed before Publish (#332).
+// "Move running sites to this release" (issue 333, checked by default) has the worker move the running sites that move
+// cleanly once the release is live; the rest stay on their release, listed under Running sites.
 import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
@@ -14,6 +16,7 @@ type FieldDecisionOut = components["schemas"]["FieldDecisionOut"];
 type Choice = NonNullable<FieldDecisionOut["choice"]>;
 type EngineMessage = components["schemas"]["EngineMessage"];
 type MovesOut = components["schemas"]["OrgMovesOut"];
+type ClientOverview = components["schemas"]["ClientOverview"];
 
 function keyed(label: string, changes: KeyChanges): string[] {
   const parts = (["added", "changed", "removed"] as const)
@@ -36,6 +39,18 @@ export function summary(diff: DraftDiff): string[] {
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The client's running sites, from the dashboard's overview (issue 333); null when it doesn't know. */
+export function runningSites(overview: ClientOverview[] | undefined, clientId: string): number | null {
+  const flows = (Array.isArray(overview) ? overview : []).find((c) => c.id === clientId)?.cases_in_progress;
+  return flows ? flows.reduce((n, f) => n + f.count, 0) : null;
+}
+
+/** The note under "Move running sites to this release": the exact result is the move itself (plans need the release). */
+export function moveNote(running: number | null): string {
+  const rest = "any that can't move stay on their release and are listed under Running sites";
+  return running === null ? `Running sites that move cleanly follow it; ${rest}.` : `${count(running, "running site", "running sites")}; ${rest}.`;
+}
 
 /** One line per level the draft's org moves take somewhere (#332): who moves now and the open tasks that follow. */
 export function moveLines(found: MovesOut): string[] {
@@ -146,6 +161,13 @@ export function PublishDialog({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/moves", path)),
     enabled: opened,
   });
+  // the dashboard's numbers (cached there): how many sites run now, on any release
+  const overview = useQuery({
+    queryKey: ["clients", "overview"],
+    queryFn: () => must(api.GET("/owner/clients/overview")),
+    enabled: opened && next > 1,
+  });
+  const [moveRunning, setMoveRunning] = useState(true);
   const moved = moves.data ? moveLines(moves.data) : [];
   const stuck = moves.data?.problems ?? [];
   const [busy, setBusy] = useState(false);
@@ -166,6 +188,7 @@ export function PublishDialog({
   const listed = (problems.data ?? []).filter((p) => !asked.has(p.path));
 
   function close() {
+    setMoveRunning(true);
     setFailed(null);
     setEngine([]);
     setWarnings([]);
@@ -178,12 +201,15 @@ export function PublishDialog({
     setFailed(null);
     setEngine([]);
     try {
-      const { data: done, error } = await api.POST("/owner/clients/{client_id}/publish", path);
+      const body = { move_running: live > 0 && moveRunning };
+      const { data: done, error } = await api.POST("/owner/clients/{client_id}/publish", { ...path, body });
       if (done === undefined) {
         setEngine(error?.engine ?? []);
         throw new Error(error?.detail ?? "Request failed");
       }
-      await Promise.all(["client", "diff", "draft", "decisions", "migration", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      await Promise.all(
+        ["client", "diff", "draft", "decisions", "migration", "moves", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
+      );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
       else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
@@ -222,9 +248,17 @@ export function PublishDialog({
     <Modal opened={opened} onClose={close} title={`Publish v${next}?`}>
       <Stack>
         <Text size="sm">The draft is compiled and deployed to {clientName}'s own Operaton as release v{next}.</Text>
+        {live > 0 ? (
+          <Checkbox
+            label="Move running sites to this release"
+            description={moveNote(runningSites(overview.data, clientId))}
+            checked={moveRunning}
+            onChange={(e) => setMoveRunning(e.currentTarget.checked)}
+          />
+        ) : null}
         <Text size="sm">
-          Running sites stay on their release; new sites start on v{next}. Running sites can be moved to it afterwards, under
-          Running sites.
+          New sites start on v{next}.{" "}
+          {live > 0 && !moveRunning ? "Running sites stay on their release; they can be moved to it afterwards, under Running sites." : null}
         </Text>
 
         {diff.isError && (

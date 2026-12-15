@@ -8,15 +8,20 @@ screen lists the site as moving cleanly, with the one field it will be asked for
 it, Operaton's batches run, and the site's open step then shows v2's form.
 """
 
+import asyncio
 import json
 import time
+from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from zm_api import migration
+
 from .test_publish import vault_sql
 from .test_publish_flow import V1_LABEL, V2_LABEL, Site, draft, env, site  # noqa: F401 (fixtures)
+from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
 
 pytestmark = pytest.mark.integration
@@ -122,3 +127,162 @@ def test_a_running_site_moves_to_the_newest_release_after_the_owners_decisions(
     form = site_details(s, old["code"])["form"]["schema"]
     assert form["properties"]["carpet_area"]["title"] == V2_LABEL
     assert owner(s, "GET", "/migration").json()["releases"] == []
+
+
+# --- issue 333: running sites follow a publish ---------------------------------------------------
+
+
+def worker_pass(s: Site) -> Counter[str]:
+    """What the worker's reconcile pass does about moves: record the running one, then, with
+    none running, `auto_move`."""
+
+    async def go() -> Counter[str]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(s.slug)
+            if await migration.settle(ctx):
+                return Counter(move_running=1)
+            return await migration.auto_move(ctx)
+
+    return asyncio.run(go())
+
+
+def passes_until_done(s: Site, limit: float = 120) -> list[Counter[str]]:
+    """Worker passes until one finds nothing more to move (`auto_move_done`)."""
+    seen: list[Counter[str]] = []
+    deadline = time.monotonic() + limit
+    while not seen or not seen[-1]["auto_move_done"]:
+        assert time.monotonic() < deadline, seen
+        seen.append(worker_pass(s))
+        if seen[-1]["move_running"]:
+            time.sleep(2)
+    return seen
+
+
+def wait_for_operaton(s: Site, limit: float = 120) -> None:
+    """Until Operaton ran every batch of the running move, without recording it: what happens
+    between two of the worker's passes, a minute apart (RECONCILE_EVERY)."""
+    (raw,) = vault_sql("pilot", "select batches from app.case_migrations where status = 'running'")[
+        0
+    ]
+    pending = [migration.Batch(**b) for b in raw]
+    deadline = time.monotonic() + limit
+
+    async def poll() -> list[migration.Batch]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(s.slug)
+            return [await migration._poll(ctx.operaton, b) for b in pending]
+
+    while not all(b.finished for b in pending):
+        assert time.monotonic() < deadline, pending
+        time.sleep(1)
+        pending = asyncio.run(poll())
+
+
+def publish_with(s: Site, body: dict[str, Any] | None) -> dict[str, Any]:
+    response = owner(s, "POST", "/publish", **({} if body is None else {"json": body}))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def release_of(code: str) -> int:
+    sql = "select release_version from app.cases where code = %s"
+    return vault_sql("pilot", sql, code)[0][0]
+
+
+def without_review_with_fire_noc(label: str) -> str:
+    """v2: BD qualification drops Review site draft and starts with a new Fire NOC upload."""
+    doc = json.loads(draft(label))
+    bd = doc["flows"][0]["stages"][0]
+    bd["tasks"] = [
+        {
+            "id": "bd_fire_noc",
+            "name": "Fire NOC upload",
+            "performer": {"department": "bd", "level": 1},
+        },
+        *[t for t in bd["tasks"] if t["id"] != "bd_review_draft"],
+    ]
+    return json.dumps(doc)
+
+
+def test_running_sites_follow_a_publish_with_the_box_checked(moving: Site) -> None:
+    """Three sites on v1, one still at Review site draft, which v2 drops: published with "Move
+    running sites", the other two are on v2 within the worker's passes, with v2's forms and the
+    new step before theirs listed as skipped; the third stays, listed with its problem."""
+    s = moving
+    assert s.publish()["version"] == 1
+    a, b, stuck = (s.start()["code"] for _ in range(3))
+    s.shortlist(a)
+    s.shortlist(b)
+
+    vault_sql(
+        "pilot",
+        "update app.drafts set workflow = %s::jsonb",
+        without_review_with_fire_noc(V2_LABEL),
+    )
+    assert publish_with(s, {"move_running": True})["version"] == 2
+    assert vault_sql(
+        "pilot", "select version, move_running from app.releases order by version"
+    ) == [
+        (1, False),
+        (2, True),
+    ]
+    # pass 1 starts the move; Operaton runs it before pass 2, which records it and finds
+    # nothing more to move: both sites are on v2 within two passes
+    assert worker_pass(s) == Counter(auto_moving=2)
+    wait_for_operaton(s)
+    assert worker_pass(s) == Counter(auto_move_done=1)
+    assert (release_of(a), release_of(b), release_of(stuck)) == (2, 2, 1)
+    for moved in (a, b):
+        form = site_details(s, moved)["form"]["schema"]["properties"]["carpet_area"]
+        assert form["title"] == V2_LABEL, moved
+    assert vault_sql("pilot", "select move_running from app.releases where version = 2") == [
+        (False,)
+    ]
+
+    [move] = owner(s, "GET", "/migration/moves").json()
+    assert (move["from_version"], move["status"], move["moved"]) == (1, "done", 2)
+    assert move["started_by"] is None  # "Moved automatically on publish"
+    fire_noc = {
+        "stage": "bd_qualification",
+        "stage_name": "BD - Site qualification",
+        "task": "bd_fire_noc",
+        "name": "Fire NOC upload",
+    }
+    assert move["skipped"] == {a: [fire_noc], b: [fire_noc]}
+    stored = vault_sql("pilot", "select skipped from app.case_migrations")[0][0]
+    assert stored == move["skipped"]
+
+    [group] = owner(s, "GET", "/migration").json()["releases"]
+    [left] = group["cases"]
+    assert (left["code"], left["moves"]) == (stuck, False)
+    assert left["problems"] == ["Review site draft isn't in v2"]
+    assert worker_pass(s) == Counter()  # the flag is off: no impact computed
+
+
+def test_the_oldest_release_moves_first_and_no_body_moves_nothing(moving: Site) -> None:
+    """A publish with no body moves nothing; v3 published with the box checked moves v1's site
+    first, then v2's, one move at a time, then stops."""
+    s = moving
+    assert s.publish()["version"] == 1
+    on_v1 = s.start()["code"]
+    s.shortlist(on_v1)
+
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", draft(V2_LABEL))
+    assert publish_with(s, None)["version"] == 2
+    assert worker_pass(s) == Counter()
+    assert release_of(on_v1) == 1
+    on_v2 = s.start()["code"]
+    s.shortlist(on_v2)
+
+    vault_sql(
+        "pilot", "update app.drafts set workflow = %s::jsonb", draft("Carpet area v3 (sq ft)")
+    )
+    assert publish_with(s, {"move_running": True})["version"] == 3
+    seen = passes_until_done(s)
+    assert [c for c in seen if c["auto_moving"]] == [Counter(auto_moving=1)] * 2
+    sql = "select from_version, to_version, started_by from app.case_migrations order by started_at"
+    assert vault_sql("pilot", sql) == [(1, 3, None), (2, 3, None)]
+    assert (release_of(on_v1), release_of(on_v2)) == (3, 3)
+    assert vault_sql("pilot", "select move_running from app.releases where version = 3") == [
+        (False,)
+    ]

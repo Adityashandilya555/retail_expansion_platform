@@ -241,11 +241,16 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     admin, leaver, heir = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     handed: list[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID]] = []
 
+    class Rows(list):  # type: ignore[type-arg]
+        def first(self) -> Any:
+            return (1,)
+
+        def scalar_one_or_none(self) -> Any:
+            return 1
+
     class Conn:
         async def execute(self, statement: Any, _params: Any = None) -> Any:
-            return SimpleNamespace(
-                scalars=lambda: [admin, leaver], first=lambda: (1,), scalar_one_or_none=lambda: 1
-            )
+            return Rows([(admin, True), (leaver, False)])  # (id, active client admin)
 
     class Db:
         @asynccontextmanager
@@ -397,3 +402,148 @@ def test_a_membership_without_a_region_serialises_exactly_as_before() -> None:
     assert plain.model_dump(mode="json") == {"department": "legal", "level": 1, "scope": "own"}
     west = Membership(department="legal", level=1, scope="own", region="west")
     assert west.model_dump(mode="json")["region"] == "west"
+
+
+# --- issue 333: retired memberships don't block reassigning someone ----------------------------
+
+
+def test_a_held_retired_membership_may_come_back_unchanged() -> None:
+    """Asha holds bd L1 and the live release has no bd: her row saves with bd unchanged and Legal
+    L1 added; bd at another level, or bd for someone who doesn't hold it, is still refused."""
+    bd = m("bd", 1)
+    assert membership_errors(ORG, [bd, m("legal", 1)], held=[bd]) == []
+    assert membership_errors(ORG, [m("legal", 1)], held=[bd]) == []  # dropped
+    (changed,) = membership_errors(ORG, [m("bd", 2)], held=[bd])
+    assert changed.message == "bd isn't a department in the published release"
+    (new,) = membership_errors(ORG, [bd])
+    assert (new.path, new.message) == (
+        "/memberships/0",
+        "bd isn't a department in the published release",
+    )
+    wider = Membership(department="bd", level=1, scope="all")  # a changed scope is a change
+    assert membership_errors(ORG, [wider], held=[bd])[0].path == "/memberships/0"
+    gone = m("legal", 3)  # a level the release dropped, held
+    assert membership_errors(ORG, [gone], held=[gone]) == []
+    (twice,) = membership_errors(ORG, [bd, m("bd", 2)], held=[bd])
+    assert (twice.path, twice.message) == (
+        "/memberships/1",
+        "bd isn't a department in the published release",
+    )
+    (again,) = membership_errors(ORG, [m("legal", 1), gone], held=[gone])
+    assert (again.path, again.message) == ("/memberships/1", "legal is listed twice")
+
+
+class _Memberships:
+    """The vault as `_set_memberships` uses it: the person's memberships, then the writes."""
+
+    def __init__(self, held: list[Membership]) -> None:
+        self.held = held
+        self.sql: list[str] = []
+
+    async def execute(self, statement: Any, params: Any = None) -> Any:
+        self.sql.append(str(statement))
+        rows = [x.model_dump() | {"region": x.region} for x in self.held]
+        return SimpleNamespace(mappings=lambda: rows)
+
+
+def test_set_memberships_keeps_or_drops_a_retired_one_and_refuses_a_new_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from zm_api import releases
+    from zm_api.errors import UnprocessableContent
+
+    workflow = {"org": {"departments": [d.model_dump() for d in ORG]}}
+
+    async def active(_conn: Any) -> Any:  # the live release: legal only
+        return SimpleNamespace(workflow=workflow)
+
+    monkeypatch.setattr(releases, "active_release", active)
+    uid, bd = uuid.uuid4(), m("bd", 1)
+    kept = _Memberships([bd])
+    asyncio.run(people._set_memberships(kept, uid, [bd, m("legal", 1)]))  # type: ignore[arg-type]
+    assert sum(s.startswith("insert into app.memberships") for s in kept.sql) == 2
+    dropped = _Memberships([bd])
+    asyncio.run(people._set_memberships(dropped, uid, [m("legal", 1)]))  # type: ignore[arg-type]
+    assert sum(s.startswith("insert into app.memberships") for s in dropped.sql) == 1
+    newly = _Memberships([])
+    with pytest.raises(UnprocessableContent) as e:
+        asyncio.run(people._set_memberships(newly, uid, [bd]))  # type: ignore[arg-type]
+    assert [x.path for x in e.value.errors or []] == ["/memberships/0"]
+    assert not any(s.startswith(("delete", "insert")) for s in newly.sql)  # nothing written
+
+
+def test_people_read_a_retired_membership_and_someone_left_with_none() -> None:
+    """`retired` per membership, `unassigned` when none is in the live release (the Unassigned
+    filter and "Not in the live release" read them)."""
+    workflow = {"org": {"departments": [d.model_dump() for d in ORG]}}
+
+    def person(*ms: Membership) -> people.UserOut:
+        return people.UserOut(
+            id=uuid.uuid4(),
+            email="asha@pilot.test",
+            name="Asha",
+            status="active",
+            is_client_admin=False,
+            memberships=[people.MembershipOut(**x.model_dump()) for x in ms],
+            roles=[],
+            created_at=datetime.now(UTC),
+        )
+
+    asha, ravi = people.placed(
+        [person(m("bd", 1), m("legal", 1)), person(m("bd", 1))], workflow, {}
+    )
+    assert [x.retired for x in asha.memberships] == [True, False] and not asha.unassigned
+    assert ravi.unassigned and ravi.memberships[0].retired
+
+
+def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on #343: publish's org moves lock the people they move in id order; deactivating
+    took the admins first and the person after, so the two could wait on each other. Now one
+    statement locks both, in id order; and the last active admin still can't be deactivated."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from zm_api.errors import Conflict
+
+    admin, leaver = uuid.uuid4(), uuid.uuid4()
+    sent: list[tuple[str, Any]] = []
+
+    class Rows(list):  # type: ignore[type-arg]
+        def first(self) -> Any:
+            return (1,)
+
+    class Conn:
+        def __init__(self, admins: list[uuid.UUID]) -> None:
+            self.admins = admins
+
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            sent.append((str(statement), params))
+            return Rows([(a, True) for a in self.admins] + [(leaver, False)])
+
+    def db(admins: list[uuid.UUID]) -> Any:
+        @asynccontextmanager
+        async def begin() -> Any:
+            yield Conn(admins)
+
+        return SimpleNamespace(begin=begin)
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return "done"
+
+    for name in ("sync_user", "_user"):
+        monkeypatch.setattr(people, name, nothing)
+    monkeypatch.setattr(people.delegation, "hand_over", nothing)
+    body = people.UserPatch(status="deactivated")
+    ctx: Any = SimpleNamespace(db=db([admin]))
+    assert asyncio.run(people.update_user(leaver, body, ctx, admin)) == "done"
+    lock, params = sent[0]
+    assert "or id = :id order by id for update" in lock and params == {"id": leaver}
+    assert not any("for update" in sql for sql, _ in sent[1:])  # nothing locked after it
+
+    alone: Any = SimpleNamespace(db=db([leaver]))  # the leaver is the only admin left
+    with pytest.raises(Conflict, match="keep an active client admin"):
+        asyncio.run(people.update_user(leaver, body, alone, admin))
