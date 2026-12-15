@@ -252,6 +252,17 @@ async def apply(
     if not levels:
         return Applied()
     depts = sorted({d for d, _ in levels})
+    # the people a move touches, locked in one order before their memberships are read (People
+    # edits lock the person's row first too): a People edit that commits meanwhile is waited
+    # for and read, never overwritten by an older copy
+    await conn.execute(
+        text(
+            "select id from app.users where id in"
+            " (select user_id from app.memberships where department = any(:d))"
+            " order by id for update"
+        ),
+        {"d": depts},
+    )
     found = await conn.execute(
         text(
             "select user_id, department, level, scope, region from app.memberships"
@@ -309,6 +320,20 @@ async def open_tasks(ctx: ClientContext, groups: Sequence[str]) -> list[Doc]:
     return await ctx.operaton.all_tasks(query)
 
 
+def _candidates(links: Iterable[Doc]) -> set[str]:
+    return {x["groupId"] for x in links if x.get("groupId") and x.get("type") == "candidate"}
+
+
+def pending_groups(
+    groups: Iterable[str], plans: Iterable[tuple[Sequence[str], Sequence[str]]]
+) -> set[str]:
+    """A task's candidate groups once the plans not yet applied to it are, in release order."""
+    out = set(groups)
+    for add, remove in plans:
+        out = (out | set(add)) - set(remove)
+    return out
+
+
 async def _plan_tasks(
     ctx: ClientContext,
     conn: AsyncConnection,
@@ -316,10 +341,27 @@ async def _plan_tasks(
     levels: Mapping[Place, Place],
     regions: Sequence[str],
 ) -> int:
+    """Plan release `version`'s group changes from each task's groups as they will be once the
+    earlier releases' unfinished plans are applied (`finish` applies them in release order): a
+    task v2 still has to move from Audit to Compliance follows v3's Compliance → Legal too."""
+    rows = await conn.execute(
+        text(
+            "select task_id, add_groups, remove_groups from app.task_group_moves"
+            " where done_at is null and release_version < :v order by release_version"
+        ),
+        {"v": version},
+    )
+    earlier: dict[str, list[tuple[Sequence[str], Sequence[str]]]] = defaultdict(list)
+    for task_id, add, remove in rows:
+        earlier[task_id].append((add, remove))
+    ids = {t["id"] for t in await open_tasks(ctx, from_groups(levels, regions))} | set(earlier)
     planned = 0
-    for task in await open_tasks(ctx, from_groups(levels, regions)):
-        links = await ctx.operaton.identity_links(task["id"])
-        groups = [x["groupId"] for x in links if x.get("groupId") and x.get("type") == "candidate"]
+    for task_id in sorted(ids):
+        try:
+            links = await ctx.operaton.identity_links(task_id)
+        except NotFound:
+            continue  # done or deleted since: nothing to move
+        groups = pending_groups(_candidates(links), earlier.get(task_id, ()))
         add, remove = plan_task(groups, levels)
         if not add and not remove:
             continue
@@ -328,17 +370,34 @@ async def _plan_tasks(
                 "insert into app.task_group_moves (release_version, task_id, add_groups,"
                 " remove_groups) values (:v, :t, :a, :r) on conflict do nothing"
             ),
-            {"v": version, "t": task["id"], "a": add, "r": remove},
+            {"v": version, "t": task_id, "a": add, "r": remove},
         )
         planned += 1
     return planned
 
 
+FINISH_LOCK = "zm_task_group_moves"
+"""One `finish` at a time per client (a publish and the reconciler): Operaton inserts a link on
+every add, so two runs that both read a group as missing would add it twice."""
+
+
 async def finish(ctx: ClientContext) -> Counter[str]:
-    """Apply every planned group change not yet done, each read before it's written: run again
-    (a retried publish, the reconciler) it adds and removes nothing twice. A task gone since is
-    done; an engine error leaves the rest for the next run. Counts `tasks_moved` and
-    `task_move_failed`."""
+    """Apply every planned group change not yet done, in release order, each read before it's
+    written: run again (a retried publish, the reconciler) it adds and removes nothing twice. Runs
+    one at a time per client (`FINISH_LOCK`); a run that finds another going leaves the work to it.
+    A task gone since is done; an engine error leaves it, and the task's later plans, for the next
+    run. Counts `tasks_moved` and `task_move_failed`."""
+    counts: Counter[str] = Counter()
+    async with ctx.db.begin() as lock:  # held until this transaction ends, an error included
+        held = await lock.scalar(
+            text("select pg_try_advisory_xact_lock(hashtext(:k))"), {"k": FINISH_LOCK}
+        )
+        if held:
+            await _finish(ctx, counts)
+    return counts
+
+
+async def _finish(ctx: ClientContext, counts: Counter[str]) -> None:
     async with ctx.db.connect() as conn:
         rows = (
             await conn.execute(
@@ -349,8 +408,10 @@ async def finish(ctx: ClientContext) -> Counter[str]:
                 )
             )
         ).all()
-    counts: Counter[str] = Counter()
+    stuck: set[str] = set()  # a task whose earlier plan failed waits with its later ones
     for version, task_id, add, remove in rows:
+        if task_id in stuck:
+            continue
         try:
             await move_task(ctx, task_id, add, remove)
         except NotFound:
@@ -358,6 +419,7 @@ async def finish(ctx: ClientContext) -> Counter[str]:
         except (OperatonError, OSError):
             _log.exception("moving task %s failed", task_id, extra={"client": ctx.client.slug})
             counts["task_move_failed"] += 1
+            stuck.add(task_id)
             continue
         async with ctx.db.begin() as conn:
             await conn.execute(
@@ -368,15 +430,13 @@ async def finish(ctx: ClientContext) -> Counter[str]:
                 {"v": version, "t": task_id},
             )
         counts["tasks_moved"] += 1
-    return counts
 
 
 async def move_task(
     ctx: ClientContext, task_id: str, add: Sequence[str], remove: Sequence[str]
 ) -> None:
     """Add, then remove, a task's candidate groups: the moved people can always reach it."""
-    links = await ctx.operaton.identity_links(task_id)
-    have = {x["groupId"] for x in links if x.get("groupId") and x.get("type") == "candidate"}
+    have = _candidates(await ctx.operaton.identity_links(task_id))
     for group in add:
         if group not in have:
             await ctx.operaton.add_candidate_group(task_id, group)

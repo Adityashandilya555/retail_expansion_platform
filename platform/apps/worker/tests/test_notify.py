@@ -411,6 +411,15 @@ def test_task_assigned_dedupes_across_overlapping_watermarks() -> None:
     assert db.cursors["task_assigned"] == NOW + timedelta(minutes=1)
 
 
+def test_a_task_outside_any_process_is_skipped() -> None:
+    db = Db()
+    engine = Engine()
+    standalone = hist_task("s1", assignee=BEN, rootProcessInstanceId=None, processInstanceId=None)
+    engine.tasks = [standalone, hist_task(assignee=BEN)]
+    cycle(db, engine)
+    assert db.kinds() == ["task_assigned"] and db.events[0]["dedupe"] == "task_assigned:t1"
+
+
 def test_in_app_due_soon_notifies_without_mail() -> None:
     rule = [{"on": "due_soon", "to": "initiator", "channel": "in_app"}]
     db = Db(workflow(notify=rule))
