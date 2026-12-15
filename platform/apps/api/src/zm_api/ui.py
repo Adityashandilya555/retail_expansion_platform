@@ -233,7 +233,8 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
     publishing it now would make them, for the role. 401 once the user is deactivated."""
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
-        return visible_ui(ctx.client.name, view.release, view.levels, slug=ctx.client.slug)
+        groups = view.person.groups
+        return visible_ui(ctx.client.name, view.release, view.levels, groups, slug=ctx.client.slug)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
         release = await releases.active_release(conn)

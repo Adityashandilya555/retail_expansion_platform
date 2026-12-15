@@ -134,6 +134,10 @@ class Preview:
     initiator: bool = False
     """"Initiator only" (S3-42): someone who only starts cases and follows the ones they started;
     `department` and `level` become the first flow's starter group (`zm_api.preview`)."""
+    region: str | None = None
+    """The membership's region (issue 256): a key of the release's `org.regions`."""
+    role: str | None = None
+    """A key of the release's `org.roles` the persona holds; none: they hold no role."""
 
 
 @dataclass(frozen=True)
@@ -357,8 +361,12 @@ def viewer(request: Request) -> UUID | Preview:
 
 PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release")
 """What the preview studio (S3-42) switches a preview by, on any read."""
-PREVIEW_AS = re.compile(r"^(?:(initiator)|([a-z][a-z0-9_]{0,39}):([1-9][0-9]?))$")
-"""`X-Preview-As`: `initiator`, or a department key and a level."""
+PREVIEW_AS = re.compile(
+    r"^(?:(initiator)|([a-z][a-z0-9_]{0,39}):([1-9][0-9]?)"
+    r"(?:@([a-z][a-z0-9]{0,29}))?(?:\+([a-z][a-z0-9_]{0,39}))?)$"
+)
+"""`X-Preview-As`: `initiator`, or a department key and a level, then a region (`@west`) and a
+role (`+cfo`) when the persona has them, e.g. `legal:2@west+legal_head`."""
 
 
 def _studio(request: Request, default: Preview) -> Preview:
@@ -369,11 +377,14 @@ def _studio(request: Request, default: Preview) -> Preview:
     if asked:
         match = PREVIEW_AS.match(asked)
         if match is None:
-            raise UnprocessableContent("X-Preview-As is `initiator` or `<department>:<level>`")
+            raise UnprocessableContent(
+                "X-Preview-As is `initiator` or `<department>:<level>[@<region>][+<role>]`"
+            )
         if match[1]:
             found = replace(found, initiator=True)
         else:
-            found = Preview(match[2], int(match[3]), f"{match[2]} L{match[3]}")
+            label = f"{match[2]} L{match[3]}"
+            found = Preview(match[2], int(match[3]), label, region=match[4], role=match[5])
     seed = request.headers.get("x-preview-seed", "0")
     if not seed.isdigit() or len(seed) > 6:
         raise UnprocessableContent("X-Preview-Seed is a number from 0 to 999999")
