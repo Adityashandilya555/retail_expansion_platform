@@ -144,6 +144,29 @@ test("text streams into a polite live region, and each chip appears when its edi
   expect(calls.filter((c) => c === `GET ${CLIENT}/draft/validate`).length).toBeGreaterThan(1); // each change re-validates
 });
 
+test("like any chat, a new message and its reply land at the bottom and stay in view", async () => {
+  const turn = sse();
+  dockApi({ [`POST ${AGENT}/${CID}/messages`]: () => turn.response() }, () => [change(1, NOC, { tool: "mcp:add_document_slot", conversation_id: null })]);
+  const user = renderDock();
+  const region = screen.getByRole("region", { name: "Conversation and changes" });
+  let height = 400;
+  Object.defineProperty(region, "scrollHeight", { configurable: true, get: () => height });
+  const via = await screen.findByRole("list", { name: "Via assistant" });
+
+  height = 900;
+  await say(user, "Add a Fire NOC upload");
+  const mine = await log().findByText("Add a Fire NOC upload");
+  expect(via.compareDocumentPosition(mine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // below the changes, not above them
+  await waitFor(() => expect(region.scrollTop).toBe(900));
+
+  height = 1300;
+  turn.send("text_delta", { text: "Adding the upload." });
+  expect(await log().findByText("Adding the upload.")).toBeDefined();
+  await waitFor(() => expect(region.scrollTop).toBe(1300)); // the reply scrolls into view too
+  turn.send("done", { usage: USAGE });
+  turn.end();
+});
+
 test("retry drops the text its call streamed, and an event split across chunks still arrives", async () => {
   const turn = sse();
   dockApi({ [`POST ${AGENT}/${CID}/messages`]: () => turn.response() });
@@ -740,7 +763,10 @@ test("edits made over MCP show as via assistant, open their diff, and undo like 
   );
   const user = renderDock();
   const via = await screen.findByRole("list", { name: "Via assistant" });
-  expect(within(via).getAllByRole("button").map((b) => b.textContent)).toEqual([L2, NOC]); // newest first; the theme isn't one
+  expect(within(via).getAllByRole("button").map((b) => b.textContent)).toEqual([NOC, L2]); // oldest first, like the chat; the theme isn't one
+  // the conversation comes last, right above the composer: a new message lands at the bottom, like any chat
+  const chat = screen.getByRole("log", { name: "Chat" });
+  expect(via.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await user.click(within(via).getByRole("button", { name: NOC }));
   expect(await screen.findByRole("dialog", { name: `Via assistant: ${NOC}` })).toBeDefined();
   await user.keyboard("{Escape}");
