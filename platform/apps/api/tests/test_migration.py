@@ -158,6 +158,26 @@ def passes_until_done(s: Site, limit: float = 120) -> list[Counter[str]]:
     return seen
 
 
+def wait_for_operaton(s: Site, limit: float = 120) -> None:
+    """Until Operaton ran every batch of the running move, without recording it: what happens
+    between two of the worker's passes, a minute apart (RECONCILE_EVERY)."""
+    (raw,) = vault_sql("pilot", "select batches from app.case_migrations where status = 'running'")[
+        0
+    ]
+    pending = [migration.Batch(**b) for b in raw]
+    deadline = time.monotonic() + limit
+
+    async def poll() -> list[migration.Batch]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(s.slug)
+            return [await migration._poll(ctx.operaton, b) for b in pending]
+
+    while not all(b.finished for b in pending):
+        assert time.monotonic() < deadline, pending
+        time.sleep(1)
+        pending = asyncio.run(poll())
+
+
 def publish_with(s: Site, body: dict[str, Any] | None) -> dict[str, Any]:
     response = owner(s, "POST", "/publish", **({} if body is None else {"json": body}))
     assert response.status_code == 200, response.text
@@ -206,10 +226,15 @@ def test_running_sites_follow_a_publish_with_the_box_checked(moving: Site) -> No
         (1, False),
         (2, True),
     ]
-    seen = passes_until_done(s)
-    assert seen[0] == Counter(auto_moving=2)
+    # pass 1 starts the move; Operaton runs it before pass 2, which records it and finds
+    # nothing more to move: both sites are on v2 within two passes
+    assert worker_pass(s) == Counter(auto_moving=2)
+    wait_for_operaton(s)
+    assert worker_pass(s) == Counter(auto_move_done=1)
     assert (release_of(a), release_of(b), release_of(stuck)) == (2, 2, 1)
-    assert site_details(s, a)["form"]["schema"]["properties"]["carpet_area"]["title"] == V2_LABEL
+    for moved in (a, b):
+        form = site_details(s, moved)["form"]["schema"]["properties"]["carpet_area"]
+        assert form["title"] == V2_LABEL, moved
     assert vault_sql("pilot", "select move_running from app.releases where version = 2") == [
         (False,)
     ]
