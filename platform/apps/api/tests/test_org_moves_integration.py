@@ -129,7 +129,8 @@ def test_publishing_org_moves_moves_people_and_their_open_tasks_once(
 
     v2, again, retried = asyncio.run(go())
     assert (v2.version, v2.created) == (2, True)
-    assert v2.moved.people == 2 and v2.moved.unplaced == 0
+    # the pilot vault holds other tests' people as well: count only this test's
+    assert v2.moved.people >= 2 and v2.moved.unplaced == 0
     users = world["users"]
     assert memberships(users["asha"]) == [("legal", 1)]
     assert memberships(users["ravi"]) == [("pe", 2)]  # the higher level of the two
@@ -138,7 +139,7 @@ def test_publishing_org_moves_moves_people_and_their_open_tasks_once(
         "pilot",
         "select u.name, m.from_department, m.from_level, m.to_department, m.to_level"
         " from app.membership_moves m join app.users u on u.id = m.user_id"
-        " where m.release_version = 2 order by 1, 2",
+        " where m.release_version = 2 and u.email like '%%@moves.test' order by 1, 2",
     )
     assert moves == [
         ("Asha", "legal", 2, "legal", 1),
@@ -159,7 +160,11 @@ def test_publishing_org_moves_moves_people_and_their_open_tasks_once(
     # publishing again: no new version, nobody moves twice, no duplicate link
     assert (again.version, again.created) == (2, False) and again.moved.people == 0
     assert retried["tasks_moved"] == 0
-    assert vault_sql("pilot", "select count(*) from app.membership_moves") == [(3,)]
+    assert vault_sql(
+        "pilot",
+        "select count(*) from app.membership_moves m join app.users u on u.id = m.user_id"
+        " where u.email like '%%@moves.test'",
+    ) == [(3,)]
     assert groups_of(tasks["legal_l2"]) == ["legal__L1"]
     assert memberships(users["asha"]) == [("legal", 1)]
 

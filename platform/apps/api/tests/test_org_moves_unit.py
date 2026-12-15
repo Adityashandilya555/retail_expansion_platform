@@ -154,10 +154,17 @@ class Result(list):
 
 
 class FakeConn:
-    def __init__(self, members: list[tuple[Any, ...]] = (), groups: list[tuple] = ()) -> None:
+    def __init__(
+        self, members: list[tuple[Any, ...]] = (), groups: list[tuple] = (), free: bool = True
+    ) -> None:
         self.members = list(members)
-        self.groups = list(groups)
+        self.groups = list(groups)  # (release_version, task_id, add, remove), none done yet
+        self.free = free  # whether `finish`'s lock is free
         self.sql: list[tuple[str, dict[str, Any]]] = []
+
+    async def scalar(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+        self.sql.append((str(stmt), params or {}))
+        return self.free
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(stmt)
@@ -167,6 +174,8 @@ class FakeConn:
         if sql.startswith("select user_id, department, level, scope, region"):
             touched = {r[0] for r in self.members if r[1] in params["d"]}
             return Result(sorted(r for r in self.members if r[0] in touched))
+        if sql.startswith("select task_id, add_groups, remove_groups from app.task_group_moves"):
+            return Result((t, a, r) for v, t, a, r in self.groups if v < params["v"])
         if "from app.task_group_moves where done_at is null" in sql:
             return Result(self.groups)
         return Result()
@@ -259,6 +268,34 @@ def test_apply_moves_the_memberships_records_them_and_plans_the_open_tasks() -> 
     assert engine.writes == []  # the engine changes only after the commit (`finish`)
 
 
+def test_apply_locks_the_people_it_moves_before_reading_their_memberships() -> None:
+    conn = FakeConn([(ASHA, "legal", 3, "own", None)])
+    asyncio.run(org_moves.apply(ctx_of(FakeEngine({})), conn, 7, DRAFT, LIVE))
+    sql = [s for s, _ in conn.sql]
+    lock = next(i for i, s in enumerate(sql) if s.startswith("select id from app.users"))
+    read = next(i for i, s in enumerate(sql) if s.startswith("select user_id, department, level"))
+    assert lock < read and sql[lock].endswith("order by id for update")
+    assert conn.sql[lock][1] == {"d": ["audit", "legal"]}
+
+
+def test_a_task_an_earlier_release_has_yet_to_move_follows_the_next_move_too() -> None:
+    # v2 planned Audit L1 → Compliance L1 for t9 and the engine refused; v3 moves Compliance into
+    # Legal: t9 is planned from where v2 leaves it, and `finish` applies v2's plan, then v3's
+    live = {"org": {"departments": [dept("compliance", 1), dept("legal", 1)]}}
+    draft = {"org": {"departments": [dept("legal", 1)], "moves": [move("compliance", "legal")]}}
+    conn = FakeConn(
+        [(ASHA, "compliance", 1, "own", None)],
+        groups=[(2, "t9", ["compliance__L1"], ["audit__L1"])],
+    )
+    engine = FakeEngine({"t9": ["audit__L1"], "t5": ["legal__L1"]})
+    asyncio.run(org_moves.apply(ctx_of(engine), conn, 3, draft, live))
+    planned = {p["t"]: (p["a"], p["r"]) for p in conn.ran("insert into app.task_group_moves")}
+    assert planned == {"t9": (["legal__L1"], ["compliance__L1"])}
+    assert org_moves.pending_groups(["audit__L1"], [(["compliance__L1"], ["audit__L1"])]) == {
+        "compliance__L1"
+    }
+
+
 def test_apply_with_nowhere_to_go_is_422_and_writes_nothing() -> None:
     conn = FakeConn([(ASHA, "audit", 3, "own", None)])
     with pytest.raises(UnprocessableContent, match="audit L3 has nowhere to go"):
@@ -295,6 +332,26 @@ def test_finish_moves_each_task_once_and_running_again_adds_nothing() -> None:
     asyncio.run(org_moves.move_task(ctx_of(engine), "t1", ["legal__L2"], ["legal__L3"]))
     assert engine.writes == []
     assert engine.links["t1"] == ["legal__L2"]
+
+
+def test_finish_runs_one_at_a_time_and_leaves_the_work_to_the_run_going() -> None:
+    engine = FakeEngine({"t1": ["legal__L3"]})
+    conn = FakeConn(groups=[(7, "t1", ["legal__L2"], ["legal__L3"])], free=False)
+    assert asyncio.run(org_moves.finish(ctx_of(engine, conn))) == Counter()
+    assert engine.writes == [] and conn.ran("update app.task_group_moves") == []
+    (lock,) = [s for s, _ in conn.sql if "advisory" in s]
+    assert "pg_try_advisory_xact_lock" in lock
+
+
+def test_a_failed_plan_holds_the_tasks_later_plans_for_the_next_run() -> None:
+    plan = [
+        (2, "t9", ["compliance__L1"], ["audit__L1"]),
+        (3, "t9", ["legal__L1"], ["compliance__L1"]),
+    ]
+    engine = FakeEngine({"t9": ["audit__L1"]}, down={"t9"})
+    conn = FakeConn(groups=plan)
+    assert asyncio.run(org_moves.finish(ctx_of(engine, conn))) == Counter(task_move_failed=1)
+    assert conn.ran("update app.task_group_moves") == []
 
 
 def test_a_task_someone_already_added_the_group_to_only_loses_the_old_one() -> None:
