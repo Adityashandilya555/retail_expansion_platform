@@ -2,8 +2,9 @@
 
 For each client it finishes task submissions stuck between Operaton and the client's database
 (`zm_api.tasks.reconcile`), mirrors again the people changes Operaton missed
-(`zm_api.users.resync`), emails its pending invites (S2-23, `zm_worker.invites`) and due-soon
-reminders (#219, `zm_worker.reminders`) after the working-day deadlines (issue 257,
+(`zm_api.users.resync`), moves the candidate groups of open tasks an org change left behind
+(#332, `zm_api.org_moves.finish`), emails its pending invites (S2-23, `zm_worker.invites`) and
+due-soon reminders (#219, `zm_worker.reminders`) after the working-day deadlines (issue 257,
 `zm_worker.working_days`), notifications from the engine's history and the outbox
 (#231, `zm_worker.notify`), then records a move of running cases Operaton
 finished (#66, `zm_api.migration.settle`). One
@@ -17,7 +18,7 @@ from collections import Counter
 
 import sentry_sdk
 
-from zm_api import migration, tasks, users
+from zm_api import migration, org_moves, tasks, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, working_days
@@ -43,6 +44,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     ctx = await resolver.context(row)
                     out[row.slug] = await tasks.reconcile(ctx, older_than=older_than)
                     out[row.slug] += await users.resync(ctx, older_than=older_than)
+                    # #332: a publish's task group moves the engine missed, read before written
+                    out[row.slug] += await org_moves.finish(ctx)
                     if mail is not None:
                         out[row.slug] += await invites.send(ctx, mail)
                     # issue 257: working-day deadlines first, so reminders read the real due

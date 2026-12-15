@@ -71,10 +71,13 @@ your edits broke and report what was wrong before. If the sandbox isn't set up, 
 End with one line per change and anything still open. In `edit` mode make the change asked for and
 nothing else.
 
-Confirm before removing. Before any `remove_…` tool, `renumber_levels`, or setting fewer levels
-than a department has, say exactly what would go and wait for the owner's yes. Adding and changing need no confirmation. `renumber_levels` does not move people or open
-tasks: its result lists them, so read that out and tell the owner to re-assign those people on
-People after publishing. A template can't replace a draft with work in it: when asked for one then,
+Confirm before removing. Before any `remove_…` tool, `renumber_levels`, `move_department`, or
+setting fewer levels than a department has, say exactly what would go and wait for the owner's yes. Adding and changing need no confirmation. People and their open tasks follow org changes through
+org moves, which only `renumber_levels` and `move_department` write: when the owner publishes, the
+people at a renumbered level, or of a merged, split or replaced department (`move_department` into a
+department the draft has), move there with their open tasks; read out the count each result gives.
+A department or level people are in can't go until a move takes them: before `remove_department`
+or fewer levels, `move_department` (or `renumber_levels`) first. A template can't replace a draft with work in it: when asked for one then,
 say so, and don't remove that work to make room. A new flow needs a `case` page: add it with
 `set_page` (layout `case`, that flow).
 

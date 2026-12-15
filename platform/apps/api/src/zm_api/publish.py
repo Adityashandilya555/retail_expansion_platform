@@ -16,18 +16,28 @@
    decisions are cleared once a new release carries them.
    Steps 1-4 run in one client-database transaction under a per-client advisory lock, so two
    publishes at once deploy and number their versions in the same order.
+   A new release that carries org moves (#332, `zm_api.org_moves`) moves the memberships they
+   name in the same transaction, records them, plans its open tasks' candidate-group changes and
+   clears the draft's moves. A draft whose only change is its moves is refused (409): the
+   deployment would be the existing release's, and moves go out with the org change they serve.
 5. Index it in `platform.releases` (idempotent, so a retried publish repairs a missing row), and
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
+6. Mirror the people the moves moved into Operaton and apply the planned task changes; either
+   failing is a warning, not a failed publish (the reconciler finishes both), and publishing
+   again finishes the task changes too. People still in a department or level the release lacks
+   are a warning (`moved.unplaced`).
 
 Operaton failing in steps 2-3 raises before anything is written (502); a database failure after
 the deploy is a 503, and publishing again completes it (the deploy is then a duplicate).
 """
 
 import json
+import logging
+from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -37,7 +47,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from zm_api import cr_review, decisions, drafts, releases, sandbox, versioning
+from zm_api import cr_review, decisions, drafts, org_moves, releases, sandbox, users, versioning
 from zm_api.clients import forget_overview
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import (
@@ -57,6 +67,25 @@ from zm_schema.semantics import roles_used
 
 RELEASE_RESOURCE = "zm-release.json"
 SOURCE = "zm-publish"
+NIL_OWNER = UUID(int=0)
+"""Logs the draft change that clears carried moves when no owner published (the CLI)."""
+ONLY_MOVES = (
+    "Only the org moves changed, so the release would be v{version} again: moves go out with the"
+    " org change they serve"
+)
+
+_log = logging.getLogger("zm_api.publish")
+
+
+class Moved(BaseModel):
+    """What the release's org moves did (#332)."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    people: int = 0
+    """People whose memberships this publish moved."""
+    unplaced: int = 0
+    """People still in a department or level the release lacks ("Needs a department")."""
 
 
 @dataclass(frozen=True)
@@ -69,6 +98,7 @@ class PublishResult:
     warnings: tuple[str, ...] = ()
     """Roles a flow uses that no active user holds, rule table rows no case reaches: the publish
     goes ahead."""
+    moved: Moved = field(default_factory=Moved)
 
 
 def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
@@ -210,10 +240,11 @@ async def _ensure_groups(ctx: ClientContext, release: Release) -> None:
             await ctx.operaton.update_group(group.id, group.name)
 
 
-async def _refuse_dropped_flows_with_open_cases(ctx: ClientContext, conn: Any, wf: Any) -> None:
+async def _refuse_dropped_flows_with_open_cases(
+    ctx: ClientContext, live: releases.ReleaseRow | None, wf: Any
+) -> None:
     """A flow the live release has and the draft dropped (remove_flow) can't ship while cases
     run on it: they'd have no flow, case page or KPIs. The edit's own check may be days old."""
-    live = await releases.active_release(conn)
     if live is None:
         return
     kept = {f.key for f in wf.flows}
@@ -257,7 +288,15 @@ async def publish(
             published = await releases.published_fields(conn)
             decided = await decisions.load(conn)
             wf, release = _compile(slug, draft, published, decided)
-            await _refuse_dropped_flows_with_open_cases(ctx, conn, wf)
+            live = await releases.active_release(conn)
+            await _refuse_dropped_flows_with_open_cases(ctx, live, wf)
+            moves = org_moves.moves_of(draft)
+            if moves and live is not None:  # before anything is deployed (#332)
+                problems = org_moves.problems(
+                    moves, live.workflow, draft, await org_moves.held_levels(conn)
+                )
+                if problems:
+                    raise UnprocessableContent(org_moves.REFUSED + "; ".join(problems))
             # the sandbox (#226) tries the release first: a refusal leaves no group or deployment;
             # a sandbox that is down or slow is skipped (fail_open), the engine below still refuses
             messages = await sandbox.check_release(slug, release, fail_open=True)
@@ -271,6 +310,7 @@ async def publish(
 
             row = await releases.release_by_deployment(conn, deployment_id)
             created = row is None
+            applied = org_moves.Applied()
             if row is None:
                 version = await releases.next_version(conn)
                 row = await releases.insert_release(
@@ -282,6 +322,13 @@ async def publish(
                     },
                 )
                 await decisions.clear(conn)  # the new release carries them (#66)
+                # #332: the release carries its moves; the people and their tasks follow now
+                applied = await org_moves.apply(
+                    ctx, conn, row.version, row.workflow, live.workflow if live else None
+                )
+                await _clear_moves(conn, draft, row.version, published_by)
+            elif moves:
+                raise Conflict(ONLY_MOVES.format(version=row.version))
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
             await conn.execute(
@@ -301,6 +348,7 @@ async def publish(
                 ).scalars()
             )
             warnings = role_warnings(wf, held) + rule_warnings(wf)
+            unplaced = await org_moves.unplaced(conn, row.workflow)
 
         async with platform.begin() as conn:
             await conn.execute(
@@ -317,7 +365,62 @@ async def publish(
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e
-    return PublishResult(row.version, row.deployment_id, created, row.sha256, warnings)
+    warnings += await _follow_moves(ctx, applied)
+    if unplaced:
+        warnings += (org_moves.unplaced_warning(unplaced, row.version),)
+    moved = Moved(people=len(applied.people), unplaced=len(unplaced))
+    return PublishResult(row.version, row.deployment_id, created, row.sha256, warnings, moved)
+
+
+async def _clear_moves(conn: Any, draft: Any, version: int, by: UUID | None) -> None:
+    """The next draft starts with no moves: the release just recorded carries them (#332). Logged
+    as a draft change whose undo restores nothing, so the people never move twice."""
+    found = org_moves.clear_patch(draft)
+    if found is None:
+        return
+    patch, undo = found
+    after = drafts._apply(draft, patch)
+    await drafts._log(
+        conn,
+        after,
+        {
+            "author_owner_id": by or NIL_OWNER,
+            "tool": "publish",
+            "patch": patch,
+            "inverse": undo,
+            "summary": f"Published v{version}: its org moves are done",
+        },
+    )
+
+
+async def _follow_moves(ctx: ClientContext, applied: org_moves.Applied) -> tuple[str, ...]:
+    """After the commit: mirror the moved people and apply every planned task change (this
+    publish's, and any a failed one left). Neither fails the publish: `unsynced_since` brings the
+    reconciler's resync, and the reconciler and publishing again finish the tasks."""
+    warnings: list[str] = []
+    failed = 0
+    for user_id in applied.people:
+        try:
+            await users.sync_user(ctx, user_id)
+        except Exception:  # engine down: the reconciler mirrors them later
+            _log.exception(
+                "mirroring moved user %s failed", user_id, extra={"client": ctx.client.slug}
+            )
+            failed += 1
+    if failed:
+        warnings.append(
+            f"{failed} moved people aren't in their new groups yet; this is retried shortly"
+        )
+    try:
+        counts = await org_moves.finish(ctx)
+    except (SQLAlchemyError, OSError):
+        _log.exception("moving open tasks failed", extra={"client": ctx.client.slug})
+        counts = Counter(task_move_failed=1)
+    if counts["task_move_failed"]:
+        warnings.append(
+            "Some open tasks haven't followed their people yet; publish again or wait for the retry"
+        )
+    return tuple(warnings)
 
 
 # --- API: POST /owner/clients/{client_id}/publish ---------------------------------------------
@@ -332,8 +435,10 @@ class PublishOut(BaseModel):
     """False when nothing changed since the last publish (no new version)."""
     sha256: str
     warnings: list[str] = []
-    """Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
-    Publish, never blocking."""
+    """Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org
+    moves left without a department; shown after Publish, never blocking."""
+    moved: Moved = Moved()
+    """What the release's org moves did (#332)."""
 
 
 routes = owner_router()

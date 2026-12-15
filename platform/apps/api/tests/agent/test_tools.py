@@ -1101,6 +1101,9 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 ]
 
 ARGS = {tool: sent(tool, args) for tool, args, *_ in EDITS + READS}
+ARGS |= {  # #332: it needs people or a live release; test_org_move_tools runs it
+    "move_department": sent("move_department", {"from": "pe", "to": "project", "levels": None}),
+}
 ARGS |= {  # edits that need a role the template doesn't have: test_add_update_remove_role runs them
     "update_role": sent(
         "update_role", {"role": "cfo", "name": "Chief Financial Officer", "department": None}
@@ -1375,6 +1378,7 @@ class FakeDb:
 
     def __init__(self) -> None:
         self.levels: list[int] = []  # the level of each membership of the department asked for
+        self.people: dict[str, list[int]] = {}  # #332: the same, per department, when set
 
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[None]:
@@ -1382,7 +1386,9 @@ class FakeDb:
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[SimpleNamespace]:
-        async def execute(*_: Any) -> list[tuple[int]]:
+        async def execute(_sql: Any = None, params: Any = None) -> list[tuple[int]]:
+            if self.people and isinstance(params, dict) and "d" in params:
+                return [(n,) for n in self.people.get(params["d"], [])]
             return [(n,) for n in self.levels]
 
         yield SimpleNamespace(execute=execute)
@@ -2432,7 +2438,7 @@ def test_renumber_levels_refuses_a_reorder_while_a_level_or_above_is_given(
     assert call(held, "renumber_levels", sent("renumber_levels", swap))["ok"]
 
 
-def test_renumber_levels_names_the_people_and_open_tasks_it_does_not_move(
+def test_renumber_levels_names_the_people_and_open_tasks_that_move_with_it(
     held: SimpleNamespace,
 ) -> None:
     held.ctx.db.levels = [1, 1, 2, 3]
@@ -2441,10 +2447,14 @@ def test_renumber_levels_names_the_people_and_open_tasks_it_does_not_move(
     result = call(held, "renumber_levels", sent("renumber_levels", swap))
     assert result["ok"], result
     assert (
-        "Not moved: 3 people at L1, L2 (re-assign them on People after publishing)"
-        in (result["summary"])
+        "Moved with their levels when the owner publishes: 3 people at L1, L2" in result["summary"]
     )
     assert "2 open tasks at L2" in result["summary"]
+    # #332: the people go with their levels, as org moves the publish applies
+    assert held.doc["org"]["moves"] == [
+        {"from": {"department": "legal", "level": 1}, "to": {"department": "legal", "level": 2}},
+        {"from": {"department": "legal", "level": 2}, "to": {"department": "legal", "level": 1}},
+    ]
 
 
 def test_set_show_and_set_performer_change_one_key(held: SimpleNamespace) -> None:

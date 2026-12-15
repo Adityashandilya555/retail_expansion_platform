@@ -15,6 +15,9 @@ sets their department levels and deactivates them. They can't change the flow, f
   applies on the person's next request.
 - Deactivating revokes the person's refresh tokens and drops their Operaton groups. The client's
   last active client admin can't be deactivated.
+- A membership whose department or level the live release lacks is `retired` (a release dropped
+  it without an org move, #332); someone with no live membership is `unassigned` ("Needs a
+  department"), and `moved_in` names the last release whose org moves moved them.
 """
 
 import secrets as token_bytes
@@ -27,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, delegation, releases, secrets
+from zm_api import approvals, delegation, org_moves, releases, secrets
 from zm_api.auth import Membership, _sha
 from zm_api.context import (
     ClientContext,
@@ -74,17 +77,31 @@ class UserPatch(BaseModel):
     """`active` reactivates (an invitee who never accepted goes back to `invited`)."""
 
 
+class MembershipOut(Membership):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    retired: bool = False
+    """The live release has no such department or level (#332): the person keeps its groups,
+    but it needs replacing."""
+
+
 class UserOut(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
     id: UUID
     email: str
     name: str
     status: Status
     is_client_admin: bool
-    memberships: list[Membership]
+    memberships: list[MembershipOut]
     roles: list[str]
     reports_to: UUID | None = None
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
+    unassigned: bool = False
+    """#332: a release is live and none of their memberships is in it ("Needs a department")."""
+    moved_in: int | None = None
+    """#332: the last release whose org moves moved them ("Moved by release vN"), or null."""
 
 
 class InviteOut(UserOut):
@@ -118,7 +135,42 @@ async def _users(conn: AsyncConnection, where: str, **params: object) -> list[Us
     rows = await conn.execute(
         text(f"{_USERS} where {where} and not u.is_system group by u.id order by u.name"), params
     )
-    return [UserOut(**r) for r in rows.mappings()]
+    found = [UserOut(**r) for r in rows.mappings()]
+    if not found:
+        return []
+    release = await releases.active_release(conn)
+    return placed(found, release.workflow if release else None, await org_moves.history(conn))
+
+
+def placed(people: list[UserOut], workflow: Any, moved: dict[UUID, int]) -> list[UserOut]:
+    """`people` with `retired`, `unassigned` and `moved_in` read against the live release's org
+    (`workflow`; none before the first publish: nothing is retired)."""
+    ladders = (
+        {d["key"]: {lv["n"] for lv in d["levels"]} for d in workflow["org"]["departments"]}
+        if workflow
+        else None
+    )
+    out = []
+    for person in people:
+        ms = [
+            m.model_copy(
+                update={
+                    "retired": ladders is not None and m.level not in ladders.get(m.department, ())
+                }
+            )
+            for m in person.memberships
+        ]
+        unassigned = ladders is not None and not any(not m.retired for m in ms)
+        out.append(
+            person.model_copy(
+                update={
+                    "memberships": ms,
+                    "unassigned": unassigned,
+                    "moved_in": moved.get(person.id),
+                }
+            )
+        )
+    return out
 
 
 async def _user(ctx: ClientContext, user_id: UUID) -> UserOut:

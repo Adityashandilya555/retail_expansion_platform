@@ -414,6 +414,21 @@ class OperatonClient:
         body = {"userId": user_id, "type": "candidate"}
         await self._call("add_candidate_user", "POST", path, json=body)
 
+    async def add_candidate_group(self, task_id: str, group_id: str) -> None:
+        """`POST /task/{id}/identity-links` (TaskResource.java:93-96 at v2.2.2): `group_id` may do
+        the task too. Each call inserts a link (TaskEntity.addIdentityLink), so callers read the
+        task's links first (#332)."""
+        path = f"task/{_id(task_id)}/identity-links"
+        body = {"groupId": group_id, "type": "candidate"}
+        await self._call("add_candidate_group", "POST", path, json=body)
+
+    async def delete_candidate_group(self, task_id: str, group_id: str) -> None:
+        """`POST /task/{id}/identity-links/delete` (TaskResource.java:98-101 at v2.2.2): removes
+        every candidate link to `group_id`; none is no error (TaskEntity.deleteIdentityLink)."""
+        path = f"task/{_id(task_id)}/identity-links/delete"
+        body = {"groupId": group_id, "type": "candidate"}
+        await self._call("delete_candidate_group", "POST", path, json=body)
+
     async def claim(self, task_id: str, user_id: str) -> None:
         await self._call("claim", "POST", f"task/{_id(task_id)}/claim", json={"userId": user_id})
 
