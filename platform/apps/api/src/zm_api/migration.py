@@ -730,10 +730,19 @@ def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, str]]]:
     return {r.code: [s.__dict__ for s in r.skipped] for r in running if r.skipped}
 
 
-async def start(ctx: ClientContext, from_version: int, codes: list[str], by: UUID | None) -> Move:
+async def start(
+    ctx: ClientContext,
+    from_version: int,
+    codes: list[str],
+    by: UUID | None,
+    *,
+    to_version: int | None = None,
+) -> Move:
     """Move `codes` (cases of `from_version`) to the active release: each must still move
     cleanly (409 otherwise, naming why), and no other move may be running (409). `by` is the
-    owner who confirmed it, or None for the worker's move on publish (`auto_move`)."""
+    owner who confirmed it, or None for the worker's move on publish (`auto_move`), which names
+    the release it moves to (`to_version`): 409 unless that release is still the active one and
+    still chosen to move running sites."""
     codes = sorted(set(codes))
     if not codes:
         raise Conflict("Pick at least one case to move")
@@ -743,11 +752,27 @@ async def start(ctx: ClientContext, from_version: int, codes: list[str], by: UUI
         await lock.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_migrate:{slug}"}
         )
+        if to_version is not None:
+            # the worker's move holds publish's lock too (taken after this one; publish never
+            # takes the move lock): no publish changes the active release or its choice until
+            # this move is recorded
+            await lock.execute(
+                text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_publish:{slug}"}
+            )
+            chosen = (
+                await lock.execute(
+                    text("select version from app.releases where active and move_running")
+                )
+            ).scalar_one_or_none()
+            if chosen != to_version:
+                raise Conflict(f"v{to_version} no longer moves running sites")
         if await settle(ctx):
             raise Conflict("A move is still running; wait for it to finish")
         found = await impact(ctx, from_version=from_version, codes=codes)
         if found.to_version is None or found.to_version == from_version:
             raise Conflict(f"v{from_version} is the active release: nothing to move")
+        if to_version is not None and found.to_version != to_version:
+            raise Conflict(f"v{to_version} is no longer the active release")
         running = {r.code: r for group in found.releases for r in group.cases}
         missing = [c for c in codes if c not in running]
         if missing:
@@ -897,7 +922,7 @@ async def auto_move(ctx: ClientContext) -> Counter[str]:
         if not clean:
             continue
         try:
-            move = await start(ctx, version, clean, None)
+            move = await start(ctx, version, clean, None, to_version=active)
         except Conflict:  # a move started or a case changed meanwhile: the next pass looks again
             return Counter(auto_move_waiting=1)
         return Counter(auto_moving=move.cases)
@@ -942,7 +967,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         rows = (
             await conn.execute(
                 text(
-                    "select c.id, c.process_instance_id from app.cases c"
+                    "select c.id, c.code, c.process_instance_id from app.cases c"
                     " join app.case_migrations m on c.id = any(m.case_ids) where m.id = :id"
                 ),
                 {"id": move.id},
@@ -952,6 +977,10 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     found = await ctx.operaton.process_instances([r.process_instance_id for r in rows])
     moved_instances = {i["id"] for i in found if i.get("definitionId") in targets}
     moved = [r.id for r in rows if r.process_instance_id in moved_instances]
+    codes = {r.code for r in rows if r.process_instance_id in moved_instances}
+    # only a case that moved skipped anything: one Operaton didn't move keeps its own steps
+    skipped = {code: [s.__dict__ for s in found] for code, found in move.skipped.items()}
+    skipped = {code: steps for code, steps in skipped.items() if code in codes}
     status: Status = "failed" if any(b.failed for b in batches) else "done"
     async with ctx.db.begin() as conn:
         if moved:
@@ -964,7 +993,8 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                 await conn.execute(
                     text(
                         "update app.case_migrations set status = :s, moved = :m,"
-                        " finished_at = now(), batches = cast(:b as jsonb)"
+                        " finished_at = now(), batches = cast(:b as jsonb),"
+                        " skipped = cast(:sk as jsonb)"
                         " where id = :id and status = 'running'"
                         f" returning {_MOVE_COLUMNS}"
                     ),
@@ -972,6 +1002,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                         "s": status,
                         "m": len(moved),
                         "b": json.dumps([b.__dict__ for b in batches]),
+                        "sk": json.dumps(skipped),
                         "id": move.id,
                     },
                 )

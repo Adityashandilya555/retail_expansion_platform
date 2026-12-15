@@ -4,6 +4,7 @@ and publish recording the owner's choice. `test_migration.py` runs the moves on 
 
 import asyncio
 import copy
+import json
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -272,9 +273,12 @@ def moving(
         groups = [migration.FromRelease(from_version, cases)] if cases else []
         return migration.Impact(to, groups)  # type: ignore[arg-type]
 
-    async def start(ctx: Any, version: int, codes: list[str], by: Any) -> Any:
+    async def start(
+        ctx: Any, version: int, codes: list[str], by: Any, *, to_version: Any = None
+    ) -> Any:
         if refuse:
             raise Conflict("A move is still running; wait for it to finish")
+        assert to_version == to  # the worker names the release it moves to
         started.append((version, codes, by))
         by_version[version] = [c for c in by_version[version] if c.code not in codes]
         return SimpleNamespace(cases=len(codes))
@@ -337,6 +341,139 @@ def test_a_publish_meanwhile_leaves_the_flag_to_its_own_release(
     vault = Vault(active=3, older=[1])
     assert asyncio.run(migration.auto_move(SimpleNamespace(db=vault))) == Counter()  # type: ignore[arg-type]
     assert started == [] and vault.active == 3
+
+
+class LockVault:
+    """`start`'s lock connection: the advisory locks it takes, and the release that moves
+    running sites now (None: a publish since chose not to)."""
+
+    def __init__(self, chosen: int | None) -> None:
+        self.chosen = chosen
+        self.locks: list[str] = []
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Rows:
+        sql = str(statement)
+        if "pg_advisory_xact_lock" in sql:
+            self.locks.append((params or {})["k"])
+            return Rows(None)
+        if "where active and move_running" in sql:
+            return Rows(self.chosen)
+        raise AssertionError(sql)
+
+    @asynccontextmanager
+    async def begin(self):  # noqa: ANN202
+        yield self
+
+
+@pytest.mark.parametrize("chosen", [None, 4])
+def test_the_workers_move_checks_its_release_under_publishs_lock(
+    monkeypatch: pytest.MonkeyPatch, chosen: int | None
+) -> None:
+    """v3 was chosen to move running sites; v4 is published (unchecked: None; checked: 4)
+    between `auto_move`'s look and `start`: nothing moves to v3, nor to v4 on v3's say."""
+
+    async def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("nothing is looked at once the choice is gone")
+
+    monkeypatch.setattr(migration, "settle", never)
+    monkeypatch.setattr(migration, "impact", never)
+    vault = LockVault(chosen)
+    ctx: Any = SimpleNamespace(db=vault, client=SimpleNamespace(slug="pilot-local"))
+    with pytest.raises(Conflict, match="v3 no longer moves running sites"):
+        asyncio.run(migration.start(ctx, 1, ["MX-1"], None, to_version=3))
+    assert vault.locks == ["zm_migrate:pilot-local", "zm_publish:pilot-local"]
+
+
+def test_an_owners_move_takes_only_the_move_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def busy(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(migration, "settle", busy)
+    vault = LockVault(None)
+    ctx: Any = SimpleNamespace(db=vault, client=SimpleNamespace(slug="pilot-local"))
+    with pytest.raises(Conflict, match="still running"):
+        asyncio.run(migration.start(ctx, 1, ["MX-1"], uuid.uuid4()))
+    assert vault.locks == ["zm_migrate:pilot-local"]
+
+
+class Mappings:
+    def __init__(self, row: Any) -> None:
+        self.row = row
+
+    def mappings(self) -> "Mappings":
+        return self
+
+    def one_or_none(self) -> Any:
+        return self.row
+
+    def all(self) -> Any:
+        return self.row
+
+
+class FinishingVault:
+    """`refresh` once Operaton finished: the move's cases, and the row it writes back."""
+
+    def __init__(self, cases: list[Any], row: dict[str, Any]) -> None:
+        self.cases, self.row = cases, row
+        self.written: dict[str, Any] = {}
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Mappings:
+        sql = str(statement)
+        if sql.startswith("select c.id, c.code, c.process_instance_id"):
+            return Mappings(self.cases)
+        if sql.startswith("update app.cases set release_version"):
+            return Mappings(None)
+        if sql.startswith("update app.case_migrations set status"):
+            self.written = dict(params or {})
+            return Mappings({**self.row, "status": "done", "skipped": json.loads(params["sk"])})
+        raise AssertionError(sql)
+
+    @asynccontextmanager
+    async def connect(self):  # noqa: ANN202
+        yield self
+
+    begin = connect
+
+
+def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = {"stage": "legal", "stage_name": "Legal", "task": "fire_noc", "name": "Fire NOC upload"}
+    row = {
+        "id": uuid.uuid4(),
+        "from_version": 1,
+        "to_version": 2,
+        "case_ids": [uuid.uuid4(), uuid.uuid4()],
+        "batches": [{"id": "b1", "process": "p", "total": 2, "completed": 2, "finished": True}],
+        "status": "running",
+        "moved": None,
+        "started_at": datetime.now(UTC),
+        "finished_at": None,
+        "started_by": None,
+        "skipped": {"MX-1": [step], "MX-2": [step]},
+    }
+    cases = [
+        SimpleNamespace(id=row["case_ids"][0], code="MX-1", process_instance_id="i1"),
+        SimpleNamespace(id=row["case_ids"][1], code="MX-2", process_instance_id="i2"),
+    ]
+
+    async def release_of(conn: Any, version: int) -> Any:
+        return SimpleNamespace(deployment_id="d2")
+
+    class Engine:
+        async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
+            return [{"id": "def-v2"}]
+
+        async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+            # MX-2's instance stayed on v1: Operaton didn't move it
+            return [{"id": "i1", "definitionId": "def-v2"}, {"id": "i2", "definitionId": "def-v1"}]
+
+    monkeypatch.setattr(migration, "_release", release_of)
+    vault = FinishingVault(cases, row)
+    ctx: Any = SimpleNamespace(db=vault, operaton=Engine())
+    done = asyncio.run(migration.refresh(ctx, migration._move(row)))
+    assert set(done.skipped) == {"MX-1"}
+    assert vault.written["m"] == 1
 
 
 # --- publish records the choice -----------------------------------------------------------------
