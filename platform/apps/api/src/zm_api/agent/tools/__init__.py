@@ -2793,7 +2793,7 @@ def _org_place(department: str, level: int | None = None) -> Doc:
 
 
 def _renumbered_moves(doc: Doc, key: str, move: dict[int, int]) -> list[Doc]:
-    """The draft's org moves after renumbering `key` by `move` (#332): the people at each live
+    """The draft's org moves after renumbering `key` by `move` (issue 332): the people at each live
     level of `key` go to its new number. A move into `key` follows the renumbering; one that
     comes back to where it started is dropped (nothing moves)."""
     moves = copy.deepcopy(doc["org"].get("moves", []))
@@ -2816,7 +2816,7 @@ def _renumbered_moves(doc: Doc, key: str, move: dict[int, int]) -> list[Doc]:
 
 
 def move_department(doc: Doc, a: DepartmentMove) -> Patch:
-    """Org moves for a merge, split or replacement (#332): the people of department `from` (the
+    """Org moves for a merge, split or replacement (issue 332): the people of department `from` (the
     live release's) go to `to` (the draft's) when the draft is published. Replaces any move the
     draft already has from `from`."""
     target = {lv["n"] for lv in _dept(doc, a.to)["levels"]}
@@ -3889,7 +3889,7 @@ def _moves_away(doc: Doc, key: str) -> Callable[[int], bool]:
 
 
 async def _renumber_note(ctx: ClientContext, a: Renumber) -> str:
-    """People and open tasks at the renumbered levels move with them at publish (#332, the org
+    """People and open tasks at the renumbered levels move with them at publish (issue 332, the org
     moves the edit writes): name them."""
     moved = sorted(m.from_n for m in a.mapping if m.from_n != m.to_n)
     if not moved:
@@ -3914,7 +3914,7 @@ async def _renumber_note(ctx: ClientContext, a: Renumber) -> str:
 
 
 async def _people_leave_department(ctx: ClientContext, a: DepartmentRef) -> str:
-    """#332: a department can't go while people are in it, unless an org move takes them."""
+    """Issue 332: a department can't go while people are in it, unless an org move takes them."""
     counts = await _people_at(ctx, a.key)
     if not counts:
         return ""
@@ -3931,7 +3931,7 @@ async def _people_leave_department(ctx: ClientContext, a: DepartmentRef) -> str:
 
 
 async def _people_on_removed_levels(ctx: ClientContext, a: Levels) -> str:
-    """#332: fewer levels can't drop one people hold, unless an org move takes them."""
+    """Issue 332: fewer levels can't drop one people hold, unless an org move takes them."""
     doc = (await _draft(ctx))[0]
     gone = range(len(a.levels) + 1, len(_dept(doc, a.department)["levels"]) + 1)
     if not gone:
@@ -3949,7 +3949,7 @@ async def _people_on_removed_levels(ctx: ClientContext, a: Levels) -> str:
 
 
 async def _department_move_note(ctx: ClientContext, a: DepartmentMove) -> str:
-    """#332: `from` names a department the live release has or someone still holds; without
+    """Issue 332: `from` names a department the live release has or someone still holds; without
     levels, each of its levels must exist in `to`. Says who moves."""
     counts = await _people_at(ctx, a.from_)
     async with ctx.db.connect() as conn:

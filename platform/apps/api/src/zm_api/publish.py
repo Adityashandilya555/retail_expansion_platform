@@ -16,7 +16,7 @@
    decisions are cleared once a new release carries them.
    Steps 1-4 run in one client-database transaction under a per-client advisory lock, so two
    publishes at once deploy and number their versions in the same order.
-   A new release that carries org moves (#332, `zm_api.org_moves`) moves the memberships they
+   A new release that carries org moves (issue 332, `zm_api.org_moves`) moves the memberships they
    name in the same transaction, records them, plans its open tasks' candidate-group changes and
    clears the draft's moves. A draft whose only change is its moves is refused (409): the
    deployment would be the existing release's, and moves go out with the org change they serve.
@@ -78,7 +78,7 @@ _log = logging.getLogger("zm_api.publish")
 
 
 class Moved(BaseModel):
-    """What the release's org moves did (#332)."""
+    """What the release's org moves did (issue 332)."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -291,7 +291,7 @@ async def publish(
             live = await releases.active_release(conn)
             await _refuse_dropped_flows_with_open_cases(ctx, live, wf)
             moves = org_moves.moves_of(draft)
-            if moves and live is not None:  # before anything is deployed (#332)
+            if moves and live is not None:  # before anything is deployed (issue 332)
                 problems = org_moves.problems(
                     moves, live.workflow, draft, await org_moves.held_levels(conn)
                 )
@@ -322,7 +322,7 @@ async def publish(
                     },
                 )
                 await decisions.clear(conn)  # the new release carries them (#66)
-                # #332: the release carries its moves; the people and their tasks follow now
+                # issue 332: the release carries its moves; the people and their tasks follow now
                 applied = await org_moves.apply(
                     ctx, conn, row.version, row.workflow, live.workflow if live else None
                 )
@@ -373,8 +373,8 @@ async def publish(
 
 
 async def _clear_moves(conn: Any, draft: Any, version: int, by: UUID | None) -> None:
-    """The next draft starts with no moves: the release just recorded carries them (#332). Logged
-    as a draft change whose undo restores nothing, so the people never move twice."""
+    """The next draft starts with no moves: the release just recorded carries them (issue 332).
+    Logged as a draft change whose undo restores nothing, so the people never move twice."""
     found = org_moves.clear_patch(draft)
     if found is None:
         return
@@ -438,7 +438,7 @@ class PublishOut(BaseModel):
     """Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org
     moves left without a department; shown after Publish, never blocking."""
     moved: Moved = Moved()
-    """What the release's org moves did (#332)."""
+    """What the release's org moves did (issue 332)."""
 
 
 routes = owner_router()

@@ -417,7 +417,7 @@ class OperatonClient:
     async def add_candidate_group(self, task_id: str, group_id: str) -> None:
         """`POST /task/{id}/identity-links` (TaskResource.java:93-96 at v2.2.2): `group_id` may do
         the task too. Each call inserts a link (TaskEntity.addIdentityLink), so callers read the
-        task's links first (#332)."""
+        task's links first (issue 332)."""
         path = f"task/{_id(task_id)}/identity-links"
         body = {"groupId": group_id, "type": "candidate"}
         await self._call("add_candidate_group", "POST", path, json=body)

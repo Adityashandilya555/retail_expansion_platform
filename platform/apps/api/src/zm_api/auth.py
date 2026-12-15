@@ -199,8 +199,8 @@ class Me(BaseModel):
     preview_as: PreviewStudioOut | None = None
     """Under a preview token: the persona, release and seed shown, and the personas (S3-42)."""
     access_pending: bool = False
-    """#332: a release is live and none of their memberships or roles is in it (a release dropped
-    their department): they can sign in, and the shell says their access is being set up."""
+    """Issue 332: a release is live and none of their memberships or roles is in it (a release
+    dropped their department): they can sign in, and the shell says their access is being set up."""
 
 
 def access_pending(workflow: Any, memberships: list[Membership], roles: list[str]) -> bool:

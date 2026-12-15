@@ -1,4 +1,4 @@
-"""Org moves (#332): when a release changes the org, people and their open tasks follow it.
+"""Org moves (issue 332): when a release changes the org, people and their open tasks follow it.
 
 A person's account isn't tied to a release; their membership (`app.memberships`: department key,
 level number, region) is. The draft's `org.moves` (written by the agent's `renumber_levels` and
@@ -427,28 +427,28 @@ def clear_patch(draft: Any) -> tuple[list[Doc], list[Doc]] | None:
 # --- API: GET /owner/clients/{client_id}/draft/moves ---------------------------------------------
 
 
-class PlaceOut(BaseModel):
+class OrgPlaceOut(BaseModel):
     department: str
     level: int
     name: str
     """`<department name> L<n>`, as the owner reads it."""
 
 
-class MoveOut(BaseModel):
+class OrgMoveOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    from_: PlaceOut = Field(alias="from")
-    to: PlaceOut
+    from_: OrgPlaceOut = Field(alias="from")
+    to: OrgPlaceOut
     people: int
     """People who hold the level now."""
     tasks: int
     """Open tasks waiting on its group."""
 
 
-class MovesOut(BaseModel):
+class OrgMovesOut(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
-    moves: list[MoveOut]
+    moves: list[OrgMoveOut]
     """One per level that moves, in the live release's order."""
     problems: list[str]
     """What stops the publish (a level with nowhere to go)."""
@@ -463,7 +463,7 @@ def _names(*workflows: Any) -> dict[str, str]:
     return out
 
 
-async def preview(ctx: ClientContext) -> MovesOut:
+async def preview(ctx: ClientContext) -> OrgMovesOut:
     """The draft's moves as the owner confirms them before Publish: per level that moves, the
     people at it now and the open tasks waiting on its groups."""
     async with ctx.db.connect() as conn:
@@ -473,7 +473,7 @@ async def preview(ctx: ClientContext) -> MovesOut:
         live = await releases.active_release(conn)
         moves = moves_of(draft)
         if not moves or live is None:
-            return MovesOut(moves=[], problems=[])
+            return OrgMovesOut(moves=[], problems=[])
         levels, stops = move_map(
             moves,
             _org(live.workflow).get("departments") or [],
@@ -494,8 +494,8 @@ async def preview(ctx: ClientContext) -> MovesOut:
     names = _names(draft, live.workflow)
     order = list(_ladders(_org(live.workflow).get("departments") or []))
 
-    def place(p: Place) -> PlaceOut:
-        return PlaceOut(department=p[0], level=p[1], name=f"{names.get(p[0], p[0])} L{p[1]}")
+    def place(p: Place) -> OrgPlaceOut:
+        return OrgPlaceOut(department=p[0], level=p[1], name=f"{names.get(p[0], p[0])} L{p[1]}")
 
     listed = sorted(
         levels, key=lambda p: (order.index(p[0]) if p[0] in order else len(order), p[0], p[1])
@@ -503,14 +503,16 @@ async def preview(ctx: ClientContext) -> MovesOut:
     out = []
     for p in listed:
         tasks = await open_tasks(ctx, from_groups({p: levels[p]}, regions))
-        out.append(MoveOut(from_=place(p), to=place(levels[p]), people=people[p], tasks=len(tasks)))
-    return MovesOut(moves=out, problems=stops)
+        out.append(
+            OrgMoveOut(from_=place(p), to=place(levels[p]), people=people[p], tasks=len(tasks))
+        )
+    return OrgMovesOut(moves=out, problems=stops)
 
 
 routes = owner_router()
 
 
 @routes.get(DRAFT + "/moves")
-async def draft_moves(client_id: UUID, ctx: OwnedClient) -> MovesOut:
-    """Who and what the draft's org moves take where when it is published (#332)."""
+async def draft_moves(client_id: UUID, ctx: OwnedClient) -> OrgMovesOut:
+    """Who and what the draft's org moves take where when it is published (issue 332)."""
     return await preview(ctx)

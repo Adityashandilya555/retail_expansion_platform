@@ -2626,7 +2626,7 @@ export interface paths {
         };
         /**
          * Draft Moves
-         * @description Who and what the draft's org moves take where when it is published (#332).
+         * @description Who and what the draft's org moves take where when it is published (issue 332).
          */
         get: operations["draft_moves_owner_clients__client_id__draft_moves_get"];
         put?: never;
@@ -5179,7 +5179,7 @@ export interface components {
             memberships: components["schemas"]["MembershipOut"][];
             /**
              * Moved In
-             * @description #332: the last release whose org moves moved them ("Moved by release vN"), or null.
+             * @description Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null.
              */
             moved_in?: number | null;
             /** Name */
@@ -5198,7 +5198,8 @@ export interface components {
             status: "invited" | "active" | "deactivated";
             /**
              * Unassigned
-             * @description #332: a release is live and none of their memberships is in it ("Needs a department").
+             * @description Issue 332: a release is live and none of their memberships is in it ("Needs a
+             *     department").
              * @default false
              */
             unassigned: boolean;
@@ -5447,7 +5448,7 @@ export interface components {
             region?: string | null;
             /**
              * Retired
-             * @description The live release has no such department or level (#332): the person keeps its groups,
+             * @description The live release has no such department or level (issue 332): the person keeps its groups,
              *     but it needs replacing.
              * @default false
              */
@@ -5483,9 +5484,44 @@ export interface components {
             /** From Version */
             from_version: number;
         };
+        /** MoveOut */
+        MoveOut: {
+            /** Batches */
+            batches: components["schemas"]["BatchOut"][];
+            /** Cases */
+            cases: number;
+            /** Finished At */
+            finished_at: string | null;
+            /** From Version */
+            from_version: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Moved
+             * @description How many cases run on `to_version` now; null while running.
+             */
+            moved: number | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @description `running` until every batch finished; `failed` when a batch has jobs Operaton gave up on
+             *     (the cases it did move are recorded).
+             * @enum {string}
+             */
+            status: "running" | "done" | "failed";
+            /** To Version */
+            to_version: number;
+        };
         /**
          * Moved
-         * @description What the release's org moves did (#332).
+         * @description What the release's org moves did (issue 332).
          */
         Moved: {
             /**
@@ -5500,19 +5536,6 @@ export interface components {
              * @default 0
              */
             unplaced: number;
-        };
-        /** MovesOut */
-        MovesOut: {
-            /**
-             * Moves
-             * @description One per level that moves, in the live release's order.
-             */
-            moves: components["schemas"]["zm_api__org_moves__MoveOut"][];
-            /**
-             * Problems
-             * @description What stops the publish (a level with nowhere to go).
-             */
-            problems: string[];
         };
         /** NavItem */
         NavItem: {
@@ -5637,6 +5660,37 @@ export interface components {
             name: string;
             /** Stage */
             stage: string | null;
+        };
+        /** OrgMoveOut */
+        OrgMoveOut: {
+            from: components["schemas"]["OrgPlaceOut"];
+            /** People */
+            people: number;
+            /** Tasks */
+            tasks: number;
+            to: components["schemas"]["OrgPlaceOut"];
+        };
+        /** OrgMovesOut */
+        OrgMovesOut: {
+            /**
+             * Moves
+             * @description One per level that moves, in the live release's order.
+             */
+            moves: components["schemas"]["OrgMoveOut"][];
+            /**
+             * Problems
+             * @description What stops the publish (a level with nowhere to go).
+             */
+            problems: string[];
+        };
+        /** OrgPlaceOut */
+        OrgPlaceOut: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Name */
+            name: string;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -5773,15 +5827,6 @@ export interface components {
             items: components["schemas"]["Pick"][];
             /** Next Cursor */
             next_cursor: string | null;
-        };
-        /** PlaceOut */
-        PlaceOut: {
-            /** Department */
-            department: string;
-            /** Level */
-            level: number;
-            /** Name */
-            name: string;
         };
         /**
          * Preferences
@@ -7052,7 +7097,7 @@ export interface components {
             memberships: components["schemas"]["MembershipOut"][];
             /**
              * Moved In
-             * @description #332: the last release whose org moves moved them ("Moved by release vN"), or null.
+             * @description Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null.
              */
             moved_in?: number | null;
             /** Name */
@@ -7071,7 +7116,8 @@ export interface components {
             status: "invited" | "active" | "deactivated";
             /**
              * Unassigned
-             * @description #332: a release is live and none of their memberships is in it ("Needs a department").
+             * @description Issue 332: a release is live and none of their memberships is in it ("Needs a
+             *     department").
              * @default false
              */
             unassigned: boolean;
@@ -7147,50 +7193,6 @@ export interface components {
             client_name: string;
             /** Theme */
             theme: string;
-        };
-        /** MoveOut */
-        zm_api__migration__MoveOut: {
-            /** Batches */
-            batches: components["schemas"]["BatchOut"][];
-            /** Cases */
-            cases: number;
-            /** Finished At */
-            finished_at: string | null;
-            /** From Version */
-            from_version: number;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Moved
-             * @description How many cases run on `to_version` now; null while running.
-             */
-            moved: number | null;
-            /**
-             * Started At
-             * Format: date-time
-             */
-            started_at: string;
-            /**
-             * Status
-             * @description `running` until every batch finished; `failed` when a batch has jobs Operaton gave up on
-             *     (the cases it did move are recorded).
-             * @enum {string}
-             */
-            status: "running" | "done" | "failed";
-            /** To Version */
-            to_version: number;
-        };
-        /** MoveOut */
-        zm_api__org_moves__MoveOut: {
-            from: components["schemas"]["PlaceOut"];
-            /** People */
-            people: number;
-            /** Tasks */
-            tasks: number;
-            to: components["schemas"]["PlaceOut"];
         };
     };
     responses: never;
@@ -11757,7 +11759,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MovesOut"];
+                    "application/json": components["schemas"]["OrgMovesOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -12053,7 +12055,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__migration__MoveOut"];
+                    "application/json": components["schemas"]["MoveOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -12086,7 +12088,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__migration__MoveOut"][];
+                    "application/json": components["schemas"]["MoveOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

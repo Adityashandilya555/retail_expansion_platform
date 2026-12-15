@@ -16,7 +16,7 @@ sets their department levels and deactivates them. They can't change the flow, f
 - Deactivating revokes the person's refresh tokens and drops their Operaton groups. The client's
   last active client admin can't be deactivated.
 - A membership whose department or level the live release lacks is `retired` (a release dropped
-  it without an org move, #332); someone with no live membership is `unassigned` ("Needs a
+  it without an org move, issue 332); someone with no live membership is `unassigned` ("Needs a
   department"), and `moved_in` names the last release whose org moves moved them.
 """
 
@@ -81,7 +81,7 @@ class MembershipOut(Membership):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     retired: bool = False
-    """The live release has no such department or level (#332): the person keeps its groups,
+    """The live release has no such department or level (issue 332): the person keeps its groups,
     but it needs replacing."""
 
 
@@ -99,9 +99,10 @@ class UserOut(BaseModel):
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
     unassigned: bool = False
-    """#332: a release is live and none of their memberships is in it ("Needs a department")."""
+    """Issue 332: a release is live and none of their memberships is in it ("Needs a
+    department")."""
     moved_in: int | None = None
-    """#332: the last release whose org moves moved them ("Moved by release vN"), or null."""
+    """Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null."""
 
 
 class InviteOut(UserOut):

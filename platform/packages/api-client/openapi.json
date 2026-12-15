@@ -5080,7 +5080,7 @@
                 "type": "null"
               }
             ],
-            "description": "#332: the last release whose org moves moved them (\"Moved by release vN\"), or null.",
+            "description": "Issue 332: the last release whose org moves moved them (\"Moved by release vN\"), or null.",
             "title": "Moved In"
           },
           "name": {
@@ -5118,7 +5118,7 @@
           },
           "unassigned": {
             "default": false,
-            "description": "#332: a release is live and none of their memberships is in it (\"Needs a department\").",
+            "description": "Issue 332: a release is live and none of their memberships is in it (\"Needs a\ndepartment\").",
             "title": "Unassigned",
             "type": "boolean"
           }
@@ -5674,7 +5674,7 @@
           },
           "retired": {
             "default": false,
-            "description": "The live release has no such department or level (#332): the person keeps its groups,\nbut it needs replacing.",
+            "description": "The live release has no such department or level (issue 332): the person keeps its groups,\nbut it needs replacing.",
             "title": "Retired",
             "type": "boolean"
           },
@@ -5768,8 +5768,88 @@
         "title": "MoveIn",
         "type": "object"
       },
+      "MoveOut": {
+        "properties": {
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/BatchOut"
+            },
+            "title": "Batches",
+            "type": "array"
+          },
+          "cases": {
+            "title": "Cases",
+            "type": "integer"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "from_version": {
+            "title": "From Version",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "moved": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many cases run on `to_version` now; null while running.",
+            "title": "Moved"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "description": "`running` until every batch finished; `failed` when a batch has jobs Operaton gave up on\n(the cases it did move are recorded).",
+            "enum": [
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_version": {
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "from_version",
+          "to_version",
+          "cases",
+          "status",
+          "batches",
+          "moved",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "MoveOut",
+        "type": "object"
+      },
       "Moved": {
-        "description": "What the release's org moves did (#332).",
+        "description": "What the release's org moves did (issue 332).",
         "properties": {
           "people": {
             "default": 0,
@@ -5785,32 +5865,6 @@
           }
         },
         "title": "Moved",
-        "type": "object"
-      },
-      "MovesOut": {
-        "properties": {
-          "moves": {
-            "description": "One per level that moves, in the live release's order.",
-            "items": {
-              "$ref": "#/components/schemas/zm_api__org_moves__MoveOut"
-            },
-            "title": "Moves",
-            "type": "array"
-          },
-          "problems": {
-            "description": "What stops the publish (a level with nowhere to go).",
-            "items": {
-              "type": "string"
-            },
-            "title": "Problems",
-            "type": "array"
-          }
-        },
-        "required": [
-          "moves",
-          "problems"
-        ],
-        "title": "MovesOut",
         "type": "object"
       },
       "NavItem": {
@@ -6095,6 +6149,81 @@
           "can_act"
         ],
         "title": "OpenTaskOut",
+        "type": "object"
+      },
+      "OrgMoveOut": {
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/OrgPlaceOut"
+          },
+          "people": {
+            "title": "People",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "to": {
+            "$ref": "#/components/schemas/OrgPlaceOut"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "people",
+          "tasks"
+        ],
+        "title": "OrgMoveOut",
+        "type": "object"
+      },
+      "OrgMovesOut": {
+        "properties": {
+          "moves": {
+            "description": "One per level that moves, in the live release's order.",
+            "items": {
+              "$ref": "#/components/schemas/OrgMoveOut"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "problems": {
+            "description": "What stops the publish (a level with nowhere to go).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "required": [
+          "moves",
+          "problems"
+        ],
+        "title": "OrgMovesOut",
+        "type": "object"
+      },
+      "OrgPlaceOut": {
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "department",
+          "level",
+          "name"
+        ],
+        "title": "OrgPlaceOut",
         "type": "object"
       },
       "OwnerLoginIn": {
@@ -6418,29 +6547,6 @@
           "next_cursor"
         ],
         "title": "Picks",
-        "type": "object"
-      },
-      "PlaceOut": {
-        "properties": {
-          "department": {
-            "title": "Department",
-            "type": "string"
-          },
-          "level": {
-            "title": "Level",
-            "type": "integer"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "department",
-          "level",
-          "name"
-        ],
-        "title": "PlaceOut",
         "type": "object"
       },
       "Preferences": {
@@ -9551,7 +9657,7 @@
                 "type": "null"
               }
             ],
-            "description": "#332: the last release whose org moves moved them (\"Moved by release vN\"), or null.",
+            "description": "Issue 332: the last release whose org moves moved them (\"Moved by release vN\"), or null.",
             "title": "Moved In"
           },
           "name": {
@@ -9589,7 +9695,7 @@
           },
           "unassigned": {
             "default": false,
-            "description": "#332: a release is live and none of their memberships is in it (\"Needs a department\").",
+            "description": "Issue 332: a release is live and none of their memberships is in it (\"Needs a\ndepartment\").",
             "title": "Unassigned",
             "type": "boolean"
           }
@@ -9872,112 +9978,6 @@
           "brand"
         ],
         "title": "WorkspaceOut",
-        "type": "object"
-      },
-      "zm_api__migration__MoveOut": {
-        "properties": {
-          "batches": {
-            "items": {
-              "$ref": "#/components/schemas/BatchOut"
-            },
-            "title": "Batches",
-            "type": "array"
-          },
-          "cases": {
-            "title": "Cases",
-            "type": "integer"
-          },
-          "finished_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Finished At"
-          },
-          "from_version": {
-            "title": "From Version",
-            "type": "integer"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "moved": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "How many cases run on `to_version` now; null while running.",
-            "title": "Moved"
-          },
-          "started_at": {
-            "format": "date-time",
-            "title": "Started At",
-            "type": "string"
-          },
-          "status": {
-            "description": "`running` until every batch finished; `failed` when a batch has jobs Operaton gave up on\n(the cases it did move are recorded).",
-            "enum": [
-              "running",
-              "done",
-              "failed"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "to_version": {
-            "title": "To Version",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "from_version",
-          "to_version",
-          "cases",
-          "status",
-          "batches",
-          "moved",
-          "started_at",
-          "finished_at"
-        ],
-        "title": "MoveOut",
-        "type": "object"
-      },
-      "zm_api__org_moves__MoveOut": {
-        "properties": {
-          "from": {
-            "$ref": "#/components/schemas/PlaceOut"
-          },
-          "people": {
-            "title": "People",
-            "type": "integer"
-          },
-          "tasks": {
-            "title": "Tasks",
-            "type": "integer"
-          },
-          "to": {
-            "$ref": "#/components/schemas/PlaceOut"
-          }
-        },
-        "required": [
-          "from",
-          "to",
-          "people",
-          "tasks"
-        ],
-        "title": "MoveOut",
         "type": "object"
       }
     }
@@ -17037,7 +17037,7 @@
     },
     "/owner/clients/{client_id}/draft/moves": {
       "get": {
-        "description": "Who and what the draft's org moves take where when it is published (#332).",
+        "description": "Who and what the draft's org moves take where when it is published (issue 332).",
         "operationId": "draft_moves_owner_clients__client_id__draft_moves_get",
         "parameters": [
           {
@@ -17056,7 +17056,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MovesOut"
+                  "$ref": "#/components/schemas/OrgMovesOut"
                 }
               }
             },
@@ -17546,7 +17546,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/zm_api__migration__MoveOut"
+                  "$ref": "#/components/schemas/MoveOut"
                 }
               }
             },
@@ -17603,7 +17603,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/zm_api__migration__MoveOut"
+                    "$ref": "#/components/schemas/MoveOut"
                   },
                   "title": "Response Get Moves Owner Clients  Client Id  Migration Moves Get",
                   "type": "array"
