@@ -476,6 +476,58 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     assert vault.written["m"] == 1
 
 
+def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Running instances only come back while they run: one that moved and then ended is read
+    from the history, by the definition it ended on."""
+    step = {"stage": "legal", "stage_name": "Legal", "task": "fire_noc", "name": "Fire NOC upload"}
+    ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
+    row = {
+        "id": uuid.uuid4(),
+        "from_version": 1,
+        "to_version": 2,
+        "case_ids": ids,
+        "batches": [{"id": "b1", "process": "p", "total": 3, "completed": 3, "finished": True}],
+        "status": "running",
+        "moved": None,
+        "started_at": datetime.now(UTC),
+        "finished_at": None,
+        "started_by": None,
+        "skipped": {"MX-1": [step], "MX-2": [step], "MX-3": [step]},
+    }
+    cases = [
+        SimpleNamespace(id=ids[0], code="MX-1", process_instance_id="i1"),
+        SimpleNamespace(id=ids[1], code="MX-2", process_instance_id="i2"),
+        SimpleNamespace(id=ids[2], code="MX-3", process_instance_id="i3"),
+    ]
+
+    async def release_of(conn: Any, version: int) -> Any:
+        return SimpleNamespace(deployment_id="d2")
+
+    asked: list[str] = []
+
+    class Engine:
+        async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
+            return [{"id": "def-v2"}]
+
+        async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+            return [{"id": "i1", "definitionId": "def-v2"}]  # MX-2 and MX-3 have ended
+
+        async def history_instance(self, instance_id: str) -> dict[str, Any]:
+            asked.append(instance_id)
+            # MX-2 moved, then closed; MX-3 ended on v1 before Operaton moved it
+            return {"processDefinitionId": "def-v2" if instance_id == "i2" else "def-v1"}
+
+    monkeypatch.setattr(migration, "_release", release_of)
+    vault = FinishingVault(cases, row)
+    ctx: Any = SimpleNamespace(db=vault, operaton=Engine())
+    done = asyncio.run(migration.refresh(ctx, migration._move(row)))
+    assert asked == ["i2", "i3"]  # only the ended ones are read from the history
+    assert set(done.skipped) == {"MX-1", "MX-2"}
+    assert vault.written["m"] == 2
+
+
 # --- publish records the choice -----------------------------------------------------------------
 
 

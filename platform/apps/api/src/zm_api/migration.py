@@ -976,6 +976,17 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     targets = {d["id"] for d in await ctx.operaton.definitions_in(new.deployment_id)}
     found = await ctx.operaton.process_instances([r.process_instance_id for r in rows])
     moved_instances = {i["id"] for i in found if i.get("definitionId") in targets}
+    # a case that moved and then ended before this pass is only in the history, with the
+    # definition it ended on: it moved too, and keeps its skipped steps
+    running = {i["id"] for i in found}
+    ended = [r.process_instance_id for r in rows if r.process_instance_id not in running]
+    for instance, past in zip(
+        ended,
+        await asyncio.gather(*(ctx.operaton.history_instance(i) for i in ended)),
+        strict=True,
+    ):
+        if past.get("processDefinitionId") in targets:
+            moved_instances.add(instance)
     moved = [r.id for r in rows if r.process_instance_id in moved_instances]
     codes = {r.code for r in rows if r.process_instance_id in moved_instances}
     # only a case that moved skipped anything: one Operaton didn't move keeps its own steps

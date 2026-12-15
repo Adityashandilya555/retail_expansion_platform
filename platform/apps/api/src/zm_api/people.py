@@ -478,16 +478,20 @@ async def update_user(
         raise Conflict("You can't deactivate yourself")
     async with ctx.db.begin() as conn:
         if body.status == "deactivated":
-            # every active client admin, locked in one order before the person: of two admins
-            # deactivating each other at once, the second waits and then sees the first's change
-            admins = await conn.execute(
+            # every active client admin and the person, locked together in id order: of two
+            # admins deactivating each other at once, the second waits and then sees the first's
+            # change; and a publish moving people (`org_moves.apply`, which locks them in id
+            # order too) never holds one of these rows while waiting for another
+            locked = await conn.execute(
                 text(
-                    "select id from app.users where is_client_admin and status = 'active'"
-                    " and not is_system"
-                    " order by id for update"
-                )
+                    "select id, is_client_admin and status = 'active' and not is_system"
+                    " from app.users where (is_client_admin and status = 'active'"
+                    " and not is_system) or id = :id order by id for update"
+                ),
+                {"id": user_id},
             )
-            if not set(admins.scalars()) - {user_id}:
+            admins = {row_id for row_id, admin in locked if admin}
+            if not admins - {user_id}:
                 raise Conflict("The client must keep an active client admin")
         found = await conn.execute(
             text("update app.users set unsynced_since = now() where id = :id returning 1"),

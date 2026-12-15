@@ -241,11 +241,16 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     admin, leaver, heir = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     handed: list[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID]] = []
 
+    class Rows(list):  # type: ignore[type-arg]
+        def first(self) -> Any:
+            return (1,)
+
+        def scalar_one_or_none(self) -> Any:
+            return 1
+
     class Conn:
         async def execute(self, statement: Any, _params: Any = None) -> Any:
-            return SimpleNamespace(
-                scalars=lambda: [admin, leaver], first=lambda: (1,), scalar_one_or_none=lambda: 1
-            )
+            return Rows([(admin, True), (leaver, False)])  # (id, active client admin)
 
     class Db:
         @asynccontextmanager
@@ -491,3 +496,54 @@ def test_people_read_a_retired_membership_and_someone_left_with_none() -> None:
     )
     assert [x.retired for x in asha.memberships] == [True, False] and not asha.unassigned
     assert ravi.unassigned and ravi.memberships[0].retired
+
+
+def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on #343: publish's org moves lock the people they move in id order; deactivating
+    took the admins first and the person after, so the two could wait on each other. Now one
+    statement locks both, in id order; and the last active admin still can't be deactivated."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from zm_api.errors import Conflict
+
+    admin, leaver = uuid.uuid4(), uuid.uuid4()
+    sent: list[tuple[str, Any]] = []
+
+    class Rows(list):  # type: ignore[type-arg]
+        def first(self) -> Any:
+            return (1,)
+
+    class Conn:
+        def __init__(self, admins: list[uuid.UUID]) -> None:
+            self.admins = admins
+
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            sent.append((str(statement), params))
+            return Rows([(a, True) for a in self.admins] + [(leaver, False)])
+
+    def db(admins: list[uuid.UUID]) -> Any:
+        @asynccontextmanager
+        async def begin() -> Any:
+            yield Conn(admins)
+
+        return SimpleNamespace(begin=begin)
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return "done"
+
+    for name in ("sync_user", "_user"):
+        monkeypatch.setattr(people, name, nothing)
+    monkeypatch.setattr(people.delegation, "hand_over", nothing)
+    body = people.UserPatch(status="deactivated")
+    ctx: Any = SimpleNamespace(db=db([admin]))
+    assert asyncio.run(people.update_user(leaver, body, ctx, admin)) == "done"
+    lock, params = sent[0]
+    assert "or id = :id order by id for update" in lock and params == {"id": leaver}
+    assert not any("for update" in sql for sql, _ in sent[1:])  # nothing locked after it
+
+    alone: Any = SimpleNamespace(db=db([leaver]))  # the leaver is the only admin left
+    with pytest.raises(Conflict, match="keep an active client admin"):
+        asyncio.run(people.update_user(leaver, body, alone, admin))
