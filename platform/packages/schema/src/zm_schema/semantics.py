@@ -675,6 +675,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
         if f.multiple and f.type != "user":
             err(join(p, "multiple"), "multiple is only for a user field")
+        if f.unit is not None and f.type not in {"number", "computed"}:  # issue 339
+            err(
+                join(p, "unit"),
+                f"'{key}' is a {f.type} field: only a number or computed field takes a unit",
+            )
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         d = f.document
