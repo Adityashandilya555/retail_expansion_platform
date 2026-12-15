@@ -467,7 +467,7 @@ async function openPublish(version = 2) {
   return { user, dialog: await screen.findByRole("dialog", { name: `Publish v${version}?` }) };
 }
 
-test("the Publish dialog says what changes against the live release, and that running sites stay", async () => {
+test("the Publish dialog says what changes against the live release, and offers to move running sites", async () => {
   signedInApi({
     [`GET /owner/clients/${ID}`]: live,
     [`GET /owner/clients/${ID}/draft/diff`]: () =>
@@ -492,7 +492,9 @@ test("the Publish dialog says what changes against the live release, and that ru
     "Pages with changed blocks: home",
     "Theme: quartz → warm",
   ]);
-  expect(within(dialog).getByText(/^Running sites stay on their release; new sites start on v2\./)).toBeDefined();
+  expect(within(dialog).getByText(/^New sites start on v2\./)).toBeDefined();
+  // issue 333: running sites follow the release unless the owner unchecks it
+  expect(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" })).toHaveProperty("checked", true);
   expect(within(dialog).getByRole("button", { name: "Publish" })).toHaveProperty("disabled", false);
   await expectNoAxeViolations();
 });

@@ -1,6 +1,8 @@
 // `/app/admin/people` (S2-23): the client admin invites people, sets their department and level and
 // deactivates them. A fixed route of the shell for client admins, not an agent-configured page (D19).
 // An invite answers its one-time link (#169), shown once to copy: email may not be set up.
+// A membership the live release retired stays until someone removes it (issue 333): it saves unchanged with a new one, so
+// people left in a dropped department are reassigned in one save; Unassigned lists those with no live membership.
 import { ActionIcon, Alert, Button, Drawer, Group, Modal, MultiSelect, NativeSelect, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
@@ -15,7 +17,7 @@ type Membership = components["schemas"]["Membership"];
 type Department = components["schemas"]["Department"];
 type Region = components["schemas"]["Region"];
 type PeopleSettings = components["schemas"]["PeopleSettings"];
-type Filter = UserOut["status"] | "all";
+type Filter = UserOut["status"] | "all" | "unassigned";
 /** JSON Pointer → message, from the API's 409 or 422 (`/email`, `/memberships/0`, …). */
 export type Errors = Record<string, string>;
 
@@ -29,7 +31,16 @@ const FILTERS = [
   { value: "invited", label: "Invited" },
   { value: "active", label: "Active" },
   { value: "deactivated", label: "Deactivated" },
+  { value: "unassigned", label: "Unassigned" },
 ];
+
+/** Issue 333: who the Unassigned filter lists, people not deactivated with no membership in the live release. */
+export function unassigned(users: UserOut[]): UserOut[] {
+  return users.filter((u) => u.unassigned && u.status !== "deactivated");
+}
+
+/** The same department and level as a retired membership the person holds: kept as it is, it saves (issue 333). */
+const sameAs = (a: Membership, b: Membership) => a.department === b.department && a.level === b.level;
 
 /** #332: in no department of the live release, or in one a release retired ("Needs a department"). */
 export function needsDepartment(user: UserOut): boolean {
@@ -80,12 +91,15 @@ function MembershipsInput({
   value,
   onChange,
   errors,
+  retired = [],
 }: {
   departments: Department[];
   regions?: Region[];
   value: Membership[];
   onChange: (value: Membership[]) => void;
   errors: Errors;
+  /** Memberships the person holds that the live release retired (issue 333). */
+  retired?: Membership[];
 }) {
   const set = (i: number, change: Partial<Membership>) => onChange(value.map((m, j) => (j === i ? { ...m, ...change } : m)));
   const free = departments.filter((d) => !value.some((m) => m.department === d.key));
@@ -104,35 +118,47 @@ function MembershipsInput({
         const dept = departments.find((d) => d.key === m.department);
         const label = dept?.name ?? m.department; // a department a later release dropped: the API says so on save
         const options = departments.filter((d) => d === dept || free.includes(d));
+        const gone = retired.some((r) => sameAs(r, m));
+        const levels = dept?.levels.map((l) => ({ value: String(l.n), label: `L${l.n} · ${l.name}` })) ?? [];
         return (
-          <Group key={i} align="flex-start" wrap="nowrap" gap="xs">
-            <NativeSelect
-              flex={1}
-              aria-label={`Department ${i + 1}`}
-              value={m.department}
-              onChange={(e) => set(i, { department: e.currentTarget.value, level: 1 })}
-              error={errors[`/memberships/${i}`]}
-              data={[...(dept ? [] : [{ value: m.department, label }]), ...options.map((d) => ({ value: d.key, label: d.name }))]}
-            />
-            <NativeSelect
-              aria-label={`Level in ${label}`}
-              value={String(m.level)}
-              onChange={(e) => set(i, { level: Number(e.currentTarget.value) })}
-              data={dept?.levels.map((l) => ({ value: String(l.n), label: `L${l.n} · ${l.name}` })) ?? [{ value: String(m.level), label: `L${m.level}` }]}
-            />
-            {regions.length > 0 && (
+          <Stack key={i} gap={2}>
+            <Group align="flex-start" wrap="nowrap" gap="xs">
               <NativeSelect
-                aria-label={`Region in ${label}`}
-                value={m.region ?? ""}
-                onChange={(e) => set(i, { region: e.currentTarget.value || null })}
-                error={errors[`/memberships/${i}/region`]}
-                data={[{ value: "", label: "No region" }, ...regions.map((r) => ({ value: r.key, label: r.name }))]}
+                flex={1}
+                aria-label={`Department ${i + 1}`}
+                value={m.department}
+                onChange={(e) => set(i, { department: e.currentTarget.value, level: 1 })}
+                error={errors[`/memberships/${i}`]}
+                data={[...(dept ? [] : [{ value: m.department, label }]), ...options.map((d) => ({ value: d.key, label: d.name }))]}
               />
+              <NativeSelect
+                aria-label={`Level in ${label}`}
+                value={String(m.level)}
+                onChange={(e) => set(i, { level: Number(e.currentTarget.value) })}
+                data={levels.some((l) => l.value === String(m.level)) ? levels : [...levels, { value: String(m.level), label: `L${m.level}` }]}
+              />
+              {regions.length > 0 && (
+                <NativeSelect
+                  aria-label={`Region in ${label}`}
+                  value={m.region ?? ""}
+                  onChange={(e) => set(i, { region: e.currentTarget.value || null })}
+                  error={errors[`/memberships/${i}/region`]}
+                  data={[{ value: "", label: "No region" }, ...regions.map((r) => ({ value: r.key, label: r.name }))]}
+                />
+              )}
+              <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`Remove ${label}`} onClick={() => onChange(value.filter((_, j) => j !== i))}>
+                <X size={16} strokeWidth={1.5} aria-hidden />
+              </ActionIcon>
+            </Group>
+            {gone && (
+              <Group gap="xs">
+                <StatusPill tone="warning">Not in the live release</StatusPill>
+                <Text size="xs" c="dimmed">
+                  Kept until you remove it: open steps of sites still on an older release stay theirs.
+                </Text>
+              </Group>
             )}
-            <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`Remove ${label}`} onClick={() => onChange(value.filter((_, j) => j !== i))}>
-              <X size={16} strokeWidth={1.5} aria-hidden />
-            </ActionIcon>
-          </Group>
+          </Stack>
         );
       })}
       {next && (
@@ -273,7 +299,7 @@ function EditPerson({
           {retired.length > 0
             ? `${retired.map((m) => `${departments.find((d) => d.key === m.department)?.name ?? m.department} L${m.level}`).join(", ")} isn't in the live release. `
             : "They're in no department yet. "}
-          Give them their department and level below, then save.
+          Give them their department and level below, then save; remove the old one once nobody needs it.
         </Alert>
       )}
       {user.moved_in != null && (
@@ -281,7 +307,7 @@ function EditPerson({
           Moved by release v{user.moved_in}
         </Text>
       )}
-      <MembershipsInput departments={departments} regions={regions} value={memberships} onChange={setMemberships} errors={errors} />
+      <MembershipsInput departments={departments} regions={regions} value={memberships} onChange={setMemberships} errors={errors} retired={retired} />
       <Select
         label="Manager"
         description="Who approves when a step goes to their manager."
@@ -359,7 +385,10 @@ export function People({ selfId }: { selfId: string }) {
   const [editing, setEditing] = useState<UserOut | null>(null);
   const users = useQuery({
     queryKey: ["people", filter],
-    queryFn: () => must(api.GET("/app/admin/users", { params: { query: filter === "all" ? {} : { status: filter } } })),
+    queryFn: async () =>
+      filter === "unassigned"
+        ? unassigned(await must(api.GET("/app/admin/users", { params: { query: {} } })))
+        : must(api.GET("/app/admin/users", { params: { query: filter === "all" ? {} : { status: filter } } })),
   });
   const departments = useQuery({ queryKey: ["departments"], queryFn: () => must(api.GET("/app/admin/departments")) });
   // issue 256: everyone, for manager names whatever the filter, and the regions and warning
@@ -402,7 +431,7 @@ export function People({ selfId }: { selfId: string }) {
         loading={users.isPending}
         error={users.isError ? "Couldn't load the people." : null}
         onRetry={() => void users.refetch()}
-        emptyText="Nobody here yet"
+        emptyText={filter === "unassigned" ? "Everyone has a department in the live release" : "Nobody here yet"}
         columns={[
           { key: "name", header: "Name", sortValue: (u) => u.name },
           { key: "email", header: "Email" },

@@ -656,6 +656,73 @@ test("People flags whoever needs a department and who a release moved, and never
   expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "audit", level: 1, scope: "own" }] }]);
 });
 
+test("issue 333: Unassigned lists who has no live membership; a retired one is kept on save or removed", async () => {
+  const asha = {
+    ...PRIYA,
+    id: "0b4c6f2e-1111-4a2b-9c3d-0000000000dd",
+    name: "Asha",
+    memberships: [{ department: "bd", level: 1, scope: "own", retired: true }],
+    unassigned: true,
+  };
+  const gone = { ...asha, id: "0b4c6f2e-1111-4a2b-9c3d-0000000000ee", name: "Gita", status: "deactivated" };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([asha, gone, PRIYA]),
+    "GET /app/admin/departments": () => json(DEPARTMENTS.filter((d) => d.key !== "bd")), // v2 has no bd
+    [`PATCH /app/admin/users/${asha.id}`]: () => json(asha),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await within(await screen.findByRole("table", { name: "People" })).findByText("Priya");
+  await user.click(screen.getByRole("radio", { name: "Unassigned" }));
+  await vi.waitFor(() => expect(within(screen.getByRole("table", { name: "People" })).queryByText("Priya")).toBeNull());
+  const table = within(screen.getByRole("table", { name: "People" }));
+  expect(table.getByText("Asha")).toBeDefined();
+  expect(table.queryByText("Gita")).toBeNull(); // deactivated: nobody to reassign
+  await user.click(table.getByText("Asha"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Asha" }));
+  expect(drawer.getByText("Not in the live release")).toBeDefined();
+  expect(drawer.getByRole("button", { name: "Remove bd" })).toBeDefined();
+  await expectNoAxeViolations();
+  await user.click(drawer.getByRole("button", { name: "Add department" }));
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([
+    {
+      memberships: [
+        { department: "bd", level: 1, scope: "own" },
+        { department: "legal", level: 1, scope: "own" },
+      ],
+    },
+  ]);
+});
+
+test("issue 333: removing a retired membership drops it from the save", async () => {
+  const asha = {
+    ...PRIYA,
+    id: "0b4c6f2e-1111-4a2b-9c3d-0000000000dd",
+    name: "Asha",
+    memberships: [
+      { department: "bd", level: 1, scope: "own", retired: true },
+      { department: "legal", level: 1, scope: "own", retired: false },
+    ],
+  };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([asha]),
+    "GET /app/admin/departments": () => json(DEPARTMENTS.filter((d) => d.key !== "bd")),
+    [`PATCH /app/admin/users/${asha.id}`]: () => json(asha),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await within(await screen.findByRole("table", { name: "People" })).findByText("Asha"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Asha" }));
+  expect(drawer.getAllByText("Not in the live release")).toHaveLength(1);
+  await user.click(drawer.getByRole("button", { name: "Remove bd" }));
+  expect(drawer.queryByText("Not in the live release")).toBeNull();
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }] }]);
+});
+
 test("moving Priya to L2, and deactivating her after a confirmation, PATCH her", async () => {
   const seen = adminApi({ [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA) });
   renderAt("/app/admin/people");
