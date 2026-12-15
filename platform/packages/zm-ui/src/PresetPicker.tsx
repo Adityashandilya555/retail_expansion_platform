@@ -25,8 +25,8 @@ function MiniPage({ preset, accent, scheme }: { preset: Preset; accent: Accent; 
   };
   const hovered = scheme === "light" ? "var(--mantine-color-gray-1)" : "var(--mantine-color-dark-5)";
   const line = "1px solid var(--mantine-color-default-border)";
-  return (
-    <Box className="zm-canvas" p={8} style={look} data-look-preview={scheme}>
+  const page = (
+    <>
       <Text size="sm" lh={1.2} truncate style={{ fontFamily: "var(--mantine-font-family-headings)", fontWeight: "var(--mantine-heading-font-weight)" as CSSProperties["fontWeight"] }}>
         Good morning, Priya
       </Text>
@@ -80,12 +80,37 @@ function MiniPage({ preset, accent, scheme }: { preset: Preset; accent: Accent; 
       >
         Approve
       </Box>
+    </>
+  );
+  return (
+    <Box className="zm-canvas" p={8} style={look} data-look-preview={scheme}>
+      {preset.overrides.menu ? (
+        <Group gap={8} wrap="nowrap" align="stretch">
+          <MenuStrip />
+          <Box miw={0} style={{ flex: 1 }}>
+            {page}
+          </Box>
+        </Group>
+      ) : (
+        page
+      )}
     </Box>
   );
 }
 
+/** A look's own menu colour as AppFrame's side menu draws it (looks.css): three items, the current one in the highlight. */
+function MenuStrip() {
+  return (
+    <Stack gap={4} p={5} w={26} style={{ margin: "-8px 0 -8px -8px", flexShrink: 0, background: "var(--zm-menu)" }}>
+      {[0, 1, 2].map((i) => (
+        <Box key={i} h={4} style={{ borderRadius: 2, background: i ? "var(--zm-menu-link)" : "var(--zm-highlight)", opacity: i ? 0.4 : 1 }} />
+      ))}
+    </Stack>
+  );
+}
+
 /** A look in light and dark, side by side where its card has the room. Loads the look's display font (the owner console shows every look).
- * Memoised: a pick re-renders the picker, but only an accent change redraws the 24 mini pages. */
+ * Memoised: a pick re-renders the picker, but only an accent change redraws the 38 mini pages. */
 const Preview = memo(function Preview({ preset, accent }: { preset: Preset; accent: Accent }) {
   useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);
   return (
