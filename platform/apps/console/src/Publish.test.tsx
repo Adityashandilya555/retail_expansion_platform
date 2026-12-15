@@ -30,7 +30,7 @@ function draw(answer: () => Response) {
 test("S3-29: save a release as a template", async () => {
   const sent = draw(() => json({ key: "shop_v2", name: "Shop v2", origin: "client", source_client: "shop", source_version: 2 }, 201));
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Save v2 as template" }));
+  await user.click(screen.getByRole("button", { name: "Save as template: v2" }));
   const dialog = await screen.findByRole("dialog", { name: "Save v2 as a template" });
   const save = within(dialog).getByRole("button", { name: "Save template" });
   expect((save as HTMLButtonElement).disabled).toBe(true);
@@ -46,7 +46,7 @@ test("S3-29: save a release as a template", async () => {
 test("a taken key keeps the dialog open with the reason", async () => {
   draw(() => json({ type: "about:blank", title: "x", status: 409, detail: "Template 'qsr' exists already", request_id: "r", errors: null }, 409));
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Save v2 as template" }));
+  await user.click(screen.getByRole("button", { name: "Save as template: v2" }));
   const dialog = await screen.findByRole("dialog");
   await user.type(within(dialog).getByLabelText(/Key/), "qsr");
   await user.type(within(dialog).getByLabelText(/Name/), "QSR again");

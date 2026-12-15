@@ -12,7 +12,7 @@ export function PageHeader({
 }: {
   title: string;
   description?: ReactNode;
-  /** The page's tab list, beside the title. */
+  /** The page's tab list: beside the title, or under a title that leaves no room. */
   tabs?: ReactNode;
   actions?: ReactNode;
   onBack?: () => void;
@@ -21,22 +21,24 @@ export function PageHeader({
   return (
     <Group justify="space-between" align="flex-start" mb="lg">
       {/* on a phone the actions go under the title; a long description alone never pushes them there */}
-      <Group gap="sm" align="flex-start" wrap="nowrap" miw={0} flex={tabs ? undefined : "1 1 220px"}>
-        {onBack && (
-          <ActionIcon variant="subtle" color="gray" size="lg" aria-label={backLabel} onClick={onBack}>
-            <ArrowLeft size={18} strokeWidth={1.5} aria-hidden />
-          </ActionIcon>
-        )}
-        <div>
-          <Title order={1} size="h2">
-            {title}
-          </Title>
-          {description && (
-            <Text c="dimmed" size="sm">
-              {description}
-            </Text>
+      <Group gap="md" miw={0} flex="1 1 220px" align="flex-start">
+        <Group gap="sm" align="flex-start" wrap="nowrap" miw={0} flex={tabs ? undefined : 1}>
+          {onBack && (
+            <ActionIcon variant="subtle" color="gray" size="lg" aria-label={backLabel} onClick={onBack}>
+              <ArrowLeft size={18} strokeWidth={1.5} aria-hidden />
+            </ActionIcon>
           )}
-        </div>
+          <div>
+            <Title order={1} size="h2">
+              {title}
+            </Title>
+            {description && (
+              <Text c="dimmed" size="sm">
+                {description}
+              </Text>
+            )}
+          </div>
+        </Group>
         {tabs}
       </Group>
       {actions && <Group gap="xs">{actions}</Group>}

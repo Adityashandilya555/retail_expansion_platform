@@ -3,7 +3,7 @@
 import { Badge, Box, Button, Card, Group, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { Notice, Num, TONE_COLORS } from "@zm/ui";
+import { Notice, Num, timeText, TONE_COLORS } from "@zm/ui";
 import type { ReactNode } from "react";
 import { CLIENT_STATUS, Status } from "./Clients";
 import { api, must } from "./session";
@@ -31,7 +31,7 @@ function Row({ term, children }: { term: string; children: ReactNode }) {
       <Text component="dt" size="sm" c="dimmed">
         {term}
       </Text>
-      <Text component="dd" m={0}>
+      <Text component="dd" size="sm" m={0}>
         {children}
       </Text>
     </div>
@@ -42,7 +42,7 @@ function ClientCard({ name, c }: { name: string; c: ClientOverview }) {
   return (
     <Card withBorder component="section" aria-label={name}>
       <Stack gap="sm">
-        <Group justify="space-between" wrap="nowrap">
+        <Group justify="space-between" align="flex-start" wrap="nowrap">
           <Title order={2} size="h4">
             {name}
           </Title>
@@ -79,7 +79,7 @@ function ClientCard({ name, c }: { name: string; c: ClientOverview }) {
                 </Row>
               )}
               <Row term="Last release">
-                {c.last_release ? `v${c.last_release.version} · ${new Date(c.last_release.published_at).toLocaleString()}` : "Nothing published yet"}
+                {c.last_release ? `v${c.last_release.version} · ${timeText(c.last_release.published_at)}` : "Nothing published yet"}
               </Row>
             </Stack>
             <Group gap="xs">

@@ -7,7 +7,7 @@ import { Button, Group, List, Loader, NativeSelect, Paper, ScrollArea, Segmented
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import type { View } from "@zm/blocks/canvas";
-import { DataTable, Notice, notifyError, notifyInfo, PageHeader, StatusPill, Workbench, type StatusTone } from "@zm/ui";
+import { DataTable, Notice, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone, timeText, Workbench } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { api, must } from "./session";
@@ -75,7 +75,7 @@ export function ReviewQueue() {
           { key: "summary", header: "Request", render: (r) => r.summary },
           { key: "client_name", header: "Client" },
           { key: "status", header: "Status", render: (r) => <Pill status={r.status} /> },
-          { key: "created_at", header: "Sent", render: (r) => new Date(r.created_at).toLocaleString() },
+          { key: "created_at", header: "Sent", render: (r) => timeText(r.created_at) },
         ]}
       />
     </Stack>
@@ -218,7 +218,7 @@ export function ReviewPage() {
     <Stack gap="sm">
       <PageHeader
         title={flow ? "Workflow change" : r.summary} // its changes are listed beside the canvas
-        description={`${r.client_name}, sent ${new Date(r.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`}
+        description={`${r.client_name}, sent ${timeText(r.created_at)}`}
         actions={<Pill status={r.status} />}
         onBack={() => navigate("/change-requests")}
         backLabel="Back to change requests"

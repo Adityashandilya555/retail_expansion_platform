@@ -1,9 +1,10 @@
-import { Badge, Chip, Code, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
-import { DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
+import { Chip, Code, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
+import { CountPill, DataTable, Num, StageTracker, type Column } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import {
   ageStage,
+  CaseStatus,
   currentStage,
   daysSince,
   DEFAULT_TABS,
@@ -13,10 +14,9 @@ import {
   inTableScope,
   inTile,
   Loading,
-  overdueStage,
+  shortName,
   stagesOf,
   startFieldText,
-  STATUS,
   tileKey,
   tileOf,
   trackerStages,
@@ -105,7 +105,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   // tabs (S3-36): the one in `?tab=`, else the first; none while a kpi_strip tile has taken over
   const stageName = (key: string) => flow.stages.find((s) => s.key === key)?.name ?? key;
   const tabLabel = (t: Tab) => {
-    const at = t.stage && stageName(t.stage);
+    const at = t.stage && shortName(flow, t.stage);
     const named = {
       open_cases: at ? `In ${at}` : "Active",
       in_stage: `In ${at}`,
@@ -173,7 +173,6 @@ export function CaseTable({ props, ui }: BlockProps) {
     return started ? daysSince(started) : null;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c.stages)?.key);
-  const late = (c: CaseRow) => overdueStage(c, flow);
   const known: Record<string, Column<CaseRow>> = {
     code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
@@ -181,22 +180,17 @@ export function CaseTable({ props, ui }: BlockProps) {
       key: "stage",
       header: "Stage",
       render: (c) => (
-        <Group gap="xs" wrap="nowrap">
+        <Stack gap={2} miw={160}>
           <Text size="sm">{currentStage(c.stages)?.name ?? "—"}</Text>
           <StageTracker compact stages={trackerStages(c.stages)} label={`${c.code} stages`} />
-        </Group>
+        </Stack>
       ),
       sortValue: order,
     },
     status: {
       key: "status",
       header: "Status",
-      render: (c) => (
-        <Group gap="xs" wrap="nowrap">
-          <StatusPill tone={STATUS[c.status][0]}>{STATUS[c.status][1]}</StatusPill>
-          {late(c) && <StatusPill tone="warning">{`Overdue in ${late(c)?.name}`}</StatusPill>}
-        </Group>
-      ),
+      render: (c) => <CaseStatus c={c} flow={flow} />,
       sortValue: (c) => c.status,
     },
     status_label: { key: "status_label", header: "Business status", render: (c) => c.status_label ?? "—", sortValue: (c) => c.status_label ?? "" },
@@ -226,7 +220,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         </Suspense>
       ) : (
         <DataTable
-          caption={`${label}s`}
+          caption={<VisuallyHidden>{`${label}s`}</VisuallyHidden>}
           columns={shown}
           rows={rows}
           rowKey={(c) => c.code}
@@ -245,7 +239,7 @@ export function CaseTable({ props, ui }: BlockProps) {
     </>
   );
 
-  let stageFilter = <span />;
+  let stageFilter = null;
   if (choices.length > 1 && choices.length <= MAX_CHIPS) {
     stageFilter = (
       <Chip.Group multiple value={picked} onChange={pickStages}>
@@ -270,7 +264,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         onChange={pickStages}
         clearable
         searchable
-        w={{ base: "100%", sm: 320 }}
+        miw={180} maw={320}
       />
     );
   }
@@ -287,19 +281,19 @@ export function CaseTable({ props, ui }: BlockProps) {
                 // the count is part of the tab's own text ("Active 30"), so its accessible name is
                 // exactly what it shows: no separate label that could differ from it (axe
                 // label-content-name-mismatch)
-                <Tabs.Tab key={tileKey(t)} value={tileKey(t)} style={{ whiteSpace: "nowrap" }}>
-                  {tabLabel(t)}{" "}
-                  <Badge component="span" size="sm" variant="light" circle={n.length < 3} ml={4}>
-                    {n}
-                  </Badge>
+                <Tabs.Tab key={tileKey(t)} value={tileKey(t)} style={{ whiteSpace: "nowrap", flexShrink: 0 }}>
+                  <Group component="span" gap={10} wrap="nowrap">
+                    {`${tabLabel(t)} `}
+                    <CountPill>{n}</CountPill>
+                  </Group>
                 </Tabs.Tab>
               );
             })}
           </Tabs.List>
         </ScrollArea>
         <Group justify="space-between" align="flex-end" gap="sm">
-          {stageFilter}
           <Group gap="sm" align="flex-end">
+            {stageFilter}
             {fieldFilters.map((f) => (
               <Select
                 key={f.key}
@@ -324,6 +318,7 @@ export function CaseTable({ props, ui }: BlockProps) {
             ))}
             {statuses.length > 0 && (
               <Select
+                label="Status"
                 aria-label="Filter by business status"
                 placeholder="Any status"
                 data={statuses}
@@ -339,9 +334,11 @@ export function CaseTable({ props, ui }: BlockProps) {
                     { replace: true },
                   )
                 }
-                w={200}
+                w={180}
               />
             )}
+          </Group>
+          <Group gap="sm" align="flex-end">
             <TextInput
               type="search"
               aria-label={`Search ${plural}`}

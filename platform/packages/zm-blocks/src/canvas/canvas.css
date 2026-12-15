@@ -61,7 +61,7 @@
 .zc-tile[data-wide] .zc-face { justify-content: flex-start; padding: 0 18px; }
 .zc-tile[data-kind="trigger"] .zc-face { border-radius: 40px 12px 12px 40px; }
 .zc-tile:hover .zc-face { border-color: var(--mantine-color-dimmed); }
-.zc-tile[data-selected] .zc-face { border-color: var(--mantine-primary-color-filled); box-shadow: 0 0 0 5px var(--mantine-primary-color-light); }
+.zc-tile[data-selected] .zc-face { border-color: var(--mantine-color-anchor); box-shadow: 0 0 0 5px var(--mantine-primary-color-light); }
 .zc-tile[data-change] .zc-face { border-color: var(--zc-change); background: linear-gradient(var(--zc-change-bg), var(--zc-change-bg)), var(--zc-tile); }
 .zc-tile[data-change="removed"] .zc-face { border-style: dashed; }
 .zc-tile[data-change="removed"] .zc-title { text-decoration: line-through; }
@@ -89,7 +89,7 @@
 .zc-part .zc-sub { font-size: calc(11px * var(--zc-k, 1)); }
 
 .zc-frame { width: 100%; height: 100%; border-radius: 16px; border: 1.5px solid var(--zc-edge); background: var(--zc-frame); cursor: pointer; }
-.zc-frame[data-selected] { border-color: var(--mantine-primary-color-filled); }
+.zc-frame[data-selected] { border-color: var(--mantine-color-anchor); }
 .zc-bar { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px 0 14px; font-size: 14px; color: var(--mantine-color-text); }
 .zc-bar .zc-sub { font-size: 12.5px; }
 .zc-fold { margin-left: auto; display: inline-flex; gap: 5px; align-items: center; border: 0; background: none; color: var(--mantine-color-dimmed); font: inherit; font-size: 12.5px; cursor: pointer; padding: 4px 8px; border-radius: 8px; }
@@ -106,7 +106,7 @@
 /* unseen, so not grabbed either: a drag there pans instead of drawing a line from nowhere */
 .zc .zc-tile[data-kind="trigger"] .react-flow__handle[data-handleid="in"], .zc .zc-frame .react-flow__handle, .zc .zc-tile[data-kind="flow"] .react-flow__handle.zc-hidden { opacity: 0; pointer-events: none; }
 .zc .react-flow__handle.connectable { cursor: crosshair; }
-.zc .react-flow__handle.connectable:hover { background: var(--mantine-primary-color-filled); }
+.zc .react-flow__handle.connectable:hover { background: var(--mantine-color-anchor); }
 
 .zc-label {
   position: absolute; z-index: 4; padding: 1px 7px; border-radius: 6px; font-size: calc(12px * var(--zc-k, 1)); white-space: nowrap; pointer-events: none;
@@ -128,7 +128,12 @@
 .zc-changes button:hover, .zc-changes button[data-active] { background: var(--mantine-color-default-hover); }
 .zc-change-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zc-changes .zc-sub { font-size: 12px; max-width: 40%; }
-.zc :focus-visible, .zc-changes :focus-visible { outline: 2px solid var(--mantine-primary-color-filled); outline-offset: 2px; }
+.zc :focus-visible, .zc-changes :focus-visible { outline: 2px solid var(--mantine-color-anchor); outline-offset: 2px; }
 .zc .react-flow__node:focus-visible { outline-offset: 4px; border-radius: 12px; }
 .zc .react-flow__attribution { background: transparent; color: var(--mantine-color-dimmed); font-size: 10px; }
 .zc .react-flow__attribution a { color: inherit; text-decoration: none; }
+
+/* a phone has no room for both switches side by side: the page's own go under the canvas's */
+@media (max-width: 48em) {
+  .zc .react-flow__panel.top.right { top: 52px; right: auto; left: 0; }
+}

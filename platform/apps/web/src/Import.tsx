@@ -3,11 +3,12 @@
 // Upload → map columns (and, for sites, each status to a stage) → dry run, which writes nothing → import, in batches
 // with progress → summary, with undo while nothing has been done on the sites since. The API reads the sheet; this
 // page only sends the file, so no spreadsheet parser is loaded here.
-import { Alert, Button, Checkbox, Group, Select, Stack, Table, Text } from "@mantine/core";
+import { Alert, Button, Checkbox, FileInput, Group, Select, Stack, Table, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { notifyError, PageHeader } from "@zm/ui";
-import { useState, type ChangeEvent } from "react";
+import { Upload } from "lucide-react";
+import { useState } from "react";
 import { must } from "./People";
 import { api, type AppUi } from "./session";
 
@@ -52,7 +53,7 @@ function picksOf(m: StatusMap | undefined): string[] {
 }
 
 /** Step 1: what to import, and the file. */
-function Upload({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut) => void }) {
+function PickFile({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut) => void }) {
   const lists = useQuery({ queryKey: ["admin", "lists"], queryFn: () => must(api.GET("/app/admin/lists")) });
   const [what, setWhat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,8 +63,7 @@ function Upload({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut) =
     ...(lists.data ?? []).map((l) => ({ value: `list:${l.key}`, label: `List: ${l.label}` })),
   ];
 
-  async function picked(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.currentTarget.files?.[0];
+  async function picked(file: File | null) {
     if (!file || !what) return;
     const [kind, target] = what.split(":") as [Kind, string];
     setBusy(true);
@@ -80,15 +80,15 @@ function Upload({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut) =
   return (
     <Stack gap="sm" maw={420}>
       <Select label="What to import" data={choices} value={what} onChange={setWhat} allowDeselect={false} />
-      <label>
-        <Text size="sm" fw={500} mb={4}>
-          Sheet (.xlsx or .csv)
-        </Text>
-        <input type="file" accept=".xlsx,.csv" aria-label="Sheet" disabled={!what || busy} onChange={(e) => void picked(e)} />
-      </label>
-      <Text size="sm" c="dimmed">
-        A Google Sheet: File → Download → Microsoft Excel (.xlsx). Up to 5,000 rows.
-      </Text>
+      <FileInput
+        label="Sheet (.xlsx or .csv)"
+        description="A Google Sheet: File → Download → Microsoft Excel (.xlsx). Up to 5,000 rows."
+        placeholder={what ? "Choose a file" : "First pick what to import"}
+        accept=".xlsx,.csv"
+        leftSection={<Upload size={16} aria-hidden />}
+        disabled={!what || busy}
+        onChange={(file) => void picked(file)}
+      />
     </Stack>
   );
 }
@@ -116,33 +116,35 @@ function Mapping({ found, mapping, onChange }: { found: ImportOut; mapping: Impo
           <Select label="Status column" data={headers} value={mapping.status_column ?? null} onChange={(v) => set({ status_column: v })} w={240} />
         </Group>
       )}
-      <Table>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Column</Table.Th>
-            <Table.Th>Example</Table.Th>
-            <Table.Th>Goes to</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {found.headers
-            .filter((h) => !used.has(h))
-            .map((h) => (
-              <Table.Tr key={h}>
-                <Table.Td>{h}</Table.Td>
-                <Table.Td>{found.sample[0]?.[h] ?? ""}</Table.Td>
-                <Table.Td>
-                  <Select
-                    aria-label={`${h} goes to`}
-                    data={fields}
-                    value={mapping.columns?.[h] ?? SKIP}
-                    onChange={(v) => set({ columns: put(mapping.columns, h, v || null) })}
-                  />
-                </Table.Td>
-              </Table.Tr>
-            ))}
-        </Table.Tbody>
-      </Table>
+      <Table.ScrollContainer minWidth={480}>
+        <Table>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>Column</Table.Th>
+              <Table.Th>Example</Table.Th>
+              <Table.Th>Goes to</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {found.headers
+              .filter((h) => !used.has(h))
+              .map((h) => (
+                <Table.Tr key={h}>
+                  <Table.Td>{h}</Table.Td>
+                  <Table.Td>{found.sample[0]?.[h] ?? ""}</Table.Td>
+                  <Table.Td>
+                    <Select
+                      aria-label={`${h} goes to`}
+                      data={fields}
+                      value={mapping.columns?.[h] ?? SKIP}
+                      onChange={(v) => set({ columns: put(mapping.columns, h, v || null) })}
+                    />
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
       {sites && mapping.status_column && (
         <Stack gap="xs">
           <Text fw={600}>Where each status is</Text>
@@ -191,28 +193,30 @@ function DryRun({ dry }: { dry: DryRunOut }) {
           {w}
         </Alert>
       ))}
-      <Table>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Row</Table.Th>
-            <Table.Th>ID</Table.Th>
-            <Table.Th>Will</Table.Th>
-            <Table.Th>Stage</Table.Th>
-            <Table.Th>Problems</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {dry.rows.map((r) => (
-            <Table.Tr key={r.row}>
-              <Table.Td>{r.row}</Table.Td>
-              <Table.Td>{r.ref ?? ""}</Table.Td>
-              <Table.Td>{r.action === "import" ? (r.outcome ?? "import") : r.action}</Table.Td>
-              <Table.Td>{(r.stages ?? []).join(", ")}</Table.Td>
-              <Table.Td>{(r.errors ?? []).join("; ")}</Table.Td>
+      <Table.ScrollContainer minWidth={480}>
+        <Table>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>Row</Table.Th>
+              <Table.Th>ID</Table.Th>
+              <Table.Th>Will</Table.Th>
+              <Table.Th>Stage</Table.Th>
+              <Table.Th>Problems</Table.Th>
             </Table.Tr>
-          ))}
-        </Table.Tbody>
-      </Table>
+          </Table.Thead>
+          <Table.Tbody>
+            {dry.rows.map((r) => (
+              <Table.Tr key={r.row}>
+                <Table.Td>{r.row}</Table.Td>
+                <Table.Td>{r.ref ?? ""}</Table.Td>
+                <Table.Td>{r.action === "import" ? (r.outcome ?? "import") : r.action}</Table.Td>
+                <Table.Td>{(r.stages ?? []).join(", ")}</Table.Td>
+                <Table.Td>{(r.errors ?? []).join("; ")}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
     </Stack>
   );
 }
@@ -275,7 +279,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
         actions={found && <Button variant="default" onClick={restart}>Start over</Button>}
       />
       {!found ? (
-        <Upload
+        <PickFile
           ui={ui}
           onDone={(f) => {
             setFound(f);

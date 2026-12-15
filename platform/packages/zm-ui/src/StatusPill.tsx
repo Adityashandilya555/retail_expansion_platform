@@ -16,8 +16,17 @@ const TONES: Record<StatusTone, { color?: string; label: string }> = {
 export function StatusPill({ tone, children }: { tone: StatusTone; children?: ReactNode }) {
   const { color, label } = TONES[tone];
   return (
-    <Badge variant="light" color={color} data-tone={tone}>
+    <Badge variant="light" color={color} data-tone={tone} title={typeof children === "string" ? children : undefined}>
       {children ?? label}
+    </Badge>
+  );
+}
+
+/** A count beside a label (a tab, a menu item): as wide as its number, so 33 and 500+ show whole. */
+export function CountPill({ children }: { children: ReactNode }) {
+  return (
+    <Badge component="span" variant="light" radius="xl" px={6} miw={20}>
+      {children}
     </Badge>
   );
 }

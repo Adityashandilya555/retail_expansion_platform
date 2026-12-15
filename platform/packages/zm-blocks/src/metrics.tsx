@@ -1,10 +1,11 @@
 // What kpi_strip's tiles and welcome_hero's metric cards share (S3-40): a tile's default label, a
 // KPI's change against the period before and whose cases it counts, the figures of a set of tiles,
 // and the metric card that draws one.
-import { Group, Paper, Skeleton, Text, ThemeIcon } from "@mantine/core";
-import { Num, stageIcon } from "@zm/ui";
+import { Box, Group, Paper, Skeleton, Text, ThemeIcon } from "@mantine/core";
+import { Num, stageIcon, TONE_COLORS } from "@zm/ui";
+import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { lazy, Suspense } from "react";
-import { flowOf, inTableScope, inTile, tableStages, useCases, useKpis, type KpiTile, type KpiValue, type KpiView, type Tile } from "./cases";
+import { flowOf, inTableScope, inTile, shortName, tableStages, useCases, useKpis, type KpiTile, type KpiValue, type KpiView, type Tile } from "./cases";
 import type { AppUi, UiPage } from "./registry";
 
 type Flow = AppUi["flows"][number];
@@ -13,7 +14,7 @@ export const isKpi = (t: Tile | KpiTile): t is KpiTile => t.kind === "kpi";
 
 /** A count tile's label: its own `label`, else one named after its kind and stage. */
 export function tileLabel(t: Tile, flow: Flow): string {
-  const at = t.stage && (flow.stages.find((s) => s.key === t.stage)?.name ?? t.stage);
+  const at = t.stage && shortName(flow, t.stage);
   const named = {
     open_cases: at ? `In ${at}` : `Open ${flow.case_label.toLowerCase()}s`,
     in_stage: `In ${at}`,
@@ -24,11 +25,13 @@ export function tileLabel(t: Tile, flow: Flow): string {
   return t.label ?? named[t.kind];
 }
 
-/** "+4 vs the period before" (days: one decimal); null without a previous value. */
-export function change(k: KpiValue): string | null {
+/** A change against the period before: "+4" (days: one decimal), which way, and whether that is good news. */
+type Change = { text: string; up: boolean | null; good: boolean | null };
+/** Null without a previous value. More finished is good, more days or more overdue isn't, and more open is neither. */
+function change(k: KpiValue): Change | null {
   if (k.previous == null) return null;
   const d = Math.round((k.value - k.previous) * 10) / 10;
-  return `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d)} vs the period before`;
+  return { text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d)}`, up: d === 0 ? null : d > 0, good: d === 0 || k.type === "open" ? null : (k.type === "count") === d > 0 };
 }
 
 /** Whose cases a figure wider than the user's own counts: "All sites", "Legal sites" (S3-41). */
@@ -47,11 +50,13 @@ export type Metric = {
   days?: boolean;
   /** Whose cases, when wider than the user's own. */
   wide?: string | null;
-  delta?: string | null;
+  delta?: Change | null;
   /** One point per month or week, oldest first (a KPI with `per`). */
   series?: number[];
   /** An icon's name (the stages' set), for a card that shows one. */
   icon: string;
+  /** The tile it draws. */
+  tile: Tile | KpiTile;
 };
 
 // in_stage draws its stage's own icon when the client gave it one
@@ -75,10 +80,11 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
     .map((t) => {
       if (!isKpi(t)) {
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
-        return { label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c, flow)).length, plus: cases.data?.truncated, icon: own ?? ICON[t.kind] };
+        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c, flow)).length, plus: cases.data?.truncated, icon: own ?? ICON[t.kind] };
       }
       const k = byKey.get(t.kpi);
       return {
+        tile: t,
         label: t.label ?? k?.label ?? t.kpi,
         value: k?.value,
         days: k?.unit === "days",
@@ -99,36 +105,55 @@ const iconOf = (name: string) => {
   const Icon = stageIcon(name);
   return <Icon size={16} aria-hidden />;
 };
+const TINT = { true: TONE_COLORS.success, false: TONE_COLORS.warning };
 
-/** A metric card (Mantine UI's StatsGrid): the label, the figure (counted up; compact, e.g.
- * ₹1.2Cr, with the full value in its title), the change against the period before and a sparkline;
- * `icon`: with its icon above the label. */
-export function MetricCard({ metric, icon = false }: { metric: Metric; icon?: boolean }) {
+/** How many metric cards sit side by side, by the width they have (not the screen's): all of them, two, or one. */
+export const metricCols = (n: number) => ({ base: 1, "300px": Math.min(n, 2), "640px": Math.max(n, 1) });
+
+/** A metric card (Mantine UI's StatsGrid): the label, the figure (counted up; compact, e.g. ₹1.2Cr, with the full
+ * value in its title) beside its sparkline, and the change against the period before, coloured by whether it's good
+ * news. `icon`: with its icon. `on`: picked (kpi_strip's tiles). All in spans: a tile is a button. */
+export function MetricCard({ metric, icon = false, on = false }: { metric: Metric; icon?: boolean; on?: boolean }) {
   const { label, value, plus, days, wide, delta, series } = metric;
+  const Arrow = delta?.up ? ArrowUpRight : ArrowDownRight;
+  const late = metric.tile.kind === "overdue" && !!value;
   return (
-    <Paper withBorder p="md" h="100%">
-      {icon && (
-        <ThemeIcon variant="light" size="md" mb="xs">
-          {iconOf(metric.icon)}
-        </ThemeIcon>
-      )}
-      <Text span display="block" size="sm" c="dimmed">
-        {label}
-      </Text>
-      {wide && (
-        <Text span display="block" size="xs" c="dimmed">
-          {wide}
-        </Text>
-      )}
-      <Group justify="space-between" align="flex-end" wrap="nowrap" gap="xs">
+    <Paper
+      component="span"
+      display="block"
+      withBorder
+      p="md"
+      h="100%"
+      {...(on && { bg: "var(--mantine-primary-color-light)" })}
+      style={on ? { borderColor: "var(--mantine-color-anchor)" } : undefined}
+    >
+      <Group component="span" justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
+        <span>
+          <Text span display="block" size="sm" c={on ? "var(--mantine-primary-color-light-color)" : "dimmed"}>
+            {label}
+          </Text>
+          {wide && (
+            <Text span display="block" size="xs" c="dimmed">
+              {wide}
+            </Text>
+          )}
+        </span>
+        {icon && (
+          <ThemeIcon component="span" variant="light" size="md" color={late ? TONE_COLORS.warning : undefined}>
+            {iconOf(metric.icon)}
+          </ThemeIcon>
+        )}
+      </Group>
+      {/* the sparkline takes what the figure leaves, on the same line: tiles side by side stay alike */}
+      <Group component="span" justify="space-between" align="center" wrap="nowrap" gap="xs" mt={4}>
         {value === undefined ? (
-          <Skeleton height={32} width={64} mt={4} />
+          <Skeleton component="span" display="block" height={34} width={64} />
         ) : (
-          <Text span display="block" fz="h2" fw={650}>
-            <Num value={value} decimals={days ? 1 : 0} compact={!days} animate />
+          <Text span display="block" fz="h2" fw={650} lh={1.3} style={{ whiteSpace: "nowrap" }}>
+            <Num value={value} decimals={days ? 1 : 0} compact={!days} animate ff="heading" />
             {plus && "+"}
             {days && (
-              <Text span size="sm" c="dimmed">
+              <Text span size="sm" fw={400} c="dimmed">
                 {" "}
                 days
               </Text>
@@ -136,14 +161,20 @@ export function MetricCard({ metric, icon = false }: { metric: Metric; icon?: bo
           </Text>
         )}
         {series && series.length > 1 && (
-          <Suspense fallback={null}>
-            <LazySparkline data={series} />
-          </Suspense>
+          <Box component="span" display="block" h={32} flex={1} miw={0} maw={180}>
+            <Suspense fallback={null}>
+              <LazySparkline data={series} />
+            </Suspense>
+          </Box>
         )}
       </Group>
       {delta && (
-        <Text span display="block" size="xs" c="dimmed">
-          {delta}
+        <Text span display="block" size="xs" c="dimmed" mt={4}>
+          <Text span inherit fw={600} c={delta.good === null ? undefined : `var(--mantine-color-${TINT[`${delta.good}`]}-light-color)`}>
+            {delta.up !== null && <Arrow size={14} aria-hidden style={{ verticalAlign: "-2px" }} />}
+            {delta.text}
+          </Text>
+          {" vs the period before"}
         </Text>
       )}
     </Paper>

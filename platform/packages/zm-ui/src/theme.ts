@@ -462,6 +462,10 @@ function lookOf(preset: Preset): Look {
 
 const DIALOG = { closeButtonProps: { "aria-label": "Close" }, attributes: { header: { role: "presentation" } } };
 
+const tabsVars = (_: MantineTheme, { variant }: { variant?: string }) => ({
+  root: variant === "pills" ? {} : { "--tabs-color": "var(--mantine-color-anchor)" },
+});
+
 export function createZmTheme({
   preset,
   accent,
@@ -497,7 +501,10 @@ export function createZmTheme({
     other: { motion, look: lookOf(preset) },
     components: {
       Table: { defaultProps: { verticalSpacing: ROW_SPACING[density], highlightOnHover: true } },
-      Badge: { defaultProps: { radius: "sm" } },
+      // the line under the picked tab: the link colour, which shows in dark too
+      Tabs: { vars: tabsVars },
+      // as written, not in capitals; looks.css keeps its width
+      Badge: { defaultProps: { radius: "sm", tt: "none" } },
       // Mantine draws a dialog's header as <header>, which reads as a second page banner, and its
       // close button has no name
       Modal: { defaultProps: DIALOG },
@@ -611,6 +618,20 @@ export function lookSurfaces(preset: Preset, accent: Accent, scheme: "light" | "
   return look(mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent })), scheme).surfaces;
 }
 
+/** The `light` variant (a pill, the menu's current item, the hero) in dark: shade 4 laid thinly over the panel, with
+ * shade 1 for its text. Mantine's own is shade 9 at half strength, darker than the panel, so a pill sank into it. */
+const darkTints = (theme: MantineTheme) =>
+  Object.fromEntries(
+    Object.entries(theme.colors).flatMap(([name, shades]) => {
+      const over = (t: number) => mixHex(theme.colors.dark[7], shades[4], t);
+      return [
+        [`--mantine-color-${name}-light`, over(0.2)],
+        [`--mantine-color-${name}-light-hover`, over(0.28)],
+        [`--mantine-color-${name}-light-color`, shades[1]],
+      ];
+    }),
+  );
+
 /** Mantine's CSS variables, with the text it draws too faint for WCAG AA 4.5:1 made darker (design
  * QA, S2-19): `dimmed` (descriptions, captions, field labels, secondary lines) sits halfway between
  * the neutrals' shades 6 and 7 in light, and 70% of the way from dark's 2 to 1 in dark: ≥ 4.5:1 on
@@ -631,7 +652,7 @@ export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
       "--mantine-color-orange-light-color": mixHex(at(orange, 9), at(gray, 9), 0.3),
       ...look(theme, "light").css,
     },
-    dark: { ...base.dark, "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7), ...look(theme, "dark").css },
+    dark: { ...base.dark, ...darkTints(theme), "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7), ...look(theme, "dark").css },
   };
 };
 

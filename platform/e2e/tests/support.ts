@@ -219,8 +219,8 @@ export async function expectWaiting(page: Page, code: string, task: string): Pro
       return rows.filter((r) => r.case_code === code).map((r) => r.name);
     })
     .toContain(task);
-  const table = page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code });
-  await expect(table.getByRole("row").filter({ hasText: task })).toHaveCount(1);
+  const work = page.getByRole("region", { name: "My work" }).getByRole("row");
+  await expect(work.filter({ hasText: code }).filter({ hasText: task })).toHaveCount(1);
   const row = rows.find((r) => r.case_code === code && r.name === task);
   if (!row) throw new Error(`${task} of ${code} isn't in the inbox`);
   return row.id;
@@ -230,7 +230,7 @@ export async function expectWaiting(page: Page, code: string, task: string): Pro
 export async function expectNothingFor(page: Page, code: string): Promise<void> {
   const rows = await myWork(page);
   expect(rows.filter((r) => r.case_code === code)).toEqual([]);
-  await expect(page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "My work" }).getByRole("row").filter({ hasText: code })).toHaveCount(0);
 }
 
 /** The case doesn't exist for the person (#56): its URL gets the API's 404 and the page says it

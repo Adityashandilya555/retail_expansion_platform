@@ -1,7 +1,7 @@
 // Running sites on older releases (#66, blueprint §11): the impact screen, then the owner's confirmed move to the
 // active release. Nothing moves until the owner confirms; Operaton runs the move in batches, and this polls the move
 // until it finished (reading it records the cases that moved).
-import { Button, Checkbox, Group, List, Menu, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Button, Checkbox, Group, Menu, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, Notice, notifyError, notifyInfo, RepairDialog, StatusPill } from "@zm/ui";
@@ -298,13 +298,13 @@ export function RunningSites({ clientId }: { clientId: string }) {
         (impact.data.releases.length === 0 || impact.data.to_version === null ? (
           <Text size="sm">Every running site is on the active release.</Text>
         ) : (
-          <List listStyleType="none" spacing="lg">
+          <Stack component="ul" gap="lg" m={0} p={0} style={{ listStyle: "none" }}>
             {impact.data.releases.map((group) => (
-              <List.Item key={group.version}>
+              <li key={group.version}>
                 <FromRelease clientId={clientId} group={group} to={impact.data.to_version ?? 0} busy={running} />
-              </List.Item>
+              </li>
             ))}
-          </List>
+          </Stack>
         ))}
     </Stack>
   );

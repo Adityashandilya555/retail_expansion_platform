@@ -1,11 +1,11 @@
 // `/app/team` (S3-34): the open steps of the departments where the user leads, with who holds each
 // and for how long, and the actions a lead has: reassign (or send back to its group) and release.
 // A fixed route of the shell for level 2 and above, like People (D19).
-import { Button, Group, Loader, Stack, Table, Text } from "@mantine/core";
+import { Button, Code, Group, Stack } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Reassign } from "@zm/blocks";
 import type { components } from "@zm/api-client";
-import { notifyError, notifyInfo, PageHeader } from "@zm/ui";
+import { DataTable, notifyError, notifyInfo, PageHeader } from "@zm/ui";
 import { useState } from "react";
 import { api } from "./session";
 
@@ -52,48 +52,32 @@ export function Team() {
   return (
     <Stack gap="md">
       <PageHeader title="Team" description="Open steps in the departments you lead." />
-      {team.isPending ? (
-        <Loader aria-label="Loading the team's steps" />
-      ) : team.isError ? (
-        <Group>
-          <Text c="red">Couldn't load the team's steps.</Text>
-          <Button variant="default" onClick={() => void team.refetch()}>
-            Retry
-          </Button>
-        </Group>
-      ) : team.data.length === 0 ? (
-        <Text c="dimmed">No open steps in your departments.</Text>
-      ) : (
-        <Table aria-label="Team steps" highlightOnHover>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Case</Table.Th>
-              <Table.Th>Step</Table.Th>
-              <Table.Th>Stage</Table.Th>
-              <Table.Th>Held by</Table.Th>
-              <Table.Th>Open</Table.Th>
-              <Table.Th>Actions</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {team.data.map((t) => (
-              <Table.Tr key={t.id}>
-                <Table.Td>{t.case_code}</Table.Td>
-                <Table.Td>{t.name}</Table.Td>
-                <Table.Td>{t.stage ?? "—"}</Table.Td>
-                <Table.Td>{t.assignee_name ?? "Unassigned"}</Table.Td>
-                <Table.Td>{age(t.age_hours)}</Table.Td>
-                <Table.Td>
-                  <Group gap="xs" wrap="nowrap">
-                    <Reassign task={t} />
-                    {t.assignee && <Release task={t} />}
-                  </Group>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      )}
+      <DataTable
+        caption="Team steps"
+        rows={team.data ?? []}
+        rowKey={(t) => t.id}
+        loading={team.isPending}
+        error={team.isError ? "Couldn't load the team's steps." : null}
+        onRetry={() => void team.refetch()}
+        emptyText="No open steps in your departments."
+        columns={[
+          { key: "case_code", header: "Case", render: (t) => <Code>{t.case_code}</Code>, sortValue: (t) => t.case_code },
+          { key: "name", header: "Step" },
+          { key: "stage", header: "Stage", render: (t) => t.stage ?? "—" },
+          { key: "holder", header: "Held by", render: (t) => t.assignee_name ?? "Unassigned", sortValue: (t) => t.assignee_name ?? "" },
+          { key: "age", header: "Open", render: (t) => age(t.age_hours), sortValue: (t) => t.age_hours },
+          {
+            key: "actions",
+            header: "Actions",
+            render: (t) => (
+              <Group gap="xs" wrap="nowrap">
+                <Reassign task={t} />
+                {t.assignee && <Release task={t} />}
+              </Group>
+            ),
+          },
+        ]}
+      />
       {/* #219: the overdue filter waits for the SLA escalation */}
     </Stack>
   );

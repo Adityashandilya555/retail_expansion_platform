@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
+import { timeText } from "@zm/ui";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { ClientCards } from "./ClientCards";
@@ -91,7 +92,7 @@ test("Matrix Retail's card shows 5 / 1 / 1, its cases per flow, v3 and both up",
   expect(value(card, "Users")).toBe("5 active · 1 invited · 1 deactivated");
   expect(value(card, "Cases in progress")).toBe("store_launch 4 · refit 0");
   expect(value(card, "Needs attention")).toBe("2 stuck");
-  expect(value(card, "Last release")).toBe(`v3 · ${new Date(AT).toLocaleString()}`);
+  expect(value(card, "Last release")).toBe(`v3 · ${timeText(AT)}`);
   expect(within(card).getByText("Operaton up · 12.5 ms")).toBeDefined();
   expect(within(card).getByText("Database up · 3.1 ms")).toBeDefined();
 });

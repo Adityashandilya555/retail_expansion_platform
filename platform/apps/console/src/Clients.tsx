@@ -4,8 +4,8 @@ import { Button, Code, Group, Modal, NativeSelect, SegmentedControl, Stack, Tabs
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import {
-  AccentSwatches,
   accentLabel,
+  AccentSwatches,
   DataTable,
   InviteLink,
   isAccent,
@@ -16,6 +16,7 @@ import {
   resolvePreset,
   StatusPill,
   type StatusTone,
+  timeText,
 } from "@zm/ui";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
@@ -452,7 +453,7 @@ export function ClientPage() {
         <PageHeader
           title={c.name}
           tabs={
-            <Tabs.List>
+            <Tabs.List style={{ flexWrap: "nowrap" }}>
               <Tabs.Tab value="overview">Overview</Tabs.Tab>
               <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
                 Configure
@@ -504,9 +505,7 @@ export function ClientPage() {
                 .map((s) => (
                   <Notice key={s.step} tone="warning" title={`${s.step} needs a person`}>
                     <Text size="sm">{s.last_error}</Text>
-                    <Text size="sm" c="dimmed">
-                      Then click Retry failed step.
-                    </Text>
+                    <Text size="sm">Then click Retry failed step.</Text>
                   </Notice>
                 ))}
               <DataTable
@@ -556,7 +555,7 @@ export function ClientPage() {
                   emptyText="Nothing published yet"
                   columns={[
                     { key: "version", header: "Version", render: (r) => `v${r.version}` },
-                    { key: "published_at", header: "Published", render: (r) => new Date(r.published_at).toLocaleString() },
+                    { key: "published_at", header: "Published", render: (r) => timeText(r.published_at) },
                     { key: "deployment_id", header: "Deployment", render: (r) => <Code>{r.deployment_id}</Code> },
                     { key: "template", header: "Template", render: (r) => <SaveAsTemplate clientId={id} version={r.version} /> },
                   ]}

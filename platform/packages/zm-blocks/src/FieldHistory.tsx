@@ -4,7 +4,7 @@ import { ActionIcon, Drawer, Text, Timeline } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import type { FieldSchema } from "@zm/forms";
-import { HistoryIcon } from "@zm/ui";
+import { HistoryIcon, timeText } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "./api";
 import { Failed, Loading, startFieldText, type FlowOf } from "./cases";
@@ -57,7 +57,7 @@ export function FieldHistory({
     <>
       <ActionIcon
         variant="subtle"
-        size="sm"
+        size={24}
         aria-label={`History of ${label}`}
         onClick={() => setOpened(true)}
       >
@@ -97,7 +97,7 @@ export function FieldHistory({
                   {e.by_name ?? "The system"}
                   {e.step_name && ` · ${e.step_name}`}
                   {e.reason && ` · ${e.reason}`} ·{" "}
-                  <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+                  <time dateTime={e.at}>{timeText(e.at)}</time>
                 </Text>
               </Timeline.Item>
             ))}

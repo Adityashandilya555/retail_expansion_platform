@@ -4,6 +4,7 @@
 export { AppFrame, type NavItem } from "./AppFrame";
 export { AccentSwatches, AppearanceMenu, accentLabel } from "./AppearanceMenu";
 export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
+export { dayText, timeText } from "./dates";
 export { DataTable, type Column, type Paging, type Selection } from "./DataTable";
 export { CaughtUp } from "./illustrations/CaughtUp";
 export { InviteLink } from "./InviteLink";
@@ -15,9 +16,9 @@ export { PageHeader } from "./PageHeader";
 export { PresetPicker } from "./PresetPicker";
 export { PRESET_DESCRIPTIONS } from "./presetCopy";
 export { RepairDialog, type RepairPreview } from "./RepairDialog";
-export { StageIcon, StageStrip, StageTracker, type Stage, type StageState } from "./StageTracker";
+export { StageIcon, StageTracker, type Stage, type StageState } from "./StageTracker";
 export { STAGE_ICONS, stageIcon } from "./stageIcons";
-export { StatusPill, type StatusTone } from "./StatusPill";
+export { CountPill, StatusPill, type StatusTone } from "./StatusPill";
 export {
   ACCENTS,
   BACKGROUNDS,

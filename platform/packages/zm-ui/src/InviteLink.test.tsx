@@ -2,6 +2,7 @@
 import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
+import { timeText } from "./dates";
 import { InviteLink } from "./InviteLink";
 import { expectNoAxeViolations, renderWithZm } from "./test";
 
@@ -11,7 +12,7 @@ const EXPIRES = "2026-12-04T10:00:00Z";
 test("InviteLink shows the link read-only with until when it works, and copies it", async () => {
   const user = userEvent.setup();
   renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} />);
-  const until = new Date(EXPIRES).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const until = timeText(EXPIRES);
   const field = screen.getByRole<HTMLInputElement>("textbox", {
     name: "Invite link",
     description: `Works once, until ${until}. Also emailed if email is set up.`,
