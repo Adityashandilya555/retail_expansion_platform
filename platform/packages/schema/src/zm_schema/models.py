@@ -1,4 +1,4 @@
-"""`workflow.json` schema v2 (v1 documents upgrade on read, `versioning.py`): the Pydantic
+"""`workflow.json` schema v5 (older documents upgrade on read, `versioning.py`): the Pydantic
 models are the source of truth (#16, S1-07).
 
 One document per client holds the org (departments and their levels), any number of flows, the
@@ -129,6 +129,25 @@ class Calendar(_Model):
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
 
 
+class OrgPlace(_Model):
+    """A department, or one of its levels, in an org move (#332)."""
+
+    department: Annotated[str, StringConstraints(min_length=1, max_length=40)]
+    level: LevelNo | None = None
+    """Unset: every level, each to the same number."""
+
+
+class OrgMove(_Model):
+    """Issue 332: where the people of a department (or one level of it) go when a release changes
+    the org. `from` names the live release's org, `to` the draft's. Publish moves their
+    memberships and rewrites their open tasks' candidate groups; the release carries the moves
+    it was published with, and the next draft starts with none. The agent writes them
+    (`renumber_levels`, `move_department`), never the owner by hand."""
+
+    from_: OrgPlace = Field(alias="from")
+    to: OrgPlace
+
+
 class Org(_Model):
     departments: list[Department] = Field(min_length=1)
     roles: list[Role] = []
@@ -137,6 +156,9 @@ class Org(_Model):
     no region group, column or approver exists."""
     calendar: Calendar | None = None
     """Issue 257; unset: Asia/Kolkata, Sunday off."""
+    moves: list[OrgMove] = []
+    """Issue 332: people (and their open tasks) to move when this draft is published; a
+    department or level that goes needs one while people are in it."""
 
 
 class DeptLevel(_Model):
@@ -1543,11 +1565,11 @@ class EventDef(_Model):
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v2)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v5)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[4]
+    schema_version: Literal[5]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}

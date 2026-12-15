@@ -30,7 +30,7 @@ CASE = tasks.Case(
     created_at=None,  # type: ignore[arg-type]
 )
 WORKFLOW: dict[str, Any] = {
-    "schema_version": 4,
+    "schema_version": 5,
     "events": [
         {
             "key": "vendor_signed",

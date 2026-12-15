@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v5).
  */
 export interface WorkflowV1 {
-  schema_version: 4;
+  schema_version: 5;
   org: Org;
   /**
    * @minItems 1
@@ -57,6 +57,11 @@ export interface Org {
    * Issue 257; unset: Asia/Kolkata, Sunday off.
    */
   calendar?: Calendar | null;
+  /**
+   * Issue 332: people (and their open tasks) to move when this draft is published; a
+   * department or level that goes needs one while people are in it.
+   */
+  moves?: OrgMove[];
 }
 export interface Department {
   /**
@@ -148,6 +153,27 @@ export interface Calendar {
    * holiday then moves only the deadlines of cases in that region. None: company-wide only.
    */
   region_field?: string | null;
+}
+/**
+ * Issue 332: where the people of a department (or one level of it) go when a release changes
+ * the org. `from` names the live release's org, `to` the draft's. Publish moves their
+ * memberships and rewrites their open tasks' candidate groups; the release carries the moves
+ * it was published with, and the next draft starts with none. The agent writes them
+ * (`renumber_levels`, `move_department`), never the owner by hand.
+ */
+export interface OrgMove {
+  from: OrgPlace;
+  to: OrgPlace;
+}
+/**
+ * A department, or one of its levels, in an org move (#332).
+ */
+export interface OrgPlace {
+  department: string;
+  /**
+   * Unset: every level, each to the same number.
+   */
+  level?: number | null;
 }
 export interface Flow {
   key: string;

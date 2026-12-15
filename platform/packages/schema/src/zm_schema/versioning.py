@@ -92,11 +92,21 @@ def _v3_to_v4(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-CURRENT_VERSION = 4
+def _v4_to_v5(doc: dict[str, Any]) -> dict[str, Any]:
+    """#332: org moves. An older document moves nobody: `org.moves` is `[]`."""
+    doc = copy.deepcopy(doc)
+    org = doc.get("org")
+    if isinstance(org, dict):
+        org.setdefault("moves", [])
+    return doc
+
+
+CURRENT_VERSION = 5
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     1: _v1_to_v2,
     2: _v2_to_v3,
     3: _v3_to_v4,
+    4: _v4_to_v5,
 }
 
 
