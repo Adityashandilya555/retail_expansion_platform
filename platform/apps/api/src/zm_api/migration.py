@@ -144,12 +144,14 @@ def _stage_units(
 
 def parallel_renames(old: ReleaseRow, new: ReleaseRow) -> dict[str, dict[str, str]]:
     """Process key → {old gateway id: new gateway id}, for a release from schema v3 or older to
-    v4 (issue 215). A v3 parallel group at item `i` of a stage had the gateways `split{i}` and
-    `join{i}`; a v4 block `<key>` has `<key>__split` and `<key>__join`. The groups and the
-    blocks are matched by position (the n-th group of a stage, the n-th parallel block of it),
-    and only in a stage where their counts agree: a case waiting at a join can then move. (The v3
-    compiler had no `enter{i}` node: the flow entered a group at `split{i}`.)"""
-    if (old.workflow.get("schema_version") or 0) > 3 or new.workflow.get("schema_version") != 4:
+    v4 or later (issue 215). A v3 parallel group at item `i` of a stage had the gateways
+    `split{i}` and `join{i}`; a v4 block `<key>` has `<key>__split` and `<key>__join`. The
+    groups and the blocks are matched by position (the n-th group of a stage, the n-th parallel
+    block of it), and only in a stage where their counts agree: a case waiting at a join can then
+    move. (The v3 compiler had no `enter{i}` node: the flow entered a group at `split{i}`.)"""
+    # v4's blocks are what every later schema has (v5 added org moves only, #332)
+    old_v, new_v = old.workflow.get("schema_version") or 0, new.workflow.get("schema_version") or 0
+    if old_v > 3 or new_v < 4:
         return {}
     out: dict[str, dict[str, str]] = {}
     for flow_key, main in old.process_keys.items():

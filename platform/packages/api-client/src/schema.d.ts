@@ -2617,6 +2617,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Draft Moves
+         * @description Who and what the draft's org moves take where when it is published (issue 332).
+         */
+        get: operations["draft_moves_owner_clients__client_id__draft_moves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -5162,10 +5182,18 @@ export interface components {
             /** Is Client Admin */
             is_client_admin: boolean;
             /** Memberships */
-            memberships: components["schemas"]["Membership"][];
+            memberships: components["schemas"]["MembershipOut"][];
+            /**
+             * Moved In
+             * @description Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null.
+             */
+            moved_in?: number | null;
             /** Name */
             name: string;
-            /** Reports To */
+            /**
+             * Reports To
+             * @description Issue 256: their reporting manager, or null.
+             */
             reports_to?: string | null;
             /** Roles */
             roles: string[];
@@ -5174,6 +5202,13 @@ export interface components {
              * @enum {string}
              */
             status: "invited" | "active" | "deactivated";
+            /**
+             * Unassigned
+             * @description Issue 332: a release is live and none of their memberships is in it ("Needs a
+             *     department").
+             * @default false
+             */
+            unassigned: boolean;
         };
         JsonValue: unknown;
         /** KeyChanges */
@@ -5368,6 +5403,11 @@ export interface components {
         };
         /** Me */
         Me: {
+            /**
+             * Access Pending
+             * @default false
+             */
+            access_pending: boolean;
             client: components["schemas"]["ClientInfo"];
             /** Email */
             email: string;
@@ -5398,6 +5438,27 @@ export interface components {
             level: number;
             /** Region */
             region?: string | null;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "own" | "department" | "all";
+        };
+        /** MembershipOut */
+        MembershipOut: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Region */
+            region?: string | null;
+            /**
+             * Retired
+             * @description The live release has no such department or level (issue 332): the person keeps its groups,
+             *     but it needs replacing.
+             * @default false
+             */
+            retired: boolean;
             /**
              * Scope
              * @enum {string}
@@ -5463,6 +5524,24 @@ export interface components {
             status: "running" | "done" | "failed";
             /** To Version */
             to_version: number;
+        };
+        /**
+         * Moved
+         * @description What the release's org moves did (issue 332).
+         */
+        Moved: {
+            /**
+             * People
+             * @description People whose memberships this publish moved.
+             * @default 0
+             */
+            people: number;
+            /**
+             * Unplaced
+             * @description People still in a department or level the release lacks ("Needs a department").
+             * @default 0
+             */
+            unplaced: number;
         };
         /** NavItem */
         NavItem: {
@@ -5587,6 +5666,37 @@ export interface components {
             name: string;
             /** Stage */
             stage: string | null;
+        };
+        /** OrgMoveOut */
+        OrgMoveOut: {
+            from: components["schemas"]["OrgPlaceOut"];
+            /** People */
+            people: number;
+            /** Tasks */
+            tasks: number;
+            to: components["schemas"]["OrgPlaceOut"];
+        };
+        /** OrgMovesOut */
+        OrgMovesOut: {
+            /**
+             * Moves
+             * @description One per level that moves, in the live release's order.
+             */
+            moves: components["schemas"]["OrgMoveOut"][];
+            /**
+             * Problems
+             * @description What stops the publish (a level with nowhere to go).
+             */
+            problems: string[];
+        };
+        /** OrgPlaceOut */
+        OrgPlaceOut: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Name */
+            name: string;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -5859,14 +5969,21 @@ export interface components {
             created: boolean;
             /** Deployment Id */
             deployment_id: string;
+            /**
+             * @default {
+             *       "people": 0,
+             *       "unplaced": 0
+             *     }
+             */
+            moved: components["schemas"]["Moved"];
             /** Sha256 */
             sha256: string;
             /** Version */
             version: number;
             /**
              * Warnings
-             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
-             *     Publish, never blocking.
+             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org
+             *     moves left without a department; shown after Publish, never blocking.
              * @default []
              */
             warnings: string[];
@@ -6999,10 +7116,18 @@ export interface components {
             /** Is Client Admin */
             is_client_admin: boolean;
             /** Memberships */
-            memberships: components["schemas"]["Membership"][];
+            memberships: components["schemas"]["MembershipOut"][];
+            /**
+             * Moved In
+             * @description Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null.
+             */
+            moved_in?: number | null;
             /** Name */
             name: string;
-            /** Reports To */
+            /**
+             * Reports To
+             * @description Issue 256: their reporting manager, or null.
+             */
             reports_to?: string | null;
             /** Roles */
             roles: string[];
@@ -7011,6 +7136,13 @@ export interface components {
              * @enum {string}
              */
             status: "invited" | "active" | "deactivated";
+            /**
+             * Unassigned
+             * @description Issue 332: a release is live and none of their memberships is in it ("Needs a
+             *     department").
+             * @default false
+             */
+            unassigned: boolean;
         };
         /** UserPatch */
         UserPatch: {
@@ -11619,6 +11751,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LiveOut"] | null;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    draft_moves_owner_clients__client_id__draft_moves_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMovesOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

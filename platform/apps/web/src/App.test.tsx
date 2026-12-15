@@ -483,6 +483,14 @@ test("a user's own accent still wins over the warm preset and the client's defau
   expect(look()).toEqual([...WARM.slice(0, 2), "plum"]);
 });
 
+test("someone a release moved out of every department still signs in and is told their access is being set up (#332)", async () => {
+  signedInApi(sampleUi, { "GET /app/me": () => json({ ...ME, memberships: [{ department: "audit", level: 1, scope: "own" }], access_pending: true }) });
+  renderAt("/app");
+  expect(await screen.findByText("Your access is being set up, ask your admin")).toBeDefined();
+  expect(screen.queryByRole("region", { name: "task_inbox" })).toBeNull();
+  await expectNoAxeViolations();
+});
+
 test("before the first publish the shell says so, and the user can still sign out", async () => {
   const calls = signedInApi(sampleUi, {
     "GET /app/ui": () => problem(404, "Nothing has been published yet"),
@@ -620,6 +628,32 @@ test("inviting Priya, Legal L1, sends her department and level; a taken email sh
   await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite person" })).toBeNull());
   await user.click(screen.getByRole("button", { name: "Invite person" })); // a fresh form, not the old link
   expect(within(await screen.findByRole("dialog", { name: "Invite person" })).queryByRole("textbox", { name: "Invite link" })).toBeNull();
+});
+
+test("People flags whoever needs a department and who a release moved, and never sends `retired` back (#332)", async () => {
+  const moved = { ...PRIYA, memberships: [{ department: "legal", level: 2, scope: "own", retired: false }], moved_in: 3 };
+  const retired = {
+    ...PRIYA,
+    id: "0b4c6f2e-1111-4a2b-9c3d-0000000000cc",
+    name: "Ravi",
+    memberships: [{ department: "audit", level: 1, scope: "own", retired: true }],
+    unassigned: true,
+  };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([moved, retired]),
+    [`PATCH /app/admin/users/${retired.id}`]: () => json(retired),
+  });
+  renderAt("/app/admin/people");
+  const table = within(await screen.findByRole("table", { name: "People" }));
+  expect(await table.findByText("Moved by release v3")).toBeDefined();
+  expect(table.getAllByText("Needs a department")).toHaveLength(1);
+  const user = userEvent.setup();
+  await user.click(table.getByText("Ravi"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Ravi" }));
+  expect(drawer.getByText(/audit L1 isn't in the live release/)).toBeDefined();
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "audit", level: 1, scope: "own" }] }]);
 });
 
 test("moving Priya to L2, and deactivating her after a confirmation, PATCH her", async () => {

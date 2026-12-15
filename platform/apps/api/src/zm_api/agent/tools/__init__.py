@@ -19,7 +19,8 @@ an edit's `summary` is its change chip, and a done edit adds its `change_id` (th
 import copy
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterator
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
@@ -1365,6 +1366,16 @@ class Renumber(_Edit):
     department: str
     mapping: list[LevelMove]
     """The levels that move; the numbers after must run 1..N without a gap."""
+
+
+class DepartmentMove(_Edit):
+    from_: str = Field(alias="from")
+    """Key of the department whose people move (as the live release has it), e.g. `audit`."""
+    to: str
+    """Key of the draft's department they move to; it must exist (add_department first)."""
+    levels: list[LevelMove] | None
+    """Which level goes to which (`from_n` in `from`, `to_n` in `to`), for a split or a ladder
+    that differs; null: every level to the same number. Levels left out don't move."""
 
 
 # --- where things are in the draft --------------------------------------------------------------
@@ -2780,7 +2791,64 @@ def renumber_levels(doc: Doc, a: Renumber) -> Patch:
         )
     done = copy.deepcopy(doc)
     _renumber(done, a.department, move)
+    moves = _renumbered_moves(doc, a.department, move)
+    if moves != doc["org"].get("moves", []):
+        done["org"]["moves"] = moves
     return jsonpatch.make_patch(doc, done).patch
+
+
+def _org_place(department: str, level: int | None = None) -> Doc:
+    return {"department": department, **({} if level is None else {"level": level})}
+
+
+def _renumbered_moves(doc: Doc, key: str, move: dict[int, int]) -> list[Doc]:
+    """The draft's org moves after renumbering `key` by `move` (issue 332): the people at each live
+    level of `key` go to its new number. A move into `key` follows the renumbering; one that
+    comes back to where it started is dropped (nothing moves)."""
+    moves = copy.deepcopy(doc["org"].get("moves", []))
+    for m in moves:
+        whole = m["from"].get("level") is None
+        if whole and key in (m["from"]["department"], m["to"]["department"]):
+            raise UnprocessableContent(
+                f"Every level of {m['from']['department']} moves to {m['to']['department']} at the"
+                " same number: give the levels with move_department first, then renumber"
+            )
+    origin = {m["from"]["level"] for m in moves if m["from"]["department"] == key}
+    for m in moves:
+        if m["to"]["department"] == key:
+            m["to"]["level"] = move.get(m["to"]["level"], m["to"]["level"])
+    for lv in _dept(doc, key)["levels"]:
+        n = lv["n"]
+        if n not in origin and move.get(n, n) != n:  # its people are still at n
+            moves.append({"from": _org_place(key, n), "to": _org_place(key, move[n])})
+    return [m for m in moves if m["from"] != m["to"]]
+
+
+def move_department(doc: Doc, a: DepartmentMove) -> Patch:
+    """Org moves for a merge, split or replacement (issue 332): the people of department `from` (the
+    live release's) go to `to` (the draft's) when the draft is published. Replaces any move the
+    draft already has from `from`."""
+    target = {lv["n"] for lv in _dept(doc, a.to)["levels"]}
+    kept = [m for m in doc["org"].get("moves", []) if m["from"]["department"] != a.from_]
+    if a.levels is None:
+        if a.from_ == a.to:
+            raise UnprocessableContent(f"Nothing moves: '{a.from_}' to itself")
+        new = [{"from": _org_place(a.from_), "to": _org_place(a.to)}]
+    else:
+        new, seen = [], set()
+        for lm in a.levels:
+            if lm.from_n in seen:
+                raise UnprocessableContent(f"Level {lm.from_n} is moved twice")
+            seen.add(lm.from_n)
+            if lm.to_n not in target:
+                raise UnprocessableContent(f"{a.to} has no level {lm.to_n}")
+            if a.from_ != a.to or lm.from_n != lm.to_n:
+                new.append(
+                    {"from": _org_place(a.from_, lm.from_n), "to": _org_place(a.to, lm.to_n)}
+                )
+        if not new:
+            raise UnprocessableContent(f"Nothing moves: every level of '{a.from_}' stays")
+    return [{"op": "add", "path": "/org/moves", "value": kept + new}]
 
 
 def _threshold_uses(doc: Doc, key: str) -> list[str]:
@@ -3272,6 +3340,7 @@ def overview(doc: Doc) -> Doc:
             for d in doc["org"]["departments"]
         ],
         "roles": [{**r, "used_by": uses.get(r["key"], [])} for r in doc["org"].get("roles", [])],
+        "org_moves": doc["org"].get("moves", []),
         "flows": [
             {
                 "key": f["key"],
@@ -3824,34 +3893,122 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
     return ". " + ". ".join(parts) if parts else ""
 
 
+async def _people_at(ctx: ClientContext, department: str) -> Counter[int]:
+    """Level → how many people hold it in `department` now (live numbers)."""
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text("select level from app.memberships where department = :d"), {"d": department}
+        )
+        return Counter(r[0] for r in found)
+
+
+def _per_level(counts: Mapping[int, int]) -> str:
+    return ", ".join(f"{c} at L{n}" for n, c in sorted(counts.items()) if c)
+
+
+def _moves_away(doc: Doc, key: str) -> Callable[[int], bool]:
+    """Whether the draft's org moves take the people at live level n of `key` somewhere."""
+    froms = [m["from"] for m in doc["org"].get("moves", []) if m["from"]["department"] == key]
+    whole = any(f.get("level") is None for f in froms)
+    levels = {f["level"] for f in froms if f.get("level") is not None}
+    return lambda n: whole or n in levels
+
+
 async def _renumber_note(ctx: ClientContext, a: Renumber) -> str:
-    """People and open tasks stay on the old numbers (nothing migrates them): name them."""
+    """People and open tasks at the renumbered levels move with them at publish (issue 332, the org
+    moves the edit writes): name them."""
     moved = sorted(m.from_n for m in a.mapping if m.from_n != m.to_n)
     if not moved:
         return ""
-    async with ctx.db.connect() as conn:
-        found = await conn.execute(
-            text("select level from app.memberships where department = :d"), {"d": a.department}
-        )
-        levels = [r[0] for r in found]
-    people = [(n, levels.count(n)) for n in moved if n in levels]
+    levels = await _people_at(ctx, a.department)
+    people = [(n, levels[n]) for n in moved if levels.get(n)]
     tasks = []
     for n in moved:
-        found = await ctx.operaton.all_tasks({"candidateGroups": [f"{a.department}__L{n}"]})
+        query = {"candidateGroups": [f"{a.department}__L{n}"], "includeAssignedTasks": True}
+        found = await ctx.operaton.all_tasks(query)
         if found:
             tasks.append((n, len(found)))
     notes = []
     if people:
         at = ", ".join(f"L{n}" for n, _ in people)
-        notes.append(
-            f"{sum(c for _, c in people)} people at {at} (re-assign them on People after"
-            " publishing)"
-        )
+        notes.append(f"{sum(c for _, c in people)} people at {at}")
     if tasks:
         notes.append(
             f"{sum(c for _, c in tasks)} open tasks at " + ", ".join(f"L{n}" for n, _ in tasks)
         )
-    return f" Not moved: {'; '.join(notes)}" if notes else ""
+    return f" Moved with their levels when the owner publishes: {'; '.join(notes)}" if notes else ""
+
+
+async def _people_leave_department(ctx: ClientContext, a: DepartmentRef) -> str:
+    """Issue 332: a department can't go while people are in it, unless an org move takes them."""
+    counts = await _people_at(ctx, a.key)
+    if not counts:
+        return ""
+    doc = (await _draft(ctx))[0]
+    away = _moves_away(doc, a.key)
+    left = {n: c for n, c in counts.items() if not away(n)}
+    if left:
+        raise UnprocessableContent(
+            f"Department '{a.key}' still has {sum(left.values())} people ({_per_level(left)}):"
+            " move them first with move_department (into a department of the draft, level for"
+            " level) or renumber_levels, then remove it"
+        )
+    return f" Its {sum(counts.values())} people move as the org moves say when the owner publishes"
+
+
+async def _people_on_removed_levels(ctx: ClientContext, a: Levels) -> str:
+    """Issue 332: fewer levels can't drop one people hold, unless an org move takes them."""
+    doc = (await _draft(ctx))[0]
+    gone = range(len(a.levels) + 1, len(_dept(doc, a.department)["levels"]) + 1)
+    if not gone:
+        return ""
+    counts = await _people_at(ctx, a.department)
+    away = _moves_away(doc, a.department)
+    left = {n: counts[n] for n in gone if counts.get(n) and not away(n)}
+    if left:
+        raise UnprocessableContent(
+            f"{a.department} {', '.join(f'L{n}' for n in left)} still"
+            f" {'has' if sum(left.values()) == 1 else 'have'} people ({_per_level(left)}):"
+            " move them first with renumber_levels or move_department, then set fewer levels"
+        )
+    return ""
+
+
+async def _department_move_note(ctx: ClientContext, a: DepartmentMove) -> str:
+    """Issue 332: `from` names a department the live release has or someone still holds; without
+    levels, each of its levels must exist in `to`. Says who moves."""
+    counts = await _people_at(ctx, a.from_)
+    async with ctx.db.connect() as conn:
+        live = await releases.active_release(conn)
+    live_levels = {
+        lv["n"]
+        for d in (live.workflow["org"]["departments"] if live else [])
+        if d["key"] == a.from_
+        for lv in d["levels"]
+    }
+    known = live_levels | set(counts)
+    if not known:
+        raise UnprocessableContent(
+            f"Nobody is in '{a.from_}' and the live release has no such department: nothing moves"
+        )
+    if a.levels is None:
+        target = {lv["n"] for lv in _dept((await _draft(ctx))[0], a.to)["levels"]}
+        if missing := sorted(known - target):
+            raise UnprocessableContent(
+                f"{a.to} has no level {', '.join(map(str, missing))}: say where each level of"
+                f" {a.from_} goes with `levels`"
+            )
+        moving = counts
+    else:
+        if unknown := [lm.from_n for lm in a.levels if lm.from_n not in known]:
+            raise UnprocessableContent(
+                f"'{a.from_}' has no level {unknown[0]} in the live release and nobody holds it"
+            )
+        moving = Counter({lm.from_n: counts.get(lm.from_n, 0) for lm in a.levels})
+    total = sum(moving.values())
+    if not total:
+        return " Nobody holds these levels now"
+    return f" {total} people move when the owner publishes ({_per_level(moving)})"
 
 
 # --- the registry --------------------------------------------------------------------------------
@@ -3956,9 +4113,12 @@ TOOLS: dict[str, Tool] = {
     ),
     "remove_department": Tool(
         "Remove a department. Refused while anything uses it (performers, approval chains, stages,"
-        " audiences, pages, menu items); the refusal lists every use.",
+        " audiences, pages, menu items); the refusal lists every use. Refused too while people"
+        " are in it and no org move takes them (move_department first): the refusal counts them"
+        " per level.",
         DepartmentRef,
         edit=remove_department,
+        check=_people_leave_department,
         summary=lambda a: f"Removed department: {a.key}",
         strict=False,
     ),
@@ -4096,23 +4256,38 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_levels": Tool(
-        "Replace a department's level ladder: each level's name and which cases it sees.",
+        "Replace a department's level ladder: each level's name and which cases it sees. Fewer"
+        " levels is refused while people hold a level that goes and no org move takes them"
+        " (renumber_levels or move_department first).",
         Levels,
         edit=set_levels,
+        check=_people_on_removed_levels,
         summary=lambda a: f"Levels of {a.department}: {', '.join(lv.name for lv in a.levels)}",
         explain=explain_levels,
     ),
     "renumber_levels": Tool(
         "Renumber a department's levels (a permutation of 1..N): rewrites the ladder and every"
-        " performer, approval step and audience that names them. People and open tasks are not"
-        " moved: the result lists them, to re-assign on People after publishing. Refused when the"
-        " levels change order while a threshold (level n or above) names the department."
-        " Confirm with the owner first.",
+        " performer, approval step and audience that names them, and writes the org moves that"
+        " take the people at each level, and their open tasks, to its new number when the owner"
+        " publishes (the result counts them). Refused when the levels change order while a"
+        " threshold (level n or above) names the department. Confirm with the owner first.",
         Renumber,
         edit=renumber_levels,
         summary=lambda a: f"Renumbered levels of {a.department}",
         explain=explain_renumber,
         check=_renumber_note,
+        strict=False,
+    ),
+    "move_department": Tool(
+        "Move the people of a department, and their open tasks, to another department when the"
+        " owner publishes (a merge, split or replacement): writes org moves. `from` is the live"
+        " release's department, `to` one in the draft (add_department first); `levels` says"
+        " which level goes to which, null every level to the same number. Then remove_department"
+        " `from` if it goes. Replaces any move from `from`. Confirm with the owner first.",
+        DepartmentMove,
+        edit=move_department,
+        summary=lambda a: f"People of {a.from_} move to {a.to}",
+        check=_department_move_note,
         strict=False,
     ),
     # flow

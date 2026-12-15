@@ -478,6 +478,29 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(p, "key"), f"group id '{bad[0]}' is not allowed by Operaton ([a-zA-Z0-9_-]+)")
         levels[d.key] = set(ns)
 
+    # issue 332: `from` names the live release's org (checked at publish, which knows it), `to`
+    # the draft's; each department or level moves once, and somewhere else
+    moved: dict[str, set[int | None]] = {}
+    for i, mv in enumerate(doc.org.moves):
+        p = join("org.moves", i)
+        src, dst = mv.from_, mv.to
+        if (src.level is None) != (dst.level is None):
+            err(p, "give a level on both sides of a move, or on neither (every level moves)")
+        if dst.department not in levels:
+            err(join(p, "to", "department"), f"unknown department '{dst.department}'")
+        elif dst.level is not None and dst.level not in levels[dst.department]:
+            err(
+                join(p, "to", "level"),
+                f"department '{dst.department}' has no level {dst.level}",
+            )
+        if (src.department, src.level) == (dst.department, dst.level):
+            err(p, f"nothing moves: '{src.department}' stays where it is")
+        taken = moved.setdefault(src.department, set())
+        if src.level in taken or None in taken or (src.level is None and taken):
+            what = src.department if src.level is None else f"{src.department} L{src.level}"
+            err(join(p, "from"), f"{what} already moves: a department or level moves once")
+        taken.add(src.level)
+
     role_keys: set[str] = set()
     for i, r in enumerate(doc.org.roles):
         p = join("org.roles", i)

@@ -117,6 +117,11 @@ def clear_vault() -> None:
     vault_sql("pilot", "delete from app.users where email like %s", "%@people.test")
 
 
+def live(memberships: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Memberships as listed: each says whether the live release still has its place (issue 332)."""
+    return [{**m, "retired": False} for m in memberships]
+
+
 @dataclass
 class World:
     http: TestClient
@@ -316,7 +321,7 @@ def test_listing_filters_by_status_and_never_shows_an_invite_token(
     assert {ADMIN, PRIYA} <= emails("active")
     listed = world.http.get("/app/admin/users", headers=world.admin()).json()
     priya = next(u for u in listed if u["email"] == PRIYA)
-    assert priya["memberships"] == [{"department": "legal", "level": 1, "scope": "own"}]
+    assert priya["memberships"] == live([{"department": "legal", "level": 1, "scope": "own"}])
     assert all("invite" not in key for key in priya)
     assert not [text for text in listings if secret in text]
     assert caplog.records and not [r for r in caplog.records if secret in str(vars(r))]
@@ -431,7 +436,7 @@ def test_an_expired_invite_is_404_until_the_admin_invites_the_person_again(world
     assert (person["id"], person["name"], person["memberships"]) == (
         first.json()["id"],
         "Late, Again",
-        legal,
+        live(legal),
     )
     assert world.send_invites() == {"sent": 1}
     assert world.token_for(late["email"]) != old
@@ -461,7 +466,7 @@ def test_the_owner_inviting_a_pending_admin_again_keeps_the_memberships_set_for_
         owner_path, json={"email": DEPUTY, "name": "Deputy"}, headers=world.owner
     )
     assert again.status_code == 201, again.text
-    assert (again.json()["memberships"], again.json()["is_client_admin"]) == (legal, True)
+    assert (again.json()["memberships"], again.json()["is_client_admin"]) == (live(legal), True)
 
 
 def test_a_client_admin_cant_renew_another_admins_invite_to_take_it_over(world: World) -> None:

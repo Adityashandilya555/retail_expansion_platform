@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import settings
+from zm_api import releases, settings
 from zm_api.brand import WORKSPACE_TTL, BrandOut, brand_out
 from zm_api.context import (
     PAUSED,
@@ -198,6 +198,22 @@ class Me(BaseModel):
     nothing can be changed."""
     preview_as: PreviewStudioOut | None = None
     """Under a preview token: the persona, release and seed shown, and the personas (S3-42)."""
+    access_pending: bool = False
+    """Issue 332: a release is live and none of their memberships or roles is in it (a release
+    dropped their department): they can sign in, and the shell says their access is being set up."""
+
+
+def access_pending(workflow: Any, memberships: list[Membership], roles: list[str]) -> bool:
+    """No department level and no role of the live release's org (`workflow`; none before the
+    first publish: nothing to be pending on)."""
+    if not workflow:
+        return False
+    org = workflow.get("org") or {}
+    ladders = {d["key"]: {lv["n"] for lv in d["levels"]} for d in org.get("departments") or []}
+    held = {r["key"] for r in org.get("roles") or []}
+    return not any(m.level in ladders.get(m.department, ()) for m in memberships) and not (
+        set(roles) & held
+    )
 
 
 class OwnerMe(BaseModel):
@@ -526,6 +542,13 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
             {"id": uid},
         )
         memberships = [Membership(**m) for m in levels.mappings()]
+        roles = await conn.execute(
+            text("select role from app.role_holders where user_id = :id"), {"id": uid}
+        )
+        release = await releases.active_release(conn)
+        pending = access_pending(
+            release.workflow if release else None, memberships, list(roles.scalars())
+        )
     return Me(
         id=user["id"],
         email=user["email"],
@@ -534,6 +557,7 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
         client=ClientInfo(slug=ctx.client.slug, name=ctx.client.name),
         memberships=memberships,
         preferences=Preferences.model_validate(user["preferences"]),
+        access_pending=pending,
     )
 
 

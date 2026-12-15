@@ -2925,12 +2925,67 @@
           ],
           "default": null,
           "description": "Issue 257; unset: Asia/Kolkata, Sunday off."
+        },
+        "moves": {
+          "default": [],
+          "description": "Issue 332: people (and their open tasks) to move when this draft is published; a\ndepartment or level that goes needs one while people are in it.",
+          "items": {
+            "$ref": "#/$defs/OrgMove"
+          },
+          "type": "array"
         }
       },
       "required": [
         "departments"
       ],
       "title": "Org",
+      "type": "object"
+    },
+    "OrgMove": {
+      "additionalProperties": false,
+      "description": "Issue 332: where the people of a department (or one level of it) go when a release changes\nthe org. `from` names the live release's org, `to` the draft's. Publish moves their\nmemberships and rewrites their open tasks' candidate groups; the release carries the moves\nit was published with, and the next draft starts with none. The agent writes them\n(`renumber_levels`, `move_department`), never the owner by hand.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/OrgPlace"
+        },
+        "to": {
+          "$ref": "#/$defs/OrgPlace"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "OrgMove",
+      "type": "object"
+    },
+    "OrgPlace": {
+      "additionalProperties": false,
+      "description": "A department, or one of its levels, in an org move (#332).",
+      "properties": {
+        "department": {
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: every level, each to the same number."
+        }
+      },
+      "required": [
+        "department"
+      ],
+      "title": "OrgPlace",
       "type": "object"
     },
     "Outcome": {
@@ -4957,10 +5012,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v5).",
   "properties": {
     "schema_version": {
-      "const": 4,
+      "const": 5,
       "type": "integer"
     },
     "org": {

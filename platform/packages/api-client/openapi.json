@@ -5078,10 +5078,22 @@
           },
           "memberships": {
             "items": {
-              "$ref": "#/components/schemas/Membership"
+              "$ref": "#/components/schemas/MembershipOut"
             },
             "title": "Memberships",
             "type": "array"
+          },
+          "moved_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 332: the last release whose org moves moved them (\"Moved by release vN\"), or null.",
+            "title": "Moved In"
           },
           "name": {
             "title": "Name",
@@ -5097,6 +5109,7 @@
                 "type": "null"
               }
             ],
+            "description": "Issue 256: their reporting manager, or null.",
             "title": "Reports To"
           },
           "roles": {
@@ -5114,6 +5127,12 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "unassigned": {
+            "default": false,
+            "description": "Issue 332: a release is live and none of their memberships is in it (\"Needs a\ndepartment\").",
+            "title": "Unassigned",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5542,6 +5561,11 @@
       },
       "Me": {
         "properties": {
+          "access_pending": {
+            "default": false,
+            "title": "Access Pending",
+            "type": "boolean"
+          },
           "client": {
             "$ref": "#/components/schemas/ClientInfo"
           },
@@ -5637,6 +5661,51 @@
           "scope"
         ],
         "title": "Membership",
+        "type": "object"
+      },
+      "MembershipOut": {
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "retired": {
+            "default": false,
+            "description": "The live release has no such department or level (issue 332): the person keeps its groups,\nbut it needs replacing.",
+            "title": "Retired",
+            "type": "boolean"
+          },
+          "scope": {
+            "enum": [
+              "own",
+              "department",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "department",
+          "level",
+          "scope"
+        ],
+        "title": "MembershipOut",
         "type": "object"
       },
       "MessageIn": {
@@ -5789,6 +5858,25 @@
           "finished_at"
         ],
         "title": "MoveOut",
+        "type": "object"
+      },
+      "Moved": {
+        "description": "What the release's org moves did (issue 332).",
+        "properties": {
+          "people": {
+            "default": 0,
+            "description": "People whose memberships this publish moved.",
+            "title": "People",
+            "type": "integer"
+          },
+          "unplaced": {
+            "default": 0,
+            "description": "People still in a department or level the release lacks (\"Needs a department\").",
+            "title": "Unplaced",
+            "type": "integer"
+          }
+        },
+        "title": "Moved",
         "type": "object"
       },
       "NavItem": {
@@ -6073,6 +6161,81 @@
           "can_act"
         ],
         "title": "OpenTaskOut",
+        "type": "object"
+      },
+      "OrgMoveOut": {
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/OrgPlaceOut"
+          },
+          "people": {
+            "title": "People",
+            "type": "integer"
+          },
+          "tasks": {
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "to": {
+            "$ref": "#/components/schemas/OrgPlaceOut"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "people",
+          "tasks"
+        ],
+        "title": "OrgMoveOut",
+        "type": "object"
+      },
+      "OrgMovesOut": {
+        "properties": {
+          "moves": {
+            "description": "One per level that moves, in the live release's order.",
+            "items": {
+              "$ref": "#/components/schemas/OrgMoveOut"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "problems": {
+            "description": "What stops the publish (a level with nowhere to go).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          }
+        },
+        "required": [
+          "moves",
+          "problems"
+        ],
+        "title": "OrgMovesOut",
+        "type": "object"
+      },
+      "OrgPlaceOut": {
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "department",
+          "level",
+          "name"
+        ],
+        "title": "OrgPlaceOut",
         "type": "object"
       },
       "OwnerLoginIn": {
@@ -6774,6 +6937,13 @@
             "title": "Deployment Id",
             "type": "string"
           },
+          "moved": {
+            "$ref": "#/components/schemas/Moved",
+            "default": {
+              "people": 0,
+              "unplaced": 0
+            }
+          },
           "sha256": {
             "title": "Sha256",
             "type": "string"
@@ -6784,7 +6954,7 @@
           },
           "warnings": {
             "default": [],
-            "description": "Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after\nPublish, never blocking.",
+            "description": "Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org\nmoves left without a department; shown after Publish, never blocking.",
             "items": {
               "type": "string"
             },
@@ -9503,10 +9673,22 @@
           },
           "memberships": {
             "items": {
-              "$ref": "#/components/schemas/Membership"
+              "$ref": "#/components/schemas/MembershipOut"
             },
             "title": "Memberships",
             "type": "array"
+          },
+          "moved_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 332: the last release whose org moves moved them (\"Moved by release vN\"), or null.",
+            "title": "Moved In"
           },
           "name": {
             "title": "Name",
@@ -9522,6 +9704,7 @@
                 "type": "null"
               }
             ],
+            "description": "Issue 256: their reporting manager, or null.",
             "title": "Reports To"
           },
           "roles": {
@@ -9539,6 +9722,12 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "unassigned": {
+            "default": false,
+            "description": "Issue 332: a release is live and none of their memberships is in it (\"Needs a\ndepartment\").",
+            "title": "Unassigned",
+            "type": "boolean"
           }
         },
         "required": [
@@ -16871,6 +17060,50 @@
           }
         },
         "summary": "Get Live",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/moves": {
+      "get": {
+        "description": "Who and what the draft's org moves take where when it is published (issue 332).",
+        "operationId": "draft_moves_owner_clients__client_id__draft_moves_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgMovesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Draft Moves",
         "tags": [
           "owner"
         ]

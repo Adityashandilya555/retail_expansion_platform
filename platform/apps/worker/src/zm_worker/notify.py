@@ -121,7 +121,9 @@ def _stage(case: Mapping[str, Any], key: str) -> dict[str, Any] | None:
 
 async def _task_assigned(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     found = await ctx.operaton.history_tasks_started_after(await _since(ctx, "task_assigned", now))
-    cases = await _cases(ctx, {t["rootProcessInstanceId"] for t in found})
+    # a task outside any process (a standalone task, kept in history after it is deleted) has no
+    # root and no case
+    cases = await _cases(ctx, {r for t in found if (r := t.get("rootProcessInstanceId"))})
     async with ctx.db.begin() as conn:
         for t in found:
             case = cases.get(t["rootProcessInstanceId"])

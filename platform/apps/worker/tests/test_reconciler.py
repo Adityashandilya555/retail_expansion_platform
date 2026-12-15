@@ -132,6 +132,20 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's open-task group moves left by a publish (#332, `org_moves.finish`; its own
+    tests), instead of a database and an engine."""
+    seen: list[str] = []
+
+    async def fake_finish(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(ctx.slug)
+        return Counter()
+
+    monkeypatch.setattr(reconcile.org_moves, "finish", fake_finish)
+    return seen
+
+
 @pytest.fixture
 def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each client's running case move, recorded once Operaton finished it (#66), instead of a
@@ -151,6 +165,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     resynced: list[tuple[str, float]],
     settled: list[str],
     notified: list[str],
+    tasks_moved: list[str],
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -180,6 +195,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
     assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
     assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
+    assert tasks_moved == ["pilot", "qsr"]  # a publish's task moves are retried (#332)
     assert FakeResolver.closed
 
 
