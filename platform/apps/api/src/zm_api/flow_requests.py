@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from zm_api import drafts, releases, settings
 from zm_api.agent import tools
-from zm_api.agent.loop import BETAS, PROMPTS, anthropic_client
+from zm_api.agent.loop import BETAS, PROMPTS, admin_client
 from zm_api.change_requests import _COLUMNS, ChangeRequestOut
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import (
@@ -465,6 +465,7 @@ async def ask(body: AskIn, ctx: ClientCtx, uid: UserId, request: Request) -> Ask
     if body.messages[-1].who != "me":
         raise UnprocessableContent("The last message is yours")
     await live(ctx)
+    claude = admin_client(request)
     limit, key = request.app.state.flow_limit, f"{ctx.client.id}/{uid}"
     if not limit.allow(key):
         raise TooManyRequests(retry_after=300)
@@ -474,12 +475,12 @@ async def ask(body: AskIn, ctx: ClientCtx, uid: UserId, request: Request) -> Ask
     ]
     try:
         reply = await answer(
-            anthropic_client(request),
+            claude,
             lambda name, args: call(engine, ctx, uid, name, args),
             messages,
             lambda: limit.allow(key),
         )
-    except (anthropic.AnthropicError, ServiceUnavailable) as e:  # unreachable, no credit or key
+    except anthropic.AnthropicError as e:  # unreachable or out of credit
         log.exception("changed-flow assistant failed", extra={"client": ctx.client.slug})
         raise ServiceUnavailable(UNAVAILABLE) from e
     out = await _out(_copy(request, ctx, uid), ctx)

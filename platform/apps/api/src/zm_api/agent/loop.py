@@ -763,7 +763,13 @@ def transcript(rows: list[Doc], changes: list[Doc], running: bool = False) -> Tr
     return Transcript(entries=entries, usage=Usage(**total), running=running)
 
 
-NO_KEY = "The assistant isn't set up: the API has no Anthropic API key (ANTHROPIC_API_KEY)."
+NO_KEY = (
+    "The assistant isn't set up: the API has no Anthropic API key (ANTHROPIC_API_KEY). Set it,"
+    " or connect your own Claude on AI assistants and work there."
+)
+OWN_CLAUDE = (
+    "The assistant isn't set up here. Connect your own Claude on AI assistants and ask it there."
+)
 
 
 def anthropic_client(request: Request) -> anthropic.AsyncAnthropic:
@@ -776,6 +782,15 @@ def anthropic_client(request: Request) -> anthropic.AsyncAnthropic:
             raise ServiceUnavailable(NO_KEY)
         request.app.state.anthropic = anthropic.AsyncAnthropic(api_key=key)
     return request.app.state.anthropic
+
+
+def admin_client(request: Request) -> anthropic.AsyncAnthropic:
+    """`anthropic_client` for a client admin's assistants: without a key, the 503 sends them to
+    their own Claude (`/app/mcp`) and doesn't name the server's settings."""
+    try:
+        return anthropic_client(request)
+    except ServiceUnavailable:
+        raise ServiceUnavailable(OWN_CLAUDE) from None
 
 
 def control_plane(request: Request) -> PlatformRegistry:

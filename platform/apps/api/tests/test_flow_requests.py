@@ -24,7 +24,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from zm_api import client_mcp, flow_requests
 from zm_api.agent import tools
-from zm_api.agent.loop import NO_KEY, anthropic_client
+from zm_api.agent.loop import NO_KEY, OWN_CLAUDE, admin_client, anthropic_client
 from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.releases import cache_clear
@@ -171,7 +171,9 @@ def test_the_assistant_stops_at_the_admins_limit_and_says_so() -> None:
 
 def test_without_a_key_the_assistant_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     """Unset, blank or an `.env` comment read as the value: 503 naming the missing key, where
-    the SDK would send an empty `Authorization` header and fail as a connection error."""
+    the SDK would send an empty `Authorization` header and fail as a connection error. Both name
+    the way that needs no key here, the person's own Claude; a client admin's doesn't name the
+    server's settings."""
     request: Any = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(anthropic=None)))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     for value in (None, "", "  ", "# set on Railway"):
@@ -180,6 +182,11 @@ def test_without_a_key_the_assistant_says_so(monkeypatch: pytest.MonkeyPatch) ->
         with pytest.raises(ServiceUnavailable) as refused:
             anthropic_client(request)
         assert refused.value.detail == NO_KEY, value
+        with pytest.raises(ServiceUnavailable) as refused:
+            admin_client(request)
+        assert refused.value.detail == OWN_CLAUDE, value
+    assert "AI assistants" in NO_KEY and "AI assistants" in OWN_CLAUDE
+    assert "ANTHROPIC" not in OWN_CLAUDE
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
     assert anthropic_client(request) is anthropic_client(request)
 
