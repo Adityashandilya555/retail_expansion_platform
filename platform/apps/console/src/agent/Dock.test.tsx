@@ -224,6 +224,28 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
   expect(log().getAllByRole("button", { name: `Undo: ${NOC}` })).toHaveLength(1);
 });
 
+test("issue 339: a field's unit reads as words in its change: unit: sq ft", async () => {
+  const AREA = "Added: Carpet area (unit: sq ft)";
+  const UNIT = "Updated field: carpet_area (unit: sq ft)";
+  const added = [{ op: "add", path: "/fields/carpet_sqft", value: { type: "number", label: "Carpet area", unit: "sq_ft" } }];
+  const updated = [{ op: "add", path: "/fields/carpet_area/unit", value: "sq_ft" }];
+  const changes = [change(2, UNIT, { tool: "update_field", patch: updated }), change(1, AREA, { tool: "add_field", patch: added })];
+  const turn = sse();
+  dockApi({ [`POST ${AGENT}/${CID}/messages`]: () => turn.response() }, () => changes);
+  const user = renderDock();
+  await say(user, "Add carpet area in sq ft");
+  turn.send("change", { change_id: 1, summary: AREA });
+  turn.send("change", { change_id: 2, summary: UNIT });
+  turn.send("done", { usage: USAGE });
+  turn.end();
+
+  await user.click(await log().findByRole("button", { name: AREA }));
+  expect(within(await screen.findByRole("dialog", { name: AREA })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Added fields › carpet_sqft: Carpet area, unit: sq ft"]);
+  await user.keyboard("{Escape}");
+  await user.click(await log().findByRole("button", { name: UNIT }));
+  expect(within(await screen.findByRole("dialog", { name: UNIT })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Added fields › carpet_area › unit: sq ft"]);
+});
+
 test("an invalid draft disables Publish and shows its first problem", async () => {
   const problems = [
     { path: "flows[0].stages[1].after[0]", message: "unknown stage 'fitout'" },

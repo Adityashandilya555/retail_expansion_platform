@@ -255,6 +255,7 @@ def applies_state_and_district() -> tuple[Any, ...]:
         "options_from": None,
         "formula": "",
         "help": "",
+        "unit": "",
     }
     draft = matrix_retail()
     return (

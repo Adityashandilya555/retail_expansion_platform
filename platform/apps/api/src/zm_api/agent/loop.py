@@ -58,7 +58,7 @@ from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, ServiceUnavailable
 from zm_api.sources import PlatformSources
 from zm_schema import catalogue
-from zm_schema.models import FieldType
+from zm_schema.models import FieldType, Unit
 from zm_schema.versioning import SchemaVersionError, upgrade
 
 log = logging.getLogger("zm_api.agent")
@@ -105,6 +105,7 @@ def system() -> list[Doc]:
     ui = catalogue.load()
     reference = {
         "field_types": {t: {"v1_renders": t in drafts.FILLABLE} for t in get_args(FieldType)},
+        "units": list(get_args(Unit)),  # a number or computed field's `unit` (issue 339)
         "layouts": ui["layouts"],
         # where a block goes is each layout's `allowed_blocks`; a manifest's regions name no layout
         "blocks": {

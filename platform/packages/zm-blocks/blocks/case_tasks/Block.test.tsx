@@ -340,6 +340,20 @@ test("issue 338: an earlier step's amount reads ₹25,00,000 in the task's case 
   expect(screen.getByText("Monthly rent").nextElementSibling?.textContent).toBe("₹25,00,000");
 });
 
+test("issue 339: an earlier step's carpet area reads 1,200 sq ft in the task's case data panel", async () => {
+  const withArea = {
+    ...sampleTask,
+    form: { ...sampleTask.form, schema: { ...sampleTask.form.schema, "x-zm-show": ["loi_file", "carpet_area"] } },
+    show: { ...sampleTask.show, carpet_area: 1200 },
+    show_labels: { ...sampleTask.show_labels, carpet_area: "Carpet area" },
+    show_types: { ...sampleTask.show_types, carpet_area: "number" },
+    show_units: { carpet_area: "sq_ft" },
+  };
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks&task=t-dd`, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => withArea } });
+  await screen.findByRole("group", { name: "Fill DD checklist" });
+  expect(screen.getByText("Carpet area").nextElementSibling?.textContent).toBe("1,200 sq ft");
+});
+
 test("S2-11: an approval step shows the chain's progress and sends a rejection's reason; the history names it", async () => {
   const appr = {
     ...sampleTask,

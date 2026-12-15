@@ -25,7 +25,7 @@ from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import migrate
 from zm_schema.blocks import blocks_in, tasks_in
-from zm_schema.models import FieldType
+from zm_schema.models import FieldType, Unit
 
 from ..test_catalogue import manifests
 from ..test_draft import (  # noqa: F401 (pilot: the vault fixture)
@@ -751,6 +751,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "options_from": None,
             "formula": "",
             "help": "",
+            "unit": "",
         },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
@@ -771,6 +772,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "options_from": None,
             "formula": "",
             "help": "",
+            "unit": "",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -1001,7 +1003,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (
         "list_field_types",
         {},
-        lambda r: [(t["type"], t["v1_renders"]) for t in r["data"]],
+        lambda r: [(t["type"], t["v1_renders"]) for t in r["data"]["types"]],
         [(t, t in drafts.FILLABLE) for t in get_args(FieldType)],
     ),
     (
@@ -1605,6 +1607,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "options_from": None,
         "formula": "",
         "help": "",
+        "unit": "",
     }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
@@ -3217,6 +3220,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "seed_from": "",
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
+        "unit": "",
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -3248,6 +3252,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "seed_from": "",
         "formula": "",
         "help": "",
+        "unit": "",
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,
@@ -4301,3 +4306,76 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         assert said["ok"] is False and why in said["summary"], said
     sample = {"legal_dd_verdict_outcome": "approve", "initiator_groups": ["bd__L1"], "capex": None}
     assert tried(rows, **sample)["data"]["result"] is False  # null: not filled
+
+
+CARPET_AREA = {
+    "key": "carpet_sqft",
+    "type": "number",
+    "label": "Carpet area",
+    "required": True,
+    "options": [],
+    "template_rows": [],
+    "seed_from": "",
+    "formula": "",
+    "help": "",
+    "unit": "sq_ft",
+    "validate": {"min": 200, "max": 5000},
+    "visible_if": None,
+    "required_if": None,
+    "lookup": None,
+    "options_from": None,
+}
+
+
+def test_add_field_takes_a_unit_and_says_it(held: SimpleNamespace) -> None:
+    """Issue 339: "add carpet area in sq ft, between 200 and 5,000" is a number with a unit, its
+    label without one; the change's words say the unit."""
+    result = call(held, "add_field", sent("add_field", CARPET_AREA))
+    assert result["ok"], result
+    assert result["summary"] == "Added: Carpet area (unit: sq ft)"
+    assert held.doc["fields"]["carpet_sqft"] == {
+        "type": "number",
+        "label": "Carpet area",
+        "required": True,
+        "unit": "sq_ft",
+        "validate": {"min": 200, "max": 5000},
+    }
+    plain = {**CARPET_AREA, "key": "staff", "label": "Staff", "unit": "", "validate": None}
+    assert call(held, "add_field", sent("add_field", plain))["summary"] == "Added: Staff"
+    assert "unit" not in held.doc["fields"]["staff"]  # "" = none: never stored empty
+
+
+def test_update_field_sets_and_clears_a_unit(held: SimpleNamespace) -> None:
+    """Issue 339: the template's "Carpet area (sq ft)" becomes a label and a unit, then none."""
+    args = {**ARGS["update_field"], "key": "carpet_area", "label": "Carpet area"}
+    result = call(held, "update_field", {**args, "unit": "sq_ft"})
+    assert result["ok"], result
+    assert result["summary"] == "Updated field: carpet_area (unit: sq ft)"
+    assert held.doc["fields"]["carpet_area"]["unit"] == "sq_ft"
+    assert call(held, "update_field", {**args, "unit": ""})["summary"] == (
+        "Updated field: carpet_area"
+    )
+    assert "unit" not in held.doc["fields"]["carpet_area"]
+
+
+def test_a_unit_on_a_text_field_or_off_the_list_is_refused(held: SimpleNamespace) -> None:
+    text = {**CARPET_AREA, "key": "gst_no", "type": "text", "label": "GST no", "validate": None}
+    refused = call(held, "add_field", sent("add_field", text))
+    assert refused["ok"] is False
+    assert refused["errors"] == [
+        {
+            "path": "fields.gst_no.unit",
+            "message": "'gst_no' is a text field: only a number or computed field takes a unit",
+        }
+    ]
+    odd = call(held, "add_field", sent("add_field", {**CARPET_AREA, "unit": "hectare"}))
+    assert odd["ok"] is False
+    assert "carpet_sqft" not in held.doc["fields"]
+
+
+def test_list_field_types_lists_the_units(held: SimpleNamespace) -> None:
+    """Issue 339: what a measured number may take, each with how it reads."""
+    data = call(held, "list_field_types", {})["data"]
+    assert [u["unit"] for u in data["units"]] == list(get_args(Unit))
+    assert {"unit": "sq_ft", "reads": "sq ft"} in data["units"]
+    assert data["units_for"] == ["number", "computed"]

@@ -676,6 +676,74 @@ describe("issue 338: currency shorthand, the amount in words, ₹ on read-only a
   });
 });
 
+describe("issue 339: a number field's unit", () => {
+  const SITE: FormSchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      carpet_area: { type: "number", title: "Carpet area", "x-zm-type": "number", "x-zm-unit": "sq_ft", description: "Inside the walls" },
+      lock_in: { type: "number", title: "Lock-in", "x-zm-type": "number", "x-zm-unit": "months" },
+      floors: { type: "number", title: "Floors", "x-zm-type": "number" },
+      lease: { type: "number", readOnly: true, title: "Lease", "x-zm-type": "computed", "x-zm-unit": "years", "x-zm-formula": "lock_in / 12" },
+    },
+  };
+  const rows = [{ key: "site", title: "Site", rows: [[{ field: "carpet_area" }], [{ field: "lock_in" }], [{ field: "floors" }], [{ field: "lease" }]] }];
+  const box = (label: RegExp) => screen.getByLabelText<HTMLInputElement>(label);
+  const described = (input: HTMLElement) => (input.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => document.getElementById(id)?.textContent);
+
+  test("typing 1200 shows 1,200 sq ft and submits 1200", async () => {
+    const { user, onSubmit } = renderForm({ schema: SITE, layout: rows });
+    await user.type(box(/Carpet area/), "1200");
+    expect(box(/Carpet area/).value).toBe("1,200 sq ft");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ carpet_area: 1200 });
+  });
+
+  test("a plural unit reads 1 month, then 12 months as it is typed", async () => {
+    const { user, onSubmit } = renderForm({ schema: SITE, layout: rows });
+    await user.type(box(/Lock-in/), "1");
+    expect(box(/Lock-in/).value).toBe("1 month");
+    await user.type(box(/Lock-in/), "2");
+    expect(box(/Lock-in/).value).toBe("12 months");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    expect(onSubmit).toHaveBeenCalledWith({ lock_in: 12 });
+  });
+
+  test("the unit is said under the box, after the help, before anything is typed; a number without one is as before", async () => {
+    const { user } = renderForm({ schema: SITE, layout: rows });
+    expect(described(box(/Carpet area/))).toEqual(["Inside the wallsUnit: sq ft"]);
+    expect(described(box(/Lock-in/))).toEqual(["Unit: months"]);
+    expect(box(/Floors/).hasAttribute("aria-describedby")).toBe(false);
+    await user.type(box(/Floors/), "1200");
+    expect(box(/Floors/).value).toBe("1200");
+  });
+
+  test("a computed field shows its value with its unit", () => {
+    renderForm({ schema: SITE, layout: rows, values: { lock_in: 36 } });
+    expect(box(/Lease/).value).toBe("3 years");
+  });
+
+  test("an earlier step's measured value reads 1,200 sq ft in the case data panel", () => {
+    renderForm({
+      schema: { type: "object", properties: {}, "x-zm-show": ["carpet_area", "lock_in", "floors"] },
+      layout: [],
+      caseLabel: "Site",
+      caseData: {
+        carpet_area: { label: "Carpet area", value: 1200, type: "number", unit: "sq_ft" },
+        lock_in: { label: "Lock-in", value: 1, type: "number", unit: "months" },
+        floors: { label: "Floors", value: 3, type: "number" },
+      },
+    });
+    const panel = screen.getByRole("region", { name: "Site data" });
+    expect([...panel.querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual(["1,200 sq ft", "1 month", "3"]);
+  });
+
+  test.each(["light", "dark"] as const)("has no axe violations with units (%s)", async (scheme) => {
+    const { container } = renderForm({ schema: SITE, layout: rows, values: { carpet_area: 1200, lock_in: 36 } }, scheme);
+    await expectNoAxeViolations(container);
+  });
+});
+
 describe("issue 221: form and document rules", () => {
   const RULES = vendorRules as FormSchema;
 

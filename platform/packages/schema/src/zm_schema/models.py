@@ -64,6 +64,23 @@ FieldType = Literal[
     "lookup",
 ]
 
+# Issue 339: what a number or computed field measures, display only (no conversion, nothing in
+# BPMN). A closed list that grows only additively (D14).
+Unit = Literal[
+    "sq_ft",
+    "sq_m",
+    "acre",
+    "ft",
+    "m",
+    "km",
+    "kg",
+    "litre",
+    "days",
+    "months",
+    "years",
+    "people",
+]
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
@@ -1361,6 +1378,9 @@ class FieldDef(_Model):
     """lookup: may pick a case of the flow the field is used in."""
     options_from: OptionsFrom | None = None
     """select, multi_select: options from a list's active rows instead of `options` (S3-56)."""
+    unit: Unit | None = None
+    """number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
+    issue 339. Display only: the value stays a plain number and is never converted."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 

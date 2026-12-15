@@ -3,6 +3,7 @@
 import { ActionIcon, Button, Group, Input, Radio, Stack, Table, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { useId, type ReactNode } from "react";
 import { CurrencyInput } from "./CurrencyInput";
+import { unitText } from "./format";
 import type { FieldSchema } from "./validate";
 
 type Common = { label: string; withAsterisk: boolean; error?: ReactNode; readOnly: boolean };
@@ -105,8 +106,8 @@ export function LineItemsField({ value, onChange, label, withAsterisk, error, re
 
 /** A computed field: its value over the form as it stands (`withComputed`, after any computed field it reads; the API
  * computes the stored one the same way). */
-export function ComputedField({ value, label, withAsterisk, error }: Common & { value: unknown }) {
-  const shown = typeof value === "number" ? money(value) : "";
+export function ComputedField({ value, label, withAsterisk, error, unit }: Common & { value: unknown; unit?: string }) {
+  const shown = typeof value === "number" ? (unit ? unitText(value, unit) : money(value)) : ""; // "3 years" (issue 339)
   return (
     <TextInput
       label={label}

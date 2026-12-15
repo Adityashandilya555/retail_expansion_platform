@@ -68,6 +68,7 @@ from zm_schema.models import (
     NotifyRule,
     RuleTable,
     StatusDef,
+    Unit,
 )
 
 Doc = dict[str, Any]
@@ -1017,6 +1018,10 @@ class NewField(_Edit):
     help: str
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
+    unit: str
+    """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
+    `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
+    (and for any other type)."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -1075,6 +1080,10 @@ class FieldChanges(_Edit):
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none (sending ""
     removes it)."""
+    unit: str
+    """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
+    `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
+    (sending "" removes it)."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -3094,6 +3103,11 @@ def _picks_from(a: NewField | FieldChanges) -> Doc:
     return out
 
 
+def _unit_said(a: NewField | FieldChanges) -> str:
+    """A field's unit in its change's words, " (unit: sq ft)"; "" without one (issue 339)."""
+    return f" (unit: {unit_words(a.unit)})" if a.unit else ""
+
+
 def add_field(doc: Doc, a: NewField) -> Patch:
     field = a.model_dump(
         exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
@@ -3101,7 +3115,10 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     field |= _field_rules(a)
     # S3-56: checked by the draft's validation; unset ones not written
     field |= {k: v for k, v in _picks_from(a).items() if v is not None}
-    for empty in ("options", "template_rows", "seed_from", "formula", "help", *_field_rules(a)):
+    for empty in (
+        *("options", "template_rows", "seed_from", "formula", "help", "unit"),
+        *_field_rules(a),
+    ):
         if not field[empty]:
             del field[empty]
     return _new_field(doc, a.key, field)
@@ -3130,7 +3147,7 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
     values = a.model_dump(
         exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
     )
-    for unset in ("seed_from", "formula", "help"):  # "" = none: removed, never stored empty
+    for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
 
@@ -3521,9 +3538,18 @@ async def get_page(ctx: ClientContext, a: PageRef) -> Result:
     return _ok(f"Page {a.page}", _page(doc, a.page)[1], draft_sha256=sha)
 
 
+UNITS_FOR = ["number", "computed"]  # issue 339: the types a `unit` goes on
+
+
+def unit_words(unit: str) -> str:
+    """A unit as a change's words say it: `sq_ft` → "sq ft" (issue 339)."""
+    return unit.replace("_", " ")
+
+
 async def list_field_types(_ctx: ClientContext, _: NoArgs) -> Result:
     types = [{"type": t, "v1_renders": t in drafts.FILLABLE} for t in get_args(FieldType)]
-    return _ok("Field types", types)
+    units = [{"unit": u, "reads": unit_words(u)} for u in get_args(Unit)]
+    return _ok("Field types", {"types": types, "units": units, "units_for": UNITS_FOR})
 
 
 async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3891,7 +3917,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "list_field_types": Tool(
         "The field types a field can have (the §09 catalogue; no other type exists), each with"
-        " whether the app can fill it yet.",
+        " whether the app can fill it yet, and the units a number or computed field can be in"
+        " (no other unit exists).",
         NoArgs,
         read=list_field_types,
     ),
@@ -4545,7 +4572,7 @@ TOOLS: dict[str, Tool] = {
         " required (required_if); place it on a form with arrange_form.",
         NewField,
         edit=add_field,
-        summary=lambda a: f"Added: {a.label}",
+        summary=lambda a: f"Added: {a.label}{_unit_said(a)}",
         strict=False,  # free-form rules: checked by the draft's validation
     ),
     "add_list": Tool(
@@ -4570,7 +4597,7 @@ TOOLS: dict[str, Tool] = {
         " empty options or a null rule clears it. Its key and type never change.",
         FieldChanges,
         edit=update_field,
-        summary=lambda a: f"Updated field: {a.key}",
+        summary=lambda a: f"Updated field: {a.key}{_unit_said(a)}",
         strict=False,  # free-form rules: checked by the draft's validation
     ),
     "remove_field": Tool(

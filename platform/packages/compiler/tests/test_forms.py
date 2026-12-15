@@ -1,3 +1,4 @@
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from zm_compiler import compile
 from zm_compiler.forms import field_schema
 from zm_schema.models import FieldDef
 
-from .conftest import doc, template
+from .conftest import TEMPLATES, doc, template
 
 DOC = {"key": "sites/MX-0001/t/s/x.pdf", "sha256": "a" * 64, "name": "x.pdf"}
 
@@ -335,3 +336,32 @@ def test_options_from_a_list_take_any_row_id_for_the_api_to_check(ftype: str, va
     assert Draft202012Validator(s).is_valid(value)
     if ftype == "multi_select":
         assert not Draft202012Validator(s).is_valid([])
+
+
+def _forms_json(wf: dict[str, Any]) -> bytes:
+    r = compile(doc(wf), "t")
+    return json.dumps({k: f.schema for k, f in r.forms.items()}, sort_keys=True).encode()
+
+
+def test_a_unit_is_x_zm_unit_on_a_number_or_computed_field() -> None:
+    """Issue 339: display only, beside the value's type; the value stays a plain number."""
+    area = field_schema("area", FieldDef(type="number", label="Carpet area", unit="sq_ft"))
+    lease = field_schema("lease", FieldDef(type="computed", label="Lease", unit="years"))
+    assert area == {"type": "number", "title": "Carpet area", "x-zm-type": "number"} | {
+        "x-zm-unit": "sq_ft"
+    }
+    assert lease is not None and lease["x-zm-unit"] == "years" and lease["type"] == "number"
+    assert "x-zm-unit" not in (field_schema("n", FieldDef(type="number", label="N")) or {})
+
+
+def test_a_draft_without_units_compiles_to_the_same_form_specs() -> None:
+    """Issue 339: x-zm-unit only where a unit is set, so a release without one is byte-identical
+    (a web app that doesn't know the keyword still compiles it)."""
+    wf = json.loads((TEMPLATES / "matrix-retail" / "workflow.json").read_text())
+    before = _forms_json(wf)
+    assert b"x-zm-unit" not in before
+    with_unit = copy.deepcopy(wf)
+    with_unit["fields"]["carpet_area"]["unit"] = "sq_ft"
+    after = _forms_json(with_unit)
+    assert after.count(b'"x-zm-unit": "sq_ft"') >= 1
+    assert after.replace(b', "x-zm-unit": "sq_ft"', b"") == before

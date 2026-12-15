@@ -4215,6 +4215,18 @@
             ],
             "title": "Type"
           },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A number or computed field's unit in that release (\"1,200 sq ft\", issue 339): a computed\nfield has no property to carry it.",
+            "title": "Unit"
+          },
           "value": {
             "title": "Value"
           }
@@ -8559,6 +8571,14 @@
             "title": "Show Types",
             "type": "object"
           },
+          "show_units": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The unit of each measured field `show` may hold, from the release: \"1,200 sq ft\", issue\n339. A field without one is left out.",
+            "title": "Show Units",
+            "type": "object"
+          },
           "task": {
             "$ref": "#/components/schemas/TaskItem"
           }
@@ -8570,7 +8590,8 @@
           "form",
           "show",
           "show_labels",
-          "show_types"
+          "show_types",
+          "show_units"
         ],
         "title": "TaskDetail",
         "type": "object"

@@ -4808,6 +4808,12 @@ export interface components {
             since: number | null;
             /** Type */
             type: string | null;
+            /**
+             * Unit
+             * @description A number or computed field's unit in that release ("1,200 sq ft", issue 339): a computed
+             *     field has no property to carry it.
+             */
+            unit?: string | null;
             /** Value */
             value: unknown;
         };
@@ -6622,6 +6628,14 @@ export interface components {
              *     with ₹, issue 338).
              */
             show_types: {
+                [key: string]: string;
+            };
+            /**
+             * Show Units
+             * @description The unit of each measured field `show` may hold, from the release: "1,200 sq ft", issue
+             *     339. A field without one is left out.
+             */
+            show_units: {
                 [key: string]: string;
             };
             task: components["schemas"]["TaskItem"];

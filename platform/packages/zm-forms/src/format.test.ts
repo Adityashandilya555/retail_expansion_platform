@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import amounts from "../../schema/tests/fixtures/amount_cases.json";
-import { addressText, amountOf, amountWords, composeAddress, currencyText, dateText, isScaleStart, rangeLength, rangeText, typedText } from "./format";
+import workflowSchema from "../../schema/workflow.schema.json";
+import { addressText, amountOf, amountWords, composeAddress, currencyText, dateText, isScaleStart, rangeLength, rangeText, typedText, unitText, unitWord } from "./format";
 
 // S3-55: how the six types' values read wherever a value is shown
 test("a date range: both dates and how long it lasts, both days counted", () => {
@@ -69,4 +70,38 @@ test("a currency read-only: ₹ and lakh grouping", () => {
 test("the start of a scale word, as it is typed", () => {
   for (const w of ["l", "la", "lak", "lakh", "lakhs", "lac", "lacs", "c", "cr", "cro", "crore", "crores", "k"]) expect(isScaleStart(w)).toBe(true);
   for (const w of ["", "x", "lx", "lakhss", "kk", "m"]) expect(isScaleStart(w)).toBe(false);
+});
+
+// issue 339: a measured number reads with its unit, wherever a value is shown
+test.each([
+  ["sq_ft", 1200, "1,200 sq ft"],
+  ["sq_ft", 1, "1 sq ft"],
+  ["months", 1, "1 month"],
+  ["months", 3, "3 months"],
+  ["years", 2.5, "2.5 years"],
+  ["days", 1, "1 day"],
+  ["people", 1, "1 person"],
+  ["people", 12, "12 people"],
+  ["acre", 1, "1 acre"],
+  ["acre", 1.5, "1.5 acres"],
+  ["km", 1, "1 km"],
+  ["litre", 200, "200 litres"],
+  ["sq_m", 150000, "1,50,000 sq m"],
+])("%s: %d reads %s", (unit, n, reads) => {
+  expect(unitText(n, unit)).toBe(reads);
+});
+
+test("issue 339: typedText reads a number or computed value with its unit; without one, as before", () => {
+  expect(typedText({ "x-zm-type": "number", "x-zm-unit": "sq_ft" }, 1200)).toBe("1,200 sq ft");
+  expect(typedText({ "x-zm-type": "computed", "x-zm-unit": "years" }, 3)).toBe("3 years");
+  expect(typedText({ "x-zm-type": "number" }, 1200)).toBeNull(); // the caller draws it
+  expect(typedText({ "x-zm-type": "number", "x-zm-unit": "sq_ft" }, null)).toBeNull();
+});
+
+test("issue 339: every unit the schema lists reads as words; one a later release adds reads as its name", () => {
+  const unit = (workflowSchema as { $defs: { FieldDef: { properties: { unit: { anyOf: { enum?: string[] }[] } } } } }).$defs.FieldDef.properties.unit;
+  const listed = unit.anyOf.flatMap((s) => s.enum ?? []);
+  expect(listed.length).toBe(12);
+  for (const u of listed) expect(unitWord(u, 2)).not.toContain("_");
+  expect(unitWord("cubic_ft", 2)).toBe("cubic ft");
 });

@@ -1260,7 +1260,7 @@ def sections(
             "value": values.get(f),
             "since": None if f in known else d.get("since"),
             "property": _property(properties, f),
-        }
+        } | ({"unit": d["unit"]} if d.get("unit") else {})  # issue 339
 
     out = []
     for s in form["layout"]:

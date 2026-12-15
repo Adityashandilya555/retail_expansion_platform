@@ -177,6 +177,8 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
         checks = percent_checks(checks)
     if checks:
         s["x-zm-validate"] = checks
+    if f.unit:  # issue 339: display only; unset, the spec is as before (no new keyword)
+        s["x-zm-unit"] = f.unit
     for name, rule in (
         ("visible-if", f.visible_if),
         ("required-if", f.required_if),

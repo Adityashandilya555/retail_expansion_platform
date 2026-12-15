@@ -590,6 +590,13 @@ def field_types(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str,
     return {f: t for f in fields if (t := known.get(f, {}).get("type"))}
 
 
+def field_units(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
+    """Each field's unit in the release (the `show` panel reads "1,200 sq ft", issue 339); a field
+    without one, or one the release doesn't have, is left out."""
+    known = workflow.get("fields", {})
+    return {f: u for f in fields if (u := known.get(f, {}).get("unit"))}
+
+
 def without_computed(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
     """`values` without any value sent for a computed field (read-only, #53): validation never
     sees one, and `with_computed` adds the API's own after it."""

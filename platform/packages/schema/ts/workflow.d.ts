@@ -1396,6 +1396,12 @@ export interface FieldDef {
    * select, multi_select: options from a list's active rows instead of `options` (S3-56).
    */
   options_from?: OptionsFrom | null;
+  /**
+   * number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
+   * issue 339. Display only: the value stays a plain number and is never converted.
+   */
+  unit?:
+    ("sq_ft" | "sq_m" | "acre" | "ft" | "m" | "km" | "kg" | "litre" | "days" | "months" | "years" | "people") | null;
 }
 export interface DocumentRule {
   /**
