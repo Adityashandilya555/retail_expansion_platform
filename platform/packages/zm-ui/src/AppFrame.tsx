@@ -6,6 +6,7 @@ import { AppearanceMenu } from "./AppearanceMenu";
 import { BrandMark, type BrandLook } from "./Monogram";
 import { useViewTransition } from "./motion";
 import { CountPill } from "./StatusPill";
+import { lookHasMenu } from "./theme";
 
 export type NavItem = { key: string; label: string; icon?: LucideIcon; badge?: number };
 
@@ -43,7 +44,8 @@ export function AppFrame({
     getInitialValueInEffect: false,
   });
   const transition = useViewTransition();
-  const { primaryColor } = useMantineTheme();
+  const theme = useMantineTheme();
+  const { primaryColor } = theme;
 
   return (
     // ponytail: breakpoint 0 keeps the rail on phones too; add an overlay drawer if 72 px proves too wide at 375 px.
@@ -97,7 +99,8 @@ export function AppFrame({
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar id="zm-sidebar" aria-label="Main" p="xs">
+      {/* a look with its own menu colour draws the menu in it (looks.css) */}
+      <AppShell.Navbar id="zm-sidebar" aria-label="Main" p="xs" data-zm-menu={lookHasMenu(theme) || undefined}>
         {nav.map((item) => (
           <SidebarItem
             key={item.key}

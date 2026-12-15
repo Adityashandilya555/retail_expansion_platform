@@ -109,3 +109,16 @@ loads), and the real-browser design QA of every look in light and dark.
 - Code: `platform/packages/zm-ui/src/theme.ts` (tokens, presets, accents, type scale), `fonts.ts`,
   `looks.css`, `ZmProvider.tsx`, `AppFrame.tsx`, `PresetPicker.tsx`.
 - Plan: S3-38 (Looks v2), S3-37 (motion), epic S3-35.
+
+## Addendum, 2026-12-15 (proposed; accepted when Adi merges its PR)
+
+**Palette** also covers a look's own **menu colour** and **highlight** (`menu`, `highlight` in
+`PresetOverrides`), both optional. With them the side menu is drawn in the menu colour, its current
+item and count pills take the highlight, and the welcome hero is a gradient from the menu colour
+toward the accent. A look without them draws the menu and hero as before, so the twelve looks of
+S3-38 are unchanged. Why: the seven looks taken from the Coolors palettes
+(`vault/40-Research/palette-preview.html`: `black_gold`, `midnight_sky`, `orange_sunset`, `summer`,
+`harmony`, `minty`, `earthy_tones`) carry their character in a deep menu and a second colour, which
+the tokens above could not say. Still colours only: no component or layout changes, and
+`theme.test.ts` proves the menu's links, current item, count pills and hero text AA in every accent
+and scheme.

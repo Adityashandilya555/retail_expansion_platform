@@ -12,13 +12,18 @@ const rootVar = (name: string) =>
     .match(new RegExp(`${name}: ([^;]+);`))?.[1];
 
 // every preset once, alternating schemes: both schemes are covered without drawing the whole page
-// 2 × 12 times (the preset's variables checked here don't depend on the scheme)
+// 2 × 19 times (the preset's variables checked here don't depend on the scheme)
 const matrix = Object.values(PRESETS).map((preset, i) => ({ preset, scheme: i % 2 ? "Dark" : "Light" }));
+
+// a look's card is named by its label, then its description: it is the card of the longest label its name
+// starts with ("Midnight Sky" starts with "Midnight" too)
+const LABELS = Object.values(PRESETS).map((p) => p.label);
+const cardOf = (label: string) => (name: string) => LABELS.filter((l) => name.startsWith(l)).sort((a, b) => b.length - a.length)[0] === label;
 
 test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)", async ({ preset, scheme }) => {
   render(<DevUi env="test" />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("radio", { name: new RegExp(`^${preset.label}`) }));
+  await user.click(screen.getByRole("radio", { name: cardOf(preset.label) }));
   await user.click(screen.getByRole("button", { name: "Appearance" })); // one pick per render: jsdom has no layout
   // `hidden: true`: under a parallel run jsdom can leave the dropdown in Mantine's enter transition
   // (display: none) although it's open; what's checked here is the pick, not the animation (the
