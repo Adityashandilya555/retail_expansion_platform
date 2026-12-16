@@ -10,7 +10,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { notifyError, PageHeader, timeText, TONE_COLORS } from "@zm/ui";
 import { Download, Upload } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { must } from "./People";
 import { api, type AppUi } from "./session";
 
@@ -347,7 +347,8 @@ function Statuses({ found, mapping, onChange }: { found: ImportOut; mapping: Imp
     },
     { group: "Parallel work", items: [{ value: SEVERAL, label: "In several stages…" }] },
   ];
-  const set = (value: string, m: StatusMap) => onChange({ ...mapping, statuses: { ...mapping.statuses, [value]: m } });
+  // "several" with no stage picked yet isn't written: the dry run would refuse the whole mapping
+  const set = (value: string, m: StatusMap) => onChange({ ...mapping, statuses: put(mapping.statuses ?? {}, value, m.outcome === "open" && !m.stages?.length ? null : m) });
   return (
     <Table.ScrollContainer minWidth={560}>
       <Table aria-label="Statuses">
@@ -617,7 +618,10 @@ export function Import({ ui }: { ui: AppUi | null }) {
   // the API's likely matches count as chosen until the admin picks otherwise, so they need no click
   const chosen = values.data ? withSuggestions(mapping, values.data) : mapping;
 
+  // a dry run answered after the mapping changed is dropped: its choices are no longer the page's
+  const asked = useRef(0);
   const change = (m: ImportMapping) => {
+    asked.current++;
     setMapping(m);
     setDry(null);
   };
@@ -637,7 +641,9 @@ export function Import({ ui }: { ui: AppUi | null }) {
   const dryRun = () =>
     step(async () => {
       if (!path) return;
-      setDry(await must(api.POST("/app/admin/imports/{import_id}/dry-run", { ...path, body: chosen })));
+      const n = asked.current;
+      const got = await must(api.POST("/app/admin/imports/{import_id}/dry-run", { ...path, body: chosen }));
+      if (n === asked.current) setDry(got);
     });
 
   const run = () =>
@@ -676,8 +682,11 @@ export function Import({ ui }: { ui: AppUi | null }) {
           <PickFile
             ui={ui}
             onDone={(f) => {
+              asked.current++;
               setFound(f);
               setMapping(f.mapping);
+              setDry(null); // a new file: the last one's dry run and import no longer apply
+              setProgress(null);
               setActive(1);
             }}
           />
@@ -698,7 +707,17 @@ export function Import({ ui }: { ui: AppUi | null }) {
         </Stack>
       );
     if (name === "Values")
-      return values.isPending ? <Text c="dimmed">Reading the values…</Text> : <Values columns={values.data ?? []} mapping={chosen} onChange={change} />;
+      return values.isError ? (
+        <Alert color={TONE_COLORS.error} title="Couldn't read the sheet's values">
+          <Button variant="default" size="xs" onClick={() => void values.refetch()}>
+            Retry
+          </Button>
+        </Alert>
+      ) : values.isPending ? (
+        <Text c="dimmed">Reading the values…</Text>
+      ) : (
+        <Values columns={values.data} mapping={chosen} onChange={change} />
+      );
     if (name === "Statuses") return <Statuses found={found} mapping={chosen} onChange={change} />;
     if (name === "Dates") return <Dates found={found} mapping={chosen} onChange={change} />;
     if (name === "Dry run")
@@ -720,7 +739,12 @@ export function Import({ ui }: { ui: AppUi | null }) {
         ))}
         {progress.done && <PastImports ui={ui} />}
       </Stack>
-    ) : null;
+    ) : (
+      // the first batch failed (its error is shown): try again here
+      <Button loading={busy} onClick={() => void run()} w="fit-content">
+        {`Import ${dry?.ready ?? 0} rows`}
+      </Button>
+    );
   }
 
   return (
@@ -757,7 +781,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
             </Button>
           ) : (
             name !== "Import" && (
-              <Button disabled={name === "Columns" && missing.length > 0} onClick={() => go(active + 1)}>
+              <Button disabled={(name === "Columns" && missing.length > 0) || (name === "Values" && !values.isSuccess)} onClick={() => go(active + 1)}>
                 Next
               </Button>
             )

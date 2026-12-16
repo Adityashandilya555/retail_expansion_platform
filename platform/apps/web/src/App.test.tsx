@@ -1586,6 +1586,7 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   expect(runs).toBe(2);
   const past = await screen.findByRole("table", { name: "Past imports" }); // #357: afterwards, the past imports
   await user.click(within(past).getByRole("button", { name: "Undo sites.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Undo import" }));
   expect(await within(past).findByText("Undone")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Start over" }));
   expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();

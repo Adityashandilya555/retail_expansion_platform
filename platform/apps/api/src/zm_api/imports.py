@@ -413,7 +413,10 @@ def _value(
     return sheets.convert("number" if kind == "percent" else kind, cell)
 
 
-def _mapping_errors(mapping: ImportMapping, headers: list[str], stages: list[str]) -> list[str]:
+def _mapping_errors(
+    mapping: ImportMapping, headers: list[str], flow: list[Mapping[str, Any]]
+) -> list[str]:
+    stages = [s["key"] for s in flow]
     errors = [f"No column {h!r} in the sheet" for h in mapping.columns if h not in headers]
     if mapping.id_column is None:
         errors.append("Pick the column with each site's ID")
@@ -428,6 +431,10 @@ def _mapping_errors(mapping: ImportMapping, headers: list[str], stages: list[str
             errors.append(f"Status {value!r}: no stage {', '.join(unknown)} in this flow")
         elif m.outcome == "open" and not m.stages:
             errors.append(f"Status {value!r}: pick the stage(s) it is in")
+        elif m.outcome == "open" and any(b in _after(flow, a) for a in m.stages for b in m.stages):
+            # a case can only be in stages that run at the same time: one after another, the
+            # engine would start the later one now and again when the earlier one ends
+            errors.append(f"Status {value!r}: {', '.join(m.stages)} don't run at the same time")
         elif m.outcome == "closed" and len(m.stages) != 1:
             errors.append(f"Status {value!r}: pick the one stage it was closed in")
     for k, d in mapping.dates.items():
@@ -457,7 +464,7 @@ def plan_cases(
     `required`: the fields a row can't come in without (`start_required`)."""
     stages = flow_stages(workflow, flow_key)
     keys = [s["key"] for s in stages]
-    if errors := _mapping_errors(mapping, headers, keys):
+    if errors := _mapping_errors(mapping, headers, stages):
         raise UnprocessableContent(errors[0])
     defs = workflow.get("fields", {})
     seen: dict[str, int] = {}
@@ -1307,7 +1314,11 @@ def _out(batch: Batch, release: ReleaseRow, mapping: ImportMapping) -> ImportOut
         )
         for s in flow
     ]
-    values = {h: sheets.distinct(batch.rows, h) for h in batch.headers}
+    # every status is listed, so each can be mapped; other columns show the first 50
+    values = {
+        h: sheets.distinct(batch.rows, h, sheets.MAX_ROWS if h == mapping.status_column else 50)
+        for h in batch.headers
+    }
     return ImportOut(
         **{k: getattr(batch, k) for k in ImportSummary.model_fields},
         headers=batch.headers,

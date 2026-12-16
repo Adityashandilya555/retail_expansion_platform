@@ -615,3 +615,29 @@ def test_downloads_are_safe_for_any_name_and_cell() -> None:
     )
     sheet = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
     assert {c.data_type for c in sheet[2]} <= {"s", "n"}
+
+
+def test_an_open_status_in_stages_that_dont_run_together_is_refused() -> None:
+    """Review of #357: the server checks what the page's "several stages" pick does. BD LOI runs
+    before Legal, so a case can't be in both; Legal and Finance run at once."""
+    mapping = MAPPING.model_copy(
+        update={
+            "statuses": {**MAPPING.statuses, "Legal": imports.StatusMap(stages=["bd_loi", "legal"])}
+        }
+    )
+    with pytest.raises(imports.UnprocessableContent, match="don't run at the same time"):
+        imports.plan_cases(
+            matrix_retail(), "store_launch", mapping, HEADERS, [site(1, "Legal")], set()
+        )
+    ok = MAPPING.model_copy(
+        update={
+            "statuses": {
+                **MAPPING.statuses,
+                "Legal": imports.StatusMap(stages=["legal", "finance"]),
+            }
+        }
+    )
+    (row,) = imports.plan_cases(
+        matrix_retail(), "store_launch", ok, HEADERS, [site(1, "Legal")], set()
+    )
+    assert row.plan.action == "import"
