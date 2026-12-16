@@ -107,6 +107,16 @@ async def test_a_call_goes_through_the_agents_tools_as_the_owner_via_mcp(app) ->
     assert sent == {"draft_sha256": "abc", "key": "fire_noc"}  # client_id is the server's
 
 
+async def test_next_steps_is_listed_and_called_on_mcp(app) -> None:
+    """#350: the owner's own Claude sees what the draft is missing, as the dock does."""
+    async with mcp_client(app, GOOD) as client:
+        listed = {t.name for t in (await client.list_tools()).tools}
+        result = await client.call_tool("next_steps", {"client_id": CLIENT})
+    assert "next_steps" in listed
+    assert not result.is_error
+    assert app.state.calls[0][2:4] == ("next_steps", {})
+
+
 async def test_a_refused_edit_is_a_tool_error_with_the_tools_answer(app) -> None:
     async with mcp_client(app, GOOD) as client:
         result = await client.call_tool("add_field", {"client_id": CLIENT})

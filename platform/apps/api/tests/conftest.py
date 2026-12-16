@@ -92,3 +92,25 @@ def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait:
     while not done(got := read()) and time.monotonic() < deadline:
         time.sleep(0.2)
     return got
+
+
+def with_flow_pages(doc: dict[str, Any]) -> dict[str, Any]:
+    """`doc` with a list page, its nav item and a case page for each flow missing them (#350):
+    Publish refuses a flow nobody can list or open. A test draft adding a flow calls it."""
+    from zm_schema import coverage
+
+    apps = doc.setdefault("apps", {})
+    pages, nav = apps.setdefault("pages", []), apps.setdefault("nav", [])
+    for gap in coverage(doc):
+        if gap.severity != "error":
+            continue
+        flow = doc["flows"][int(gap.path.removeprefix("flows[").removesuffix("]"))]["key"]
+        if gap.rule == "flow_list_page" and not any(p["key"] == f"{flow}_list" for p in pages):
+            main = [{"block": "case_table", "props": {"flow": flow}}]
+            pages.append({"key": f"{flow}_list", "layout": "standard", "regions": {"main": main}})
+            nav.append({"page": f"{flow}_list", "label": flow, "visible_to": ["*"]})
+        elif gap.rule == "flow_case_page":
+            regions = {"header": [{"block": "case_header"}], "tasks": [{"block": "case_tasks"}]}
+            page = {"key": f"{flow}_case", "layout": "case", "flow": flow, "regions": regions}
+            pages.append(page)
+    return doc

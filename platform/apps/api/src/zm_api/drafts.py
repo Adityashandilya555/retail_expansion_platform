@@ -45,7 +45,7 @@ from zm_api import releases, versioning
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
-from zm_schema import Error, SchemaVersionError, WorkflowV1, flat_stage_models, validate
+from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stage_models, validate
 from zm_schema.errors import join
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import Place, page_warnings, stage_items, stage_tasks, watch_warnings
@@ -496,15 +496,26 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
 
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
-    """Advice Publish doesn't refuse (issue 249: a watch no stage can set off; S3-43: a page
-    that doesn't look finished); none for a draft that isn't valid."""
+    """Advice (issue 249: a watch no stage can set off; S3-43: a page that doesn't look finished;
+    #350: what the draft is missing, whose error gaps Publish refuses); none for a draft that isn't
+    valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
         wf = WorkflowV1.model_validate(upgrade(doc))
     except (SchemaVersionError, ValueError):
         return []
-    return _errors(watch_warnings(wf) + page_warnings(wf))
+    return _errors(watch_warnings(wf) + page_warnings(wf) + gap_errors(wf, errors_only=False))
+
+
+def gap_errors(doc: WorkflowV1 | dict[str, Any], errors_only: bool = True) -> list[Error]:
+    """The draft's coverage gaps (#350) as problems, each saying which tool closes it: the error
+    gaps (a flow nobody can list or open), which Publish refuses, or every gap."""
+    return [
+        Error(g.path, f"{g.message} (fix with {g.tool})")
+        for g in coverage(doc)
+        if g.severity == "error" or not errors_only
+    ]
 
 
 async def diff_vs_live(ctx: ClientContext) -> DraftDiff:

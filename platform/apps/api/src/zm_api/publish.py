@@ -166,8 +166,10 @@ def _compile(
     errors = (
         drafts.fill_errors(draft, published)
         + versioning.errors(published, draft)
-        # preview (decided None) shows a draft whose type change still waits for the owner
+        # preview (decided None) shows a draft whose type change still waits for the owner, and
+        # one missing a flow's pages (#350): only Publish refuses those
         + (versioning.pending(published, draft, decided) if decided is not None else [])
+        + (drafts.gap_errors(wf) if decided is not None else [])
     )
     if errors:
         raise UnprocessableContent(

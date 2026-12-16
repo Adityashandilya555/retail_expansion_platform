@@ -98,7 +98,20 @@ READS = {
     "explain_flow": {"flow": "store_launch"},
     "list_field_types": {},
     "test_condition": {"condition": {"field": "city", "op": "eq", "value": "Pune"}, "values": {}},
+    "next_steps": {},
 }
+
+
+def test_next_steps_reads_the_admins_copy_on_app_mcp() -> None:
+    """#350: listed on /app/mcp, and its gaps are the working copy's, never the draft's."""
+    assert "next_steps" in {t.name for t in client_mcp.tool_list()}
+    copy_ = matrix_retail()
+    copy_["apps"]["pages"] = [p for p in copy_["apps"]["pages"] if p["key"] != "sites"]
+    copy_["apps"]["nav"] = [n for n in copy_["apps"]["nav"] if n["page"] != "sites"]
+    ctx: Any = SimpleNamespace(db=NoDb(), operaton=NoDb(), sources=None, working=Held(copy_))
+    found = asyncio.run(tools.call(ctx, uuid.uuid4(), "next_steps", {}))
+    assert found["ok"]
+    assert [g["rule"] for g in found["gaps"] if g["severity"] == "error"] == ["flow_list_page"]
 
 
 def test_the_reads_answer_from_the_copy_and_never_the_clients_database() -> None:

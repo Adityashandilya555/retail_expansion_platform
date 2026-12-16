@@ -1019,6 +1019,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["blank", "matrix-retail", "qsr"],
     ),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
+    (  # #350: the template misses nothing Publish needs
+        "next_steps",
+        {},
+        lambda r: (r["ok"], [g["rule"] for g in r["gaps"] if g["severity"] == "error"]),
+        (True, []),
+    ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
     ("check_publish", {}, lambda r: r["ok"] or r["summary"] == tools.NO_SANDBOX, True),
@@ -1640,6 +1646,26 @@ def test_validate_lists_a_field_the_app_cant_fill_written_outside_the_log(
     held.doc = jsonpatch.apply_patch(matrix_retail(), SHOP_ADDRESS)
     problems = asyncio.run(drafts.validate_draft(held.ctx))
     assert [(e.path, e.message) for e in problems] == [CANT_FILL]
+
+
+def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
+    held: SimpleNamespace,
+) -> None:
+    """#350: the Sites page gone, the draft is still valid, but its gaps say what Publish will
+    refuse and which tool closes it; next_steps gives the same gaps, errors first."""
+    assert call(held, "next_steps", {})["gaps"][0]["severity"] == "warning"  # the template
+    apps = held.doc["apps"]
+    apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
+    apps["nav"] = [n for n in apps["nav"] if n["page"] != "sites"]
+    checked = call(held, "validate_draft", {})
+    assert checked["ok"] is True
+    [gap] = [g for g in checked["gaps"] if g["severity"] == "error"]
+    assert gap["rule"] == "flow_list_page" and gap["path"] == "flows[0]"
+    assert "store_launch" in gap["message"] and "add_object_views" in gap["tool"]
+    assert any("add_object_views" in w["message"] for w in checked["warnings"])
+    steps = call(held, "next_steps", {})
+    assert steps["gaps"][0] == gap
+    assert "1 of them stopping Publish" in steps["summary"]
 
 
 def test_update_task_sets_every_value_so_a_form_or_shown_fields_can_be_cleared(
@@ -3975,12 +4001,13 @@ def test_renumber_levels_rewrites_the_groups_a_rule_table_gives(held: SimpleName
 
 def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamespace) -> None:
     """Issue 249: a watch on a field only the start form fills is valid, with a warning."""
-    assert "warnings" not in call(held, "validate_draft", {})
+    before = call(held, "validate_draft", {})["warnings"]  # the template's gaps (#350)
+    assert not [w for w in before if "watch" in w["path"]]
     watch = {**WATCH, "when": {"field": "city", "op": "eq", "value": "Pune"}}
     stage(held.doc, "pe_budget")["watch"] = [watch]
     result = call(held, "validate_draft", {})
     assert result["ok"], result
-    [warning] = result["warnings"]
+    [warning] = [w for w in result["warnings"] if w not in before]
     assert "doesn't fill 'city'" in warning["message"]
     assert warning["path"].endswith("watch[0].when")
 

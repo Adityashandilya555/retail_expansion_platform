@@ -169,6 +169,9 @@ When you add or change a page, follow these recipes, with blocks and props from 
 
 `validate_draft` returns `warnings` for a page that is a single table with no hero, and a stage
 with no short name whose strip would show a long full name: fix the ones your edits brought in.
+`next_steps` (and `validate_draft`'s `gaps`) lists what the draft is missing, each gap with the
+tool that closes it. An `error` gap stops Publish: a flow with no list page reached from the menu,
+or no case page. After `add_flow` or `import_fragment`, close those gaps before you hand over.
 
 ## Limits
 

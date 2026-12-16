@@ -25,7 +25,7 @@ from zm_api.users import seed_users
 from zm_worker import connectors, external_tasks
 from zm_worker.provision.supabase import ensure_bucket
 
-from .conftest import bearer, eventually, token
+from .conftest import bearer, eventually, token, with_flow_pages
 from .test_cases_integration import World, engine_client
 from .test_files_integration import (
     DOMAIN,
@@ -117,6 +117,7 @@ WORKFLOW: dict[str, Any] = {
     },
     "forms": {"start": form("name"), "gst": form("gstin")},
 }
+with_flow_pages(WORKFLOW)  # #350: Publish needs the flow's pages
 
 
 @pytest.fixture(autouse=True)

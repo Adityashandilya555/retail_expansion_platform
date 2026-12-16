@@ -94,6 +94,25 @@ def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_probl
     ]
 
 
+def without_sites() -> dict[str, Any]:
+    draft = matrix_retail()
+    draft["apps"]["pages"] = [p for p in draft["apps"]["pages"] if p["key"] != "sites"]
+    draft["apps"]["nav"] = [n for n in draft["apps"]["nav"] if n["page"] != "sites"]
+    return draft
+
+
+def test_publish_refuses_a_flow_without_its_list_page_and_preview_shows_it() -> None:
+    """#350: the error gaps stop Publish (`decided` given) with their message and tool; preview
+    (`decided` None) still draws the draft, so the owner sees what's missing."""
+    with pytest.raises(UnprocessableContent, match="can't be published") as e:
+        publish._compile("pilot-local", without_sites(), [], {})
+    [gap] = e.value.errors or []
+    assert gap.path == "flows[0]"
+    assert "store_launch" in gap.message and "add_object_views" in gap.message
+    publish._compile("pilot-local", without_sites())
+    publish._compile("pilot-local", matrix_retail(), [], {})  # the template publishes
+
+
 class FakeRegistry:
     def __init__(self, rows: dict[str, Client]) -> None:
         self.rows = rows
