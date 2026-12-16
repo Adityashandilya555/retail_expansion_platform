@@ -1677,7 +1677,7 @@ export interface paths {
          * Accept Invite
          * @description An invited person (S2-23) sets their password and is signed in. The token
          *     (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-         *     the transaction, so if it fails the invite still works. Until the client is live (#358) no
+         *     the transaction, so if it fails the invite still works. Until the client is live (issue 358) no
          *     invite is accepted (403), not even one made before it.
          */
         post: operations["accept_invite_auth_invite_accept_post"];
@@ -2923,7 +2923,7 @@ export interface paths {
         };
         /**
          * Get Rehearsal Password
-         * @description The password every rehearsal user (#358) signs in with, for the owner only.
+         * @description The password every rehearsal user (issue 358) signs in with, for the owner only.
          */
         get: operations["get_rehearsal_password_owner_clients__client_id__rehearsal_password_get"];
         put?: never;
@@ -5211,7 +5211,7 @@ export interface components {
             /**
              * Invite Path
              * @description `/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
-             *     rehearsal user (#358), who signs in with the client's test password at once.
+             *     rehearsal user (issue 358), who signs in with the client's test password at once.
              */
             invite_path: string | null;
             /** Is Client Admin */
@@ -5227,7 +5227,7 @@ export interface components {
             name: string;
             /**
              * Rehearsal
-             * @description #358: added while the client was a rehearsal: signs in with its test password.
+             * @description issue 358: added while the client was a rehearsal: signs in with its test password.
              * @default false
              */
             rehearsal: boolean;
@@ -7225,7 +7225,7 @@ export interface components {
             name: string;
             /**
              * Rehearsal
-             * @description #358: added while the client was a rehearsal: signs in with its test password.
+             * @description issue 358: added while the client was a rehearsal: signs in with its test password.
              * @default false
              */
             rehearsal: boolean;
