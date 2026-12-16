@@ -18,8 +18,9 @@
    publishes at once deploy and number their versions in the same order.
    A new release that carries org moves (issue 332, `zm_api.org_moves`) moves the memberships they
    name in the same transaction, records them, plans its open tasks' candidate-group changes and
-   clears the draft's moves. A draft whose only change is its moves is refused (409): the
-   deployment would be the existing release's, and moves go out with the org change they serve.
+   clears the draft's moves. A draft whose only change is its moves, or its brief (#352, which
+   the compiler ignores), is refused (409): the deployment would be the existing release's, and
+   moves go out with the org change they serve, the brief with the draft's next change.
 5. Index it in `platform.releases` (idempotent, so a retried publish repairs a missing row), and
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
@@ -77,6 +78,12 @@ ONLY_MOVES = (
     "Only the org moves changed, so the release would be v{version} again: moves go out with the"
     " org change they serve"
 )
+ONLY_BRIEF = (
+    "Only the brief changed, so the release would be v{version} again: the brief is kept in the"
+    " draft and goes out with your next change"
+)
+"""#373 review: the compiler ignores the brief, so a brief-only draft gives back the existing
+deployment; refused like a moves-only one rather than reported as a release."""
 
 _log = logging.getLogger("zm_api.publish")
 
@@ -140,6 +147,13 @@ def rule_warnings(wf: Any) -> tuple[str, ...]:
         for p in rule_tables.table_problems(table, wf.fields, set())
         if p.warning
     )
+
+
+def _brief_items(workflow: Any) -> list[Any]:
+    """A workflow's brief items (#352); none for one from before schema v6."""
+    brief = workflow.get("brief") if isinstance(workflow, dict) else None
+    items = brief.get("items") if isinstance(brief, dict) else None
+    return items if isinstance(items, list) else []
 
 
 def release_json(release: Release) -> bytes:
@@ -355,6 +369,8 @@ async def publish(
                 await _clear_moves(conn, draft, row.version, published_by)
             elif moves:
                 raise Conflict(ONLY_MOVES.format(version=row.version))
+            elif _brief_items(draft) != _brief_items(row.workflow):
+                raise Conflict(ONLY_BRIEF.format(version=row.version))
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
             await conn.execute(

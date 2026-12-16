@@ -3258,6 +3258,10 @@
             "title": "Blocks",
             "type": "array"
           },
+          "brief": {
+            "$ref": "#/components/schemas/KeyChanges",
+            "description": "By brief item id (issue 352): what the agent asked, and the answers."
+          },
           "fields": {
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
@@ -3291,6 +3295,7 @@
           "tasks",
           "fields",
           "rules",
+          "brief",
           "blocks",
           "theme",
           "accent"

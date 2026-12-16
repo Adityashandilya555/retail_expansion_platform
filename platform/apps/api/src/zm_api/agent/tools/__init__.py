@@ -63,6 +63,8 @@ from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
 from zm_schema.models import (
     Approver,
+    BriefPart,
+    BriefState,
     Condition,
     FieldDef,
     FieldType,
@@ -627,6 +629,26 @@ class FlowStart(_Edit):
     performers: list[StartPerformer]
     form: str
     """As `start_form` of add_flow."""
+
+
+class BriefItemIn(_Args):
+    id: str
+    """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
+    part: BriefPart
+    ask: str
+    """The question, as you asked it."""
+    state: BriefState
+    """`open` until the owner answers (`answered`), accepts your default (`default`) or says it
+    doesn't apply (`not_needed`). An open item stops Publish."""
+    answer: str | None
+    """The owner's words, or the default they accepted; null while open."""
+    refs: list[str]
+    """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
+
+
+class BriefItems(_Edit):
+    items: list[BriefItemIn]
+    """Items to add or replace, by id; items not named stay as they are."""
 
 
 class FlowRef(_Edit):
@@ -2038,6 +2060,30 @@ def add_flow(doc: Doc, a: NewFlow) -> Patch:
     form = _start_form(doc, a.start_form, a.case_label)
     # #351: with its list page, nav item and case page, in the same change
     return with_object_views(doc, [*form, {"op": "add", "path": "/flows/-", "value": flow}])
+
+
+def set_brief(doc: Doc, a: BriefItems) -> Patch:
+    """#352: the brief's items upserted by id, in their order; new ones at the end."""
+    items = [dict(i) for i in doc.get("brief", {}).get("items", [])]
+    at = {item["id"]: n for n, item in enumerate(items)}
+    for item in a.items:
+        value = item.model_dump(exclude_none=True)
+        if item.id in at:
+            items[at[item.id]] = value
+        else:
+            at[item.id] = len(items)
+            items.append(value)
+    return [{"op": "add", "path": "/brief", "value": {**doc.get("brief", {}), "items": items}}]
+
+
+async def get_brief(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    items = doc.get("brief", {}).get("items", [])
+    still = [i["id"] for i in items if i.get("state", "open") == "open"]
+    summary = f"The brief: {len(items)} items, {len(still)} open" + (
+        f" ({', '.join(still)})" if still else ""
+    )
+    return _ok(summary, {"items": items}, draft_sha256=sha)
 
 
 def update_flow(doc: Doc, a: FlowChanges) -> Patch:
@@ -4308,6 +4354,12 @@ TOOLS: dict[str, Tool] = {
     "get_task": Tool(
         "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
     ),
+    "get_brief": Tool(
+        "The brief (#352): what you asked the owner about their process and the answers, by"
+        " part, each `open`, `answered`, `default` or `not_needed`.",
+        NoArgs,
+        read=get_brief,
+    ),
     "get_rule_table": Tool(
         "One rule table as the draft holds it, every row: read it before set_rule_table, which"
         " replaces the whole table.",
@@ -4630,6 +4682,16 @@ TOOLS: dict[str, Tool] = {
         DepartmentRef,
         edit=add_department_page,
         summary=lambda a: f"Department page for {a.key}",
+        strict=False,
+    ),
+    "set_brief": Tool(
+        "Add or replace brief items by id: each question you ask the owner (`part` names what it"
+        " is about), its state and the answer, and the draft paths it became (`refs`). Record a"
+        " question as `open` when you ask it and update it when answered; an open item stops"
+        " Publish.",
+        BriefItems,
+        edit=set_brief,
+        summary=lambda a: "Brief: " + ", ".join(f"{i.id} {i.state}" for i in a.items),
         strict=False,
     ),
     "update_flow": Tool(

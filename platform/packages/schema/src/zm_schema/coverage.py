@@ -49,6 +49,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_home_hero(doc),
         *_flow_statuses(doc),
         *_list_sources(doc),
+        *_brief_open(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
     return sorted(found, key=lambda g: g.severity != "error")
@@ -312,6 +313,21 @@ def _list_sources(doc: Doc) -> Iterator[Gap]:
 
 def _names(keys: list[Any]) -> str:
     return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
+
+
+def _brief_open(doc: Doc) -> Iterator[Gap]:
+    """`brief_open` (#352): an item of the brief still `open` stops Publish. A draft with no items
+    passes, so a client from before the brief is unaffected."""
+    for i, item in enumerate(_list(_dict(doc.get("brief")).get("items"))):
+        item = _dict(item)
+        if item.get("state", "open") == "open":
+            yield Gap(
+                "brief_open",
+                "error",
+                join("brief.items", i),
+                f"brief item '{_str(item.get('id')) or i}' is still open: {item.get('ask')}",
+                "set_brief",
+            )
 
 
 def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:

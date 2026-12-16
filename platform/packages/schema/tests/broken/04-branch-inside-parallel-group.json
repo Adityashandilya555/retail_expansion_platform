@@ -2,7 +2,7 @@
   "expected_path": "flows[0].stages[0].tasks[0].lanes[0][0].outcomes[0].to",
   "expected_message": "is in another lane or branch",
   "document": {
-    "schema_version": 5,
+    "schema_version": 6,
     "org": {
       "departments": [
         {

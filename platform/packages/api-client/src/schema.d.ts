@@ -4480,6 +4480,8 @@ export interface components {
              * @description Keys of pages whose blocks changed, added and removed pages included.
              */
             blocks: string[];
+            /** @description By brief item id (issue 352): what the agent asked, and the answers. */
+            brief: components["schemas"]["KeyChanges"];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
             /** @description By rule table key (issue 228). */
