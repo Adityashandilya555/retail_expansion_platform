@@ -1,7 +1,7 @@
 // Design QA (S2-19, #59): the dev previews (/dev/ui, /dev/layouts) in every preset, scheme and
 // accent, checked in a real browser: axe's WCAG 2.2 AA rules, colour contrast included (jsdom can't
 // compute it), and no sideways scroll on a phone. No API: the previews draw from fixtures, so this
-// needs only the client app's dev server. `pnpm --filter @zm/e2e design`; CI's web job runs it.
+// needs only the client app's dev server. `pnpm --filter @zm/e2e design`; CI's design-qa job runs it in four shards (`--shard=n/4`).
 import { defineConfig, devices } from "@playwright/test";
 
 const webPort = Number(process.env.E2E_WEB_PORT ?? 5190);
