@@ -31,11 +31,13 @@ async function upload(page: Page): Promise<void> {
   await expect(page.getByText(`${SHEET.name}: 4 rows.`)).toBeVisible();
 }
 
-/** Next by keyboard: Tab to it, its focus ring visible, then Enter. */
+/** Next by keyboard: Tab from Back, the button before it (a step lists dozens of fields above
+ * them), its focus ring visible, then Enter. */
 async function next(page: Page): Promise<void> {
   const button = page.getByRole("button", { name: "Next", exact: true });
   await expect(button).toBeEnabled();
-  for (let i = 0; i < 60 && !(await button.evaluate((b) => b === document.activeElement)); i++) await page.keyboard.press("Tab");
+  await page.getByRole("button", { name: "Back", exact: true }).focus();
+  await page.keyboard.press("Tab");
   await expect(button).toBeFocused();
   const ring = await button.evaluate((b) => getComputedStyle(b).outlineStyle);
   expect(ring, "Next shows where the focus is").not.toBe("none");
