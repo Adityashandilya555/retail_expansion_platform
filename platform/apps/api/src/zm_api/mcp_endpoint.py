@@ -213,11 +213,14 @@ async def propose_import_mapping(ctx: ClientContext, args: dict[str, Any]) -> di
         stages = imports.flow_stages(release.workflow, str(args.get("flow", "")))
     except ApiError:
         return {"ok": False, "summary": "No such flow in the published release"}
-    mapping = imports.suggest_cases(release.workflow, headers)
+    mapping = imports.suggest_cases(release.workflow, headers, str(args.get("flow", "")))
+    dated = {d.ended for d in mapping.dates.values()}
     left = [
         h
         for h in headers
-        if h not in mapping.columns and h not in (mapping.id_column, mapping.status_column)
+        if h not in mapping.columns
+        and h not in (mapping.id_column, mapping.status_column)
+        and h not in dated
     ]
     return {
         "ok": True,

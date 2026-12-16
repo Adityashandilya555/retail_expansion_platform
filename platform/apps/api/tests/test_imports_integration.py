@@ -37,7 +37,18 @@ pytestmark = pytest.mark.integration
 
 DOMAIN = "imports.test"
 FLOW = "store_launch"
-HEADERS = ["Site ID", "Site", "City", "Rent", "Status", "LOI date", "Launch date"]
+HEADERS = [
+    "Site ID",
+    "Site",
+    "City",
+    "Rent",
+    "Status",
+    "LOI date",
+    "Launch date",
+    "Address",
+    "Model",
+]
+REQUIRED = ["12th Main", "Kiosk"]  # the start form's required Address and Store model (#355)
 STATUSES = {
     "LOI signed": {"stages": ["legal", "finance"]},
     "Legal": {"stages": ["legal"]},
@@ -160,7 +171,16 @@ def sites(prefix: str = "S") -> bytes:
         )
         launch = f"15/{(n % 6) + 1:02}/2025" if status == "Launched" else None
         rows.append(
-            [f"{prefix}-{n:02}", f"Site {n}", "Bengaluru", "2,20,000", status, "05/03/2025", launch]
+            [
+                f"{prefix}-{n:02}",
+                f"Site {n}",
+                "Bengaluru",
+                "2,20,000",
+                status,
+                "05/03/2025",
+                launch,
+                *REQUIRED,
+            ]
         )
     return xlsx(rows)
 
@@ -192,7 +212,13 @@ def site_mapping(found: dict[str, Any]) -> dict[str, Any]:
     field for ("Rent" could be Monthly rent or Rent terms), the statuses and the dates."""
     return {
         **found["mapping"],
-        "columns": {**found["mapping"]["columns"], "Site": "site_name", "Rent": "monthly_rent"},
+        "columns": {
+            **found["mapping"]["columns"],
+            "Site": "site_name",
+            "Rent": "monthly_rent",
+            "Address": "address",
+            "Model": "store_model",
+        },
         "statuses": STATUSES,
         "dates": {"bd_loi": {"ended": "LOI date"}, "launch": {"ended": "Launch date"}},
     }
@@ -278,7 +304,7 @@ def test_the_same_sheet_twice_imports_nothing(world: World, imported: dict[str, 
 
 
 def test_an_unmapped_status_is_refused_by_name(world: World, imported: dict[str, str]) -> None:
-    data = xlsx([HEADERS, ["X-1", "Odd", "Pune", 1, "On hold", None, None]])
+    data = xlsx([HEADERS, ["X-1", "Odd", "Pune", 1, "On hold", None, None, *REQUIRED]])
     found = upload(world, "cases", FLOW, "odd.xlsx", data)
     dry = post(world, f"/app/admin/imports/{found['id']}/dry-run", site_mapping(found))
     assert dry["refused"] == 1
@@ -294,8 +320,8 @@ def test_a_formula_field_is_computed_on_import_and_its_rule_routes(
     data = xlsx(
         [
             headers,
-            ["R-1", "R1", "Pune", "2,20,000", "LOI signed", None, None, 200],
-            ["R-2", "R2", "Pune", "2,20,000", "LOI signed", None, None, 1000],
+            ["R-1", "R1", "Pune", "2,20,000", "LOI signed", None, None, *REQUIRED, 200],
+            ["R-2", "R2", "Pune", "2,20,000", "LOI signed", None, None, *REQUIRED, 1000],
         ]
     )
     found = upload(world, "cases", FLOW, "rent.xlsx", data)
@@ -328,9 +354,9 @@ def test_an_untouched_batch_is_undone_and_a_worked_one_isnt(
         "cases",
         FLOW,
         "u1.xlsx",
-        xlsx([HEADERS, ["U-1", "U1", "Pune", 1, "Legal", None, None]]),
+        xlsx([HEADERS, ["U-1", "U1", "Pune", 1, "Legal", None, None, *REQUIRED]]),
     )
-    launched = ["U-2", "U2", "Pune", 1, "Launched", None, "01/01/2025"]
+    launched = ["U-2", "U2", "Pune", 1, "Launched", None, "01/01/2025", *REQUIRED]
     found = upload(world, "cases", FLOW, "u2.xlsx", xlsx([HEADERS, launched]))
     for f in (found, small):
         post(world, f"/app/admin/imports/{f['id']}/dry-run", site_mapping(f))
@@ -361,7 +387,7 @@ def test_an_undo_waits_for_the_batch_importing(world: World) -> None:
         "cases",
         FLOW,
         "w.xlsx",
-        xlsx([HEADERS, ["W-1", "W1", "Pune", 1, "Legal", None, None]]),
+        xlsx([HEADERS, ["W-1", "W1", "Pune", 1, "Legal", None, None, *REQUIRED]]),
     )
     post(world, f"/app/admin/imports/{found['id']}/dry-run", site_mapping(found))
     run_all(world, found["id"])

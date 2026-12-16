@@ -21,15 +21,21 @@ join downstream per finished predecessor, so a join waits for only the branches 
 
 import base64
 import binascii
+import io
 import logging
+import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
+from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
+from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -112,6 +118,34 @@ class ImportMapping(BaseModel):
     """Sites: each status value as the sheet writes it → where the case is."""
     dates: dict[str, StageDates] = {}
     """Sites: stage key → its date columns."""
+    values: dict[str, dict[str, str | None]] = {}
+    """A select field (people: `department`, `level`) → a sheet value as text → the option id it
+    stands for, or None to leave the field empty (issue 355). Read before matching."""
+
+
+class ImportOption(BaseModel):
+    id: str
+    label: str
+
+
+class ValueMatch(BaseModel):
+    value: str
+    """The value as the sheet writes it."""
+    rows: int
+    suggested: str | None
+    """The option it is, or most likely is; None when nothing is alike enough."""
+    exact: bool
+    """It is an option's id or label already: it imports with no choice."""
+
+
+class ValueColumn(BaseModel):
+    column: str
+    field: str
+    """The field (people: `department` or `level`) that `ImportMapping.values` keys it by."""
+    label: str
+    options: list[ImportOption]
+    values: list[ValueMatch]
+    """Each distinct value, those that aren't an option first, then by rows."""
 
 
 class ImportOut(BaseModel):
@@ -165,12 +199,25 @@ class RowPlan(BaseModel):
     errors: list[str] = []
 
 
+class ImportProblem(BaseModel):
+    kind: str
+    """e.g. `required_missing`, `not_an_option`, `unreadable`, `status_not_mapped`,
+    `unsupported_field`."""
+    message: str
+    """What is wrong, the same for every row it counts: "No Site name"."""
+    count: int
+    rows: list[int]
+    """The first rows (sheet numbers) it is on, at most 20."""
+
+
 class DryRunOut(BaseModel):
     rows: list[RowPlan]
     ready: int
     skipped: int
     refused: int
     warnings: list[str]
+    problems: list[ImportProblem] = []
+    """The refused rows' problems grouped by kind, most rows first (issue 355)."""
 
 
 class ProgressOut(BaseModel):
@@ -197,6 +244,14 @@ class Planned:
     """Sites: the activities the instance starts before."""
     dates: dict[str, tuple[date | None, date | None]] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
+    problems: list[tuple[str, str]] = field(default_factory=list)
+    """(kind, message) per error, the message the same for every row with it (issue 355)."""
+
+    def refuse(self, kind: str, error: str, message: str | None = None) -> None:
+        """Note a problem that refuses the row: `error` as the row shows it, `message` as the
+        dry run groups it (default: `error`)."""
+        self.plan.errors.append(error)
+        self.problems.append((kind, message or error))
 
 
 def _after(stages: list[Mapping[str, Any]], key: str) -> set[str]:
@@ -237,11 +292,29 @@ def stage_tokens(
     return before, done
 
 
-def case_fields(workflow: Mapping[str, Any]) -> list[ImportField]:
+def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> list[ImportField]:
+    """The fields a sites sheet can fill. `required`: those the flow's start form requires
+    (`start_required`), which a row can't come in without, as a case can't start without them."""
+    must = set(required)
     return [
-        ImportField(key=k, label=f.get("label", k), type=f["type"], required=False)
+        ImportField(key=k, label=f.get("label", k), type=f["type"], required=k in must)
         for k, f in workflow.get("fields", {}).items()
         if f.get("type") in FIELD_TYPES
+    ]
+
+
+def start_required(release: ReleaseRow, flow_key: str) -> list[str]:
+    """The fields the flow's start form requires that a sheet can fill (issue 355): a required
+    lookup or document can't come from a sheet, so it never refuses a row, and nor does one shown
+    only when a rule holds (`visible_if`), which the form doesn't require while it's hidden."""
+    schema = (release.forms.get(f"start:{flow_key}") or {}).get("schema", {})
+    props = schema.get("properties", {})
+    fields = release.workflow.get("fields", {})
+    return [
+        k
+        for k in schema.get("required", [])
+        if fields.get(k, {}).get("type") in FIELD_TYPES
+        and "x-zm-visible-if" not in props.get(k, {})
     ]
 
 
@@ -265,15 +338,42 @@ def _guess(headers: list[str], names: Iterable[str]) -> str | None:
     return best[1] if best[0] >= 0.75 else None
 
 
-def suggest_cases(workflow: Mapping[str, Any], headers: list[str]) -> ImportMapping:
+DONE = " done"
+"""A template sheet's stage date column: "<stage name> done" (issue 355)."""
+
+
+def done_headers(stages: list[Mapping[str, Any]]) -> dict[str, str]:
+    """Each stage's "<name> done" column; a name two stages share gets the stage's key too."""
+    names = Counter(s["name"].lower() for s in stages)
+    return {
+        s["key"]: f"{s['name']} ({s['key']}){DONE}"
+        if names[s["name"].lower()] > 1
+        else f"{s['name']}{DONE}"
+        for s in stages
+    }
+
+
+def suggest_cases(
+    workflow: Mapping[str, Any], headers: list[str], flow_key: str | None = None
+) -> ImportMapping:
     """A first mapping of a sites sheet: columns by header similarity, the ID and status
-    columns by name. Also the agent's `propose_import_mapping`; it never imports."""
+    columns by name, and with `flow_key` a "<stage> done" column as the date that stage ended
+    (the template sheet's). Also the agent's `propose_import_mapping`; it never imports."""
     id_column = _guess(headers, ["id", "site id", "code", "ref", "reference"])
     status_column = _guess(headers, ["status", "stage", "state"])
-    rest = [h for h in headers if h not in (id_column, status_column)]
+    by_name = {
+        h.lower(): k
+        for k, h in done_headers(flow_stages(workflow, flow_key) if flow_key else []).items()
+    }
+    dates = {by_name[h.lower()]: StageDates(ended=h) for h in headers if h.lower() in by_name}
+    taken = {id_column, status_column} | {d.ended for d in dates.values()}
+    rest = [h for h in headers if h not in taken]
     fields = {f.key: f.label for f in case_fields(workflow)}
     return ImportMapping(
-        columns=sheets.suggest(rest, fields), id_column=id_column, status_column=status_column
+        columns=sheets.suggest(rest, fields),
+        id_column=id_column,
+        status_column=status_column,
+        dates=dates,
     )
 
 
@@ -289,9 +389,20 @@ def _option(f: Mapping[str, Any], v: str) -> str | None:
     return None
 
 
-def _value(f: Mapping[str, Any], cell: sheets.Cell) -> tuple[Any, str | None]:
+def _value(
+    f: Mapping[str, Any], cell: sheets.Cell, chosen: Mapping[str, str | None] | None = None
+) -> tuple[Any, str | None]:
+    """A cell as the field's value, or the problem. `chosen`: the admin's matches of this field's
+    sheet values to option ids (`ImportMapping.values`), read before matching."""
     kind = f["type"]
     if kind == "select":
+        if cell is not None and chosen and (text_ := sheets.as_text(cell)) in chosen:
+            picked = chosen[text_]  # None: "Leave empty"
+            ids = {o["id"] if isinstance(o, dict) else str(o) for o in f.get("options") or []}
+            # no options of its own: from a data list (options_from), else none is left to pick
+            if picked is None or picked in ids or (not ids and f.get("options_from")):
+                return picked, None
+            return None, f"{picked!r} is no longer an option of {f.get('label')}"
         found = _option(f, sheets.as_text(cell)) if cell is not None else None
         if cell is not None and found is None:
             return None, f"{sheets.as_text(cell)!r} isn't an option of {f.get('label')}"
@@ -337,8 +448,10 @@ def plan_cases(
     headers: list[str],
     rows: list[Mapping[str, sheets.Cell]],
     existing: set[str],
+    required: Iterable[str] = (),
 ) -> list[Planned]:
-    """What each row becomes; nothing is written. `existing`: the flow's imported refs."""
+    """What each row becomes; nothing is written. `existing`: the flow's imported refs;
+    `required`: the fields a row can't come in without (`start_required`)."""
     stages = flow_stages(workflow, flow_key)
     keys = [s["key"] for s in stages]
     if errors := _mapping_errors(mapping, headers, keys):
@@ -352,29 +465,36 @@ def plan_cases(
         p = Planned(RowPlan(row=n, ref=ref, action="import"))
         out.append(p)
         if ref is None:
-            p.plan.errors.append("No ID")
+            p.refuse("no_id", "No ID")
         elif ref in seen:
-            p.plan.errors.append(f"The ID {ref} is also on row {seen[ref]}")
+            p.refuse("duplicate_id", f"The ID {ref} is also on row {seen[ref]}", "IDs used twice")
         else:
             seen[ref] = n
+        bad = set()
         for header, key in mapping.columns.items():
             if key not in defs:
-                p.plan.errors.append(f"{header}: no field {key}")
+                p.refuse("unknown_field", f"{header}: no field {key}")
                 continue
             if defs[key].get("type") not in FIELD_TYPES:
-                p.plan.errors.append(f"{header}: {key} can't be imported from a sheet")
+                p.refuse("unsupported_field", f"{header}: {key} can't be imported from a sheet")
                 continue
-            value, problem = _value(defs[key], row.get(header))
+            value, problem = _value(defs[key], row.get(header), mapping.values.get(key))
             if problem:
-                p.plan.errors.append(f"{header}: {problem}")
+                bad.add(key)
+                kind = "not_an_option" if defs[key]["type"] == "select" else "unreadable"
+                group = "values that aren't options" if kind == "not_an_option" else "unreadable"
+                p.refuse(kind, f"{header}: {problem}", f"{header}: {group}")
             elif value is not None:
                 p.values[key] = value
+        for key in required:
+            if key not in p.values and key not in bad:
+                p.refuse("required_missing", f"No {defs.get(key, {}).get('label', key)}")
         status = sheets.as_text(row.get(mapping.status_column or ""))
         where = mapping.statuses.get(status)
         if not status:
-            p.plan.errors.append("No status")
+            p.refuse("no_status", "No status")
         elif where is None:
-            p.plan.errors.append(f"The status {status!r} isn't mapped to a stage")
+            p.refuse("status_not_mapped", f"The status {status!r} isn't mapped to a stage")
         else:
             p.plan.outcome = where.outcome
             if where.outcome == "open":
@@ -393,7 +513,8 @@ def plan_cases(
                 cell = row.get(col) if col else None
                 found = sheets.as_date(cell)
                 if cell is not None and found is None:
-                    p.plan.errors.append(f"{col}: {sheets.as_text(cell)!r} isn't a date")
+                    error = f"{col}: {sheets.as_text(cell)!r} isn't a date"
+                    p.refuse("not_a_date", error, f"{col}: values that aren't dates")
                 got.append(found)
             if k in p.done and any(got):
                 p.dates[k] = (got[0], got[1])
@@ -486,28 +607,51 @@ def plan_people(
         p = Planned(RowPlan(row=n, ref=email or None, action="import"))
         out.append(p)
         errors = p.plan.errors
-        if "@" not in email:
-            errors.append("No email" if not email else f"{email!r} isn't an email")
+        if not email:
+            p.refuse("required_missing", "No email")
+        elif "@" not in email:
+            p.refuse("not_an_email", f"{email!r} isn't an email", "Values that aren't emails")
         elif email in seen:
-            errors.append(f"{email} is also on row {seen[email]}")
+            p.refuse("duplicate_email", f"{email} is also on row {seen[email]}", "Emails twice")
         else:
             seen[email] = n
         if not name:
-            errors.append("No name")
+            p.refuse("required_missing", "No name")
         dept_cell = cell("department")
-        if dept_cell is not None:
-            dept = by_dept.get(sheets.as_text(dept_cell).strip().lower())
-            level = _level(dept, cell("level")) if dept else None
+        dept_text = sheets.as_text(dept_cell)
+        # a value matched to "Leave empty" (None): invited without a department
+        dept_text = mapping.values.get("department", {}).get(dept_text, dept_text)
+        if dept_cell is not None and dept_text is not None:
+            dept = by_dept.get(dept_text.strip().lower())
+            level_text = sheets.as_text(cell("level"))
+            level_cell = mapping.values.get("level", {}).get(level_text, cell("level"))
+            level = _level(dept, level_cell) if dept and level_cell is not None else None
             if dept is None:
-                errors.append(f"No department {sheets.as_text(dept_cell)!r}")
+                p.refuse(
+                    "not_an_option",
+                    f"No department {sheets.as_text(dept_cell)!r}",
+                    "Departments that aren't the client's",
+                )
+            elif level_cell is None:  # blank, or matched to "Leave empty": a membership needs one
+                p.refuse(
+                    "required_missing",
+                    f"{dept.name} needs a level: the Level column is empty",
+                    "People with a department but no level",
+                )
             elif level is None:
-                errors.append(f"{dept.name} has no level {sheets.as_text(cell('level'))!r}")
+                p.refuse(
+                    "not_an_option",
+                    f"{dept.name} has no level {level_text!r}",
+                    "Levels a department doesn't have",
+                )
             else:
                 region = None
                 if regions and (rc := cell("region")) is not None:
                     found = by_region.get(sheets.as_text(rc).strip().lower())
                     if found is None:
-                        errors.append(f"No region {sheets.as_text(rc)!r}")
+                        p.refuse(
+                            "not_an_option", f"No region {sheets.as_text(rc)!r}", "Unknown regions"
+                        )
                     else:
                         region = found.key
                 p.values["membership"] = Membership(
@@ -516,9 +660,9 @@ def plan_people(
         manager = sheets.as_text(cell("manager_email")).strip().lower()
         if manager:
             if manager == email:
-                errors.append(people.NOT_OWN_MANAGER)
+                p.refuse("own_manager", people.NOT_OWN_MANAGER)
             elif manager not in existing and manager not in emails:
-                errors.append(f"No one with the email {manager}")
+                p.refuse("unknown_manager", f"No one with the email {manager}", "Unknown managers")
             else:
                 p.values["manager"] = manager
         p.values |= {"email": email, "name": name}
@@ -548,22 +692,23 @@ def plan_list(
         for header, key in mapping.columns.items():
             c = by_key.get(key)
             if c is None:
-                p.plan.errors.append(f"{header}: no column {key} in this list")
+                p.refuse("unknown_field", f"{header}: no column {key} in this list")
                 continue
             kind = c.get("type", "text")
             value, problem = sheets.convert(kind if kind != "user" else "text", row.get(header))
             if problem:
-                p.plan.errors.append(f"{header}: {problem}")
+                p.refuse("unreadable", f"{header}: {problem}", f"{header}: unreadable")
             raw[key] = value
         if not p.plan.errors:
             try:
                 p.values, label = lists.checked(columns, raw)
             except FormInvalid as e:
-                p.plan.errors += [x.message for x in e.errors or []]
+                for x in e.errors or []:
+                    p.refuse("invalid", x.message)
             else:
                 p.plan.ref = label
                 if label in seen:
-                    p.plan.errors.append(f"The same as row {seen[label]}")
+                    p.refuse("duplicate_row", f"The same as row {seen[label]}", "Rows twice")
                 seen.setdefault(label, n)
         if p.plan.errors:
             p.plan.action = "refuse"
@@ -571,6 +716,22 @@ def plan_list(
             p.plan.action = "skip"
             p.plan.errors.append("Already in the list")
     return out
+
+
+PROBLEM_ROWS = 20
+"""Rows a grouped problem names."""
+
+
+def problems(planned: list[Planned]) -> list[ImportProblem]:
+    """The rows' problems grouped by kind and message, most rows first (issue 355)."""
+    rows: dict[tuple[str, str], list[int]] = {}
+    for p in planned:
+        for key in dict.fromkeys(p.problems):  # a row counts once per problem
+            rows.setdefault(key, []).append(p.plan.row)
+    return [
+        ImportProblem(kind=k, message=m, count=len(r), rows=r[:PROBLEM_ROWS])
+        for (k, m), r in sorted(rows.items(), key=lambda x: -len(x[1]))
+    ]
 
 
 def summary(planned: list[Planned], warnings: list[str]) -> DryRunOut:
@@ -581,7 +742,145 @@ def summary(planned: list[Planned], warnings: list[str]) -> DryRunOut:
         skipped=counts["skip"],
         refused=counts["refuse"],
         warnings=warnings,
+        problems=problems(planned),
     )
+
+
+# --- value matching, the template and the problems sheet (issue 355) ----------------------------
+
+LIKELY = 0.6
+"""How alike a sheet value and an option must be for one to be suggested: "Bangalore" is
+Bengaluru (0.67), "Bombay" isn't Mumbai (0.5)."""
+
+
+def _matches(
+    column: str,
+    key: str,
+    label: str,
+    options: list[ImportOption],
+    rows: list[Mapping[str, sheets.Cell]],
+) -> ValueColumn:
+    counts = Counter(sheets.as_text(r[column]) for r in rows if r.get(column) is not None)
+    out = []
+    for value, n in counts.items():
+        v = value.strip().lower()
+        exact = next((o.id for o in options if v in (o.id.lower(), o.label.lower())), None)
+        best = max(options, key=lambda o: sheets.similarity(value, o.id, o.label), default=None)
+        likely = best and sheets.similarity(value, best.id, best.label) >= LIKELY
+        out.append(
+            ValueMatch(
+                value=value,
+                rows=n,
+                suggested=exact or (best.id if best and likely else None),
+                exact=exact is not None,
+            )
+        )
+    out.sort(key=lambda m: (m.exact, -m.rows))
+    return ValueColumn(column=column, field=key, label=label, options=options, values=out)
+
+
+def value_columns(
+    release: ReleaseRow,
+    kind: Kind,
+    mapping: ImportMapping,
+    rows: list[Mapping[str, sheets.Cell]],
+    departments: Sequence[Any] = (),
+) -> list[ValueColumn]:
+    """For each mapped select column (people: department and level), its distinct values with
+    their rows and the option each most likely is (`sheets.similarity`, as headers are matched)."""
+    out = []
+    defs = release.workflow.get("fields", {})
+    for column, key in mapping.columns.items():
+        if kind == "cases":
+            f = defs.get(key, {})
+            if f.get("type") != "select" or not f.get("options"):
+                continue
+            options = [
+                ImportOption(id=o["id"], label=o.get("label", o["id"])) for o in f["options"]
+            ]
+            out.append(_matches(column, key, f.get("label", key), options, rows))
+        elif kind == "people" and key == "department":
+            options = [ImportOption(id=d.key, label=d.name) for d in departments]
+            out.append(_matches(column, key, PEOPLE_FIELDS[key], options, rows))
+        elif kind == "people" and key == "level":
+            levels = sorted({lv.n for d in departments for lv in d.levels})
+            options = [ImportOption(id=str(n), label=f"Level {n}") for n in levels]
+            out.append(_matches(column, key, PEOPLE_FIELDS[key], options, rows))
+    return out
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+TEMPLATE_ROWS = 5000
+"""Rows a template's drop-downs cover: a sheet's most (`sheets.MAX_ROWS`)."""
+
+
+def _xlsx(book: Workbook) -> bytes:
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def template_sheet(release: ReleaseRow, flow: str | None, list_key: str | None) -> bytes:
+    """An empty sheet that maps itself (issue 355). A flow's: ID, its start fields a sheet can
+    fill (by label), Status, and "<stage> done" per stage; a list's: its columns. A field with
+    options gets a drop-down of their labels, kept on a hidden Options sheet (an inline list
+    is limited to 255 characters)."""
+    wf = release.workflow
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Import"
+    if flow is not None:
+        found = tasks._flow(wf, flow)
+        if found is None:
+            raise NotFound("No such flow")
+        form = wf["forms"][found["start"]["form"]]
+        keys = [c["field"] for s in form["sections"] for r in s["rows"] for c in r]
+        fields = [(k, wf["fields"][k]) for k in keys if wf["fields"][k]["type"] in FIELD_TYPES]
+        stages = list(done_headers(flow_stages(wf, flow)).values())
+        taken = Counter(f.get("label", k).lower() for k, f in fields)
+        taken.update(h.lower() for h in ["ID", "Status", *stages])
+        labels = [  # a label also used elsewhere in the header gets the field's key
+            f"{f.get('label', k)} ({k})"
+            if taken[f.get("label", k).lower()] > 1
+            else f.get("label", k)
+            for k, f in fields
+        ]
+        headers = ["ID", *labels, "Status", *stages]
+        options = {i + 1: f.get("options") or [] for i, (_, f) in enumerate(fields)}
+    else:
+        found = next((x for x in wf.get("lists", []) if x["key"] == list_key), None)
+        if found is None:
+            raise NotFound("No such list")
+        headers = [c["label"] for c in found["columns"]]
+        options = {i: c.get("options") or [] for i, c in enumerate(found["columns"])}
+    sheet.append(headers)
+    lists = book.create_sheet("Options")
+    lists.sheet_state = "hidden"
+    for i, opts in options.items():
+        if not opts:
+            continue
+        col = get_column_letter(i + 1)
+        for n, o in enumerate(opts, start=1):
+            lists[f"{col}{n}"] = o.get("label", o["id"]) if isinstance(o, dict) else str(o)
+        rule = DataValidation(type="list", formula1=f"Options!${col}$1:${col}${len(opts)}")
+        rule.add(f"{col}2:{col}{TEMPLATE_ROWS + 1}")
+        sheet.add_data_validation(rule)
+    return _xlsx(book)
+
+
+def problems_sheet(batch: "Batch", planned: list[Planned]) -> bytes:
+    """The uploaded sheet with a Problem column: each refused row's errors (issue 355)."""
+    book = Workbook()
+    sheet = book.active
+    sheet.append([*batch.headers, "Problem"])
+    for row, p in zip(batch.rows, planned, strict=True):
+        problem = "; ".join(p.plan.errors) if p.plan.action == "refuse" else None
+        sheet.append([*(row.get(h) for h in batch.headers), problem])
+    for line in sheet.iter_rows():  # uploaded text starting with "=", headers too, stays text
+        for c in line:
+            if c.data_type == "f":
+                c.data_type = "s"
+    return _xlsx(book)
 
 
 # --- reads ---------------------------------------------------------------------------------------
@@ -655,7 +954,7 @@ def _targets(release: ReleaseRow, kind: Kind, target: str | None) -> list[Import
     if kind == "cases":
         if not any(f["key"] == target for f in wf.get("flows", [])):
             raise NotFound("No such flow")
-        return case_fields(wf)
+        return case_fields(wf, start_required(release, str(target)))
     if kind == "people":
         return [
             ImportField(key=k, label=v, type="text", required=k in {"name", "email"})
@@ -681,7 +980,9 @@ async def plan(
     wf = release.workflow
     warnings: list[str] = []
     if batch.kind == "cases":
-        planned = plan_cases(wf, str(batch.target), mapping, batch.headers, batch.rows, existing)
+        flow = str(batch.target)
+        required = start_required(release, flow)
+        planned = plan_cases(wf, flow, mapping, batch.headers, batch.rows, existing, required)
         with_formulas(release.forms, planned[rows])
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
@@ -1014,10 +1315,14 @@ def _out(batch: Batch, release: ReleaseRow, mapping: ImportMapping) -> ImportOut
 
 
 def _suggested(
-    release: ReleaseRow, kind: Kind, headers: list[str], targets: list[ImportField]
+    release: ReleaseRow,
+    kind: Kind,
+    headers: list[str],
+    targets: list[ImportField],
+    target: str | None = None,
 ) -> ImportMapping:
     if kind == "cases":
-        return suggest_cases(release.workflow, headers)
+        return suggest_cases(release.workflow, headers, target)
     return ImportMapping(columns=sheets.suggest(headers, {f.key: f.label for f in targets}))
 
 
@@ -1072,7 +1377,7 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
         mapping = (
             _kept(saved, sheet.headers)
             if saved
-            else _suggested(release, body.kind, sheet.headers, targets)
+            else _suggested(release, body.kind, sheet.headers, targets, target)
         )
         import_id = (
             await conn.execute(
@@ -1095,6 +1400,33 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
     return _out(batch, release, mapping)
 
 
+def _attachment(name: str) -> dict[str, str]:
+    """A download named `name`, whatever it holds: an uploaded file's name can have any character,
+    and the header is latin-1 (RFC 6266: a plain fallback, the exact name in `filename*`)."""
+    plain = re.sub(r'[^\x20-\x7e]|["\\]', "_", name)
+    return {
+        "Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"
+    }
+
+
+@routes.get("/template", response_class=Response)
+async def template(
+    ctx: ClientCtx, flow: str | None = None, list_key: str | None = Query(None, alias="list")
+) -> Response:
+    """An empty sheet for a flow's sites (`?flow=`) or a list's rows (`?list=`) that maps itself
+    on upload, with a drop-down on each column with options (issue 355)."""
+    if (flow is None) == (list_key is None):
+        raise UnprocessableContent("Name a flow or a list")
+    async with ctx.db.connect() as conn:
+        release = await _release(conn)
+    name = f"{flow or list_key}-import.xlsx"
+    return Response(
+        template_sheet(release, flow, list_key),
+        media_type=XLSX,
+        headers=_attachment(name),
+    )
+
+
 @routes.get("/{import_id}")
 async def get_import(import_id: UUID, ctx: ClientCtx) -> ImportOut:
     async with ctx.db.connect() as conn:
@@ -1104,7 +1436,11 @@ async def get_import(import_id: UUID, ctx: ClientCtx) -> ImportOut:
         ImportMapping(**batch.mapping)
         if batch.mapping
         else _suggested(
-            release, batch.kind, batch.headers, _targets(release, batch.kind, batch.target)
+            release,
+            batch.kind,
+            batch.headers,
+            _targets(release, batch.kind, batch.target),
+            batch.target,
         )
     )
     return _out(batch, release, mapping)
@@ -1135,6 +1471,30 @@ async def dry_run(import_id: UUID, body: ImportMapping, ctx: ClientCtx, uid: Use
             {"k": batch.kind, "t": batch.target or "", "m": m, "u": uid},
         )
     return summary(planned, warnings)
+
+
+@routes.post("/{import_id}/values")
+async def values(import_id: UUID, body: ImportMapping, ctx: ClientCtx) -> list[ValueColumn]:
+    """The mapped select columns' distinct values (people: department and level), each with
+    its rows and the option it most likely is, for the admin to confirm (issue 355). A POST
+    because it reads the columns as mapped so far; it writes nothing."""
+    async with ctx.db.connect() as conn:
+        batch = await _batch(conn, import_id)
+        release = await _release(conn)
+        depts = await people.departments(conn) if batch.kind == "people" else []
+    return value_columns(release, batch.kind, body, batch.rows, depts)
+
+
+@routes.get("/{import_id}/problems.xlsx", response_class=Response)
+async def problems_xlsx(import_id: UUID, ctx: ClientCtx) -> Response:
+    """The uploaded sheet with a Problem column, by the last dry run's mapping (issue 355)."""
+    async with ctx.db.connect() as conn:
+        batch = await _batch(conn, import_id)
+        if batch.mapping is None:
+            raise Conflict("Run a dry run first")
+        planned, _, _ = await plan(conn, batch, ImportMapping(**batch.mapping))
+    name = batch.file_name.rsplit(".", 1)[0] + "-problems.xlsx"
+    return Response(problems_sheet(batch, planned), media_type=XLSX, headers=_attachment(name))
 
 
 async def _hold(conn: AsyncConnection, import_id: UUID, busy: str) -> None:
