@@ -104,6 +104,21 @@ test("keyboard only: workspace code, then email and password, then the app", asy
   await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks"]));
 });
 
+test("the console's Open the app as link (#359) lands on the sign-in with the member's email filled in", async () => {
+  const sent: unknown[] = [];
+  api({
+    "POST /auth/workspace": async (r) => {
+      sent.push(await r.json());
+      return json(WORKSPACE);
+    },
+  });
+  renderAt("/?workspace=PILOT&email=legal.l1%40pilot.rehearsal.test");
+  expect(await screen.findByRole("heading", { level: 1, name: "Matrix Retail" })).toBeDefined();
+  expect((screen.getByLabelText(/Email/) as HTMLInputElement).value).toBe("legal.l1@pilot.rehearsal.test");
+  expect(document.activeElement).toBe(screen.getByLabelText(/Password/)); // only the test password to type
+  expect(sent).toEqual([{ workspace_code: "PILOT" }]);
+});
+
 test("a wrong password shows the same generic error", async () => {
   api({
     "POST /auth/workspace": () => json(WORKSPACE),

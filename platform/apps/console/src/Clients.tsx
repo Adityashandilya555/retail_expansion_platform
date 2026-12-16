@@ -31,6 +31,7 @@ import { Events } from "./Events";
 import { Lifecycle } from "./Lifecycle";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
+import { RehearsalTab } from "./Rehearsal";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
@@ -398,49 +399,6 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
   );
 }
 
-/** #358: the one password every rehearsal user signs in with; a new one replaces it for all of them. */
-function TestPassword({ clientId }: { clientId: string }) {
-  const queries = useQueryClient();
-  const path = { params: { path: { client_id: clientId } } };
-  const key = ["rehearsal-password", clientId];
-  const current = useQuery({ queryKey: key, queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/password", path)), gcTime: 0 });
-  const [pending, setPending] = useState(false);
-
-  async function renew() {
-    setPending(true);
-    try {
-      queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/password", path)));
-    } catch (e) {
-      notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't make a new test password.");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  const password = current.data?.password;
-  return (
-    <Stack gap="sm">
-      <Group justify="space-between">
-        <Title order={2} size="h3">
-          Test password
-        </Title>
-        <Button variant="default" loading={pending} onClick={() => void renew()}>
-          {password ? "New password" : "Set a password"}
-        </Button>
-      </Group>
-      <Text size="sm">
-        {password ? (
-          <>
-            Every test user signs in with <Code>{password}</Code>. A new password replaces it for all of them.
-          </>
-        ) : (
-          "Set one before adding people: each test user signs in with it."
-        )}
-      </Text>
-    </Stack>
-  );
-}
-
 function ClientAdmin({ clientId }: { clientId: string }) {
   const [inviting, setInviting] = useState(false);
   return (
@@ -497,6 +455,7 @@ export function ClientPage() {
   }
   const c = client.data;
   const next = (c.releases[0]?.version ?? 0) + 1;
+  const rehearsing = c.status === "ready" && c.stage === "rehearsal"; // #359: its test people
   const stuck = c.steps.filter((s) => s.status === "failed" || s.status === "needs_human");
 
   async function run(call: () => Promise<unknown>, failure: string) {
@@ -522,6 +481,7 @@ export function ClientPage() {
               <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
                 Configure
               </Tabs.Tab>
+              {rehearsing && <Tabs.Tab value="rehearsal">Rehearsal</Tabs.Tab>}
             </Tabs.List>
           }
           description={
@@ -648,11 +608,16 @@ export function ClientPage() {
             {/* broadcast steps of the live release (issue 248): sent to many running cases */}
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
-            {c.status === "ready" && (c.stage === "live" ? <ClientAdmin clientId={id} /> : <TestPassword clientId={id} />)}
+            {c.status === "ready" && c.stage === "live" && <ClientAdmin clientId={id} />}
 
             <Lifecycle client={c} />
           </Stack>
         </Tabs.Panel>
+        {rehearsing && (
+          <Tabs.Panel value="rehearsal">
+            <RehearsalTab clientId={id} workspaceCode={c.workspace_code} />
+          </Tabs.Panel>
+        )}
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}
         <Tabs.Panel value="configure">
           {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} actions={actions} />}

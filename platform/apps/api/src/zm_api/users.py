@@ -160,13 +160,23 @@ class Seeded:
     password: str | None  # only for users created by this run; existing users keep theirs
 
 
-async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Seeded]:
-    """Demo users until invites exist (S2-23): `[{email, name, department, level}]`. Creates
-    missing users as active with a generated password, sets each one's membership, then mirrors
-    them into Operaton. Running it again changes nobody's password. A mirror that fails is left to
-    the reconciler (`unsynced_since`, as `resync` reads it): the new passwords are still returned,
-    since a second run would only say "unchanged"."""
+async def seed_users(
+    ctx: ClientContext,
+    users: list[dict[str, Any]],
+    *,
+    password: str | None = None,
+    rehearsal: bool = False,
+) -> list[Seeded]:
+    """Demo users until invites exist (S2-23): `[{email, name, department, level}]`, each
+    optionally with `region`, `role` (a role key it holds), `reports_to` (a manager's email: one in
+    the list or already there) and `admin` (a client admin). Creates missing users as active
+    with `password`, else a generated one, sets each one's membership, then mirrors them into
+    Operaton. `rehearsal` marks new users as a rehearsal's (#359). Running it again changes
+    nobody's password. A mirror that fails is left to the reconciler (`unsynced_since`, as `resync`
+    reads it): the new passwords are still returned, since a second run would only say
+    "unchanged"."""
     out: list[Seeded] = []
+    fixed = auth.hash_password(password) if password else None  # one hash for the whole cast
     async with ctx.db.begin() as conn:
         for u in users:
             existing = (
@@ -174,27 +184,51 @@ async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Se
                     text("select id from app.users where email = :e"), {"e": u["email"]}
                 )
             ).scalar_one_or_none()
-            password = None
+            new = None
             if existing is None:
-                password = token_bytes.token_urlsafe(12)
+                new = password or token_bytes.token_urlsafe(12)
                 existing = (
                     await conn.execute(
                         text(
-                            "insert into app.users (email, name, password_hash, status)"
-                            " values (:e, :n, :h, 'active') returning id"
+                            "insert into app.users (email, name, password_hash, status, rehearsal)"
+                            " values (:e, :n, :h, 'active', :r) returning id"
                         ),
-                        {"e": u["email"], "n": u["name"], "h": auth.hash_password(password)},
+                        {
+                            "e": u["email"],
+                            "n": u["name"],
+                            "h": fixed or auth.hash_password(new),
+                            "r": rehearsal,
+                        },
                     )
                 ).scalar_one()
             await conn.execute(
                 text(
-                    "insert into app.memberships (user_id, department, level)"
-                    " values (:id, :d, :l) on conflict (user_id, department)"
-                    " do update set level = excluded.level"
+                    "insert into app.memberships (user_id, department, level, region)"
+                    " values (:id, :d, :l, :r) on conflict (user_id, department)"
+                    " do update set level = excluded.level,"
+                    " region = coalesce(excluded.region, app.memberships.region)"
                 ),
-                {"id": existing, "d": u["department"], "l": int(u["level"])},
+                {"id": existing, "d": u["department"], "l": int(u["level"]), "r": u.get("region")},
             )
-            out.append(Seeded(u["email"], existing, password))
+            if u.get("role"):
+                await conn.execute(
+                    text(
+                        "insert into app.role_holders (user_id, role) values (:id, :r)"
+                        " on conflict do nothing"
+                    ),
+                    {"id": existing, "r": u["role"]},
+                )
+            out.append(Seeded(u["email"], existing, new))
+        for u, s in zip(users, out, strict=True):  # after the loop: every manager exists by now
+            if u.get("reports_to") or u.get("admin"):
+                await conn.execute(
+                    text(
+                        "update app.users set is_client_admin = is_client_admin or :a,"
+                        " reports_to = coalesce((select id from app.users where email = :m),"
+                        " reports_to) where id = :id"
+                    ),
+                    {"id": s.id, "a": bool(u.get("admin")), "m": u.get("reports_to")},
+                )
     for s in out:
         try:
             await sync_user(ctx, s.id)

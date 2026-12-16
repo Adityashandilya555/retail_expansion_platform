@@ -103,7 +103,7 @@ class UserOut(BaseModel):
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
     rehearsal: bool = False
-    """#358: added while the client was a rehearsal: signs in with its test password."""
+    """Issue 358: added while the client was a rehearsal: signs in with its test password."""
     unassigned: bool = False
     """Issue 332: a release is live and none of their memberships is in it ("Needs a
     department")."""
@@ -118,7 +118,7 @@ class InviteOut(UserOut):
 
     invite_path: str | None
     """`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
-    rehearsal user (#358), who signs in with the client's test password at once."""
+    rehearsal user (issue 358), who signs in with the client's test password at once."""
     invite_expires_at: datetime | None
 
 
@@ -483,7 +483,7 @@ class RehearsalPasswordOut(BaseModel):
 async def get_rehearsal_password(
     client_id: UUID, request: Request, response: Response
 ) -> RehearsalPasswordOut:
-    """The password every rehearsal user (#358) signs in with, for the owner only."""
+    """The password every rehearsal user (issue 358) signs in with, for the owner only."""
     async with request.app.state.platform.engine().connect() as conn:
         row = await get_client(conn, "id", client_id)
     if row is None:

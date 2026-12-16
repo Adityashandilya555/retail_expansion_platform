@@ -1677,7 +1677,7 @@ export interface paths {
          * Accept Invite
          * @description An invited person (S2-23) sets their password and is signed in. The token
          *     (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-         *     the transaction, so if it fails the invite still works. Until the client is live (#358) no
+         *     the transaction, so if it fails the invite still works. Until the client is live (issue 358) no
          *     invite is accepted (403), not even one made before it.
          */
         post: operations["accept_invite_auth_invite_accept_post"];
@@ -2914,6 +2914,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/cast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Cast
+         * @description One rehearsal member per persona of the draft, with the test password (409 until set);
+         *     again, it creates nobody new. Answers every member. 422 when the draft can't be published.
+         */
+        post: operations["create_cast_owner_clients__client_id__rehearsal_cast_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Members
+         * @description The rehearsal's people, by name.
+         */
+        get: operations["list_members_owner_clients__client_id__rehearsal_members_get"];
+        put?: never;
+        /**
+         * Add Member
+         * @description One more rehearsal member, checked against the draft (422); the email comes from the name
+         *     (409 when someone has it).
+         */
+        post: operations["add_member_owner_clients__client_id__rehearsal_members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/rehearsal/password": {
         parameters: {
             query?: never;
@@ -2923,7 +2969,7 @@ export interface paths {
         };
         /**
          * Get Rehearsal Password
-         * @description The password every rehearsal user (#358) signs in with, for the owner only.
+         * @description The password every rehearsal user (issue 358) signs in with, for the owner only.
          */
         get: operations["get_rehearsal_password_owner_clients__client_id__rehearsal_password_get"];
         put?: never;
@@ -5211,7 +5257,7 @@ export interface components {
             /**
              * Invite Path
              * @description `/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
-             *     rehearsal user (#358), who signs in with the client's test password at once.
+             *     rehearsal user (issue 358), who signs in with the client's test password at once.
              */
             invite_path: string | null;
             /** Is Client Admin */
@@ -5227,7 +5273,7 @@ export interface components {
             name: string;
             /**
              * Rehearsal
-             * @description #358: added while the client was a rehearsal: signs in with its test password.
+             * @description Issue 358: added while the client was a rehearsal: signs in with its test password.
              * @default false
              */
             rehearsal: boolean;
@@ -5470,6 +5516,21 @@ export interface components {
              */
             preview: boolean;
             preview_as?: components["schemas"]["PreviewStudioOut"] | null;
+        };
+        /** MemberIn */
+        MemberIn: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Manager */
+            manager?: string | null;
+            /** Name */
+            name: string;
+            /** Region */
+            region?: string | null;
+            /** Role */
+            role?: string | null;
         };
         /** Membership */
         Membership: {
@@ -7225,7 +7286,7 @@ export interface components {
             name: string;
             /**
              * Rehearsal
-             * @description #358: added while the client was a rehearsal: signs in with its test password.
+             * @description Issue 358: added while the client was a rehearsal: signs in with its test password.
              * @default false
              */
             rehearsal: boolean;
@@ -12348,6 +12409,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_cast_owner_clients__client_id__rehearsal_cast_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_members_owner_clients__client_id__rehearsal_members_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_member_owner_clients__client_id__rehearsal_members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

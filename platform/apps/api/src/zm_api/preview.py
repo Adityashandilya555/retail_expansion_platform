@@ -190,9 +190,9 @@ def _regional(workflow: Mapping[str, Any]) -> list[tuple[str, int]]:
     )
 
 
-def personas(workflow: Mapping[str, Any]) -> list[auth.PreviewPersonaOut]:
+def people_of(workflow: Mapping[str, Any]) -> list[Preview]:
     """Every department level of `workflow`; each level a region approver names, in each region;
-    a holder of each role; then "Initiator only" (S3-42)."""
+    a holder of each role, each labelled (the rehearsal cast, #359, is one member per entry)."""
     org = workflow["org"]
     found = [Preview(d["key"], lv["n"], "") for d in org["departments"] for lv in d["levels"]]
     found += [
@@ -201,7 +201,12 @@ def personas(workflow: Mapping[str, Any]) -> list[auth.PreviewPersonaOut]:
         for r in org.get("regions", [])
     ]
     found += [Preview(*_role_home(workflow, r), "", role=r["key"]) for r in org.get("roles", [])]
-    out = [auth.PreviewPersonaOut(key=key(p), label=persona(workflow, p).label) for p in found]
+    return [persona(workflow, p) for p in found]
+
+
+def personas(workflow: Mapping[str, Any]) -> list[auth.PreviewPersonaOut]:
+    """`people_of`, then "Initiator only" (S3-42)."""
+    out = [auth.PreviewPersonaOut(key=key(p), label=p.label) for p in people_of(workflow)]
     return [*out, auth.PreviewPersonaOut(key="initiator", label="Initiator only")]
 
 
