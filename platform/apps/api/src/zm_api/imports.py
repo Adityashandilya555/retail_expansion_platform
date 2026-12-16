@@ -630,6 +630,12 @@ def plan_people(
                     f"No department {sheets.as_text(dept_cell)!r}",
                     "Departments that aren't the client's",
                 )
+            elif level_cell is None:  # blank, or matched to "Leave empty": a membership needs one
+                p.refuse(
+                    "required_missing",
+                    f"{dept.name} needs a level: the Level column is empty",
+                    "People with a department but no level",
+                )
             elif level is None:
                 p.refuse(
                     "not_an_option",
