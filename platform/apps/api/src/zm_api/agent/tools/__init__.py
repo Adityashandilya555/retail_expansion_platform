@@ -3427,8 +3427,9 @@ def _list_pages(doc: Doc, flow: str) -> list[str]:
 
 def object_views(doc: Doc, flow_key: str) -> Patch:
     """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
-    and its case page; pages it has are kept as they are. Props as matrix-retail's Sites and
-    Site pages."""
+    and its case page. Its first case page (the one the app opens) is repaired: filled when it
+    has no block, given a case_header above its blocks when it has none. Other pages it has are
+    kept as they are. Props as matrix-retail's Sites and Site pages."""
     fi = _flow(doc, flow_key)
     flow = doc["flows"][fi]
     apps = doc.get("apps", {})
@@ -4722,8 +4723,10 @@ TOOLS: dict[str, Tool] = {
     "add_object_views": Tool(
         "Give a flow what it lacks of its pages (add_flow and import_fragment already do): the"
         " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
-        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. Pages it has"
-        " stay as they are; adjust them with set_page and place_block.",
+        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
+        " repairs the case page the app opens: one with no block is filled (header, fields,"
+        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
+        " they are; adjust them with set_page and place_block.",
         FlowRef,
         edit=add_object_views,
         summary=lambda a: f"Pages for flow {a.flow}",

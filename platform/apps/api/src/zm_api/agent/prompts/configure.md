@@ -153,8 +153,10 @@ Work a system should do instead of a person (create the vendor in the ERP, check
 A flow's pages come from `add_object_views`: its list page, its menu item and its case page.
 `add_flow` and `import_fragment` already call it, so a new flow arrives with them. A department
 that owns stages gets its page and menu item from `add_department_page`. Both keep the pages a flow
-or department already has. Adjust any page afterwards with `set_page` and `place_block`, using
-blocks and props from `list_blocks` and `get_block_manifest`.
+or department already has, except that `add_object_views` repairs the flow's case page when it has
+no block (it fills it) or no `case_header` (it adds one above the blocks). Adjust any page
+afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
+`get_block_manifest`.
 
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
