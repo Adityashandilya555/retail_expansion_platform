@@ -1488,19 +1488,25 @@ async def problems_xlsx(import_id: UUID, ctx: ClientCtx) -> Response:
     return Response(problems_sheet(batch, planned), media_type=XLSX, headers=_attachment(name))
 
 
+async def _hold(conn: AsyncConnection, import_id: UUID, busy: str) -> None:
+    """The import's lock, held until `conn`'s transaction ends: a batch running and an undo never
+    overlap (an undo meanwhile would be overwritten by the batch, and its new rows would stay)."""
+    free = (
+        await conn.execute(
+            text("select pg_try_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"zm_import:{import_id}"},
+        )
+    ).scalar_one()
+    if not free:
+        raise Conflict(busy)
+
+
 @routes.post("/{import_id}/run")
 async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
     """Import the next rows (20) with the last dry run's mapping; call again until `done`. A row
     imported before is skipped, a refused one counted as failed with its reason."""
     async with ctx.db.begin() as lock:
-        free = (
-            await lock.execute(
-                text("select pg_try_advisory_xact_lock(hashtext(:k))"),
-                {"k": f"zm_import:{import_id}"},
-            )
-        ).scalar_one()
-        if not free:
-            raise Conflict("This import is running in another tab")
+        await _hold(lock, import_id, "This import is running in another tab")
         batch = await _batch(lock, import_id)
         if batch.status in ("done", "undone"):
             raise Conflict("This import has run")
@@ -1510,7 +1516,9 @@ async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
 @routes.post("/{import_id}/undo")
 async def undo_import(import_id: UUID, ctx: ClientCtx, uid: UserId) -> lists.Count:
     """Remove what the import made, while nothing has been done on it since; who undid it and
-    when are kept on the import."""
-    async with ctx.db.connect() as conn:
-        batch = await _batch(conn, import_id)
-    return lists.Count(count=await undo(ctx, batch, uid))
+    when are kept on the import. Refused while a batch of it is importing; the next batch then
+    finds it undone and stops."""
+    async with ctx.db.begin() as lock:
+        await _hold(lock, import_id, "This import is importing rows: undo it once they're in")
+        batch = await _batch(lock, import_id)
+        return lists.Count(count=await undo(ctx, batch, uid))
