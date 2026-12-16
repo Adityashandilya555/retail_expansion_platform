@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v5).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).
  */
 export interface WorkflowV1 {
-  schema_version: 5;
+  schema_version: 6;
   org: Org;
   /**
    * @minItems 1
@@ -41,6 +41,7 @@ export interface WorkflowV1 {
    * Events from outside (issue 244): webhooks a wait step can wait for.
    */
   events?: EventDef[];
+  brief?: Brief;
 }
 export interface Org {
   /**
@@ -1919,4 +1920,50 @@ export interface EventSet {
    * The field it fills, checked against the field's type.
    */
   field: string;
+}
+/**
+ * What the agent asked the owner and the answers (#352): data, never compiled.
+ */
+export interface Brief {
+  items?: BriefItem[];
+}
+/**
+ * One thing the agent must know before it builds (#352): what it asked, and the answer.
+ */
+export interface BriefItem {
+  id: string;
+  /**
+   * Which part of the process the question is about.
+   */
+  part:
+    | "objects"
+    | "actors"
+    | "lifecycle"
+    | "steps"
+    | "approvals"
+    | "conditions"
+    | "repeats"
+    | "time"
+    | "automation"
+    | "exits"
+    | "telling"
+    | "views"
+    | "data";
+  /**
+   * The question, as the agent asked it.
+   */
+  ask: string;
+  /**
+   * `open` until the owner answers (`answered`), accepts the agent's default (`default`) or
+   * says it doesn't apply (`not_needed`). An open item stops Publish.
+   */
+  state?: "open" | "answered" | "default" | "not_needed";
+  /**
+   * The owner's words, or the default they accepted.
+   */
+  answer?: string | null;
+  /**
+   * Paths in this document the answer became, e.g. `flows[0].stages[2]`.
+   */
+  refs?: string[];
 }

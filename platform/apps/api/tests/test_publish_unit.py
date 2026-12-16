@@ -94,6 +94,41 @@ def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_probl
     ]
 
 
+def without_sites() -> dict[str, Any]:
+    draft = matrix_retail()
+    draft["apps"]["pages"] = [p for p in draft["apps"]["pages"] if p["key"] != "sites"]
+    draft["apps"]["nav"] = [n for n in draft["apps"]["nav"] if n["page"] != "sites"]
+    return draft
+
+
+def test_publish_refuses_a_flow_without_its_list_page_and_preview_shows_it() -> None:
+    """#350: the error gaps stop Publish (`gaps`) with their message and tool; preview and the
+    sandbox tools (check_publish, simulate_case) still compile the draft."""
+    with pytest.raises(UnprocessableContent, match="can't be published") as e:
+        publish._compile("pilot-local", without_sites(), [], {}, gaps=True)
+    [gap] = e.value.errors or []
+    assert gap.path == "flows[0]"
+    assert "store_launch" in gap.message and "add_object_views" in gap.message
+    publish._compile("pilot-local", without_sites())
+    publish._compile("pilot-local", without_sites(), [], {})  # the sandbox tools' compile
+    publish._compile("pilot-local", matrix_retail(), [], {}, gaps=True)  # the template publishes
+
+
+def test_unproved_paths_are_a_publish_warning_never_a_refusal() -> None:
+    """#354: decided on the issue: Publish names how many paths no run took, and goes on."""
+    qsr = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+    assert publish.path_warnings(qsr, set()) == (
+        "2 paths not simulated: flow:store_launch:normal, reject:qsr_licences:close_case",
+    )
+    assert publish.path_warnings(qsr, {"flow:store_launch:normal"}) == (
+        "1 path not simulated: reject:qsr_licences:close_case",
+    )
+    both = {"flow:store_launch:normal", "reject:qsr_licences:close_case"}
+    assert publish.path_warnings(qsr, both) == ()
+    assert publish.path_warnings([], set()) == ()  # a draft that isn't one: no warning
+    publish._compile("pilot-local", qsr, [], {}, gaps=True)  # nothing refused
+
+
 class FakeRegistry:
     def __init__(self, rows: dict[str, Client]) -> None:
         self.rows = rows
@@ -476,3 +511,23 @@ def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
     assert publish.rule_warnings(migrate(doc)) == (
         "Rule table approver_matrix: row 2 is never reached: row 1 matches every case it does",
     )
+
+
+def test_publish_refuses_a_flow_whose_case_page_is_empty() -> None:
+    """Issue 350 comment: the page exists but has no blocks, which drew a blank case page."""
+    from zm_api.templates import load_templates
+
+    draft = next(t.workflow for t in load_templates() if t.key == "blank")
+    page = next(p for p in draft["apps"]["pages"] if p.get("layout") == "case")
+    page["regions"] = {"header": [], "tasks": []}
+    with pytest.raises(UnprocessableContent) as e:
+        publish._compile("pilot-local", draft, [], {}, gaps=True)
+    assert any("no case_header" in x.message for x in e.value.errors or [])
+
+
+def test_brief_items_read_none_from_a_workflow_before_v6() -> None:
+    """#373 review: a release from before the brief compares as an empty one."""
+    item = {"id": "a", "part": "steps", "ask": "?", "state": "open"}
+    assert publish._brief_items({"brief": {"items": [item]}}) == [item]
+    assert publish._brief_items({"schema_version": 5}) == []
+    assert publish._brief_items({"brief": None}) == publish._brief_items(None) == []

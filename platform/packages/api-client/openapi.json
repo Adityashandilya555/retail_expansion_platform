@@ -3258,6 +3258,10 @@
             "title": "Blocks",
             "type": "array"
           },
+          "brief": {
+            "$ref": "#/components/schemas/KeyChanges",
+            "description": "By brief item id (issue 352): what the agent asked, and the answers."
+          },
           "fields": {
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
@@ -3291,6 +3295,7 @@
           "tasks",
           "fields",
           "rules",
+          "brief",
           "blocks",
           "theme",
           "accent"
@@ -3358,6 +3363,14 @@
       },
       "DryRunOut": {
         "properties": {
+          "problems": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ImportProblem"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
           "ready": {
             "title": "Ready",
             "type": "integer"
@@ -4786,9 +4799,45 @@
             "default": {},
             "title": "Statuses",
             "type": "object"
+          },
+          "values": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "default": {},
+            "title": "Values",
+            "type": "object"
           }
         },
         "title": "ImportMapping",
+        "type": "object"
+      },
+      "ImportOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ImportOption",
         "type": "object"
       },
       "ImportOut": {
@@ -4913,6 +4962,37 @@
         "title": "ImportOut",
         "type": "object"
       },
+      "ImportProblem": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "message",
+          "count",
+          "rows"
+        ],
+        "title": "ImportProblem",
+        "type": "object"
+      },
       "ImportStage": {
         "properties": {
           "key": {
@@ -4929,78 +5009,6 @@
           "name"
         ],
         "title": "ImportStage",
-        "type": "object"
-      },
-      "ImportSummary": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "failed": {
-            "title": "Failed",
-            "type": "integer"
-          },
-          "file_name": {
-            "title": "File Name",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "imported": {
-            "title": "Imported",
-            "type": "integer"
-          },
-          "kind": {
-            "enum": [
-              "cases",
-              "people",
-              "list"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "skipped": {
-            "title": "Skipped",
-            "type": "integer"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "kind",
-          "target",
-          "file_name",
-          "status",
-          "total",
-          "imported",
-          "skipped",
-          "failed",
-          "created_at"
-        ],
-        "title": "ImportSummary",
         "type": "object"
       },
       "InviteAcceptIn": {
@@ -6460,6 +6468,89 @@
           "layout"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "PastImport": {
+        "properties": {
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "imported": {
+            "title": "Imported",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "cases",
+              "people",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "file_name",
+          "status",
+          "total",
+          "imported",
+          "skipped",
+          "failed",
+          "created_at"
+        ],
+        "title": "PastImport",
         "type": "object"
       },
       "PeopleOut": {
@@ -9478,9 +9569,34 @@
             "title": "Label",
             "type": "string"
           },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UiOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
           "type": {
             "title": "Type",
             "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
           }
         },
         "required": [
@@ -9560,6 +9676,24 @@
           "start_form"
         ],
         "title": "UiFlow",
+        "type": "object"
+      },
+      "UiOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "UiOption",
         "type": "object"
       },
       "UiRelease": {
@@ -10071,6 +10205,80 @@
           "draft"
         ],
         "title": "ValueChange",
+        "type": "object"
+      },
+      "ValueColumn": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ImportOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/ValueMatch"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "column",
+          "field",
+          "label",
+          "options",
+          "values"
+        ],
+        "title": "ValueColumn",
+        "type": "object"
+      },
+      "ValueMatch": {
+        "properties": {
+          "exact": {
+            "title": "Exact",
+            "type": "boolean"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "rows",
+          "suggested",
+          "exact"
+        ],
+        "title": "ValueMatch",
         "type": "object"
       },
       "WebhookOut": {
@@ -11179,7 +11387,7 @@
     },
     "/app/admin/imports": {
       "get": {
-        "description": "The 50 latest imports.",
+        "description": "The 50 latest imports, with who ran each: the Import page lists them with Undo.",
         "operationId": "list_imports_app_admin_imports_get",
         "responses": {
           "200": {
@@ -11187,7 +11395,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ImportSummary"
+                    "$ref": "#/components/schemas/PastImport"
                   },
                   "title": "Response List Imports App Admin Imports Get",
                   "type": "array"
@@ -11248,6 +11456,65 @@
           }
         },
         "summary": "Upload",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/imports/template": {
+      "get": {
+        "description": "An empty sheet for a flow's sites (`?flow=`) or a list's rows (`?list=`) that maps itself\non upload, with a drop-down on each column with options (issue 355).",
+        "operationId": "template_app_admin_imports_template_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "flow",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Flow"
+            }
+          },
+          {
+            "in": "query",
+            "name": "list",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "List"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Template",
         "tags": [
           "app"
         ]
@@ -11350,6 +11617,43 @@
         ]
       }
     },
+    "/app/admin/imports/{import_id}/problems.xlsx": {
+      "get": {
+        "description": "The uploaded sheet with a Problem column, by the last dry run's mapping (issue 355).",
+        "operationId": "problems_xlsx_app_admin_imports__import_id__problems_xlsx_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Problems Xlsx",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/admin/imports/{import_id}/run": {
       "post": {
         "description": "Import the next rows (20) with the last dry run's mapping; call again until `done`. A row\nimported before is skipped, a refused one counted as failed with its reason.",
@@ -11396,7 +11700,7 @@
     },
     "/app/admin/imports/{import_id}/undo": {
       "post": {
-        "description": "Remove what the import made, while nothing has been done on it since.",
+        "description": "Remove what the import made, while nothing has been done on it since; who undid it and\nwhen are kept on the import. Refused while a batch of it is importing; the next batch then\nfinds it undone and stops.",
         "operationId": "undo_import_app_admin_imports__import_id__undo_post",
         "parameters": [
           {
@@ -11433,6 +11737,64 @@
           }
         },
         "summary": "Undo Import",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/imports/{import_id}/values": {
+      "post": {
+        "description": "The mapped select columns' distinct values (people: department and level), each with\nits rows and the option it most likely is, for the admin to confirm (issue 355). A POST\nbecause it reads the columns as mapped so far; it writes nothing.",
+        "operationId": "values_app_admin_imports__import_id__values_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportMapping"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ValueColumn"
+                  },
+                  "title": "Response Values App Admin Imports  Import Id  Values Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Values",
         "tags": [
           "app"
         ]

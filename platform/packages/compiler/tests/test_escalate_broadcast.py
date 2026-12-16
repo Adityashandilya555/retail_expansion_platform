@@ -33,7 +33,7 @@ RECHECK = {
 
 def opted(**flow: Any) -> dict[str, Any]:
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 5
+    data["schema_version"] = 6
     data["flows"][0].update(flow)
     return data
 

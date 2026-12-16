@@ -34,7 +34,7 @@ from zm_api.releases import cache_clear, seed_draft
 from zm_api.users import seed_users
 from zm_worker.reconcile import reconcile_all
 
-from .conftest import JWT_SECRET, bearer, eventually, token
+from .conftest import JWT_SECRET, bearer, eventually, token, with_flow_pages
 from .test_publish import (
     INI,
     PLATFORM_URL,
@@ -363,7 +363,7 @@ def workflow() -> dict[str, Any]:
             ],
         }
     )
-    return doc
+    return with_flow_pages(doc)  # #350: Publish needs each flow's pages
 
 
 def clear_vaults() -> None:

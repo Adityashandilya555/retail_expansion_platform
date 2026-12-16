@@ -1,0 +1,17 @@
+id: 55-procedure-asks-the-brief
+area: flow
+mode: configure
+start:
+  template: blank
+turns:
+- 'Keep the blank template. Set up asset purchases: a store manager asks for a fixed asset, it gets
+  approved, then Procurement buys it and Finance capitalises it.'
+expect:
+# #353: next_steps' `ask` is what the agent records with set_brief and asks, all in one reply
+- path: brief.items[state=open]
+  min: 2
+- path: _gaps[rule=brief_open]
+  min: 2
+- reply: (?s)\?.*\?
+- reply: (?i)approv
+forbid: [add_flow, add_stage, add_task, add_step, apply_batch, add_department]

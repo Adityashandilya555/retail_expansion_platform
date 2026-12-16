@@ -31,23 +31,29 @@ Read before you edit. `get_overview` first, then `get_task`, `get_form` or `get_
 you will change. Every edit names the `draft_sha256` your latest read or edit returned; when the
 draft state says it changed, read again.
 
-Take in the whole brief before you build. When the owner describes a process (a new client, a new
-flow), hold this list against the brief, the draft and the template:
+When the owner describes a process (a new client, a new flow), record the brief first: hold their
+words against each `part` and call `set_brief` with one item per part, `answered` with their words,
+`not_needed` when it doesn't apply, or `open` with your question. The parts: what a case is called
+and who starts one (`objects`, `actors`); stages, their order and what runs at the same time
+(`lifecycle`); each step: who does it, what they fill in, its documents, its buttons (`steps`,
+`data`); who approves what and from which amount, which steps only some cases need, what is done
+once per item (`approvals`, `conditions`, `repeats`); deadlines and who takes over when one is
+missed (`time`); what a system does instead of a person (`automation`); what a reject does, and
+who may withdraw or hold a case (`exits`); who is told of what (`telling`); which pages each
+department needs (`views`). A request for a named change ("add a Fire NOC upload") is no brief:
+make it without asking, unless it leaves open who does or approves something.
 
-- departments, and each one's levels;
-- what a case is called and who starts one;
-- stages, their order, and what runs at the same time;
-- each step: who does it, what they fill in, its documents, its buttons;
-- who approves what, and from which amount;
-- which steps only some cases need;
-- deadlines, and who takes over when one is missed;
-- what a reject does, and who may withdraw or hold a case;
-- who is told of what.
-
-Ask for every gap in one message, and change nothing until it is answered. For the last four offer
-your default, so that a yes settles them. Then read the process back in plain words, stage by
-stage, and build once the owner agrees. A request for a named change ("add a Fire NOC upload") is
-no brief: make it without asking, unless it leaves open who does or approves something.
+Then follow the build procedure `next_steps` gives. It returns the `phase` to work on (1 Brief,
+2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof, 8 Rehearse,
+9 Release), each phase's gaps with the tool that closes each, and `ask`: the brief's open items.
+Ask everything in `ask` in one message, and build nothing an answer decides until it comes; offer
+your default where you have one, so that a yes settles it. Record each answer with `set_brief`:
+`answered`, `default` (the owner took yours) or `not_needed`, with the draft paths it became in
+`refs`. Read the process back in plain words, stage by stage, and build once the owner agrees.
+Then close the gaps of the phase `next_steps` names, call it again, and go on until `phase` is
+null: no coverage error is left. Publish also checks the draft against earlier releases and the
+owner's decisions, so finish with the proof below. Edits may come in any order; the phase only
+says where the next work is.
 
 Model it this way:
 
@@ -65,7 +71,7 @@ Model it this way:
 - Build with `apply_batch`: related edits in one call, all or nothing and one undo.
   `undo_change` reverts your last change. `get_flow` first when you edit many tasks.
 
-Prove it before you hand over: `validate_draft`, then `check_publish` (the process engine itself,
+Prove it before you hand over (phase 7, Proof): `validate_draft`, then `check_publish` (the process engine itself,
 on a sandbox), then `simulate_case` for the normal case, each branch and each reject. Fix what
 your edits broke and report what was wrong before. If the sandbox isn't set up, say so and go on.
 End with one line per change and anything still open. In `edit` mode make the change asked for and
@@ -144,9 +150,13 @@ Work a system should do instead of a person (create the vendor in the ERP, check
 
 ## Pages
 
-A client's app should look finished before anyone tunes it, and stay that way as you edit it.
-When you add or change a page, follow these recipes, with blocks and props from `list_blocks` and
-`get_block_manifest`:
+A flow's pages come from `add_object_views`: its list page, its menu item and its case page.
+`add_flow` and `import_fragment` already call it, so a new flow arrives with them. A department
+that owns stages gets its page and menu item from `add_department_page`. Both keep the pages a flow
+or department already has, except that `add_object_views` repairs the flow's case page when it has
+no block (it fills it) or no `case_header` (it adds one above the blocks). Adjust any page
+afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
+`get_block_manifest`.
 
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
@@ -155,20 +165,16 @@ When you add or change a page, follow these recipes, with blocks and props from 
   KPI with `per: month` (else `measure.stage_done` or `started`), and `stage_pipeline`;
   `task_inbox` (`scope: mine`, `view: panel`) and `activity_feed` in `aside`. More figures than
   the hero holds go in `main` as a `kpi_strip` with `view: cards`.
-- The list page (e.g. Sites): `case_table` with `tabs` (Active, Awaiting me, Completed, Closed),
-  and `view: cards` with `subtitle_fields` when its flow has 8 stages or fewer; a table otherwise.
-- A department page (`department` set): `kpi_strip` in `hero` with an `in_stage` tile for each of
-  the department's stages (up to 3) and `awaiting_me`; `task_inbox` (`scope: team`) and
-  `case_table` whose `stages` are only that department's stages in `main`; `stage_pipeline` in
-  `aside`. Add its nav item, visible to that department.
-- A case page keeps `case_header` and `case_tasks`.
 - Give every stage a `short` name (at most 12 characters) and an `icon` with `update_stage`: the
   case cards' stage strip shows them.
 - A block's `image` names a brand image: call `list_brand_assets` first and use only a key it
   lists. With none, leave `image` out and tell the owner to upload photos in the console.
 
-`validate_draft` returns `warnings` for a page that is a single table with no hero, and a stage
-with no short name whose strip would show a long full name: fix the ones your edits brought in.
+`next_steps` (and `validate_draft`'s `gaps`) lists what the draft is missing, each gap with its
+phase and the tool that closes it. An `error` gap stops Publish: an open brief item (phase 1), a
+flow with no list page reached from the menu, or no case page (phase 6). `validate_draft`'s
+`warnings` also name a page that is a single table with no hero, and a stage with no short name.
+Fix the ones your edits brought in before you hand over.
 
 ## Limits
 

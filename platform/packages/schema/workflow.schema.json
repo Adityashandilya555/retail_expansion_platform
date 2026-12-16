@@ -627,6 +627,97 @@
       "title": "Breach",
       "type": "object"
     },
+    "Brief": {
+      "additionalProperties": false,
+      "description": "What the client told us about its process, as data the agent keeps (#352). The compiler\nignores it.",
+      "properties": {
+        "items": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BriefItem"
+          },
+          "type": "array"
+        }
+      },
+      "title": "Brief",
+      "type": "object"
+    },
+    "BriefItem": {
+      "additionalProperties": false,
+      "description": "One thing the agent must know before it builds (#352): what it asked, and the answer.",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "part": {
+          "description": "Which part of the process the question is about.",
+          "enum": [
+            "objects",
+            "actors",
+            "lifecycle",
+            "steps",
+            "approvals",
+            "conditions",
+            "repeats",
+            "time",
+            "automation",
+            "exits",
+            "telling",
+            "views",
+            "data"
+          ],
+          "type": "string"
+        },
+        "ask": {
+          "description": "The question, as the agent asked it.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "default": "open",
+          "description": "`open` until the owner answers (`answered`), accepts the agent's default (`default`) or\nsays it doesn't apply (`not_needed`). An open item stops Publish.",
+          "enum": [
+            "open",
+            "answered",
+            "default",
+            "not_needed"
+          ],
+          "type": "string"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The owner's words, or the default they accepted."
+        },
+        "refs": {
+          "default": [],
+          "description": "Paths in this document the answer became, e.g. `flows[0].stages[2]`.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "part",
+        "ask"
+      ],
+      "title": "BriefItem",
+      "type": "object"
+    },
     "Broadcast": {
       "additionalProperties": false,
       "description": "A step sent to many running cases at once (issue 248), e.g. \"Re-check FSSAI\" on every open\ndue diligence. Compiled as a non-interrupting message event subprocess of each listed stage's\nprocess; the step opens in each case that is in one of those stages when it is sent.",
@@ -5012,10 +5103,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v5).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).",
   "properties": {
     "schema_version": {
-      "const": 5,
+      "const": 6,
       "type": "integer"
     },
     "org": {
@@ -5122,6 +5213,13 @@
         "$ref": "#/$defs/EventDef"
       },
       "type": "array"
+    },
+    "brief": {
+      "$ref": "#/$defs/Brief",
+      "default": {
+        "items": []
+      },
+      "description": "What the agent asked the owner and the answers (#352): data, never compiled."
     }
   },
   "required": [

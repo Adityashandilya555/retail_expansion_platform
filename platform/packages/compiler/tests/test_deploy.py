@@ -602,7 +602,7 @@ def test_decisions_and_lanes_run_on_the_engine(rest, deploy) -> None:
         return {"id": task_id, "name": task_id.title(), "performer": legal, **more}
 
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 5
+    data["schema_version"] = 6
     data["flows"][0]["stages"][1]["tasks"] = [
         step("intake"),
         {
@@ -1759,7 +1759,7 @@ def _manager_chain(**extra: Any) -> dict[str, Any]:
     """BD's task approved by the initiator's manager, then their manager's manager, then (by
     region, when regions are set) Legal L2 of the site's region."""
     wf = copy.deepcopy(TWO_STAGE)
-    wf["schema_version"] = 5
+    wf["schema_version"] = 6
     wf["fields"]["site_region"] = {
         "type": "select",
         "label": "Site region",
