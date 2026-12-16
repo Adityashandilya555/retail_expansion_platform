@@ -370,3 +370,30 @@ def test_a_table_is_read_at_its_latest_run_and_evaluated_once() -> None:
         got = asyncio.run(recheck.tables(Tables(), new, FLOW, "MX-1", [rule], {"ca_amount": 1}))  # type: ignore[arg-type]
         assert got == {"t": ("who: latest", "who: latest")}
     assert Tables.evaluated == 1
+
+
+def test_a_watch_or_cleanup_step_never_reached_is_not_rechecked() -> None:
+    """Greptile on #380: a stage finishing doesn't pass the step a watch adds, nor its cleanup:
+    a changed skip_if there is rechecked only once that path ran."""
+
+    def doc(amount: int) -> dict[str, Any]:
+        out = v1()
+        s = stage(out, "finance")
+        added = {"id": "w_step", "name": "Watch step", "skip_if": above(amount)}
+        s["watch"] = [{"then": {"add_step": added}}]
+        s["cleanup"] = [
+            {"id": "c_one", "name": "Undo CA"},
+            {"id": "c_two", "name": "Close CA", "skip_if": above(amount)},
+        ]
+        return out
+
+    # on 12 L, v1 skips both (above 10 L) and v2 wouldn't (above 15 L)
+    rules = {r.id: r for r in recheck.changed_rules(doc(1_000_000), doc(1_500_000), FLOW)}
+    assert set(rules) == {"w_step", "c_two"}
+    finished = facts(marks={"finance": "done"})
+    assert recheck.recheck(rules["w_step"], finished) is None
+    assert recheck.recheck(rules["c_two"], finished) is None
+    # the cleanup ran (its first step is done) and skipped its second: that was decided
+    cleaned = facts(marks={"finance": "done"}, done={"c_one": [AT]})
+    found = recheck.recheck(rules["c_two"], cleaned)
+    assert found == recheck.Recheck("skip_if", "c_two", "finance", "Skipped", "Runs")
