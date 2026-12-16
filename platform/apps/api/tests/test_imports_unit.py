@@ -537,6 +537,16 @@ def test_a_saved_choice_no_longer_an_option_refuses_the_row() -> None:
     rows = [site(1, "Legal", City="Bangalore")]
     (row,) = imports.plan_cases(with_city_options(), "store_launch", chosen, HEADERS, rows, set())
     assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
+    # Greptile on #377: a field whose last option went refuses a saved choice too
+    none_left = with_city_options()
+    none_left["fields"]["city"]["options"] = []
+    (row,) = imports.plan_cases(none_left, "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
+    # while one whose options come from a data list has none of its own: its choice stands
+    listed = with_city_options()
+    listed["fields"]["city"] |= {"options": [], "options_from": {"list": "cities"}}
+    (row,) = imports.plan_cases(listed, "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == [] and row.values["city"] == "chennai"
 
 
 def test_leave_empty_invites_a_person_without_a_department() -> None:
@@ -603,7 +613,7 @@ def test_downloads_are_safe_for_any_name_and_cell() -> None:
         kind="cases",
         target="store_launch",
         file_name="s.csv",
-        headers=HEADERS,
+        headers=[*HEADERS, "=1+1"],  # a header too (Greptile, #377)
         rows=rows,
         mapping=None,
         status="ready",
@@ -617,6 +627,7 @@ def test_downloads_are_safe_for_any_name_and_cell() -> None:
     )
     sheet = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
     assert {c.data_type for c in sheet[2]} <= {"s", "n"}
+    assert {c.data_type for c in sheet[1]} == {"s"}
 
 
 def test_an_open_status_in_stages_that_dont_run_together_is_refused() -> None:
