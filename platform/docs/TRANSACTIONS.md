@@ -81,8 +81,9 @@ A step with `integration` is an external task on the topic `zm.<connector>`: `ht
 **The worker is the one connector runtime** ([ADR-004](decisions/ADR-004-connector-runtime.md)): we don't use
 Operaton's connect plugin, whose HTTP connector isn't in the Run image and never raises a BPMN error. A new connector
 kind fits `integration: {connector, connection, inputs, outputs, on_error}` and adds exactly one worker handler
-(`zm_worker.connectors.CONNECTORS`) and one manifest (`zm_schema.connectors.CONNECTORS`); `workflow.json`'s schema and
-the compiler don't change for it. A Flowable-style catalogue (status-code outcomes, inbound and outbound channels) is
+(`zm_worker.connectors.CONNECTORS`), one manifest (`zm_schema.connectors.CONNECTORS`) and its name to the allowed
+`Integration.connector` names, with the JSON Schema and TS types regenerated. The `integration` object's shape and the
+compiler don't change for it. A Flowable-style catalogue (status-code outcomes, inbound and outbound channels) is
 room left for later, behind the worker, and nothing of it is built.
 
 One run, in order:

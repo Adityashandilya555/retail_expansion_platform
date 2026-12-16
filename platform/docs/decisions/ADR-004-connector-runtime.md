@@ -31,7 +31,7 @@ Plan #348 (Part D) asks to settle the runtime before rehearsal (#364) depends on
   - So `http-connector` needs a custom image carrying the extra jar.
 - **A 4xx or 5xx never becomes a BPMN error.**
   - `AbstractHttpConnector.execute` (`connect/http-client/src/main/java/org/operaton/connect/httpclient/impl/AbstractHttpConnector.java:103-114`) returns the response normally.
-  - Only with the config option `throw-http-error` does `handleErrorResponse` (`:116-125`) throw. What it throws is `ConnectorRequestException` (`HttpConnectorLogger.java:63-66`), a technical failure: retries, then an incident.
+  - Only with the config option `throw-http-error` does `handleErrorResponse` (`:116-125`) throw. What it throws is `ConnectorRequestException` (`HttpConnectorLogger.java:63-66`), a technical failure. Inside a job (e.g. after `asyncBefore`) it leads to retries, then an incident; in a synchronous call it rolls back the request and throws back to the caller, with no automatic retry.
   - Routing a refusal to `on_error` would need a script on every call.
 - **No test seam.** The connector runs inside the engine's transaction, so the sandbox and the rehearsal can't answer it the way they answer an external task.
 
@@ -47,7 +47,7 @@ Plan #348 (Part D) asks to settle the runtime before rehearsal (#364) depends on
 ## Options
 1. **Keep our worker on external tasks as the one connector runtime** (proposed).
    - Every connector is an external task on `zm.<connector>`. Each new kind is one worker handler plus one manifest.
-   - `workflow.json`'s `integration: {connector, connection, inputs, outputs, on_error}` and the compiler don't change.
+   - The `integration: {connector, connection, inputs, outputs, on_error}` object's shape and the compiler don't change; only the list of allowed connector names grows.
    - Costs: we write each connector ourselves, and an action waits for the worker's fetch interval.
 2. **Operaton's connect plugin with `http-connector`** in a custom image.
    - Generic HTTP calls from the BPMN itself (`operaton:connector`).
@@ -67,8 +67,8 @@ Plan #348 (Part D) asks to settle the runtime before rehearsal (#364) depends on
   - the HTTP task's handle and fail status codes, and its response mapping;
   - the event registry's inbound and outbound channels with deployed, versioned event definitions.
 
-  Each fits behind the worker without changing `workflow.json`: a catalogue entry would be one more manifest whose handler is generic.
-- **Rule:** a new connector kind fits `integration: {connector, connection, inputs, outputs, on_error}` and adds exactly one worker handler (`zm_worker/connectors.CONNECTORS`) and one manifest (`zm_schema/connectors.CONNECTORS`). `workflow.json`'s schema and the compiler don't change for it.
+  Each fits behind the worker without changing the `integration` object's shape: a catalogue entry would be one more manifest (and connector name) whose handler is generic.
+- **Rule:** a new connector kind fits `integration: {connector, connection, inputs, outputs, on_error}` and adds exactly one worker handler (`zm_worker/connectors.CONNECTORS`), one manifest (`zm_schema/connectors.CONNECTORS`) and its name to the allowed `Integration.connector` names (`zm_schema/models.py:855`), with the JSON Schema and TS types regenerated (`zm-schema export`, `pnpm --filter @zm/schema gen`). The `integration` object's shape and the compiler don't change for it.
 
 ## Consequences
 - The engine image stays the unmodified official `operaton/operaton` release. No connector jar and no custom image.
