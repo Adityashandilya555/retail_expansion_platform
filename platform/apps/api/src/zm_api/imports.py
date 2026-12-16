@@ -398,7 +398,8 @@ def _value(
         if cell is not None and chosen and (text_ := sheets.as_text(cell)) in chosen:
             picked = chosen[text_]  # None: "Leave empty"
             ids = {o["id"] if isinstance(o, dict) else str(o) for o in f.get("options") or []}
-            if picked is None or not ids or picked in ids:
+            # no options of its own: from a data list (options_from), else none is left to pick
+            if picked is None or picked in ids or (not ids and f.get("options_from")):
                 return picked, None
             return None, f"{picked!r} is no longer an option of {f.get('label')}"
         found = _option(f, sheets.as_text(cell)) if cell is not None else None
@@ -874,7 +875,8 @@ def problems_sheet(batch: "Batch", planned: list[Planned]) -> bytes:
     for row, p in zip(batch.rows, planned, strict=True):
         problem = "; ".join(p.plan.errors) if p.plan.action == "refuse" else None
         sheet.append([*(row.get(h) for h in batch.headers), problem])
-        for c in sheet[sheet.max_row]:  # text starting with "=" is kept as text, not a formula
+    for line in sheet.iter_rows():  # uploaded text starting with "=", headers too, stays text
+        for c in line:
             if c.data_type == "f":
                 c.data_type = "s"
     return _xlsx(book)
