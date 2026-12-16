@@ -16,6 +16,8 @@ expect:
   min: 1
 - path: apps.pages[layout=case&flow~vendor]
   count: 1
+- path: apps.nav[page~vendor]
+  count: 1
 - path: _gaps[rule=flow_list_page]
   absent: true
 - path: _gaps[rule=flow_case_page]
