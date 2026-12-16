@@ -384,8 +384,10 @@ adding a kind never changes `workflow.json` or the compiler.
   no case migration.
 - **Flowable's CMMN does re-check after a move.** Its sentries are an "if" condition on case data
   plus "on" parts (another item's lifecycle event). After a case migrates, the new definition's
-  conditions are evaluated (`AbstractCmmnDynamicStateManager.java:125-160`), so a new step whose
-  condition already holds starts. An "on" part whose event happened before the move doesn't fire.
+  conditions are evaluated (`AbstractCmmnDynamicStateManager.java:125-160`), but only for work not
+  yet started: a new step is created only when it is mapped or automatic creation is on, and
+  completed work, decisions included, never runs again. An "on" part whose event happened before
+  the move doesn't fire.
 - **Flowable's BPMN migration re-checks nothing**, the same as Operaton's.
 
 So the lesson: a step that should run *because of data* can be re-checked after a move, while a
@@ -397,16 +399,24 @@ explicit.
 1. **Keep data rules as the way steps are chosen.** `skip_if`, a stage's `run_if`, decisions and
    watches are already typed conditions on fields: our "if" parts. The procedure (Part A) prefers
    them.
-2. **Record decisions as facts.** Each decision, rule table and skip evaluated for a case stores
-   its inputs and outcome (`app.case_decisions`), as CMMN stores satisfied sentry parts. Completed
-   steps are already facts (submissions, stage history).
-3. **Re-check on the move.** After cases move (`migration.start`, `auto_move`), evaluate the new
-   release's conditions on each case's data:
+2. **Facts we already have, kept only while their rule is unchanged.** Flowable carries a satisfied
+   sentry part across a migration only when the rule's text is identical, and re-evaluates a changed
+   rule on the case's current values (appendix). We need no new table for that:
+   - each release's `workflow.json` holds its rules, so comparing two releases shows which changed;
+   - the branch a case took is in `app.submissions` and the `m_<stage>` variables;
+   - a rule table's outputs are in Operaton's decision history (history level `full`).
+3. **Re-check before the move.** For cases about to move (`migration.impact`, `auto_move`), evaluate
+   the target release's *changed* rules on each case's current values (`zm_schema.conditions.evaluate`;
+   rule tables through the engine's decision evaluation):
    - a decision it passed now gives another outcome: flag "decision changed: was A, now B" on
      Running sites, with *keep* or *reopen the stage*;
    - a new step behind its position: *would run* (its condition holds) or *skipped by its rule*.
      Only the first is offered for reopening, which narrows #333's `skipped_steps`;
-   - the new release's watches whose rule already holds fire once.
+   - a case whose decision would now come out differently isn't auto-moved; it waits for a person
+     (D10).
+
+   Not with Operaton's conditional events: they don't pass from a case into its stages, and a
+   non-interrupting one fires again on every change (appendix).
 4. **Show it before anything moves.** `migration.impact` gains, per case, the decisions that would
    change and the steps that would run, so the owner decides with the numbers. In rehearsal (C3)
    it runs on the sample sites first.
@@ -417,31 +427,35 @@ explicit.
 
 ## 7. Order of work
 
-Each line is one spec issue (`.github/ISSUE_TEMPLATE/zm_spec.yml`). Sizes follow
-`platform/labels.yml`.
+Filed on 2026-12-16 as spec issues (`.github/ISSUE_TEMPLATE/zm_spec.yml`), milestone Sprint 3 — Final.
+Each issue's acceptance criteria carry the Operaton conditions from the appendix.
 
-| # | Issue | Area | Size |
-|---|---|---|---|
-| 1 | `coverage()` with the two page errors, `next_steps` tool; evals expect pages | agent, backend | M |
-| 2 | `add_object_views`, `add_department_page`; `add_flow` and `import_fragment` call them | agent | M |
-| 3 | schema v6 `brief`, `set_brief` / `get_brief`, migration from v5 | backend | M |
-| 4 | phases in `next_steps`; `configure.md` method rewritten around it; MCP prompts | agent | M |
-| 5 | `app.draft_checks` (proof records) and the path coverage rule | agent, backend | M |
-| 6 | import: `values` mapping, template sheet, grouped dry run (API) | backend | M |
-| 7 | import wizard as a Stepper: columns per field, values, one choice per status | frontend | L → split 7a columns and values, 7b statuses and dry run |
-| 8 | client `stage` rehearsal/releasing/live; in rehearsal `people.invite` makes rehearsal users and accepting is refused | backend | M |
-| 9 | rehearsal cast: members from personas, shared test password, "Open the app as" | backend, frontend | M |
-| 10 | sample sites from `preview_mock` through `start_imported` | backend | M |
-| 11 | rehearsal outbox: no mail to rehearsal users, console list | backend | S |
-| 12 | Rehearsal tab: members, sites, migration impact, log | frontend | M |
-| 13 | Release to client: worker purge step (cases, users, imports, outbox, schedule and date-rule runs; jobs paused while `releasing`) and confirmation | backend, frontend | M |
-| 14 | connector steps in rehearsal: no call out, stand-in answer per step (done, refused, stop), emails to the outbox | backend, frontend | M |
-| 15 | decision records (`app.case_decisions`) | backend | M |
-| 16 | re-check on move: impact shows changed decisions and steps that would run; reopen offered only for those | backend, frontend | L → split 16a impact, 16b Running sites |
-| 17 | (only if D8) rule tables that apply to running cases: `latest` binding | compiler | S |
+| Issue | What | Area | Size | Depends on |
+|---|---|---|---|---|
+| #350 | `coverage()`: every flow has its list page, case page and nav item; `next_steps` tool | agent, backend | M | |
+| #351 | `add_object_views`, `add_department_page`; `add_flow` and `import_fragment` call them | agent | M | #350 |
+| #352 | schema v6 `brief`, `set_brief` / `get_brief` | backend, agent | M | #350 |
+| #353 | phases in `next_steps`; method and MCP prompts use it | agent | M | #350, #352 |
+| #354 | proof records `app.draft_checks` and the path rule | agent, backend | M | #350 |
+| #355 | import API: value mapping, template sheet, grouped problems | backend | M | #346 |
+| #356 | import wizard 1/2: file, columns per field, values | frontend | M | #355 |
+| #357 | import wizard 2/2: one choice per status, dates, dry run | frontend | M | #356 |
+| #358 | client stage rehearsal/releasing/live; everyone in a rehearsal is a rehearsal user | backend, frontend | M | |
+| #359 | rehearsal cast from personas, test password, Rehearsal tab | backend, frontend | M | #358 |
+| #360 | sample sites through the import path | backend, frontend | M | #359 |
+| #361 | rehearsal outbox: mail isn't sent | backend, frontend | S | #358 |
+| #362 | Rehearsal tab: version changes and log | frontend | S | #359, #360 |
+| #363 | Release to client: purge vault and engine | backend, frontend | L | #358 |
+| #364 | connectors never call out in rehearsal; refusals follow the running definition | backend, frontend | M | #358 |
+| #365 | ADR-004: connector runtime and room for a catalogue | docs | S | |
+| #366 | re-check rules on a move (impact) | backend | M | |
+| #367 | Running sites: settle changed decisions, reopen only what would run | frontend, backend | M | #366 |
+| #368 | rule tables that apply to running cases (`latest`), only if D8 | backend | S | #366 |
 
-1 and 2 alone stop the missing-page class of bug, and can ship first. 14 must ship with 9, so the
-first rehearsal can't reach a real system.
+- #350 and #351 alone stop the missing-page class of bug, and can ship first.
+- #364 ships with #359, so the first rehearsal can't reach a real system.
+- #366 and #367 help every live client now.
+- The plan's earlier "decision records" issue was dropped: see Part E, point 2.
 
 ## 8. Decisions to make
 
@@ -456,8 +470,51 @@ first rehearsal can't reach a real system.
 | D7 | Connector runtime: our worker on external tasks, or Operaton's connect plugin | our worker (stock image, one rehearsal switch) |
 | D8 | Rule tables that apply to running cases (`latest` binding) | not by default; opt-in per table later |
 | D9 | A connector step's default answer in rehearsal | done, with sample outputs |
+| D10 | A case whose decision would now come out differently, on auto-move | held for a person, not moved |
 
 ## 9. Out of scope
 
 New blocks or layouts; real connector endpoints; a connector catalogue, channels and queues (room
 is left in Part D); CMMN; Operaton changes (no `area:engine`); tenant isolation inside a vault.
+
+## 10. Appendix: research behind Parts D and E
+
+Flowable at `github.com/flowable/flowable-engine` `f89d456` (2026-12-14); Operaton at `rev:v2.2.2`
+(the spots checked are the same at `main`). `CE/` = `modules/flowable-cmmn-engine/src/main/java/org/flowable/cmmn/engine/impl/`,
+`E/` = `engine/src/main/java/org/operaton/bpm/engine/`, `R/` = `engine-rest/engine-rest/src/main/java/org/operaton/bpm/engine/rest/`.
+
+### Flowable CMMN after a migration
+
+- **A condition is re-checked on every evaluation pass; an event fires once.** A sentry's if-part
+  is re-evaluated on every pass, while an on-part fires only on its event
+  (`CE/agenda/operation/AbstractEvaluationCriteriaOperation.java:470-586`). Passes run after
+  variable changes and after every command until stable (`interceptor/CmmnCommandInvoker.java:165-200`).
+- **A fact is dropped when its rule changes.** Satisfied parts are rows in
+  `ACT_CMMN_RU_SENTRY_PART_INST`. On migration a row is kept only if the target criterion's
+  if-part text is identical (:740-787); otherwise it's deleted (:643-650) and the rule is
+  re-evaluated on current values.
+- **Migration runs one criteria pass, over work not yet started.** The order is pre-upgrade, the
+  moves, one `EvaluateCriteriaOperation`, then post-upgrade (`CE/migration/CaseInstanceMigrationManagerImpl.java:287-342`,
+  `CE/runtime/AbstractCmmnDynamicStateManager.java:125-160`). The pass only looks at work not yet
+  started (:227-248): **completed work, decision tasks included, never runs again**, and an event
+  that happened before the move never fires.
+- **New work appears only by mapping.** It comes only from explicit mappings or
+  `enableAutomaticPlanItemInstanceCreation` (:445-484), and a mapping can carry a per-case `condition`.
+- **BPMN migration re-checks nothing.** Flowable's own BPMN migration only moves executions and
+  continues them (`modules/flowable-engine/.../impl/dynamic/AbstractDynamicStateManager.java:460-644`).
+- **CMMN is no fix for us.** Operaton's own CMMN is marked for removal in its REST docs and has no
+  case migration.
+
+### Operaton compatibility of the planned changes
+
+| Change | Verdict | Condition (in the issue's criteria) |
+|---|---|---|
+| Re-check, then reopen with modification (#366, #367) | safe with conditions | A called child is only re-attached, not migrated (`MigratingCalledProcessInstance.java:42-60`), so children get their own plans. Modify the **child** instance (`ActivityBeforeInstantiationCmd.java:68-72`), with start and cancel in **one** request (`ModifyProcessInstanceCmd.java:69`). Never restart a running call activity, which creates a second child. |
+| Decision facts from history (#366) | safe | Decisions are recorded only at history level `full`, which we run (`HistoryLevelFull.java:38-41`), per stage instance (`HistoryDecisionEvaluationListener.java:57-86`). Gateways leave no sequence-flow id in history (`HistoricActivityInstanceEventEntity.java:36-64`), so branches come from our data. |
+| Conditional events as the re-check | don't use | They pass down from the scope that changed, never from a case into its stages (`ExecutionEntity.java:1747-1760`); a non-interrupting one has no fired-once guard (`BoundaryConditionalEventActivityBehavior.java:43-51`). |
+| `latest` rule tables (#368) | safe with conditions | `latest` is resolved per evaluation, rehearsal deployments included (`CallableElementUtil.java:133-157`). A changed output fails the mapping (`SingleResultDecisionResultMapper.java:36-47`) and becomes an incident, so the table's shape must stay fixed. |
+| Stand-in connector answers (#364) | safe with conditions | An uncaught `bpmnError` **ends the branch silently** (`BpmnExceptionHandler.java:104-138`; the flag that changes this is off, `ProcessEngineConfiguration.java:370`). So refusals follow the task's own process definition, not `app.cases.release_version`. |
+| Rehearsal purge (#363) | safe with conditions | Delete roots only (`rootProcessInstances`), with `skipSubprocesses=false` (`PvmAtomicOperationDeleteCascade.java:60-66`). History is deleted separately, process and decision history apart (`HistoricProcessInstanceManager.java:85-104`). Permissions granted to a deleted user stay (`AuthorizationManager.java:458-467`). Pause the worker first. |
+| Many releases while rehearsing | safe | `deployment` binding stays within its release (`CallableElementUtil.java:94-96`). `deploy-changed-only` stays false. |
+| Operaton's HTTP connector (Part D) | not used | Run ships only `connect-core` (`distro/run/core/pom.xml:37-40`); a 4xx or 5xx never becomes a BPMN error (`AbstractHttpConnector.java:110-126`). |
+
