@@ -6141,7 +6141,8 @@ export interface components {
             now: string;
             /**
              * Rule
-             * @description The decision's key, the step's id (`<task>#<n>`: an approval step), or the stage's key.
+             * @description The decision's key, the step's id (an approval step's is named by its approver), or the
+             *     stage's key.
              */
             rule: string;
             /** Stage */

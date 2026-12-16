@@ -555,21 +555,26 @@ async def _assess(
         rec = rec or recheck.CaseRecords()
         main = case.process_instance_id
         read = recheck.reads_initiator(new.workflow, case.flow, changed, out.skipped)
-        facts = recheck.Facts(
-            values={
-                **rec.values,
-                "initiator_groups": (
-                    await operaton.variable(main, "initiator_groups") if read else None
+        async with gate:  # its Operaton reads count against _PARALLEL like the ones above
+            facts = recheck.Facts(
+                values={
+                    **rec.values,
+                    "initiator_groups": (
+                        await operaton.variable(main, "initiator_groups") if read else None
+                    ),
+                },
+                types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
+                levels=tasks._org_levels(new.workflow),
+                done=rec.done,
+                at=at,
+                # ponytail: the main process's marks; a sub-flow's stage marks its own process
+                marks={
+                    k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}
+                },
+                tables=await recheck.tables(
+                    operaton, new, case.flow, case.code, changed, rec.values
                 ),
-            },
-            types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
-            levels=tasks._org_levels(new.workflow),
-            done=rec.done,
-            at=at,
-            # ponytail: the main process's marks; a sub-flow's stage marks its own process first
-            marks={k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}},
-            tables=await recheck.tables(operaton, new, case.flow, case.code, changed, rec.values),
-        )
+            )
         out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
         out.skipped = [
             replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
@@ -1193,7 +1198,8 @@ class RecheckOut(BaseModel):
 
     kind: Literal["decision", "route", "skip_if", "run_if", "approval", "rule_table"]
     rule: str
-    """The decision's key, the step's id (`<task>#<n>`: an approval step), or the stage's key."""
+    """The decision's key, the step's id (an approval step's is named by its approver), or the
+    stage's key."""
     stage: str
     was: str
     """What it decided for the case, e.g. a branch's label."""
