@@ -5493,7 +5493,8 @@ export interface components {
             /**
              * Settle
              * @description Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
-             *     `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise).
+             *     `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code
+             *     not in `codes` is 422.
              * @default {}
              */
             settle: {

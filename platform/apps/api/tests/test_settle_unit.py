@@ -132,7 +132,7 @@ def test_a_finished_move_reopens_the_stage_for_the_cases_it_moved_with_reopen(
     assert [vault.rechecks[c]["outcome"] for c in ("MX-1", "MX-2", "MX-3")] == [
         "Reopened",
         None,
-        None,
+        "Not moved, so not reopened",  # it would otherwise read "starts again" for ever
     ]
     out = migration._move_out(done).rechecks
     assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == (
@@ -145,23 +145,64 @@ def test_a_finished_move_reopens_the_stage_for_the_cases_it_moved_with_reopen(
 def test_reopening_goes_back_to_the_stage_or_reopens_a_closed_case(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tried: list[str] = []
-    refuse: dict[str, str] = {"move": "Only an open case can be moved or have a stage skipped"}
+    """The action follows the case's status, not an error's wording; any failure is an outcome,
+    never an exception, so the other cases still reopen."""
+    tried: list[tuple[str, bool]] = []
+    status = {"MX-1": "open"}
+    fail: list[BaseException] = []
 
-    async def fake(ctx: Any, by: Any, kind: str, code: str, body: repair.RepairIn) -> Any:
-        tried.append(body.action)
-        if body.action in refuse:
-            raise Conflict(refuse[body.action])
+    class Db:
+        def connect(self) -> Any:
+            class Conn:
+                async def __aenter__(self) -> None:
+                    return None
+
+                async def __aexit__(self, *a: Any) -> None:
+                    return None
+
+            return Conn()
+
+    async def by_code(conn: Any, codes: list[str]) -> dict[str, Any]:
+        return {c: SimpleNamespace(code=c) for c in codes}
+
+    async def status_of(ctx: Any, case: Any) -> str:
+        return status[case.code]
+
+    async def fake(
+        ctx: Any, by: Any, kind: str, code: str, body: repair.RepairIn, **kw: Any
+    ) -> Any:
+        tried.append((body.action, kw.get("restart_running", False)))
+        if fail:
+            raise fail[0]
         return None
 
+    monkeypatch.setattr(migration.tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(migration.cases, "status_of", status_of)
     monkeypatch.setattr(repair, "repair", fake)
+    ctx = SimpleNamespace(db=Db())
     by = uuid.uuid4()
-    assert asyncio.run(migration.reopen_stage(None, by, "MX-1", "legal", "r")) == "Reopened"  # type: ignore[arg-type]
-    assert tried == ["move", "reopen"]  # closed: reopened at the stage
-    tried.clear()
-    refuse["move"] = "That stage's process isn't running; look again"
+    assert asyncio.run(migration.reopen_stage(ctx, by, "MX-1", "legal", "r")) == "Reopened"  # type: ignore[arg-type]
+    status["MX-1"] = "closed"
+    assert asyncio.run(migration.reopen_stage(ctx, by, "MX-1", "legal", "r")) == "Reopened"  # type: ignore[arg-type]
+    assert tried == [("move", True), ("reopen", True)]
+    fail.append(Conflict("That stage's process isn't running; look again"))
     assert (
-        asyncio.run(migration.reopen_stage(None, by, "MX-1", "legal", "r"))  # type: ignore[arg-type]
+        asyncio.run(migration.reopen_stage(ctx, by, "MX-1", "legal", "r"))  # type: ignore[arg-type]
         == "Not reopened: That stage's process isn't running; look again"
     )
-    assert tried == ["move"]
+    fail[0] = TimeoutError()
+    assert asyncio.run(migration.reopen_stage(ctx, by, "MX-1", "legal", "r")).startswith(  # type: ignore[arg-type]
+        "Not reopened: the process engine didn't answer"
+    )
+
+
+def test_settle_names_only_moved_cases_and_reopen_never_runs_a_stage_its_rule_skips() -> None:
+    with pytest.raises(ValueError, match="not in codes"):
+        migration.MoveIn(from_version=1, codes=["MX-1"], settle={"MX-2": "keep"})
+    with pytest.raises(ValueError):
+        migration.MoveIn(from_version=1, codes=["MX-1"], other=1)  # type: ignore[call-arg]
+    gone = recheck.Recheck("run_if", "finance", "finance", "Runs", "Skipped")
+    case = migration.Running("MX-1", FLOW, rechecks=[gone])
+    with pytest.raises(migration.UnprocessableContent, match="keep it"):
+        migration.settled(v1(), [case], {"MX-1": "reopen"})
+    assert migration.settled(v1(), [case], {"MX-1": "keep"})["MX-1"]["stage"] == "finance"

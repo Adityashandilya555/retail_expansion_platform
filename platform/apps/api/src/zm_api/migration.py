@@ -40,6 +40,7 @@ their stage.
 
 import asyncio
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -49,7 +50,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -63,6 +64,8 @@ from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
 from zm_schema.blocks import is_block, steps_in, tasks_in
 from zm_schema.rules import var as rule_var
+
+log = logging.getLogger("zm_api.migration")
 
 _PARALLEL = 8
 """Operaton calls in flight at once while reading the cases' activity trees."""
@@ -776,11 +779,16 @@ def settled(
     for r in running:
         if not r.rechecks:
             continue
-        flow = tasks._flow(workflow, r.flow) or {"stages": []}
+        flow = tasks._flow(workflow, r.flow) or {"stages": []}  # flat already: keeps `via`
         ruled = {x.stage for x in r.rechecks}
-        first = next(
-            (s for s in tasks.flat_flow(workflow, flow)["stages"] if s["key"] in ruled), {}
-        )
+        first = next((s for s in flow["stages"] if s["key"] in ruled), {})
+        if settle[r.code] == "reopen" and any(
+            x.kind == "run_if" and x.stage == first.get("key") and x.now == "Skipped"
+            for x in r.rechecks
+        ):  # a repair starts the stage itself, past the run_if that now skips it
+            raise UnprocessableContent(
+                f"{r.code}: its stage's rule now skips it, so it can't be reopened: keep it"
+            )
         out[r.code] = {
             "choice": settle[r.code],
             "stage": first.get("via") or first.get("key") or r.rechecks[0].stage,
@@ -794,17 +802,21 @@ def settled(
 async def reopen_stage(ctx: ClientContext, by: UUID, code: str, stage: str, reason: str) -> str:
     """#367 "Reopen the stage" once the case moved: a repair `move` back to the stage (the stage
     it is in starts again at its first step), or `reopen` at it once the case closed. What
-    happened, for the owner."""
-    for action in ("move", "reopen"):
+    happened, for the owner; never raises, so one case's failure doesn't stop the others."""
+    try:
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            return "Not reopened: no such case"
+        action = "move" if await cases.status_of(ctx, case) == "open" else "reopen"
         body = repair.RepairIn(action=action, stage=stage, reason=reason)
-        try:
-            await repair.repair(ctx, by, "owner", code, body)
-            return "Reopened"
-        except ApiError as e:
-            if action == "move" and (e.detail or "").startswith("Only an open case"):
-                continue
-            return f"Not reopened: {e.detail or e}"
-    return "Not reopened"
+        await repair.repair(ctx, by, "owner", code, body, restart_running=True)
+        return "Reopened"
+    except ApiError as e:
+        return f"Not reopened: {e.detail or e}"
+    except Exception as e:  # a transport error: say so, the next cases still run
+        log.warning("reopen failed", extra={"code": code, "error": repr(e)})
+        return "Not reopened: the process engine didn't answer; reopen it by hand"
 
 
 def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, Any]]]:
@@ -1119,11 +1131,14 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     # #367: the cases moved with "Reopen the stage", once, by the read that finished the move
     # ponytail: a crash between the update above and these repairs leaves them undone (outcome
     # null); the owner reopens by hand. A queue of its own if that ever happens
-    reopen = [c for c, s in done.rechecks.items() if s.get("choice") == "reopen" and c in codes]
+    reopen = [c for c, s in done.rechecks.items() if s.get("choice") == "reopen"]
     if reopen and done.started_by is not None:
         for code in reopen:
             entry = done.rechecks[code]
-            reason = f"Changed decision settled on the move to v{done.to_version}: reopen"
+            if code not in codes:  # Operaton didn't move it
+                entry["outcome"] = "Not moved, so not reopened"
+                continue
+            reason = f"Changed decision settled on the move {move.id} to v{done.to_version}: reopen"
             entry["outcome"] = await reopen_stage(
                 ctx, done.started_by, code, entry["stage"], reason
             )
@@ -1248,15 +1263,22 @@ class MigrationImpactOut(BaseModel):
 
 
 class MoveIn(BaseModel):
-    model_config = ConfigDict(use_attribute_docstrings=True)
+    model_config = ConfigDict(use_attribute_docstrings=True, extra="forbid")
 
     from_version: int = Field(ge=1)
     codes: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
         min_length=1, max_length=500
     )
-    settle: dict[Annotated[str, Field(max_length=100)], Choice] = {}
+    settle: dict[Annotated[str, Field(max_length=100)], Choice] = Field({}, max_length=500)
     """Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
-    `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise)."""
+    `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code
+    not in `codes` is 422."""
+
+    @model_validator(mode="after")
+    def _settles_only_codes(self) -> "MoveIn":
+        if extra := sorted(set(self.settle) - set(self.codes)):
+            raise ValueError(f"settle names cases not in codes: {', '.join(extra)}")
+        return self
 
 
 class SettledOut(BaseModel):

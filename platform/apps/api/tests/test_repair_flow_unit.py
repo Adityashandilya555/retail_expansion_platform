@@ -145,8 +145,17 @@ def run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-def plan(engine: Engine, action: str, stage: str, branches: list[str] | None = None, **kw: Any):
-    return run(repair.plan(ctx(engine, **kw), CASE, action, stage, branches))  # type: ignore[arg-type]
+def plan(
+    engine: Engine,
+    action: str,
+    stage: str,
+    branches: list[str] | None = None,
+    restart: bool = False,
+    **kw: Any,
+):
+    return run(
+        repair.plan(ctx(engine, **kw), CASE, action, stage, branches, restart_running=restart)  # type: ignore[arg-type]
+    )
 
 
 def test_move_cancels_every_running_stage_and_starts_the_target() -> None:
@@ -173,6 +182,8 @@ def test_move_guards() -> None:
     with pytest.raises(UnprocessableContent):
         plan(Engine(), "move", "design", ["closure"])  # not running
     with pytest.raises(Conflict):
+        plan(Engine(running=("legal",)), "move", "legal")  # the only one: nothing changes
+    with pytest.raises(Conflict):
         plan(Engine(running=()), "move", "design")
     with pytest.raises(Conflict):
         plan(Engine(), "move", "legal", ["finance"])  # running, and not cancelled
@@ -181,9 +192,10 @@ def test_move_guards() -> None:
 
 
 def test_a_move_to_a_running_stage_restarts_its_own_process_in_one_request() -> None:
-    """#367: its call activity is never restarted (that would leave two of its process)."""
+    """#367: its call activity is never restarted (that would leave two of its process). Only
+    the settle flow asks for it: the repair dialog's move keeps its behaviour (guards above)."""
     for running in [("legal",), ("legal", "finance")]:
-        found = plan(Engine(running=running), "move", "legal")
+        found = plan(Engine(running=running), "move", "legal", restart=True)
         assert found.instance_id == "child-legal"
         assert found.instructions == [
             {"type": "startBeforeActivity", "activityId": "start"},
@@ -196,7 +208,7 @@ def test_a_move_to_a_running_stage_restarts_its_own_process_in_one_request() -> 
             ["The other running stages keep running"] if len(running) > 1 else []
         )
     with pytest.raises(Conflict):  # the others go apart
-        plan(Engine(), "move", "legal", ["legal", "finance"])
+        plan(Engine(), "move", "legal", ["legal", "finance"], restart=True)
 
 
 def test_skip_cancels_the_stage_and_continues_after_it() -> None:
@@ -437,7 +449,7 @@ def test_a_repair_takes_the_case_lock_and_reads_the_case_after_it(
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     seen: list[str] = []
 
-    async def fake_plan(_: Any, case: Any, *a: Any) -> repair.Plan:
+    async def fake_plan(_: Any, case: Any, *a: Any, **kw: Any) -> repair.Plan:
         seen.append(case.process_instance_id)
         raise Conflict("Only a closed case can be reopened")
 

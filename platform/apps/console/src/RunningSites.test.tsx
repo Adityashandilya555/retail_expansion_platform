@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { byStage, changedLine, RunningSites, shownSteps, startedBy } from "./RunningSites";
+import { byStage, changedLine, decisionsOf, keepOnly, RunningSites, shownSteps, startedBy } from "./RunningSites";
 
 type MoveOut = components["schemas"]["MoveOut"];
 type MigrationImpactOut = components["schemas"]["MigrationImpactOut"];
@@ -136,13 +136,14 @@ test("issue 333: while the move runs, its sites' skipped steps wait", async () =
 
 const finance = { kind: "decision" as const, rule: "ca_route", stage: "legal", was: "Finance L3", now: "Otherwise" };
 const byRule = { stage: "legal", stage_name: "Legal", task: "legal_waiver", name: "Waiver", would_run: false };
+const mx11 = { code: "MX-0011", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [kyc, byRule], rechecks: [finance] };
 const rechecked: MigrationImpactOut = {
   to_version: 2,
   releases: [
     {
       version: 1,
       cases: [
-        { code: "MX-0011", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [kyc, byRule], rechecks: [finance] },
+        mx11,
         { code: "MX-0013", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [], rechecks: [] },
       ],
     },
@@ -165,7 +166,7 @@ test("#367: a changed decision is settled per site before the move, Keep or Reop
   await user.click(within(table).getByRole("radio", { name: "Reopen the stage" }));
   expect(move).toHaveProperty("disabled", false);
   await user.click(move);
-  expect(await screen.findByText("MX-0011: the stage with the changed decision starts again once it moved.")).toBeDefined();
+  expect(await screen.findByText(/^MX-0011: once it moved, the first stage with a changed decision starts again/)).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Move" }));
   await waitFor(() => expect(sent.some((r) => r.method === "POST")).toBe(true));
   expect(sent.find((r) => r.method === "POST")?.body).toEqual({ from_version: 1, codes: ["MX-0011", "MX-0013"], settle: { "MX-0011": "reopen" } });
@@ -178,6 +179,25 @@ test("#367: Keep all settles every site with changed decisions", async () => {
   expect(within(table).getByRole("radio", { name: "Keep" })).toHaveProperty("checked", true);
   await user.click(within(table).getByRole("checkbox", { name: "Move MX-0011" }));
   expect(screen.getByRole("button", { name: "Move 1 to v2" })).toHaveProperty("disabled", false);
+});
+
+test("#367 review: a choice holds only for the decisions it was made on; Reopen is off when the stage's rule now skips it", async () => {
+  const c = mx11;
+  expect(decisionsOf(2, c)).not.toBe(decisionsOf(3, c)); // another publish: choose again
+  expect(decisionsOf(2, c)).not.toBe(decisionsOf(2, { ...c, rechecks: [{ ...finance, now: "Finance L3" }] }));
+  expect(keepOnly(c)).toBe(false);
+  expect(keepOnly({ ...c, rechecks: [{ kind: "run_if", rule: "legal", stage: "legal", was: "Runs", now: "Skipped" }] })).toBe(true);
+});
+
+test("#367 review: Keep all leaves a Reopen already chosen", async () => {
+  const two: MigrationImpactOut = { ...rechecked, releases: [{ version: 1, cases: [mx11, { ...mx11, code: "MX-0012" }] }] };
+  const { user } = draw({ "GET /migration/moves": () => json([]), "GET /migration": () => json(two) });
+  const table = await screen.findByRole("table", { name: "Running sites on v1" });
+  const [first] = within(table).getAllByRole("radio", { name: "Reopen the stage" });
+  await user.click(first as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Keep all" }));
+  expect(within(table).getAllByRole("radio", { name: "Reopen the stage" }).map((r) => (r as HTMLInputElement).checked)).toEqual([true, false]);
+  expect(within(table).getAllByRole("radio", { name: "Keep" }).map((r) => (r as HTMLInputElement).checked)).toEqual([false, true]);
 });
 
 test("#367: skipped steps list only those that would run, the rest on request", async () => {

@@ -5,10 +5,11 @@ process instance modification (`POST /process-instance/{id}/modification`) and r
 (`POST /process-definition/{id}/restart`), on the release the case runs. Neither skips listeners
 or IO mappings. The stages are `call_<stage>` call activities of the main process:
 
-- **move** cancels the running stages (all, or `branches`) and starts the target stage; to a
-  stage running now (#367) it modifies that stage's own process instead: back to its start, its
-  open steps cancelled, in one request (a lone cancel would end the stage and the case goes on),
-  and its call activity never restarted (that would leave two of its process);
+- **move** cancels the running stages (all, or `branches`) and starts the target stage. Only for
+  #367's "Reopen the stage" (`restart_running`), to a stage running now it modifies that stage's
+  own process instead: back to its start, its open steps cancelled, in one request (a lone cancel
+  would end the stage and the case goes on), and its call activity never restarted (that would
+  leave two of its process); the other stages keep running;
 - **skip** cancels a running stage and continues after it;
 - **reopen** restarts a closed case's main process (a new instance with the same business key
   and last variables) at the stage, with the parallel branches the close cancelled.
@@ -211,9 +212,12 @@ async def plan(
     action: Action,
     stage: str,
     branches: list[str] | None = None,
+    *,
+    restart_running: bool = False,
 ) -> Plan:
     """What the repair would do, from the engine's state now; changes nothing. 422 for a stage the
-    flow doesn't have, 409 when the case or the stage isn't in a state the action needs."""
+    flow doesn't have, 409 when the case or the stage isn't in a state the action needs.
+    `restart_running`: a move to a running stage restarts it alone (#367's caller only)."""
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         earlier = await _repaired_ids(conn, case.id)
@@ -238,7 +242,7 @@ async def plan(
     running, waiting = _running(tree), _waiting(tree)
     on = {k for _, k in running}
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
-    if action == "move" and stage in on:
+    if action == "move" and stage in on and restart_running:
         return await _plan_restart(ctx, case, stage, branches, on, open_tasks, workflow)
     if action == "skip":
         if stage not in on:
@@ -474,7 +478,13 @@ async def preview(
 
 
 async def repair(
-    ctx: ClientContext, actor: UUID, kind: Kind, code: str, body: RepairIn
+    ctx: ClientContext,
+    actor: UUID,
+    kind: Kind,
+    code: str,
+    body: RepairIn,
+    *,
+    restart_running: bool = False,
 ) -> RepairOut:
     """Do the repair: 404/403/409/422 as `plan` and `_case_for`; the engine refusing it is 422
     with its message and nothing recorded. One at a time per case: the case is read again once
@@ -488,7 +498,9 @@ async def repair(
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise NotFound("No such case")
-        found = await plan(ctx, case, body.action, body.stage, body.branches)
+        found = await plan(
+            ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
+        )
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
         try:

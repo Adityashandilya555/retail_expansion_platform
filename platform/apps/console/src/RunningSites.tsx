@@ -38,6 +38,17 @@ export function shownSteps(steps: SkippedStepOut[], all: boolean): SkippedStepOu
   return all ? steps : steps.filter((s) => s.would_run !== false); // an older API sends none: it runs
 }
 
+/** What a site's changed decisions are, as the owner chose on them: a choice made on other decisions (a refetch after
+ * another publish) no longer settles these. */
+export function decisionsOf(to: number, c: RunningOut): string {
+  return JSON.stringify([to, c.rechecks ?? []]);
+}
+
+/** "Reopen the stage" would start a stage its rule now skips (a repair starts it past that rule): only Keep then. */
+export function keepOnly(c: RunningOut): boolean {
+  return (c.rechecks ?? []).some((r) => r.kind === "run_if" && r.now === "Skipped");
+}
+
 /** One line for a move, as the owner reads it. */
 export function moveLine(m: MoveOut): string {
   const what = `v${m.from_version} → v${m.to_version}, ${m.cases} ${m.cases === 1 ? "site" : "sites"}`;
@@ -244,7 +255,14 @@ function ReopenStage({ clientId, code, stage, stageName }: { clientId: string; c
 function SkippedSteps({ clientId, moves, all }: { clientId: string; moves: MoveOut[]; all: boolean }) {
   const sites = moves
     .filter((m) => m.status !== "running")
-    .flatMap((m) => Object.entries(m.skipped ?? {}).map(([code, steps]) => ({ code, to: m.to_version, stages: byStage(shownSteps(steps, all)) })))
+    .flatMap((m) =>
+      Object.entries(m.skipped ?? {}).map(([code, steps]) => ({
+        code,
+        to: m.to_version,
+        stages: byStage(shownSteps(steps, all)),
+        runs: new Set(shownSteps(steps, false).map((s) => s.stage)),
+      })),
+    )
     .filter((s) => s.stages.length > 0);
   if (sites.length === 0) return null;
   return (
@@ -265,7 +283,8 @@ function SkippedSteps({ clientId, moves, all }: { clientId: string; moves: MoveO
             {site.stages.map((g) => (
               <Group key={g.stage} gap="xs" wrap="nowrap">
                 <Text size="sm">{g.line}</Text>
-                <ReopenStage clientId={clientId} code={site.code} stage={g.stage} stageName={g.stageName} />
+                {/* a stage whose steps its rules would skip anyway: reopening it would only cancel work */}
+                {site.runs.has(g.stage) && <ReopenStage clientId={clientId} code={site.code} stage={g.stage} stageName={g.stageName} />}
               </Group>
             ))}
           </li>
@@ -280,7 +299,15 @@ function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: s
   const movable = group.cases.filter((c) => c.moves).map((c) => c.code);
   const rechecked = group.cases.filter((c) => (c.rechecks ?? []).length > 0).map((c) => c.code);
   const [picked, setPicked] = useState<string[]>([]);
-  const [settle, setSettle] = useState<Record<string, Choice>>({});
+  const [chose, setChose] = useState<Record<string, { choice: Choice; on: string }>>({});
+  // a choice holds only for the decisions it was made on
+  const settle: Record<string, Choice> = Object.fromEntries(
+    group.cases.flatMap((c) => {
+      const made = chose[c.code];
+      return made?.on === decisionsOf(to, c) ? [[c.code, made.choice]] : [];
+    }),
+  );
+  const choose = (c: RunningOut, choice: Choice) => setChose((now) => ({ ...now, [c.code]: { choice, on: decisionsOf(to, c) } }));
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const chosen = picked.filter((code) => movable.includes(code)); // a refetch may have dropped one
@@ -302,7 +329,7 @@ function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: s
       );
       setConfirming(false);
       setPicked([]);
-      setSettle({});
+      setChose({});
       notifyInfo("Moving", `${chosen.length} ${chosen.length === 1 ? "site is" : "sites are"} moving to v${to}.`);
       await queries.invalidateQueries({ queryKey: ["moves", clientId] });
     } catch (e) {
@@ -322,7 +349,7 @@ function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: s
         </Title>
         <Group gap="xs">
           {rechecked.length > 0 && (
-            <Button variant="default" disabled={busy} onClick={() => setSettle(Object.fromEntries(rechecked.map((c) => [c, "keep" as const])))}>
+            <Button variant="default" disabled={busy} onClick={() => group.cases.filter((c) => rechecked.includes(c.code) && !settle[c.code]).forEach((c) => choose(c, "keep"))}>
               Keep all
             </Button>
           )}
@@ -372,11 +399,11 @@ function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: s
                     label={(c.rechecks ?? []).map(changedLine).join("; ")}
                     aria-label={`Changed decisions of ${c.code}`}
                     value={settle[c.code] ?? null}
-                    onChange={(v) => setSettle((now) => ({ ...now, [c.code]: v as Choice }))}
+                    onChange={(v) => choose(c, v as Choice)}
                   >
                     <Group gap="sm" mt={4}>
                       <Radio value="keep" label="Keep" disabled={busy} />
-                      <Radio value="reopen" label="Reopen the stage" disabled={busy} />
+                      <Radio value="reopen" label="Reopen the stage" disabled={busy || keepOnly(c)} />
                     </Group>
                   </Radio.Group>
                 )}
@@ -405,7 +432,9 @@ function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: s
           {chosen
             .filter((c) => settle[c] === "reopen")
             .map((c) => (
-              <Text key={c} size="sm">{`${c}: the stage with the changed decision starts again once it moved.`}</Text>
+              <Text key={c} size="sm">
+                {`${c}: once it moved, the first stage with a changed decision starts again from its first step. If that stage is running, only it restarts and its open steps are cancelled; if not, the stages running now are cancelled with their open steps, and the stages after it run again.`}
+              </Text>
             ))}
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setConfirming(false)}>

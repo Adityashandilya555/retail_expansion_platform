@@ -5755,6 +5755,7 @@
         "type": "object"
       },
       "MoveIn": {
+        "additionalProperties": false,
         "properties": {
           "codes": {
             "items": {
@@ -5781,7 +5782,8 @@
               "type": "string"
             },
             "default": {},
-            "description": "Issue 367: case code \u2192 what to do with its changed decisions: `keep` what was decided, or\n`reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise).",
+            "description": "Issue 367: case code \u2192 what to do with its changed decisions: `keep` what was decided, or\n`reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code\nnot in `codes` is 422.",
+            "maxProperties": 500,
             "propertyNames": {
               "maxLength": 100
             },

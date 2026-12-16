@@ -57,7 +57,7 @@ def test_an_engine_failure_records_nothing(monkeypatch: pytest.MonkeyPatch) -> N
     async def case_for(*_: Any) -> Any:
         return case
 
-    async def plan(*_: Any) -> repair.Plan:
+    async def plan(*_: Any, **__: Any) -> repair.Plan:
         return found
 
     async def record(*_: Any) -> int:
