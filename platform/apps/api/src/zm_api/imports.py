@@ -90,6 +90,9 @@ class ImportField(BaseModel):
 class ImportStage(BaseModel):
     key: str
     name: str
+    parallel: list[str] = []
+    """The stages that can run at the same time as this one: neither waits for the other
+    (#357's "In several stages")."""
 
 
 class StatusMap(BaseModel):
@@ -161,6 +164,8 @@ class ImportOut(BaseModel):
     """The first rows as text, for the mapping step."""
     values: dict[str, list[str]]
     """Each column's distinct values (up to 50), for mapping statuses."""
+    counts: dict[str, dict[str, int]] = {}
+    """Each column's rows per distinct value (those in `values`), e.g. a status's (#357)."""
     fields: list[ImportField]
     stages: list[ImportStage]
     mapping: ImportMapping
@@ -1225,23 +1230,38 @@ routes = APIRouter(
 
 
 def _out(batch: Batch, release: ReleaseRow, mapping: ImportMapping) -> ImportOut:
-    stages = (
-        [
-            ImportStage(key=s["key"], name=s["name"])
-            for s in flow_stages(release.workflow, str(batch.target))
-        ]
-        if batch.kind == "cases"
-        else []
-    )
+    flow = flow_stages(release.workflow, str(batch.target)) if batch.kind == "cases" else []
+    later = {s["key"]: _after(flow, s["key"]) for s in flow}
+    stages = [
+        ImportStage(
+            key=s["key"],
+            name=s["name"],
+            parallel=[
+                t["key"]
+                for t in flow
+                if t is not s
+                and t["key"] not in later[s["key"]]
+                and s["key"] not in later[t["key"]]
+            ],
+        )
+        for s in flow
+    ]
+    values = {h: sheets.distinct(batch.rows, h) for h in batch.headers}
     return ImportOut(
         **{k: getattr(batch, k) for k in ImportSummary.model_fields},
         headers=batch.headers,
         sample=[{h: sheets.as_text(r.get(h)) for h in batch.headers} for r in batch.rows[:5]],
-        values={h: sheets.distinct(batch.rows, h) for h in batch.headers},
+        values=values,
+        counts={h: _counts(batch.rows, h, set(v)) for h, v in values.items()},
         fields=_targets(release, batch.kind, batch.target),
         stages=stages,
         mapping=mapping,
     )
+
+
+def _counts(rows: list[dict[str, Any]], header: str, shown: set[str]) -> dict[str, int]:
+    found = Counter(sheets.as_text(r[header]) for r in rows if r.get(header) is not None)
+    return {v: n for v, n in found.items() if v in shown}
 
 
 def _suggested(

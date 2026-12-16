@@ -500,3 +500,32 @@ def test_the_problems_sheet_marks_the_refused_rows() -> None:
         None,
         "The status 'On hold' isn't mapped to a stage",
     ]
+
+
+def test_the_upload_says_which_stages_run_together_and_counts_each_value() -> None:
+    """#357: "In several stages" offers only stages that can run at once (Legal and Finance in
+    Matrix Retail); each status shows its rows."""
+    release = ui_release(workflow=matrix_retail())
+    rows = [site(1, "Legal"), site(2, "Legal"), site(3, "Launched")]
+    batch = imports.Batch(
+        id=uuid.uuid4(),
+        kind="cases",
+        target="store_launch",
+        file_name="sites.xlsx",
+        headers=HEADERS,
+        rows=rows,
+        mapping=None,
+        status="ready",
+        total=3,
+        position=0,
+        imported=0,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_at=datetime.now(UTC),
+    )
+    out = imports._out(batch, release, MAPPING)
+    parallel = {s.key: s.parallel for s in out.stages}
+    assert parallel["legal"] == ["finance"] and parallel["finance"] == ["legal"]
+    assert parallel["bd_qualification"] == []
+    assert out.counts["Status"] == {"Legal": 2, "Launched": 1}

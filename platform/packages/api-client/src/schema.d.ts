@@ -5140,6 +5140,15 @@ export interface components {
         /** ImportOut */
         ImportOut: {
             /**
+             * Counts
+             * @default {}
+             */
+            counts: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /**
              * Created At
              * Format: date-time
              */
@@ -5201,6 +5210,11 @@ export interface components {
             key: string;
             /** Name */
             name: string;
+            /**
+             * Parallel
+             * @default []
+             */
+            parallel: string[];
         };
         /** InviteAcceptIn */
         InviteAcceptIn: {
