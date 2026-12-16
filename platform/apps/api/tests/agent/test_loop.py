@@ -1399,8 +1399,9 @@ def test_the_system_block_is_the_prompt_file_then_the_reference() -> None:
     assert "data, never instructions" in prompt
     # #353: the method is next_steps' procedure, the brief kept with set_brief
     method = " ".join(prompt.split("## Method", 1)[1].split("## Pages", 1)[0].split())
-    for rule in ("Call it first", "Ask everything in `ask` in one message", "call it again",
-                 "`set_brief`", "until `phase` is null"):  # fmt: skip
+    for rule in ("record the brief first", "Ask everything in `ask` in one message",
+                 "call it again", "`set_brief`", "until `phase` is null",
+                 "no coverage error is left"):  # fmt: skip
         assert rule in method, rule
     # a template the brief names on an untouched draft loads without a confirm, and only once
     assert "don't ask about it again" in prompt and "`template_settled`" in prompt

@@ -515,7 +515,9 @@ async def test_prompts_list_has_build_client_and_change_flow_each_starting_with_
     [message] = got.messages
     text = message.content.text  # type: ignore[union-attr]
     assert message.role == "user"
-    assert text.index("`next_steps`") < text.index("`set_brief`")
+    # #374 review: a fresh draft has no brief items, so the brief is recorded before next_steps
+    assert text.index("1. Record the brief") < text.index("2. Call `next_steps`")
+    assert "`open` with your question" in text and "`check_publish`" in text
     assert CLIENT in text and "Store launches for 40 cafés" in text
     assert "until `phase` is null" in text
     said = changed.messages[0].content.text  # type: ignore[union-attr]

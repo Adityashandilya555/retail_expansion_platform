@@ -32,11 +32,17 @@ def _build_client(args: dict[str, str]) -> str:
     brief = args.get("brief", "").strip()
     return (
         f"Build this client's draft{_for_client(args)}.\n\n"
-        "1. Call `next_steps`. Ask everything in its `ask` in one message, and record each"
-        " question and answer with `set_brief`.\n"
-        "2. Work on its `phase`: close that phase's error gaps with the tool each gap names.\n"
-        "3. Call `next_steps` again, and repeat until `phase` is null.\n"
-        "4. Hand over with one line per change and anything still open. Never publish: a person"
+        "1. Record the brief: hold the owner's words against each part of the brief (objects,"
+        " actors, lifecycle, steps, data, approvals, conditions, repeats, time, automation, exits,"
+        " telling, views) and call `set_brief` with one item per part: `answered` with their"
+        " words, `not_needed`, or `open` with your question.\n"
+        "2. Call `next_steps`. Ask everything in its `ask` in one message, and record each answer"
+        " with `set_brief`.\n"
+        "3. Work on its `phase`: close that phase's error gaps with the tool each gap names.\n"
+        "4. Call `next_steps` again, and repeat until `phase` is null (no coverage error left).\n"
+        "5. Prove it: `validate_draft`, `check_publish` and `simulate_case`, since Publish also"
+        " checks the draft against earlier releases.\n"
+        "6. Hand over with one line per change and anything still open. Never publish: a person"
         " does that in the owner console." + (f"\n\nThe owner's brief:\n{brief}" if brief else "")
     )
 

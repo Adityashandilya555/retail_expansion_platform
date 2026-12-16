@@ -5295,7 +5295,9 @@ TOOLS: dict[str, Tool] = {
     "next_steps": Tool(
         "The build procedure's state. `phase`: the first phase with an error gap (1 Brief,"
         " 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof,"
-        " 8 Rehearse, 9 Release), null when nothing stops Publish. `ask`: the brief's open items,"
+        " 8 Rehearse, 9 Release), null when no coverage error is left (Publish also checks the"
+        " draft against earlier releases: validate_draft, check_publish). `ask`: the brief's open"
+        " items,"
         " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
         " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
         " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
