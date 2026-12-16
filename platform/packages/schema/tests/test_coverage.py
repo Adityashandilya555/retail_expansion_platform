@@ -74,6 +74,7 @@ def test_gaps_are_errors_first_and_name_their_tool(full: dict[str, Any]) -> None
         "path": "flows[0]",
         "message": found[0].message,
         "tool": found[0].tool,
+        "phase": 6,  # Views (#353)
     }
 
 
@@ -311,3 +312,42 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
     doc: dict[str, Any] = {"schema_version": 6, "flows": [{"key": []}]}
     assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]
+
+
+# --- #353: phases ------------------------------------------------------------------------------
+
+
+def test_every_rule_and_brief_part_has_one_phase() -> None:
+    import re
+    import sys
+    from typing import get_args
+
+    from zm_schema import PHASES
+    from zm_schema.models import BriefPart
+
+    module = sys.modules["zm_schema.coverage"]  # the package's `coverage` is the function
+    emitted = set(re.findall(r'Gap\(\s*"(\w+)"', Path(module.__file__).read_text()))
+    assert emitted <= set(module.RULE_PHASE), emitted - set(module.RULE_PHASE)
+    assert set(module.PART_PHASE) == set(get_args(BriefPart))
+    assert all(1 <= n <= module.BEFORE_PUBLISH for n in module.RULE_PHASE.values())
+    assert all(1 < n < module.BEFORE_PUBLISH for n in module.PART_PHASE.values())
+    assert len(PHASES) == 9 and PHASES[module.BEFORE_PUBLISH - 1] == "Proof"
+
+
+def test_an_open_brief_item_is_phase_1_and_a_missing_page_phase_6() -> None:
+    from zm_schema import current_phase, phases
+
+    doc = template("blank")
+    doc["brief"] = {"items": [{"id": "capex", "part": "approvals", "ask": "Who?", "state": "open"}]}
+    found = coverage(doc)
+    assert current_phase(found) == 1
+    listed = phases(found)
+    assert [p["phase"] for p in listed] == list(range(1, 10))
+    assert [g["rule"] for g in listed[0]["gaps"]] == ["brief_open"]
+    assert "approvals" in listed[3]["parts"] and listed[3]["name"] == "Rules"
+    doc["brief"]["items"][0]["state"] = "answered"
+    assert current_phase(coverage(doc)) is None
+    doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p.get("layout") != "case"]
+    found = coverage(doc)
+    assert current_phase(found) == 6
+    assert all(g["phase"] == 6 for g in phases(found)[5]["gaps"])

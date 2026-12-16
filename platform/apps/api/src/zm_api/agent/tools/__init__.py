@@ -43,7 +43,17 @@ from zm_api.errors import (
 )
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
-from zm_schema import SchemaVersionError, audience, catalogue, coverage, flat_stages, migrate
+from zm_schema import (
+    PHASES,
+    SchemaVersionError,
+    audience,
+    catalogue,
+    coverage,
+    current_phase,
+    flat_stages,
+    migrate,
+    phases,
+)
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
@@ -3750,25 +3760,54 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
     return _ok(f"Block {a.block}", {**manifest, "goes_in": _goes_in(a.block)})
 
 
-def _gaps(doc: Doc) -> list[Doc]:
-    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it. A
-    draft of an older schema is read as it would upgrade; one that can't, as it is."""
+def _upgraded(doc: Doc) -> Doc:
+    """A draft of an older schema as it would upgrade; one that can't, as it is."""
     try:
-        doc = upgrade(doc)
+        return upgrade(doc)
     except (SchemaVersionError, ValueError, TypeError):
-        pass
-    return [g.as_dict() for g in coverage(doc)]
+        return doc
+
+
+def _gaps(doc: Doc) -> list[Doc]:
+    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it."""
+    return [g.as_dict() for g in coverage(_upgraded(doc))]
+
+
+def _open_items(doc: Doc) -> list[Doc]:
+    """The brief's open items (#352), to ask the owner in one message."""
+    brief = doc.get("brief")
+    items = brief.get("items") if isinstance(brief, dict) else None
+    return [
+        {k: i.get(k) for k in ("id", "part", "ask")}
+        for i in (items if isinstance(items, list) else [])
+        if isinstance(i, dict) and i.get("state", "open") == "open"
+    ]
 
 
 async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
+    """#353: the phase to work on, every phase's gaps, and the brief's open items to ask."""
     doc, sha = await _draft(ctx)
-    found = _gaps(doc)
-    errors = sum(g["severity"] == "error" for g in found)
+    doc = _upgraded(doc)
+    found = coverage(doc)
+    errors = sum(g.severity == "error" for g in found)
+    phase, ask = current_phase(found), _open_items(doc)
     if not found:
         summary = "Nothing is missing"
     else:
         summary = f"{len(found)} things missing, {errors} of them stopping Publish"
-    return {"ok": True, "summary": summary, "gaps": found, "draft_sha256": sha}
+    if phase is not None:
+        summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
+    if ask:
+        summary += f"; ask the owner {len(ask)} open questions in one message"
+    return {
+        "ok": True,
+        "summary": summary,
+        "phase": phase,
+        "phases": phases(found),
+        "ask": ask,
+        "gaps": [g.as_dict() for g in found],
+        "draft_sha256": sha,
+    }
 
 
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
@@ -5007,9 +5046,13 @@ TOOLS: dict[str, Tool] = {
         read=validate_draft,
     ),
     "next_steps": Tool(
-        "What the draft is missing, errors first: each gap has its `rule`, `severity` (an error"
-        " stops Publish: a flow without its list page, nav item or case page), `path`, `message`"
-        " and the `tool` that closes it. Call it after adding a flow and before you finish.",
+        "The build procedure's state. `phase`: the first phase with an error gap (1 Brief,"
+        " 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof,"
+        " 8 Rehearse, 9 Release), null when nothing stops Publish. `ask`: the brief's open items,"
+        " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
+        " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
+        " Publish), `path`, `message`, `phase` and the `tool` that closes it. Call it first, and"
+        " again after each set of edits until no error is left.",
         NoArgs,
         read=next_steps,
     ),
