@@ -317,7 +317,7 @@ function PastImports({ ui }: { ui: AppUi | null }) {
 
 export function Import({ ui }: { ui: AppUi | null }) {
   const [found, setFound] = useState<ImportOut | null>(null);
-  const [mapping, setMapping] = useState<ImportMapping>({ columns: {}, dates: {}, statuses: {} });
+  const [mapping, setMapping] = useState<ImportMapping>({ columns: {}, dates: {}, statuses: {}, values: {} });
   const [dry, setDry] = useState<DryRunOut | null>(null);
   const [progress, setProgress] = useState<ProgressOut | null>(null);
   const [busy, setBusy] = useState(false);
