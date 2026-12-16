@@ -48,5 +48,18 @@ gh pr create --repo Adityashandilya555/retail_expansion_platform --base main
 ```
 After a sync, re-check that the disabled workflows are still disabled (new upstream workflows arrive enabled).
 
+**Selective sync (2026-12-16).** The fork branched from upstream `main` at `b14e632370` (2026-10-08), before `v2.2.0`, while production runs the `operaton/operaton:2.2.2` image (`platform/infra/operaton/Dockerfile`). Only these upstream commits were cherry-picked (`-x`, same patch as upstream). All of them are already in `v2.2.2`, so nothing changes at runtime; the fork's source now matches the engine we run where it matters. A later full merge of `upstream/main` takes them as already applied.
+
+| Upstream | What | Why us |
+|---|---|---|
+| `cc9489c2d5` (#3819) | engine regressions in parsing, migration, delegate signalling, queries, modification, external-task retries | we migrate running sites, start cases with instructions, retry connector steps |
+| `d24f4ac01d` | security: expressions nested in a task query's or-queries are validated too, so disabled ad-hoc and stored expressions can't slip through | engine task queries |
+| `4c37026cd9` | security: task access checked on the singular attachment and comment REST endpoints | the API calls Operaton over REST |
+| `a2dd74d031` | security: Cockpit plugin queries honour `disabledPermissions` | webapps (not started with `--rest`) |
+| `1f78e49112` | security: first-run setup closes once any administrator exists | webapps (not started with `--rest`) |
+| `aa8352060d` (#3859) | security: pins `httpcore5-h2` (CVE-2026-54428) and `jakarta.mail` 2.0.2 (CVE-2025-7962) | dependency management |
+
+Left out on purpose: the other ~380 commits since the branch point (dependency bumps, mostly the webapps' frontends; CI, docs, tests, webapps features) and `07dd508852`, needed only with MyBatis 3.6.0. Engine patch upgrades on `release/2.2.x` since `v2.2.2` (PostgreSQL driver, Netty, MyBatis, Groovy) reach production by moving the image to `2.2.3` once it is released (#67), not by cherry-picks.
+
 ## PRs and issues target the fork
 GitHub defaults a fork's PRs to the parent. Always `gh repo set-default Adityashandilya555/retail_expansion_platform` and `--repo Adityashandilya555/retail_expansion_platform`; in the web UI check the base repository before clicking "Create pull request".
