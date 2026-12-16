@@ -90,7 +90,7 @@ def test_flow_list_page_missing_names_the_flow_and_the_tool() -> None:
     assert gap.severity == "error"
     assert gap.path == "flows[0]"
     assert "store_launch" in gap.message
-    assert "add_object_views" in gap.tool and "set_page" in gap.tool
+    assert gap.tool == "add_object_views"
 
 
 def test_flow_list_page_without_a_nav_item_is_an_error(full: dict[str, Any]) -> None:
@@ -98,7 +98,7 @@ def test_flow_list_page_without_a_nav_item_is_an_error(full: dict[str, Any]) -> 
     (gap,) = gaps(full, "flow_list_page")
     assert gap.severity == "error"
     assert "'list'" in gap.message and "nav" in gap.message
-    assert "add_nav_item" in gap.tool
+    assert gap.tool == "add_object_views"
 
 
 def test_a_case_table_without_a_flow_lists_the_first_flow(full: dict[str, Any]) -> None:
