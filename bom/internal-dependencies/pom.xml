@@ -341,12 +341,13 @@
         <artifactId>httpcore5</artifactId>
         <version>${version.httpcore5}</version>
       </dependency>
-      <!-- Keep HTTP/2 aligned with httpcore5; Spring Boot otherwise manages
-        the vulnerable 5.3.x line (CVE-2026-54428, fixed in 5.4.3). -->
+      <!-- Keep HTTP/2 managed here; Spring Boot otherwise manages the vulnerable
+        5.3.x line (CVE-2026-54428, fixed in 5.4.3). Its own property, as WildFly's
+        module uses it (distro/wildfly/modules/pom.xml). -->
       <dependency>
         <groupId>org.apache.httpcomponents.core5</groupId>
         <artifactId>httpcore5-h2</artifactId>
-        <version>${version.httpcore5}</version>
+        <version>${version.httpcore5-h2}</version>
       </dependency>
       <dependency>
         <groupId>org.glassfish.jaxb</groupId>

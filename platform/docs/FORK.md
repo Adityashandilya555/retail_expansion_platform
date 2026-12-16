@@ -57,7 +57,7 @@ After a sync, re-check that the disabled workflows are still disabled (new upstr
 | `4c37026cd9` | security: task access checked on the singular attachment and comment REST endpoints | the API calls Operaton over REST |
 | `a2dd74d031` | security: Cockpit plugin queries honour `disabledPermissions` | webapps (not started with `--rest`) |
 | `1f78e49112` | security: first-run setup closes once any administrator exists | webapps (not started with `--rest`) |
-| `aa8352060d` (#3859) | security: pins `httpcore5-h2` (CVE-2026-54428) and `jakarta.mail` 2.0.2 (CVE-2025-7962) | dependency management |
+| `aa8352060d` (#3859) | security: pins `httpcore5-h2` (CVE-2026-54428; kept on our own `version.httpcore5-h2`, 5.4.4, which the 2.1 patch predates) and `jakarta.mail` 2.0.2 (CVE-2025-7962) | dependency management |
 
 Left out on purpose: the other ~380 commits since the branch point (dependency bumps, mostly the webapps' frontends; CI, docs, tests, webapps features) and `07dd508852`, needed only with MyBatis 3.6.0. Engine patch upgrades on `release/2.2.x` since `v2.2.2` (PostgreSQL driver, Netty, MyBatis, Groovy) reach production by moving the image to `2.2.3` once it is released (#67), not by cherry-picks.
 
