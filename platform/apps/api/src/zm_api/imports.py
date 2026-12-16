@@ -149,6 +149,11 @@ class ImportSummary(BaseModel):
     created_at: datetime
 
 
+class PastImport(ImportSummary):
+    by: str | None = None
+    """Who ran it: their name, else their email (issue 346)."""
+
+
 class RowPlan(BaseModel):
     row: int
     """The row's number in the sheet (the header is row 1)."""
@@ -356,6 +361,9 @@ def plan_cases(
             if key not in defs:
                 p.plan.errors.append(f"{header}: no field {key}")
                 continue
+            if defs[key].get("type") not in FIELD_TYPES:
+                p.plan.errors.append(f"{header}: {key} can't be imported from a sheet")
+                continue
             value, problem = _value(defs[key], row.get(header))
             if problem:
                 p.plan.errors.append(f"{header}: {problem}")
@@ -397,17 +405,48 @@ def plan_cases(
     return out
 
 
+def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]) -> None:
+    """Each row's formula fields computed from its mapped values, as a step submit computes them
+    (`tasks.with_computed`), so they are stored and sent to the engine and a rule reading one
+    holds (issue 346). A formula is the field's, so every form that has it computes it alike. A
+    computed field is never taken from the sheet, as a submit never takes one sent for it."""
+    computed = {
+        k
+        for f in forms.values()
+        for k, x in f["schema"].get("properties", {}).items()
+        if x.get("x-zm-formula") or x.get("x-zm-type") == "computed"
+    }
+    computing = [
+        f
+        for f in forms.values()
+        if any(x.get("x-zm-formula") for x in f["schema"].get("properties", {}).values())
+    ]
+    for p in planned:
+        p.values = {k: v for k, v in p.values.items() if k not in computed}
+        for form in computing:
+            got = tasks.with_computed(form, p.values)
+            p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
+
+
+SHOWN_REFS = 10
+"""Rows a rule warning names before "and N more"."""
+
+
 def rule_warnings(
     planned: list[Planned], rule_fields: Iterable[str], labels: Mapping[str, str]
 ) -> list[str]:
-    """ "12 rows lack Monthly rent, which a rule uses": a rule over a blank value won't hold."""
+    """ "OLD-003, OLD-005 lack Monthly rent, which a rule uses": a rule over a blank value won't
+    hold, so the rows are named (up to 10, then "and N more") and the sheet can be fixed."""
     ready = [p for p in planned if p.plan.action == "import"]
     out = []
     for f in sorted(set(rule_fields)):
-        lacking = sum(1 for p in ready if f not in p.values)
+        lacking = [p.plan.ref or f"row {p.plan.row}" for p in ready if f not in p.values]
         if lacking:
-            rows = "1 row lacks" if lacking == 1 else f"{lacking} rows lack"
-            out.append(f"{rows} {labels.get(f, f)}, which a rule uses")
+            named = ", ".join(lacking[:SHOWN_REFS])
+            if len(lacking) > SHOWN_REFS:
+                named += f" and {len(lacking) - SHOWN_REFS} more"
+            verb = "lacks" if len(lacking) == 1 else "lack"
+            out.append(f"{named} {verb} {labels.get(f, f)}, which a rule uses")
     return out
 
 
@@ -633,15 +672,17 @@ def _targets(release: ReleaseRow, kind: Kind, target: str | None) -> list[Import
 
 
 async def plan(
-    conn: AsyncConnection, batch: Batch, mapping: ImportMapping
+    conn: AsyncConnection, batch: Batch, mapping: ImportMapping, rows: slice = slice(None)
 ) -> tuple[list[Planned], list[str], ReleaseRow]:
-    """The batch's rows planned with `mapping`, the dry run's warnings, and the release."""
+    """The batch's rows planned with `mapping`, the dry run's warnings, and the release. `rows`:
+    the rows that get their formula fields computed (a run computes only the rows it imports)."""
     release = await _release(conn)
     existing = await _existing(conn, batch.kind, batch.target)
     wf = release.workflow
     warnings: list[str] = []
     if batch.kind == "cases":
         planned = plan_cases(wf, str(batch.target), mapping, batch.headers, batch.rows, existing)
+        with_formulas(release.forms, planned[rows])
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
@@ -800,10 +841,12 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     """Import the next BATCH rows."""
     if batch.mapping is None:
         raise Conflict("Run a dry run first")
-    async with ctx.db.connect() as conn:
-        planned, _, release = await plan(conn, batch, ImportMapping(**batch.mapping))
-        importer = await tasks.person(conn, uid)
     upto = min(batch.position + BATCH, batch.total)
+    async with ctx.db.connect() as conn:
+        planned, _, release = await plan(
+            conn, batch, ImportMapping(**batch.mapping), slice(batch.position, upto)
+        )
+        importer = await tasks.person(conn, uid)
     imported = skipped = failed = 0
     errors: list[str] = []
     for p in planned[batch.position : upto]:
@@ -878,9 +921,15 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     )
 
 
-async def undo(ctx: ClientContext, batch: Batch) -> int:
-    """Remove a sites import's cases, their values, files and process instances; a list import's
-    rows are deactivated (a case may have picked one). 409 once a case has had work."""
+WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignments")
+"""Tables whose rows on a case mean someone worked on it: undo refuses then (deleting the case
+would delete them too)."""
+
+
+async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
+    """Remove a sites import's cases, their values and process instances; a list import's rows are
+    deactivated (a case may have picked one). 409 once a case has had work: a step done, a comment,
+    a correction, a file, a reassignment or a link."""
     if batch.kind == "people":
         raise Conflict("People can't be un-invited in a batch: deactivate them on the People page")
     if batch.status == "undone":
@@ -894,7 +943,7 @@ async def undo(ctx: ClientContext, batch: Batch) -> int:
                 ),
                 {"i": batch.id},
             )
-            await _undone(conn, batch.id)
+            await _undone(conn, batch.id, uid)
         return gone.rowcount
     async with ctx.db.connect() as conn:
         cases = (
@@ -905,7 +954,13 @@ async def undo(ctx: ClientContext, batch: Batch) -> int:
         ).all()
         worked = (
             await conn.execute(
-                text("select count(distinct case_id) from app.submissions where case_id = any(:c)"),
+                text(
+                    "select count(distinct case_id) from ("
+                    + " union all ".join(f"select case_id from app.{t}" for t in WORK)
+                    + " union all select parent_case_id from app.case_links"
+                    " union all select child_case_id from app.case_links"
+                    ") w(case_id) where case_id = any(:c)"
+                ),
                 {"c": [c.id for c in cases]},
             )
         ).scalar_one()
@@ -915,14 +970,17 @@ async def undo(ctx: ClientContext, batch: Batch) -> int:
         await _remove_instance(ctx, c.process_instance_id)
     async with ctx.db.begin() as conn:
         await conn.execute(text("delete from app.cases where import_id = :i"), {"i": batch.id})
-        await _undone(conn, batch.id)
+        await _undone(conn, batch.id, uid)
     return len(cases)
 
 
-async def _undone(conn: AsyncConnection, import_id: UUID) -> None:
+async def _undone(conn: AsyncConnection, import_id: UUID, uid: UUID) -> None:
     await conn.execute(
-        text("update app.imports set status = 'undone', finished_at = now() where id = :i"),
-        {"i": import_id},
+        text(
+            "update app.imports set status = 'undone', finished_at = now(), undone_by = :u,"
+            " undone_at = now() where id = :i"
+        ),
+        {"i": import_id, "u": uid},
     )
 
 
@@ -975,16 +1033,18 @@ def _kept(saved: Mapping[str, Any], headers: list[str]) -> ImportMapping:
 
 
 @routes.get("")
-async def list_imports(ctx: ClientCtx) -> list[ImportSummary]:
-    """The 50 latest imports."""
+async def list_imports(ctx: ClientCtx) -> list[PastImport]:
+    """The 50 latest imports, with who ran each: the Import page lists them with Undo."""
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
-                "select id, kind, target, file_name, status, total, imported, skipped, failed,"
-                " created_at from app.imports order by created_at desc limit 50"
+                "select i.id, i.kind, i.target, i.file_name, i.status, i.total, i.imported,"
+                " i.skipped, i.failed, i.created_at, coalesce(nullif(u.name, ''), u.email) as by"
+                " from app.imports i left join app.users u on u.id = i.created_by"
+                " order by i.created_at desc limit 50"
             )
         )
-        return [ImportSummary(**r) for r in rows.mappings()]
+        return [PastImport(**r) for r in rows.mappings()]
 
 
 @routes.post("", status_code=201)
@@ -1077,19 +1137,25 @@ async def dry_run(import_id: UUID, body: ImportMapping, ctx: ClientCtx, uid: Use
     return summary(planned, warnings)
 
 
+async def _hold(conn: AsyncConnection, import_id: UUID, busy: str) -> None:
+    """The import's lock, held until `conn`'s transaction ends: a batch running and an undo never
+    overlap (an undo meanwhile would be overwritten by the batch, and its new rows would stay)."""
+    free = (
+        await conn.execute(
+            text("select pg_try_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"zm_import:{import_id}"},
+        )
+    ).scalar_one()
+    if not free:
+        raise Conflict(busy)
+
+
 @routes.post("/{import_id}/run")
 async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
     """Import the next rows (20) with the last dry run's mapping; call again until `done`. A row
     imported before is skipped, a refused one counted as failed with its reason."""
     async with ctx.db.begin() as lock:
-        free = (
-            await lock.execute(
-                text("select pg_try_advisory_xact_lock(hashtext(:k))"),
-                {"k": f"zm_import:{import_id}"},
-            )
-        ).scalar_one()
-        if not free:
-            raise Conflict("This import is running in another tab")
+        await _hold(lock, import_id, "This import is running in another tab")
         batch = await _batch(lock, import_id)
         if batch.status in ("done", "undone"):
             raise Conflict("This import has run")
@@ -1097,8 +1163,11 @@ async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
 
 
 @routes.post("/{import_id}/undo")
-async def undo_import(import_id: UUID, ctx: ClientCtx) -> lists.Count:
-    """Remove what the import made, while nothing has been done on it since."""
-    async with ctx.db.connect() as conn:
-        batch = await _batch(conn, import_id)
-    return lists.Count(count=await undo(ctx, batch))
+async def undo_import(import_id: UUID, ctx: ClientCtx, uid: UserId) -> lists.Count:
+    """Remove what the import made, while nothing has been done on it since; who undid it and
+    when are kept on the import. Refused while a batch of it is importing; the next batch then
+    finds it undone and stops."""
+    async with ctx.db.begin() as lock:
+        await _hold(lock, import_id, "This import is importing rows: undo it once they're in")
+        batch = await _batch(lock, import_id)
+        return lists.Count(count=await undo(ctx, batch, uid))

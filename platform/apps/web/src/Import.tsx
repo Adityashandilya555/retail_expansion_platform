@@ -3,10 +3,10 @@
 // Upload → map columns (and, for sites, each status to a stage) → dry run, which writes nothing → import, in batches
 // with progress → summary, with undo while nothing has been done on the sites since. The API reads the sheet; this
 // page only sends the file, so no spreadsheet parser is loaded here.
-import { Alert, Button, Checkbox, FileInput, Group, Select, Stack, Table, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { Alert, Button, Checkbox, FileInput, Group, Modal, Select, Stack, Table, Text } from "@mantine/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { notifyError, PageHeader } from "@zm/ui";
+import { notifyError, PageHeader, timeText, TONE_COLORS } from "@zm/ui";
 import { Upload } from "lucide-react";
 import { useState } from "react";
 import { must } from "./People";
@@ -17,6 +17,8 @@ type ImportMapping = components["schemas"]["ImportMapping"];
 type DryRunOut = components["schemas"]["DryRunOut"];
 type ProgressOut = components["schemas"]["ProgressOut"];
 type StatusMap = components["schemas"]["StatusMap"];
+type PastImport = components["schemas"]["PastImport"];
+type RowPlan = DryRunOut["rows"][number];
 type Kind = ImportOut["kind"];
 
 const SKIP = "";
@@ -193,10 +195,19 @@ function Mapping({ found, mapping, onChange }: { found: ImportOut; mapping: Impo
   );
 }
 
-function DryRun({ dry }: { dry: DryRunOut }) {
+/** Where the rows to import will land (issue 346): "5 in a stage · 2 completed · 1 closed", so an import that would
+ * close every site shows before it runs. */
+export function outcomeCounts(rows: RowPlan[]): string {
+  const ready = rows.filter((r) => r.action === "import");
+  const count = (o: RowPlan["outcome"]) => ready.filter((r) => r.outcome === o).length;
+  return `${count("open")} in a stage · ${count("completed")} completed · ${count("closed")} closed`;
+}
+
+function DryRun({ dry, sites }: { dry: DryRunOut; sites: boolean }) {
   return (
     <Stack gap="xs">
       <Text>{`${dry.ready} to import, ${dry.skipped} imported before, ${dry.refused} refused.`}</Text>
+      {sites && <Text fw={600}>{outcomeCounts(dry.rows)}</Text>}
       {dry.warnings.map((w) => (
         <Alert key={w} color="yellow">
           {w}
@@ -226,6 +237,111 @@ function DryRun({ dry }: { dry: DryRunOut }) {
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
+    </Stack>
+  );
+}
+
+/** What an import brought in, as the page names it: "Sites", "People", "List: cities". */
+function whatOf(ui: AppUi | null, i: PastImport): string {
+  if (i.kind === "people") return "People";
+  if (i.kind === "list") return `List: ${i.target ?? ""}`;
+  const flow = ui?.flows.find((f) => f.key === i.target);
+  return flow ? `${flow.case_label}s` : (i.target ?? "");
+}
+
+/** The latest imports (issue 346), each with Undo for a sites or list import that ran or was cut off midway, after a
+ * confirmation: Undo is refused by the API once a site has had work, or for people, and that refusal is shown as it
+ * says it. */
+function PastImports({ ui }: { ui: AppUi | null }) {
+  const queryClient = useQueryClient();
+  const past = useQuery({ queryKey: ["admin", "imports"], queryFn: () => must(api.GET("/app/admin/imports")) });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [asking, setAsking] = useState<PastImport | null>(null);
+  if (past.isError) {
+    return (
+      <Alert color={TONE_COLORS.error} title="Couldn't load past imports">
+        <Button variant="default" size="xs" onClick={() => void past.refetch()}>
+          Retry
+        </Button>
+      </Alert>
+    );
+  }
+  if (!past.data?.length) return null;
+
+  async function undo(id: string) {
+    setAsking(null);
+    setBusy(id);
+    try {
+      await must(api.POST("/app/admin/imports/{import_id}/undo", { params: { path: { import_id: id } } }));
+    } catch (e) {
+      notifyError(e instanceof Error ? e.message : "Couldn't undo the import.");
+    } finally {
+      setBusy(null);
+      await queryClient.invalidateQueries({ queryKey: ["admin", "imports"] });
+    }
+  }
+
+  return (
+    <Stack gap="xs">
+      <Text fw={600}>Past imports</Text>
+      <Table.ScrollContainer minWidth={640}>
+        <Table aria-label="Past imports">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>File</Table.Th>
+              <Table.Th>What</Table.Th>
+              <Table.Th>Rows</Table.Th>
+              <Table.Th>When</Table.Th>
+              <Table.Th>By</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {past.data.map((i) => (
+              <Table.Tr key={i.id}>
+                <Table.Td>{i.file_name}</Table.Td>
+                <Table.Td>{whatOf(ui, i)}</Table.Td>
+                <Table.Td>{`${i.imported} imported · ${i.skipped} skipped · ${i.failed} failed`}</Table.Td>
+                <Table.Td>{timeText(i.created_at)}</Table.Td>
+                <Table.Td>{i.by ?? ""}</Table.Td>
+                <Table.Td>
+                  {i.status === "undone" ? (
+                    <Text size="sm" c="dimmed">
+                      Undone
+                    </Text>
+                  ) : (
+                    (i.status === "done" || i.status === "running") &&
+                    i.kind !== "people" && (
+                      <Button variant="default" size="xs" loading={busy === i.id} onClick={() => setAsking(i)} aria-label={`Undo ${i.file_name}`}>
+                        Undo
+                      </Button>
+                    )
+                  )}
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+      <Modal opened={asking !== null} onClose={() => setAsking(null)} title={`Undo ${asking?.file_name ?? ""}?`}>
+        {asking && (
+          <Stack>
+            <Text size="sm">
+              {asking.kind === "list"
+                ? `Its ${asking.imported} rows are taken off the list.`
+                : `Its ${asking.imported} ${whatOf(ui, asking).toLowerCase()} are deleted with their values. Nothing is undone if any of them has had work since.`}
+            </Text>
+            <Group justify="flex-end">
+              <Button variant="default" onClick={() => setAsking(null)}>
+                Cancel
+              </Button>
+              <Button color={TONE_COLORS.error} onClick={() => void undo(asking.id)}>
+                Undo import
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </Stack>
   );
 }
@@ -288,13 +404,16 @@ export function Import({ ui }: { ui: AppUi | null }) {
         actions={found && <Button variant="default" onClick={restart}>Start over</Button>}
       />
       {!found ? (
-        <PickFile
-          ui={ui}
-          onDone={(f) => {
-            setFound(f);
-            setMapping(f.mapping);
-          }}
-        />
+        <Stack gap="xl">
+          <PickFile
+            ui={ui}
+            onDone={(f) => {
+              setFound(f);
+              setMapping(f.mapping);
+            }}
+          />
+          <PastImports ui={ui} />
+        </Stack>
       ) : progress ? (
         <Stack gap="sm">
           <Text fw={600}>{progress.done ? "Done" : `Importing… ${Math.round((100 * progress.position) / Math.max(progress.total, 1))}%`}</Text>
@@ -334,7 +453,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
               </Button>
             )}
           </Group>
-          {dry && <DryRun dry={dry} />}
+          {dry && <DryRun dry={dry} sites={found.kind === "cases"} />}
         </Stack>
       )}
     </Stack>

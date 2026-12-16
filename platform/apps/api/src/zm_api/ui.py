@@ -61,10 +61,20 @@ class UiStage(BaseModel):
     """A Lucide icon name (S3-40); null: a generic icon."""
 
 
+class UiOption(BaseModel):
+    id: str
+    label: str
+
+
 class UiField(BaseModel):
     key: str
     label: str
     type: str
+    options: list[UiOption] | None = None
+    """select, multi_select: the fixed options, so a value reads as its label for anyone, not
+    only those who may start the flow (issue 346)."""
+    unit: str | None = None
+    """number, computed: what the value measures (issue 339)."""
 
 
 class UiStatus(BaseModel):
@@ -103,10 +113,19 @@ class AppUi(BaseModel):
 def form_fields(wf: WorkflowV1, form: str) -> list[UiField]:
     """A form's fields in form order."""
     return [
-        UiField(key=c.field, label=wf.fields[c.field].label, type=wf.fields[c.field].type)
+        UiField(
+            key=c.field,
+            label=f.label,
+            type=f.type,
+            options=None
+            if f.options is None
+            else [UiOption(id=o.id, label=o.label) for o in f.options],
+            unit=f.unit,
+        )
         for section in wf.forms[form].sections
         for row in section.rows
         for c in row
+        for f in [wf.fields[c.field]]
     ]
 
 

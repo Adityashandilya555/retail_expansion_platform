@@ -189,11 +189,70 @@ def test_rule_warnings_count_rows_lacking_a_rule_field() -> None:
         planned, ["monthly_rent", "carpet_area"], {"monthly_rent": "Rent"}
     )
     assert found == [
-        "3 rows lack carpet_area, which a rule uses",
-        "2 rows lack Rent, which a rule uses",
+        "S-01, S-02, S-03 lack carpet_area, which a rule uses",
+        "S-02, S-03 lack Rent, which a rule uses",
     ]
     one = imports.rule_warnings(planned[:2], ["monthly_rent"], {})
-    assert one == ["1 row lacks monthly_rent, which a rule uses"]
+    assert one == ["S-02 lacks monthly_rent, which a rule uses"]
+
+
+def test_rule_warnings_name_ten_rows_then_count_the_rest() -> None:
+    """Issue 346: the rows are named so the sheet can be fixed before the import."""
+    rows = [site(n, "Legal", Rent=None) for n in range(1, 14)]
+    planned = imports.plan_cases(matrix_retail(), "store_launch", MAPPING, HEADERS, rows, set())
+    (found,) = imports.rule_warnings(planned, ["monthly_rent"], {"monthly_rent": "Rent"})
+    named = ", ".join(f"S-{n:02}" for n in range(1, 11))
+    assert found == f"{named} and 3 more lack Rent, which a rule uses"
+
+
+RENT_PER_SQFT = {
+    "type": "object",
+    "properties": {
+        "monthly_rent": {"type": "number", "x-zm-type": "currency"},
+        "carpet_area": {"type": "number", "x-zm-type": "number"},
+        "rent_per_sqft": {
+            "type": "number",
+            "readOnly": True,
+            "x-zm-type": "computed",
+            "x-zm-formula": "monthly_rent / carpet_area",
+        },
+    },
+}
+
+
+def test_formula_fields_are_computed_from_the_mapped_values() -> None:
+    """Issue 346: a formula field is computed on import, as on a step submit, so a rule reading it
+    holds and no "lack" warning is given for it; a row lacking an input gets none and is named."""
+    mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Area": "carpet_area"}})
+    rows = [site(1, "Legal", Area="1000"), site(2, "Legal", Area="200"), site(3, "Legal")]
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", mapping, [*HEADERS, "Area"], rows, set()
+    )
+    forms = {"start:store_launch": {"schema": {"properties": {}}}, "x": {"schema": RENT_PER_SQFT}}
+    imports.with_formulas(forms, planned)
+    assert [p.values.get("rent_per_sqft") for p in planned] == [220, 1100, None]
+    assert imports.rule_warnings(
+        planned, ["rent_per_sqft"], {"rent_per_sqft": "Rent per sq ft"}
+    ) == ["S-03 lacks Rent per sq ft, which a rule uses"]
+
+
+def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
+    """Review of #346: a value mapped onto a computed field is replaced by its formula, and a column
+    mapped onto a field a sheet can't fill (computed, user, document) refuses the row."""
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", MAPPING, HEADERS, [site(1, "Legal")], set()
+    )
+    planned[0].values |= {"carpet_area": 1000, "rent_per_sqft": "1"}
+    forms = {"x": {"schema": RENT_PER_SQFT}}
+    imports.with_formulas(forms, planned)
+    assert planned[0].values["rent_per_sqft"] == 220
+    wf = matrix_retail()
+    wf["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Owner": "owner"}})
+    rows = [site(1, "Legal", Owner="anyone")]
+    (got,) = imports.plan_cases(wf, "store_launch", mapping, [*HEADERS, "Owner"], rows, set())
+    assert got.plan.action == "refuse"
+    assert "Owner: owner can't be imported from a sheet" in got.plan.errors
 
 
 def test_a_sites_sheet_is_mapped_by_its_headers() -> None:

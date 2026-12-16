@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -28,7 +29,7 @@ from zm_api.users import seed_users
 
 from .conftest import eventually
 from .test_cases_integration import LEGAL, USERS, World, engine_client, env_vars
-from .test_publish import INI, platform_sql, register, vault_sql
+from .test_publish import INI, VAULTS, platform_sql, register, vault_sql
 from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
 
@@ -53,6 +54,16 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def workflow() -> dict[str, Any]:
     doc = matrix_retail()
+    # issue 346: a formula field a rule reads; Finance's first step is skipped over 1,000 a sq ft
+    doc["fields"]["rent_per_sqft"] = {
+        "type": "computed",
+        "label": "Rent per sq ft",
+        "formula": "monthly_rent / carpet_area",
+    }
+    doc["forms"]["bd_site_details"]["sections"][0]["rows"].append([{"field": "rent_per_sqft"}])
+    finance = next(s for s in doc["flows"][0]["stages"] if s["key"] == "finance")
+    entry = next(t for t in finance["tasks"] if t.get("id") == "fin_ca_entry")
+    entry["skip_if"] = {"field": "rent_per_sqft", "op": "gt", "value": 1000}
     doc["lists"] = [
         {
             "key": "cities",
@@ -274,6 +285,40 @@ def test_an_unmapped_status_is_refused_by_name(world: World, imported: dict[str,
     assert dry["rows"][0]["errors"] == ["The status 'On hold' isn't mapped to a stage"]
 
 
+def test_a_formula_field_is_computed_on_import_and_its_rule_routes(
+    world: World, imported: dict[str, str]
+) -> None:
+    """Issue 346: Rent per sq ft (= Rent / Area) is computed from the sheet, stored with the
+    import's values and sent to the engine, so Finance's skip rule over it holds for R-1 only."""
+    headers = [*HEADERS, "Area"]
+    data = xlsx(
+        [
+            headers,
+            ["R-1", "R1", "Pune", "2,20,000", "LOI signed", None, None, 200],
+            ["R-2", "R2", "Pune", "2,20,000", "LOI signed", None, None, 1000],
+        ]
+    )
+    found = upload(world, "cases", FLOW, "rent.xlsx", data)
+    mapping = site_mapping(found)
+    mapping["columns"] = {**mapping["columns"], "Area": "carpet_area"}
+    dry = post(world, f"/app/admin/imports/{found['id']}/dry-run", mapping)
+    assert dry["ready"] == 2
+    assert not [w for w in dry["warnings"] if "Rent per sq ft" in w], dry["warnings"]
+    run_all(world, found["id"])
+    made = codes("R")
+    stored = vault_sql(
+        "pilot",
+        "select c.imported_ref, v.value, v.import_id::text from app.case_values v"
+        " join app.cases c on c.id = v.case_id"
+        " where v.field = 'rent_per_sqft' and c.imported_ref like 'R-%%'",
+    )
+    assert {ref: value for ref, value, _ in stored} == {"R-1": 1100, "R-2": 220}
+    assert {i for _, _, i in stored} == {found["id"]}  # so Undo removes them
+    high = eventually(lambda: open_keys(made["R-1"]), lambda k: "legal_dd_checklist" in k)
+    low = eventually(lambda: open_keys(made["R-2"]), lambda k: "fin_ca_entry" in k)
+    assert "fin_ca_entry" not in high and "fin_ca_entry" in low
+
+
 def test_an_untouched_batch_is_undone_and_a_worked_one_isnt(
     world: World, imported: dict[str, str]
 ) -> None:
@@ -306,6 +351,28 @@ def test_an_untouched_batch_is_undone_and_a_worked_one_isnt(
     # the big batch has had Legal's steps done since (the join test): it stays
     world.http.post(f"/app/admin/imports/{imported['import']}/undo", headers=world.auth("admin"))
     assert len(codes("S")) == 36
+
+
+def test_an_undo_waits_for_the_batch_importing(world: World) -> None:
+    """Review of #376: a batch holds the import's lock while it adds rows; an undo then is refused
+    rather than overwritten by the batch's status, and goes through once the batch is in."""
+    found = upload(
+        world,
+        "cases",
+        FLOW,
+        "w.xlsx",
+        xlsx([HEADERS, ["W-1", "W1", "Pune", 1, "Legal", None, None]]),
+    )
+    post(world, f"/app/admin/imports/{found['id']}/dry-run", site_mapping(found))
+    run_all(world, found["id"])
+    dsn = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with psycopg.connect(dsn, autocommit=True) as batch:  # a batch importing: it holds the lock
+        batch.execute("select pg_advisory_lock(hashtext(%s))", (f"zm_import:{found['id']}",))
+        refused = post(world, f"/app/admin/imports/{found['id']}/undo", status=409)
+        assert "importing" in refused["detail"]
+        assert len(codes("W")) == 1
+    assert post(world, f"/app/admin/imports/{found['id']}/undo")["count"] == 1
+    assert codes("W") == {}
 
 
 def test_people_are_invited_with_department_level_and_manager(world: World) -> None:
@@ -347,6 +414,7 @@ def test_list_rows_load_once_and_undo_deactivates_them(world: World) -> None:
     assert post(world, f"/app/admin/imports/{again['id']}/dry-run", mapping)["skipped"] == 2
     listed = world.http.get("/app/admin/imports", headers=world.auth("admin")).json()
     assert listed[0]["id"] == again["id"]
+    assert listed[0]["by"] == "Admin"  # issue 346: the Import page says who ran each
     assert post(world, f"/app/admin/imports/{found['id']}/undo")["count"] == 2
     [(active,)] = vault_sql("pilot", "select count(*) from app.list_rows where active")
     assert active == 0

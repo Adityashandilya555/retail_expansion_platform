@@ -408,7 +408,7 @@ export interface paths {
         };
         /**
          * List Imports
-         * @description The 50 latest imports.
+         * @description The 50 latest imports, with who ran each: the Import page lists them with Undo.
          */
         get: operations["list_imports_app_admin_imports_get"];
         put?: never;
@@ -494,7 +494,9 @@ export interface paths {
         put?: never;
         /**
          * Undo Import
-         * @description Remove what the import made, while nothing has been done on it since.
+         * @description Remove what the import made, while nothing has been done on it since; who undid it and
+         *     when are kept on the import. Refused while a batch of it is importing; the next batch then
+         *     finds it undone and stops.
          */
         post: operations["undo_import_app_admin_imports__import_id__undo_post"];
         delete?: never;
@@ -5109,38 +5111,6 @@ export interface components {
             /** Name */
             name: string;
         };
-        /** ImportSummary */
-        ImportSummary: {
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /** Failed */
-            failed: number;
-            /** File Name */
-            file_name: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Imported */
-            imported: number;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "cases" | "people" | "list";
-            /** Skipped */
-            skipped: number;
-            /** Status */
-            status: string;
-            /** Target */
-            target: string | null;
-            /** Total */
-            total: number;
-        };
         /** InviteAcceptIn */
         InviteAcceptIn: {
             /** Password */
@@ -5781,6 +5751,40 @@ export interface components {
              * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
              */
             visible_to?: string[] | null;
+        };
+        /** PastImport */
+        PastImport: {
+            /** By */
+            by?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Failed */
+            failed: number;
+            /** File Name */
+            file_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Imported */
+            imported: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cases" | "people" | "list";
+            /** Skipped */
+            skipped: number;
+            /** Status */
+            status: string;
+            /** Target */
+            target: string | null;
+            /** Total */
+            total: number;
         };
         /** PeopleOut */
         PeopleOut: {
@@ -7009,8 +7013,12 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /** Options */
+            options?: components["schemas"]["UiOption"][] | null;
             /** Type */
             type: string;
+            /** Unit */
+            unit?: string | null;
         };
         /** UiFlow */
         UiFlow: {
@@ -7037,6 +7045,13 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+        };
+        /** UiOption */
+        UiOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** UiRelease */
         UiRelease: {
@@ -7984,7 +7999,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ImportSummary"][];
+                    "application/json": components["schemas"]["PastImport"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
