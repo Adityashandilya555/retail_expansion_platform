@@ -236,6 +236,25 @@ def test_formula_fields_are_computed_from_the_mapped_values() -> None:
     ) == ["S-03 lacks Rent per sq ft, which a rule uses"]
 
 
+def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
+    """Review of #346: a value mapped onto a computed field is replaced by its formula, and a column
+    mapped onto a field a sheet can't fill (computed, user, document) refuses the row."""
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", MAPPING, HEADERS, [site(1, "Legal")], set()
+    )
+    planned[0].values |= {"carpet_area": 1000, "rent_per_sqft": "1"}
+    forms = {"x": {"schema": RENT_PER_SQFT}}
+    imports.with_formulas(forms, planned)
+    assert planned[0].values["rent_per_sqft"] == 220
+    wf = matrix_retail()
+    wf["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Owner": "owner"}})
+    rows = [site(1, "Legal", Owner="anyone")]
+    (got,) = imports.plan_cases(wf, "store_launch", mapping, [*HEADERS, "Owner"], rows, set())
+    assert got.plan.action == "refuse"
+    assert "Owner: owner can't be imported from a sheet" in got.plan.errors
+
+
 def test_a_sites_sheet_is_mapped_by_its_headers() -> None:
     found = imports.suggest_cases(
         matrix_retail(), ["Site ID", "Site name", "City", "Status", "LOI signed on"]

@@ -11306,7 +11306,7 @@
     },
     "/app/admin/imports/{import_id}/undo": {
       "post": {
-        "description": "Remove what the import made, while nothing has been done on it since.",
+        "description": "Remove what the import made, while nothing has been done on it since; who undid it and\nwhen are kept on the import.",
         "operationId": "undo_import_app_admin_imports__import_id__undo_post",
         "parameters": [
           {

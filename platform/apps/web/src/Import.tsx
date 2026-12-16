@@ -3,10 +3,10 @@
 // Upload → map columns (and, for sites, each status to a stage) → dry run, which writes nothing → import, in batches
 // with progress → summary, with undo while nothing has been done on the sites since. The API reads the sheet; this
 // page only sends the file, so no spreadsheet parser is loaded here.
-import { Alert, Button, Checkbox, FileInput, Group, Select, Stack, Table, Text } from "@mantine/core";
+import { Alert, Button, Checkbox, FileInput, Group, Modal, Select, Stack, Table, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { notifyError, PageHeader, timeText } from "@zm/ui";
+import { notifyError, PageHeader, timeText, TONE_COLORS } from "@zm/ui";
 import { Upload } from "lucide-react";
 import { useState } from "react";
 import { must } from "./People";
@@ -249,15 +249,27 @@ function whatOf(ui: AppUi | null, i: PastImport): string {
   return flow ? `${flow.case_label}s` : (i.target ?? "");
 }
 
-/** The latest imports (issue 346), each with Undo for a sites or list import that ran: Undo is refused by the API
- * once a site has had a step done, or for people, and that refusal is shown as it says it. */
+/** The latest imports (issue 346), each with Undo for a sites or list import that ran or was cut off midway, after a
+ * confirmation: Undo is refused by the API once a site has had work, or for people, and that refusal is shown as it
+ * says it. */
 function PastImports({ ui }: { ui: AppUi | null }) {
   const queryClient = useQueryClient();
   const past = useQuery({ queryKey: ["admin", "imports"], queryFn: () => must(api.GET("/app/admin/imports")) });
   const [busy, setBusy] = useState<string | null>(null);
+  const [asking, setAsking] = useState<PastImport | null>(null);
+  if (past.isError) {
+    return (
+      <Alert color={TONE_COLORS.error} title="Couldn't load past imports">
+        <Button variant="default" size="xs" onClick={() => void past.refetch()}>
+          Retry
+        </Button>
+      </Alert>
+    );
+  }
   if (!past.data?.length) return null;
 
   async function undo(id: string) {
+    setAsking(null);
     setBusy(id);
     try {
       await must(api.POST("/app/admin/imports/{import_id}/undo", { params: { path: { import_id: id } } }));
@@ -298,9 +310,9 @@ function PastImports({ ui }: { ui: AppUi | null }) {
                       Undone
                     </Text>
                   ) : (
-                    i.status === "done" &&
+                    (i.status === "done" || i.status === "running") &&
                     i.kind !== "people" && (
-                      <Button variant="default" size="xs" loading={busy === i.id} onClick={() => void undo(i.id)} aria-label={`Undo ${i.file_name}`}>
+                      <Button variant="default" size="xs" loading={busy === i.id} onClick={() => setAsking(i)} aria-label={`Undo ${i.file_name}`}>
                         Undo
                       </Button>
                     )
@@ -311,6 +323,25 @@ function PastImports({ ui }: { ui: AppUi | null }) {
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
+      <Modal opened={asking !== null} onClose={() => setAsking(null)} title={`Undo ${asking?.file_name ?? ""}?`}>
+        {asking && (
+          <Stack>
+            <Text size="sm">
+              {asking.kind === "list"
+                ? `Its ${asking.imported} rows are taken off the list.`
+                : `Its ${asking.imported} ${whatOf(ui, asking).toLowerCase()} are deleted with their values. Nothing is undone if any of them has had work since.`}
+            </Text>
+            <Group justify="flex-end">
+              <Button variant="default" onClick={() => setAsking(null)}>
+                Cancel
+              </Button>
+              <Button color={TONE_COLORS.error} onClick={() => void undo(asking.id)}>
+                Undo import
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </Stack>
   );
 }
