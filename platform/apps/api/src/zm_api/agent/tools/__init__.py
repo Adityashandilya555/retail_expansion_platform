@@ -3463,23 +3463,42 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         at = max((i + 1 for i, n in enumerate(nav) if n["page"] in plain), default=len(nav))
         item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
         patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
-    if not any(p.get("layout") == "case" and p.get("flow") == flow_key for p in pages):
+    header: Doc = {"fields": others[:2]}
+    if title is not None:
+        header = {"title_field": title, **header}
+    regions: Doc = {
+        "header": [{"block": "case_header", "props": header}],
+        "overview": [{"block": "case_fields"}],
+        "tasks": [{"block": "case_tasks"}],
+    }
+    # the page the app opens for the flow: its first case page (Shell's casePageFor)
+    at = next(
+        (i for i, p in enumerate(pages) if p.get("layout") == "case" and p.get("flow") == flow_key),
+        None,
+    )
+    if at is None:
         key = _free_key(doc, noun, f"{flow_key}_case", adding=added)
-        header: Doc = {"fields": others[:2]}
-        if title is not None:
-            header = {"title_field": title, **header}
-        page = {
-            "key": key,
-            "layout": "case",
-            "flow": flow_key,
-            "regions": {
-                "header": [{"block": "case_header", "props": header}],
-                "overview": [{"block": "case_fields"}],
-                "tasks": [{"block": "case_tasks"}],
-            },
-        }
+        page = {"key": key, "layout": "case", "flow": flow_key, "regions": regions}
         patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+    elif not _has_case_header(pages[at]):
+        # an empty case page drew a blank screen (issue 350 comment): fill it, or put the header
+        # above the blocks it has
+        placed = pages[at].get("regions") or {}
+        if not any(placed.values()):
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions"), "value": regions}
+            )
+        else:
+            top = [*regions["header"], *(placed.get("header") or [])]
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
+            )
     return patch
+
+
+def _has_case_header(page: Doc) -> bool:
+    header = (page.get("regions") or {}).get("header") or []
+    return any(isinstance(b, dict) and b.get("block") == "case_header" for b in header)
 
 
 def with_object_views(doc: Doc, patch: Patch) -> Patch:

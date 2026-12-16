@@ -4866,3 +4866,30 @@ def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNa
     assert all(g["severity"] == "warning" for g in proof["gaps"])
     assert steps["phase"] is None
     assert {s["id"] for s in steps["scripts"]} == unproved_ids
+
+
+def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 350 comment: a case page with no block drew a blank screen. add_object_views used to
+    skip any flow with a case page; now it fills an empty one, and puts case_header above the
+    blocks of one that has others but no header. Coverage then has no flow_case_page gap."""
+    pages = held.doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p["layout"] == "case")
+    pages[at]["regions"] = {"header": [], "tasks": []}
+    assert "flow_case_page" in page_errors(held.doc)
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    filled = held.doc["apps"]["pages"][at]
+    assert [b["block"] for r in filled["regions"].values() for b in r] == [
+        "case_header", "case_fields", "case_tasks",
+    ]  # fmt: skip
+    assert "flow_case_page" not in page_errors(held.doc)
+    # a page with blocks but no header keeps them, under a new case_header
+    filled["regions"] = {"header": [], "tasks": [{"block": "case_tasks"}]}
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    regions = held.doc["apps"]["pages"][at]["regions"]
+    assert [b["block"] for b in regions["header"]] == ["case_header"]
+    assert regions["tasks"] == [{"block": "case_tasks"}]
+    assert "flow_case_page" not in page_errors(held.doc)
+    again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert again["summary"] == "Nothing changed"
