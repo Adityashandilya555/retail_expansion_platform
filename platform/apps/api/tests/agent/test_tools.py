@@ -4601,3 +4601,20 @@ def test_add_department_page_refuses_a_department_without_stages(held: SimpleNam
     )
     result = call(held, "add_department_page", sent("add_department_page", {"key": "audit"}))
     assert result["ok"] is False and "owns no stage" in result["summary"]
+
+
+def test_the_list_and_case_pages_object_views_adds_never_share_a_key(held: SimpleNamespace) -> None:
+    """#371 review: flow `vendor`, case label "Vendor list", a page `vendor_lists` already there:
+    the list page falls back to `vendor_list`, which the case page wanted too."""
+    from zm_api.agent.tools import object_views
+
+    doc = held.doc
+    old = doc["flows"][0]["key"]
+    doc["flows"][0] |= {"key": "vendor", "case_label": "Vendor list"}
+    pages = [p for p in doc["apps"]["pages"] if p.get("flow") != old and p["key"] != "sites"]
+    pages.append({"key": "vendor_lists", "layout": "standard", "regions": {"main": []}})
+    doc["apps"]["pages"] = pages
+    added = [
+        op["value"]["key"] for op in object_views(doc, "vendor") if op["path"] == "/apps/pages/-"
+    ]
+    assert added == ["vendor_list", "vendor_case"]  # before the fix: vendor_list twice

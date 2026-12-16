@@ -20,7 +20,7 @@ import copy
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
@@ -3334,9 +3334,10 @@ def _start_fields(doc: Doc, flow: Doc) -> list[str]:
     return [i for i in dict.fromkeys(ids) if fields.get(i, {}).get("type") in SHORT_TYPES]
 
 
-def _free_key(doc: Doc, *wanted: str) -> str:
-    """The first of `wanted` that is a page key the draft doesn't have (the last one numbered)."""
-    taken = {p["key"] for p in doc.get("apps", {}).get("pages", [])}
+def _free_key(doc: Doc, *wanted: str, adding: Collection[str] = ()) -> str:
+    """The first of `wanted` that is a page key the draft doesn't have, nor `adding` (keys the
+    same patch adds before it); the last one numbered."""
+    taken = {p["key"] for p in doc.get("apps", {}).get("pages", [])} | set(adding)
     ok = [w for w in wanted if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", w)]
     for w in ok:
         if w not in taken:
@@ -3381,9 +3382,11 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
     plural = flow.get("case_label", flow_key).strip()
     plural = plural if plural.endswith("s") else f"{plural}s"
     patch: Patch = []
+    added: list[str] = []  # page keys this patch adds, so a later one can't take them (#371 review)
     lists = _list_pages(doc, flow_key)
     if not lists:
         key = _free_key(doc, f"{noun}s", f"{flow_key}_list")
+        added.append(key)
         table: Doc = {
             "flow": flow_key,
             "columns": ["code", title or "title", *others[:1], "stage", "status", "open_tasks"],
@@ -3403,7 +3406,7 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
         patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
     if not any(p.get("layout") == "case" and p.get("flow") == flow_key for p in pages):
-        key = _free_key(doc, noun, f"{flow_key}_case")
+        key = _free_key(doc, noun, f"{flow_key}_case", adding=added)
         header: Doc = {"fields": others[:2]}
         if title is not None:
             header = {"title_field": title, **header}
