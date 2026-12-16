@@ -1623,9 +1623,13 @@ test("issue 346: Import lists past imports with Undo; a refusal shows the API's 
   expect(within(past).getByText("8 imported · 0 skipped · 0 failed")).toBeDefined();
   expect(within(past).queryByRole("button", { name: "Undo people.xlsx" })).toBeNull(); // people: deactivate instead
   await user.click(within(past).getByRole("button", { name: "Undo worked.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Undo import" }));
   expect(await screen.findByText("2 of its cases have had steps done since: it can't be undone")).toBeDefined();
   expect(within(past).getByRole("button", { name: "Undo worked.xlsx" })).toBeDefined();
   await user.click(within(past).getByRole("button", { name: "Undo 4-sites-import.csv" }));
+  const asked = await screen.findByRole("dialog", { name: "Undo 4-sites-import.csv?" });
+  expect(within(asked).getByText(/Its 8 sites are deleted/)).toBeDefined();
+  await user.click(within(asked).getByRole("button", { name: "Undo import" }));
   expect(await within(past).findByText("Undone")).toBeDefined();
   expect(seen.filter((r) => r.method === "POST").map((r) => new URL(r.url).pathname)).toEqual(["/app/admin/imports/imp-8/undo", "/app/admin/imports/imp-9/undo"]);
 });
@@ -1779,7 +1783,14 @@ test("#356: a value that isn't an option shows matched to its likely option, and
   await user.click(screen.getByRole("button", { name: "Next" })); // the dry run
   await screen.findByText("1 to import, 0 imported before, 1 refused.");
   const dry = (await bodies(seen, "POST")).at(-1) as { values: Record<string, Record<string, string | null>> };
-  expect(dry.values).toEqual({ city: { Bangalore: "bengaluru" } });
+  expect(dry.values).toEqual({ city: { Bangalore: "bengaluru", Mumbai: "mumbai" } }); // an exact label match too
+});
+
+test("#356 review: an exact match that isn't the option's id is sent, so the level shown is the level imported", async () => {
+  const { withSuggestions } = await import("./Import");
+  const m = { columns: { Level: "level" }, dates: {}, statuses: {}, values: {} };
+  const level = { column: "Level", field: "level", label: "Level", options: [{ id: "1", label: "Level 1" }], values: [{ value: "Level 1", rows: 2, suggested: "1", exact: true }, { value: "1", rows: 1, suggested: "1", exact: true }] };
+  expect(withSuggestions(m, [level]).values).toEqual({ level: { "Level 1": "1" } });
 });
 
 test("#356: a column feeds one field; picking it for another moves it", async () => {

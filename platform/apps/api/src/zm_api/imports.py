@@ -23,11 +23,13 @@ import base64
 import binascii
 import io
 import logging
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -307,13 +309,16 @@ def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> li
 
 def start_required(release: ReleaseRow, flow_key: str) -> list[str]:
     """The fields the flow's start form requires that a sheet can fill (issue 355): a required
-    lookup or document can't come from a sheet, so it never refuses a row."""
-    form = release.forms.get(f"start:{flow_key}") or {}
+    lookup or document can't come from a sheet, so it never refuses a row, and nor does one shown
+    only when a rule holds (`visible_if`), which the form doesn't require while it's hidden."""
+    schema = (release.forms.get(f"start:{flow_key}") or {}).get("schema", {})
+    props = schema.get("properties", {})
     fields = release.workflow.get("fields", {})
     return [
         k
-        for k in form.get("schema", {}).get("required", [])
+        for k in schema.get("required", [])
         if fields.get(k, {}).get("type") in FIELD_TYPES
+        and "x-zm-visible-if" not in props.get(k, {})
     ]
 
 
@@ -341,6 +346,17 @@ DONE = " done"
 """A template sheet's stage date column: "<stage name> done" (issue 355)."""
 
 
+def done_headers(stages: list[Mapping[str, Any]]) -> dict[str, str]:
+    """Each stage's "<name> done" column; a name two stages share gets the stage's key too."""
+    names = Counter(s["name"].lower() for s in stages)
+    return {
+        s["key"]: f"{s['name']} ({s['key']}){DONE}"
+        if names[s["name"].lower()] > 1
+        else f"{s['name']}{DONE}"
+        for s in stages
+    }
+
+
 def suggest_cases(
     workflow: Mapping[str, Any], headers: list[str], flow_key: str | None = None
 ) -> ImportMapping:
@@ -350,8 +366,8 @@ def suggest_cases(
     id_column = _guess(headers, ["id", "site id", "code", "ref", "reference"])
     status_column = _guess(headers, ["status", "stage", "state"])
     by_name = {
-        f"{s['name']}{DONE}".lower(): s["key"]
-        for s in (flow_stages(workflow, flow_key) if flow_key else [])
+        h.lower(): k
+        for k, h in done_headers(flow_stages(workflow, flow_key) if flow_key else []).items()
     }
     dates = {by_name[h.lower()]: StageDates(ended=h) for h in headers if h.lower() in by_name}
     taken = {id_column, status_column} | {d.ended for d in dates.values()}
@@ -385,7 +401,11 @@ def _value(
     kind = f["type"]
     if kind == "select":
         if cell is not None and chosen and (text_ := sheets.as_text(cell)) in chosen:
-            return chosen[text_], None
+            picked = chosen[text_]  # None: "Leave empty"
+            ids = {o["id"] if isinstance(o, dict) else str(o) for o in f.get("options") or []}
+            if picked is None or not ids or picked in ids:
+                return picked, None
+            return None, f"{picked!r} is no longer an option of {f.get('label')}"
         found = _option(f, sheets.as_text(cell)) if cell is not None else None
         if cell is not None and found is None:
             return None, f"{sheets.as_text(cell)!r} isn't an option of {f.get('label')}"
@@ -458,6 +478,9 @@ def plan_cases(
             if key not in defs:
                 p.refuse("unknown_field", f"{header}: no field {key}")
                 continue
+            if defs[key].get("type") not in FIELD_TYPES:
+                p.plan.errors.append(f"{header}: {key} can't be imported from a sheet")
+                continue
             value, problem = _value(defs[key], row.get(header), mapping.values.get(key))
             if problem:
                 bad.add(key)
@@ -509,13 +532,21 @@ def plan_cases(
 def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]) -> None:
     """Each row's formula fields computed from its mapped values, as a step submit computes them
     (`tasks.with_computed`), so they are stored and sent to the engine and a rule reading one
-    holds (issue 346). A formula is the field's, so every form that has it computes it alike."""
+    holds (issue 346). A formula is the field's, so every form that has it computes it alike. A
+    computed field is never taken from the sheet, as a submit never takes one sent for it."""
+    computed = {
+        k
+        for f in forms.values()
+        for k, x in f["schema"].get("properties", {}).items()
+        if x.get("x-zm-formula") or x.get("x-zm-type") == "computed"
+    }
     computing = [
         f
         for f in forms.values()
         if any(x.get("x-zm-formula") for x in f["schema"].get("properties", {}).values())
     ]
     for p in planned:
+        p.values = {k: v for k, v in p.values.items() if k not in computed}
         for form in computing:
             got = tasks.with_computed(form, p.values)
             p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
@@ -590,13 +621,14 @@ def plan_people(
         if not name:
             p.refuse("required_missing", "No name")
         dept_cell = cell("department")
-        if dept_cell is not None:
-            dept_text = sheets.as_text(dept_cell)
-            dept_text = mapping.values.get("department", {}).get(dept_text) or dept_text
+        dept_text = sheets.as_text(dept_cell)
+        # a value matched to "Leave empty" (None): invited without a department
+        dept_text = mapping.values.get("department", {}).get(dept_text, dept_text)
+        if dept_cell is not None and dept_text is not None:
             dept = by_dept.get(dept_text.strip().lower())
             level_text = sheets.as_text(cell("level"))
-            level_cell = mapping.values.get("level", {}).get(level_text) or cell("level")
-            level = _level(dept, level_cell) if dept else None
+            level_cell = mapping.values.get("level", {}).get(level_text, cell("level"))
+            level = _level(dept, level_cell) if dept and level_cell is not None else None
             if dept is None:
                 p.refuse(
                     "not_an_option",
@@ -801,8 +833,16 @@ def template_sheet(release: ReleaseRow, flow: str | None, list_key: str | None) 
         form = wf["forms"][found["start"]["form"]]
         keys = [c["field"] for s in form["sections"] for r in s["rows"] for c in r]
         fields = [(k, wf["fields"][k]) for k in keys if wf["fields"][k]["type"] in FIELD_TYPES]
-        stages = [f"{s['name']}{DONE}" for s in flow_stages(wf, flow)]
-        headers = ["ID", *[f.get("label", k) for k, f in fields], "Status", *stages]
+        stages = list(done_headers(flow_stages(wf, flow)).values())
+        taken = Counter(f.get("label", k).lower() for k, f in fields)
+        taken.update(h.lower() for h in ["ID", "Status", *stages])
+        labels = [  # a label also used elsewhere in the header gets the field's key
+            f"{f.get('label', k)} ({k})"
+            if taken[f.get("label", k).lower()] > 1
+            else f.get("label", k)
+            for k, f in fields
+        ]
+        headers = ["ID", *labels, "Status", *stages]
         options = {i + 1: f.get("options") or [] for i, (_, f) in enumerate(fields)}
     else:
         found = next((x for x in wf.get("lists", []) if x["key"] == list_key), None)
@@ -833,6 +873,9 @@ def problems_sheet(batch: "Batch", planned: list[Planned]) -> bytes:
     for row, p in zip(batch.rows, planned, strict=True):
         problem = "; ".join(p.plan.errors) if p.plan.action == "refuse" else None
         sheet.append([*(row.get(h) for h in batch.headers), problem])
+        for c in sheet[sheet.max_row]:  # text starting with "=" is kept as text, not a formula
+            if c.data_type == "f":
+                c.data_type = "s"
     return _xlsx(book)
 
 
@@ -924,9 +967,10 @@ def _targets(release: ReleaseRow, kind: Kind, target: str | None) -> list[Import
 
 
 async def plan(
-    conn: AsyncConnection, batch: Batch, mapping: ImportMapping
+    conn: AsyncConnection, batch: Batch, mapping: ImportMapping, rows: slice = slice(None)
 ) -> tuple[list[Planned], list[str], ReleaseRow]:
-    """The batch's rows planned with `mapping`, the dry run's warnings, and the release."""
+    """The batch's rows planned with `mapping`, the dry run's warnings, and the release. `rows`:
+    the rows that get their formula fields computed (a run computes only the rows it imports)."""
     release = await _release(conn)
     existing = await _existing(conn, batch.kind, batch.target)
     wf = release.workflow
@@ -935,7 +979,7 @@ async def plan(
         flow = str(batch.target)
         required = start_required(release, flow)
         planned = plan_cases(wf, flow, mapping, batch.headers, batch.rows, existing, required)
-        with_formulas(release.forms, planned)
+        with_formulas(release.forms, planned[rows])
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
@@ -1094,10 +1138,12 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     """Import the next BATCH rows."""
     if batch.mapping is None:
         raise Conflict("Run a dry run first")
-    async with ctx.db.connect() as conn:
-        planned, _, release = await plan(conn, batch, ImportMapping(**batch.mapping))
-        importer = await tasks.person(conn, uid)
     upto = min(batch.position + BATCH, batch.total)
+    async with ctx.db.connect() as conn:
+        planned, _, release = await plan(
+            conn, batch, ImportMapping(**batch.mapping), slice(batch.position, upto)
+        )
+        importer = await tasks.person(conn, uid)
     imported = skipped = failed = 0
     errors: list[str] = []
     for p in planned[batch.position : upto]:
@@ -1172,9 +1218,15 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     )
 
 
-async def undo(ctx: ClientContext, batch: Batch) -> int:
-    """Remove a sites import's cases, their values, files and process instances; a list import's
-    rows are deactivated (a case may have picked one). 409 once a case has had work."""
+WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignments")
+"""Tables whose rows on a case mean someone worked on it: undo refuses then (deleting the case
+would delete them too)."""
+
+
+async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
+    """Remove a sites import's cases, their values and process instances; a list import's rows are
+    deactivated (a case may have picked one). 409 once a case has had work: a step done, a comment,
+    a correction, a file, a reassignment or a link."""
     if batch.kind == "people":
         raise Conflict("People can't be un-invited in a batch: deactivate them on the People page")
     if batch.status == "undone":
@@ -1188,7 +1240,7 @@ async def undo(ctx: ClientContext, batch: Batch) -> int:
                 ),
                 {"i": batch.id},
             )
-            await _undone(conn, batch.id)
+            await _undone(conn, batch.id, uid)
         return gone.rowcount
     async with ctx.db.connect() as conn:
         cases = (
@@ -1199,7 +1251,13 @@ async def undo(ctx: ClientContext, batch: Batch) -> int:
         ).all()
         worked = (
             await conn.execute(
-                text("select count(distinct case_id) from app.submissions where case_id = any(:c)"),
+                text(
+                    "select count(distinct case_id) from ("
+                    + " union all ".join(f"select case_id from app.{t}" for t in WORK)
+                    + " union all select parent_case_id from app.case_links"
+                    " union all select child_case_id from app.case_links"
+                    ") w(case_id) where case_id = any(:c)"
+                ),
                 {"c": [c.id for c in cases]},
             )
         ).scalar_one()
@@ -1209,14 +1267,17 @@ async def undo(ctx: ClientContext, batch: Batch) -> int:
         await _remove_instance(ctx, c.process_instance_id)
     async with ctx.db.begin() as conn:
         await conn.execute(text("delete from app.cases where import_id = :i"), {"i": batch.id})
-        await _undone(conn, batch.id)
+        await _undone(conn, batch.id, uid)
     return len(cases)
 
 
-async def _undone(conn: AsyncConnection, import_id: UUID) -> None:
+async def _undone(conn: AsyncConnection, import_id: UUID, uid: UUID) -> None:
     await conn.execute(
-        text("update app.imports set status = 'undone', finished_at = now() where id = :i"),
-        {"i": import_id},
+        text(
+            "update app.imports set status = 'undone', finished_at = now(), undone_by = :u,"
+            " undone_at = now() where id = :i"
+        ),
+        {"i": import_id, "u": uid},
     )
 
 
@@ -1350,6 +1411,15 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
     return _out(batch, release, mapping)
 
 
+def _attachment(name: str) -> dict[str, str]:
+    """A download named `name`, whatever it holds: an uploaded file's name can have any character,
+    and the header is latin-1 (RFC 6266: a plain fallback, the exact name in `filename*`)."""
+    plain = re.sub(r'[^\x20-\x7e]|["\\]', "_", name)
+    return {
+        "Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name)}"
+    }
+
+
 @routes.get("/template", response_class=Response)
 async def template(
     ctx: ClientCtx, flow: str | None = None, list_key: str | None = Query(None, alias="list")
@@ -1364,7 +1434,7 @@ async def template(
     return Response(
         template_sheet(release, flow, list_key),
         media_type=XLSX,
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        headers=_attachment(name),
     )
 
 
@@ -1435,11 +1505,7 @@ async def problems_xlsx(import_id: UUID, ctx: ClientCtx) -> Response:
             raise Conflict("Run a dry run first")
         planned, _, _ = await plan(conn, batch, ImportMapping(**batch.mapping))
     name = batch.file_name.rsplit(".", 1)[0] + "-problems.xlsx"
-    return Response(
-        problems_sheet(batch, planned),
-        media_type=XLSX,
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
-    )
+    return Response(problems_sheet(batch, planned), media_type=XLSX, headers=_attachment(name))
 
 
 @routes.post("/{import_id}/run")
@@ -1462,8 +1528,9 @@ async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
 
 
 @routes.post("/{import_id}/undo")
-async def undo_import(import_id: UUID, ctx: ClientCtx) -> lists.Count:
-    """Remove what the import made, while nothing has been done on it since."""
+async def undo_import(import_id: UUID, ctx: ClientCtx, uid: UserId) -> lists.Count:
+    """Remove what the import made, while nothing has been done on it since; who undid it and
+    when are kept on the import."""
     async with ctx.db.connect() as conn:
         batch = await _batch(conn, import_id)
-    return lists.Count(count=await undo(ctx, batch))
+    return lists.Count(count=await undo(ctx, batch, uid))

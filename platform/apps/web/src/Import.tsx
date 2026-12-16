@@ -5,10 +5,10 @@
 // batches with progress, then the past imports with undo while nothing has been done on the sites since. Back and
 // Next keep what was chosen. The API reads the sheet; this page only sends the file, so no
 // spreadsheet parser is loaded here.
-import { Alert, Badge, Button, FileInput, Group, MultiSelect, Select, Stack, Stepper, Table, Text } from "@mantine/core";
+import { Alert, Badge, Button, FileInput, Group, Modal, MultiSelect, Select, Stack, Stepper, Table, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { notifyError, PageHeader, timeText } from "@zm/ui";
+import { notifyError, PageHeader, timeText, TONE_COLORS } from "@zm/ui";
 import { Download, Upload } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { must } from "./People";
@@ -67,7 +67,7 @@ function save(blob: Blob, name: string) {
   a.href = url;
   a.download = name;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0); // revoked at once, some browsers cancel the download
 }
 
 /** `record` with `key` set to `value`, or without `key` when `value` is null. */
@@ -185,7 +185,8 @@ export function missingColumns(found: ImportOut, m: ImportMapping): string[] {
 function Columns({ found, mapping, onChange }: { found: ImportOut; mapping: ImportMapping; onChange: (m: ImportMapping) => void }) {
   const headers = found.headers.map((h) => ({ value: h, label: h }));
   const rows = fieldRows(found);
-  const used = new Set(rows.map((f) => columnOf(mapping, f.key)).filter((h): h is string => !!h));
+  const dates = Object.values(mapping.dates ?? {}).flatMap((d) => [d.started, d.ended]);
+  const used = new Set([...rows.map((f) => columnOf(mapping, f.key)), ...dates].filter((h): h is string => !!h));
   const left = found.headers.filter((h) => !used.has(h));
   return (
     <Stack gap="sm">
@@ -257,12 +258,13 @@ export function withValue(m: ImportMapping, field: string, value: string, option
   return { ...m, values: put(m.values ?? {}, field, Object.keys(kept).length ? kept : null) };
 }
 
-/** The mapping with each unmatched value's suggested option chosen, where nothing was chosen for it yet. */
+/** The mapping with each value's suggested option chosen, where nothing was chosen for it yet; an exact match is sent
+ * too when it isn't the option's id ("Level 1" is level 1), so what the page shows selected is what is imported. */
 export function withSuggestions(m: ImportMapping, columns: ValueColumn[]): ImportMapping {
   let out = m;
   for (const c of columns)
     for (const v of c.values)
-      if (!v.exact && v.suggested && !(v.value in (out.values?.[c.field] ?? {}))) out = withValue(out, c.field, v.value, v.suggested);
+      if (v.suggested && v.suggested !== v.value && !(v.value in (out.values?.[c.field] ?? {}))) out = withValue(out, c.field, v.value, v.suggested);
   return out;
 }
 
@@ -500,15 +502,27 @@ function whatOf(ui: AppUi | null, i: PastImport): string {
   return flow ? `${flow.case_label}s` : (i.target ?? "");
 }
 
-/** The latest imports (issue 346), each with Undo for a sites or list import that ran: Undo is refused by the API
- * once a site has had a step done, or for people, and that refusal is shown as it says it. */
+/** The latest imports (issue 346), each with Undo for a sites or list import that ran or was cut off midway, after a
+ * confirmation: Undo is refused by the API once a site has had work, or for people, and that refusal is shown as it
+ * says it. */
 function PastImports({ ui }: { ui: AppUi | null }) {
   const queryClient = useQueryClient();
   const past = useQuery({ queryKey: ["admin", "imports"], queryFn: () => must(api.GET("/app/admin/imports")) });
   const [busy, setBusy] = useState<string | null>(null);
+  const [asking, setAsking] = useState<PastImport | null>(null);
+  if (past.isError) {
+    return (
+      <Alert color={TONE_COLORS.error} title="Couldn't load past imports">
+        <Button variant="default" size="xs" onClick={() => void past.refetch()}>
+          Retry
+        </Button>
+      </Alert>
+    );
+  }
   if (!past.data?.length) return null;
 
   async function undo(id: string) {
+    setAsking(null);
     setBusy(id);
     try {
       await must(api.POST("/app/admin/imports/{import_id}/undo", { params: { path: { import_id: id } } }));
@@ -549,9 +563,9 @@ function PastImports({ ui }: { ui: AppUi | null }) {
                       Undone
                     </Text>
                   ) : (
-                    i.status === "done" &&
+                    (i.status === "done" || i.status === "running") &&
                     i.kind !== "people" && (
-                      <Button variant="default" size="xs" loading={busy === i.id} onClick={() => void undo(i.id)} aria-label={`Undo ${i.file_name}`}>
+                      <Button variant="default" size="xs" loading={busy === i.id} onClick={() => setAsking(i)} aria-label={`Undo ${i.file_name}`}>
                         Undo
                       </Button>
                     )
@@ -562,6 +576,25 @@ function PastImports({ ui }: { ui: AppUi | null }) {
           </Table.Tbody>
         </Table>
       </Table.ScrollContainer>
+      <Modal opened={asking !== null} onClose={() => setAsking(null)} title={`Undo ${asking?.file_name ?? ""}?`}>
+        {asking && (
+          <Stack>
+            <Text size="sm">
+              {asking.kind === "list"
+                ? `Its ${asking.imported} rows are taken off the list.`
+                : `Its ${asking.imported} ${whatOf(ui, asking).toLowerCase()} are deleted with their values. Nothing is undone if any of them has had work since.`}
+            </Text>
+            <Group justify="flex-end">
+              <Button variant="default" onClick={() => setAsking(null)}>
+                Cancel
+              </Button>
+              <Button color={TONE_COLORS.error} onClick={() => void undo(asking.id)}>
+                Undo import
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
     </Stack>
   );
 }
