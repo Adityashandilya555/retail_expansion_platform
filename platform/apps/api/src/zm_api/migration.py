@@ -581,7 +581,7 @@ async def _assess(
                 ),
             )
         out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
-        out.keep_only = reopen_target(new.workflow, case.flow, out.rechecks)[1]
+        out.keep_only = reopen_target(new.workflow, case.flow, out.rechecks)[1] is not None
         out.skipped = [
             replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
             for x in out.skipped
@@ -681,6 +681,7 @@ async def impact(
         valued = await _valued(conn, [c.id for c in found])
         counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
         recs = await recheck.records(conn, [c.id for c in found])
+        pending = await _pending_reopens(conn, [c.code for c in found])
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
@@ -703,8 +704,24 @@ async def impact(
                 for c in mine
             )
         )
+        for r in assessed:
+            if r.code in pending:  # a later move first, and the old reopen would restart its work
+                r.problems.append("Its stage reopens from the last move first: move it once it has")
         out.append(FromRelease(version, list(assessed)))
     return Impact(new.version, out)
+
+
+async def _pending_reopens(conn: AsyncConnection, codes: list[str]) -> set[str]:
+    """The cases whose "Reopen the stage" from a move hasn't run yet (#367, `finish_reopens`)."""
+    rows = await conn.execute(
+        text(  # `->` on a move without rechecks (null, or json null) is null: no error
+            "select c from unnest(cast(:c as text[])) c where exists (select from"
+            " app.case_migrations m where m.rechecks -> c ->> 'choice' = 'reopen'"
+            " and m.rechecks -> c ->> 'outcome' is null)"
+        ),
+        {"c": codes},
+    )
+    return set(rows.scalars().all())
 
 
 # --- move -------------------------------------------------------------------------------------
@@ -774,19 +791,25 @@ def _move(row: Mapping[str, Any]) -> Move:
 
 def reopen_target(
     workflow: Mapping[str, Any], flow_key: str, rechecks: list[recheck.Recheck]
-) -> tuple[Mapping[str, Any], bool]:
-    """The stage "Reopen the stage" reopens (#367): of the stages with changed decisions, one no
-    other of them runs before (`after`), so reopening it reaches the rest; and whether its own
-    `run_if` now skips it, when only Keep is offered (a repair starts the stage itself, past that
-    rule)."""
+) -> tuple[Mapping[str, Any], str | None]:
+    """The stage "Reopen the stage" reopens (#367): of the stages with changed decisions, the one
+    no other of them runs before (`after`), so reopening it reaches the rest; and why it can't be
+    reopened, when only Keep is offered: changed decisions in stages that run side by side (one
+    reopen reaches only one of them), or its own `run_if` now skipping it (a repair starts the
+    stage itself, past that rule)."""
     stages = (tasks._flow(workflow, flow_key) or {"stages": []})["stages"]  # flat: keeps `via`
     ruled = {x.stage for x in rechecks}
     later = {k for o in ruled for k in cases._after(stages, o)}
-    first = next((s for s in stages if s["key"] in ruled - later), {})
-    keep_only = any(
+    roots = [s for s in stages if s["key"] in ruled - later]
+    first = roots[0] if roots else {}
+    if len(roots) > 1:
+        names = " and ".join(s.get("via_name") or s.get("name") or s["key"] for s in roots)
+        return first, f"{names} run side by side, and one reopen reaches only one of them"
+    if any(
         x.kind == "run_if" and x.stage == first.get("key") and x.now == "Skipped" for x in rechecks
-    )
-    return first, keep_only
+    ):
+        return first, "its stage's rule now skips it"
+    return first, None
 
 
 def settled(
@@ -799,11 +822,9 @@ def settled(
     for r in running:
         if not r.rechecks:
             continue
-        first, keep_only = reopen_target(workflow, r.flow, r.rechecks)
-        if settle[r.code] == "reopen" and keep_only:
-            raise UnprocessableContent(
-                f"{r.code}: its stage's rule now skips it, so it can't be reopened: keep it"
-            )
+        first, why = reopen_target(workflow, r.flow, r.rechecks)
+        if settle[r.code] == "reopen" and why:
+            raise UnprocessableContent(f"{r.code}: {why}, so it can't be reopened: keep it")
         out[r.code] = {
             "choice": settle[r.code],
             "stage": first.get("via") or first.get("key") or r.rechecks[0].stage,

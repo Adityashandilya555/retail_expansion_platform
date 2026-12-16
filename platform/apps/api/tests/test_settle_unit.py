@@ -69,8 +69,20 @@ def test_reopen_goes_by_the_run_order_not_the_list_order() -> None:
     assert found["MX-1"]["stage"] == "legal"
     # a later stage's run_if now skipping it doesn't stop reopening the earlier one
     gone = recheck.Recheck("run_if", "design", "design", "Runs", "Skipped")
-    assert migration.reopen_target(doc, FLOW, [gone, CHANGED])[1] is False
-    assert migration.reopen_target(doc, FLOW, [gone])[1] is True
+    assert migration.reopen_target(doc, FLOW, [gone, CHANGED])[1] is None
+    assert migration.reopen_target(doc, FLOW, [gone])[1] == "its stage's rule now skips it"
+
+
+def test_changed_decisions_in_stages_side_by_side_can_only_be_kept() -> None:
+    """Greptile on #381: Legal and Finance run side by side; one reopen restarts only one of
+    them, so the other's changed decision would stay: only Keep then."""
+    finance = recheck.Recheck("skip_if", "fin_check", "finance", "Runs", "Skipped")
+    case = with_rechecks("MX-1", CHANGED, finance)
+    why = migration.reopen_target(v1(), FLOW, case.rechecks)[1]
+    assert why is not None and "run side by side" in why
+    with pytest.raises(migration.UnprocessableContent, match="side by side.*keep it"):
+        migration.settled(v1(), [case], {"MX-1": "reopen"})
+    assert migration.settled(v1(), [case], {"MX-1": "keep"})["MX-1"]["choice"] == "keep"
 
 
 def test_a_reopen_it_cant_carry_out_is_refused_before_the_engine_moves_anything(
