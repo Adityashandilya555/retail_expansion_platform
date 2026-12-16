@@ -495,7 +495,8 @@ export interface paths {
         /**
          * Undo Import
          * @description Remove what the import made, while nothing has been done on it since; who undid it and
-         *     when are kept on the import.
+         *     when are kept on the import. Refused while a batch of it is importing; the next batch then
+         *     finds it undone and stops.
          */
         post: operations["undo_import_app_admin_imports__import_id__undo_post"];
         delete?: never;
