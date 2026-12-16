@@ -534,9 +534,11 @@ def test_leave_empty_invites_a_person_without_a_department() -> None:
     left = PEOPLE.model_copy(update={"values": {"department": {"BD": None}}})
     (p,) = imports.plan_people(DEPTS, [], left, [person(1)], {})
     assert p.plan.action == "import" and "membership" not in p.values
+    # a level left empty: a membership needs one, and the refusal says so (not "has no level '1'")
     no_level = PEOPLE.model_copy(update={"values": {"level": {"1": None}}})
     (p,) = imports.plan_people(DEPTS, [], no_level, [person(1)], {})
     assert p.plan.action == "refuse"
+    assert p.plan.errors == ["Business development needs a level: the Level column is empty"]
 
 
 def test_a_field_shown_only_by_a_rule_is_not_required_on_import() -> None:
