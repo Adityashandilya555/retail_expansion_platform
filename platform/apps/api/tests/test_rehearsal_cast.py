@@ -82,7 +82,7 @@ def world() -> Iterator[World]:
         cache_clear()
 
         async def setup() -> tuple[uuid.UUID, str, uuid.UUID]:
-            client_id, slug = await register(VAULT, VAULT)  # a new row is a rehearsal (#358)
+            client_id, slug = await register(VAULT, VAULT, stage="rehearsal")
             vault_sql(
                 VAULT,
                 "insert into app.drafts (id, workflow, template_key) values (1, %s::jsonb, 'x')",
