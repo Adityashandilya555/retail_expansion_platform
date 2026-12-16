@@ -14,10 +14,11 @@ from typing import Any
 import pytest
 
 from zm_api import auth, drafts, rehearsal, users
+from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.registry import Client
 
 from .conftest import bearer, token
-from .test_rehearsal_unit import app_for
+from .test_rehearsal_unit import PASSWORD, app_for, rehearsing
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "packages/templates/matrix-retail/workflow.json"
 
@@ -117,3 +118,83 @@ def test_seeding_with_the_test_password_marks_rehearsal_users_and_links_managers
     assert len(links) == 2 and links[0] > max(  # after both users: B exists when A is linked
         i for i, (s, _) in enumerate(calls) if s.startswith("insert into app.users")
     )
+
+
+class _Vault:
+    """The client vault for the route bodies: `taken` emails exist, `rehearsal` ids are members."""
+
+    def __init__(self, taken: set[str] = frozenset(), members: dict[uuid.UUID, str] | None = None):
+        self.taken, self.members = taken, members or {}
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        yield self
+
+    async def execute(self, sql: object, params: dict[str, Any]) -> Any:
+        if "where id = :id and rehearsal" in str(sql):
+            found = self.members.get(params["id"])
+        else:
+            found = 1 if params["e"] in self.taken else None
+        return SimpleNamespace(scalar_one_or_none=lambda: found, first=lambda: found)
+
+
+def _routes(monkeypatch: pytest.MonkeyPatch, vault: _Vault, rows: dict[str, Client]) -> Any:
+    """`rehearsal`'s routes over `vault`, the matrix-retail draft and a recording `seed_users`."""
+    seeded: list[tuple[list[dict[str, Any]], dict[str, Any]]] = []
+
+    async def draft_release(_ctx: Any) -> Any:
+        return SimpleNamespace(workflow=matrix_retail())
+
+    async def seed_users(_ctx: Any, people: list[dict[str, Any]], **kw: Any) -> list[Any]:
+        seeded.append((people, kw))
+        return [users.Seeded(p["email"], uuid.uuid4(), kw["password"]) for p in people]
+
+    async def listed(_conn: Any, where: str, **params: Any) -> list[str]:
+        return [where]
+
+    monkeypatch.setattr(rehearsal.preview, "draft_release", draft_release)
+    monkeypatch.setattr(rehearsal, "seed_users", seed_users)
+    monkeypatch.setattr(rehearsal.people, "_users", listed)
+    client = rehearsing(rows["pilot-local"])
+    return SimpleNamespace(ctx=SimpleNamespace(client=client, db=vault), seeded=seeded)
+
+
+def test_the_cast_route_seeds_every_persona_with_the_test_password(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = _routes(monkeypatch, _Vault(), rows)
+    out = asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert out == ["u.rehearsal"]  # answers every rehearsal member
+    [(people, kw)] = r.seeded
+    assert len(people) == 13 and kw == {"password": PASSWORD, "rehearsal": True}
+    assert asyncio.run(rehearsal.list_members(uuid.uuid4(), r.ctx)) == ["u.rehearsal"]
+    with pytest.raises(Conflict, match="test password"):
+        no_password = SimpleNamespace(client=rehearsing(rows["pilot-local"], password=None))
+        asyncio.run(rehearsal.create_cast(uuid.uuid4(), no_password))
+
+
+def test_a_member_is_checked_against_the_draft(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = uuid.uuid4()
+    slug = rows["pilot-local"].slug
+    vault = _Vault(taken={f"ravi@{slug}.rehearsal.test"}, members={manager: "legal.l2@x.test"})
+    r = _routes(monkeypatch, vault, rows)
+
+    def add(**body: Any) -> Any:
+        return asyncio.run(rehearsal.add_member(uuid.uuid4(), rehearsal.MemberIn(**body), r.ctx))
+
+    assert add(name="Asha Rao", department="legal", level=1, manager=manager) == "u.id = :id"
+    [([row], _)] = r.seeded
+    assert (row["email"], row["reports_to"]) == (
+        f"asha.rao@{slug}.rehearsal.test",
+        "legal.l2@x.test",
+    )
+    with pytest.raises(UnprocessableContent) as refused:
+        add(name="X", department="nope", level=1, role="cfo", region="west", manager=uuid.uuid4())
+    assert [e.path for e in refused.value.errors] == ["/department", "/role", "/region", "/manager"]
+    with pytest.raises(UnprocessableContent) as refused:
+        add(name="X", department="legal", level=9)
+    assert [e.path for e in refused.value.errors] == ["/level"]
+    with pytest.raises(Conflict, match="Email taken"):
+        add(name="Ravi", department="legal", level=1)
