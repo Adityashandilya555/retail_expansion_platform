@@ -102,15 +102,16 @@ def without_sites() -> dict[str, Any]:
 
 
 def test_publish_refuses_a_flow_without_its_list_page_and_preview_shows_it() -> None:
-    """#350: the error gaps stop Publish (`decided` given) with their message and tool; preview
-    (`decided` None) still draws the draft, so the owner sees what's missing."""
+    """#350: the error gaps stop Publish (`gaps`) with their message and tool; preview and the
+    sandbox tools (check_publish, simulate_case) still compile the draft."""
     with pytest.raises(UnprocessableContent, match="can't be published") as e:
-        publish._compile("pilot-local", without_sites(), [], {})
+        publish._compile("pilot-local", without_sites(), [], {}, gaps=True)
     [gap] = e.value.errors or []
     assert gap.path == "flows[0]"
     assert "store_launch" in gap.message and "add_object_views" in gap.message
     publish._compile("pilot-local", without_sites())
-    publish._compile("pilot-local", matrix_retail(), [], {})  # the template publishes
+    publish._compile("pilot-local", without_sites(), [], {})  # the sandbox tools' compile
+    publish._compile("pilot-local", matrix_retail(), [], {}, gaps=True)  # the template publishes
 
 
 class FakeRegistry:
