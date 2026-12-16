@@ -365,6 +365,54 @@ async def read(conn: AsyncConnection) -> tuple[dict[str, Any], str]:
     return row[0], row[1]
 
 
+async def record_check(
+    conn: AsyncConnection,
+    draft_sha256: str,
+    kind: str,
+    flow_key: str | None,
+    script: Any,
+    paths: Sequence[str],
+    ok: bool,
+    created_by: UUID | None,
+) -> None:
+    """A sandbox run on the draft (#354): what it ran and the path ids it took."""
+    await conn.execute(
+        text(
+            "insert into app.draft_checks (draft_sha256, kind, flow_key, script, paths, ok,"
+            " created_by) values (:sha, :kind, :flow, cast(:script as jsonb), :paths, :ok, :by)"
+        ),
+        {
+            "sha": draft_sha256,
+            "kind": kind,
+            "flow": flow_key,
+            "script": json.dumps(script),
+            "paths": list(paths),
+            "ok": ok,
+            "by": created_by,
+        },
+    )
+
+
+async def proved(conn: AsyncConnection, draft_sha256: str) -> set[str]:
+    """The path ids the runs recorded on this draft took (#354)."""
+    rows = await conn.execute(
+        text("select distinct unnest(paths) from app.draft_checks where draft_sha256 = :sha"),
+        {"sha": draft_sha256},
+    )
+    return set(rows.scalars())
+
+
+async def proved_now(conn: AsyncConnection) -> set[str]:
+    """`proved` for the draft as it is now, in one statement (#354)."""
+    rows = await conn.execute(
+        text(
+            "select distinct unnest(c.paths) from app.draft_checks c join app.drafts d on d.id = 1"
+            " and c.draft_sha256 = encode(sha256(convert_to(d.workflow::text, 'UTF8')), 'hex')"
+        )
+    )
+    return set(rows.scalars())
+
+
 async def _log(conn: AsyncConnection, after: dict[str, Any], change: dict[str, Any]) -> ChangeOut:
     """Write the patched draft and its change row (inside the caller's locked transaction)."""
     await conn.execute(

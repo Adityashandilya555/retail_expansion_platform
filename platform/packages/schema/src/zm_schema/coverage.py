@@ -5,12 +5,13 @@ Error gaps (a flow nobody can list or open) make Publish refuse; warnings are ad
 reads the document as JSON, so it works on a draft that isn't valid yet, and a model is read as
 its document."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from zm_schema.errors import join
 from zm_schema.models import WorkflowV1
+from zm_schema.paths import paths
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -35,8 +36,9 @@ class Gap:
         return asdict(self)
 
 
-def coverage(doc: WorkflowV1 | Doc) -> list[Gap]:
-    """Every gap in `doc`, errors first (each in the rules' order)."""
+def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> list[Gap]:
+    """Every gap in `doc`, errors first (each in the rules' order). `proved`: the path ids the
+    sandbox runs recorded on this draft took (#354); None leaves `paths_proved` out."""
     if isinstance(doc, WorkflowV1):
         doc = doc.model_dump(mode="json", by_alias=True, exclude_none=True)
     if not isinstance(doc, Mapping):
@@ -47,6 +49,7 @@ def coverage(doc: WorkflowV1 | Doc) -> list[Gap]:
         *_home_hero(doc),
         *_flow_statuses(doc),
         *_list_sources(doc),
+        *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
     return sorted(found, key=lambda g: g.severity != "error")
 
@@ -309,3 +312,21 @@ def _list_sources(doc: Doc) -> Iterator[Gap]:
 
 def _names(keys: list[Any]) -> str:
     return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
+
+
+def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
+    """`paths_proved` (#354): each path no sandbox run recorded on this draft took. A warning,
+    never an error: Publish reports it and doesn't refuse (decided on #354)."""
+    try:
+        found = paths(doc)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return
+    for p in found:
+        if p.id not in proved:
+            yield Gap(
+                "paths_proved",
+                "warning",
+                p.where,
+                f"path {p.id} isn't simulated on this draft",
+                "simulate_case",
+            )

@@ -35,6 +35,7 @@ from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
+    BadRequest,
     Conflict,
     FieldError,
     Forbidden,
@@ -43,7 +44,7 @@ from zm_api.errors import (
 )
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
-from zm_schema import SchemaVersionError, audience, catalogue, coverage, flat_stages, migrate
+from zm_schema import SchemaVersionError, audience, catalogue, coverage, flat_stages, migrate, paths
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
@@ -3877,30 +3878,54 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
     return _ok(f"Block {a.block}", {**manifest, "goes_in": _goes_in(a.block)})
 
 
-def _gaps(doc: Doc) -> list[Doc]:
-    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it. A
-    draft of an older schema is read as it would upgrade; one that can't, as it is."""
+def _upgraded(doc: Doc) -> Doc:
+    """A draft of an older schema as it would upgrade; one that can't, as it is."""
     try:
-        doc = upgrade(doc)
+        return upgrade(doc)
     except (SchemaVersionError, ValueError, TypeError):
-        pass
-    return [g.as_dict() for g in coverage(doc)]
+        return doc
+
+
+def _gaps(doc: Doc, proved: set[str] | None = None) -> list[Doc]:
+    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it; with
+    `proved`, the paths no sandbox run on it took (#354)."""
+    return [g.as_dict() for g in coverage(_upgraded(doc), proved)]
+
+
+async def _proved(ctx: ClientContext, sha: str) -> set[str] | None:
+    """The path ids the runs on this draft took (#354); None on a client admin's working copy,
+    which no run is recorded on (and whose reads never touch the client's database)."""
+    if ctx.working is not None:
+        return None
+    async with ctx.db.connect() as conn:
+        return await drafts.proved(conn, sha)
 
 
 async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     doc, sha = await _draft(ctx)
-    found = _gaps(doc)
+    proved = await _proved(ctx, sha)
+    found = _gaps(doc, proved)
     errors = sum(g["severity"] == "error" for g in found)
     if not found:
         summary = "Nothing is missing"
     else:
         summary = f"{len(found)} things missing, {errors} of them stopping Publish"
-    return {"ok": True, "summary": summary, "gaps": found, "draft_sha256": sha}
+    out: Result = {"ok": True, "summary": summary, "gaps": found, "draft_sha256": sha}
+    if proved is not None:
+        # #354: a skeleton script per path not simulated yet, to fill in and run
+        try:
+            out["scripts"] = [
+                p.as_dict() for p in paths.paths(_upgraded(doc)) if p.id not in proved
+            ]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            out["scripts"] = []
+    return out
 
 
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
-    gaps = _gaps((await _draft(ctx))[0])
+    doc, sha = await _draft(ctx)
+    gaps = _gaps(doc, await _proved(ctx, sha))
     if not errors:
         out: Result = {"ok": True, "summary": "The draft is valid", "gaps": gaps}
         # advice: a watch no stage can set off (issue 249), what the draft is missing (#350)
@@ -3929,16 +3954,24 @@ class CaseScript(_Args):
 NO_SANDBOX = "The sandbox engine isn't set up here; Publish still checks the draft itself"
 
 
-async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
-    """The draft compiled as Publish compiles it (published fields, migration decisions)."""
+async def _compiled_draft(ctx: ClientContext) -> tuple[Doc, Any, Doc, str]:
+    """The draft compiled as Publish compiles it (published fields, migration decisions), with
+    the draft and its sha256 read in the same statement: a proof (#354) names the draft that ran,
+    even when an edit lands while the sandbox runs it (#372 review)."""
     from zm_api import decisions, publish  # publish imports drafts, which these tools use
 
     async with ctx.db.connect() as conn:
-        draft = await drafts._draft(conn)
+        draft, sha = await drafts.read(conn)
         published = await releases.published_fields(conn)
         decided = await decisions.load(conn)
     wf, release = publish._compile(ctx.client.slug, draft, published, decided)
-    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release
+    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release, draft, sha
+
+
+async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
+    """The draft compiled as Publish compiles it."""
+    workflow, release, _, _ = await _compiled_draft(ctx)
+    return workflow, release
 
 
 async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3952,22 +3985,50 @@ async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
     return {"ok": False, "summary": "The process engine refused the draft", "engine": found}
 
 
+async def _record(
+    ctx: ClientContext,
+    sha: str,
+    kind: str,
+    flow: str | None,
+    script: Any,
+    took: list[str],
+    ok: bool,
+) -> None:
+    """A proof record (#354): the run and the path ids it took, on the draft it ran."""
+    async with ctx.db.begin() as conn:
+        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None)
+
+
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
-    workflow, release = await _compiled(ctx)
+    workflow, release, doc, sha = await _compiled_draft(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
+    script = a.script.model_dump()
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
+    except BadRequest:
+        await _record(ctx, sha, "simulate", a.flow, script, [], False)  # it proved nothing
+        raise
     finally:
         await engine.aclose()
-    return _ok(f"A case of '{a.flow}' walked on the sandbox", trace.model_dump())
+    run = paths.Run(
+        flow=a.flow,
+        activities=trace.activities,
+        outcomes=[(s.task, s.outcome) for s in trace.steps],
+        case_status=trace.case_status,
+    )
+    took = paths.taken(doc, run)
+    await _record(ctx, sha, "simulate", a.flow, script, took, True)
+    return _ok(
+        f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
+    )
 
 
 async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
-    if a.key not in (await _draft(ctx))[0].get("rules", {}):
+    _, release, doc, sha = await _compiled_draft(ctx)
+    if a.key not in doc.get("rules", {}):
         raise NotFound(f"No rule table '{a.key}' in the draft")
-    _, release = await _compiled(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
@@ -3975,6 +4036,7 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
     finally:
         await engine.aclose()
+    await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, [], True)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     return _ok(f"{said} in rule table '{a.key}'", found)
 
@@ -5136,7 +5198,10 @@ TOOLS: dict[str, Tool] = {
     "next_steps": Tool(
         "What the draft is missing, errors first: each gap has its `rule`, `severity` (an error"
         " stops Publish: a flow without its list page, nav item or case page), `path`, `message`"
-        " and the `tool` that closes it. Call it after adding a flow and before you finish.",
+        " and the `tool` that closes it. Call it after adding a flow and before you finish."
+        " `paths_proved` warnings name the paths (branches, rejects, waits, connectors) no"
+        " simulate_case run took on this draft; `scripts` holds a skeleton for each: fill in"
+        " its values and run it with simulate_case.",
         NoArgs,
         read=next_steps,
     ),

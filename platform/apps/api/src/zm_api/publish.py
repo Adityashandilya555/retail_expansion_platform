@@ -65,7 +65,9 @@ from zm_api.registry import get_client
 from zm_compiler import CompileError, Release, compile, process_key
 from zm_schema import SchemaVersionError, migrate
 from zm_schema import rules as rule_tables
+from zm_schema.paths import paths
 from zm_schema.semantics import roles_used
+from zm_schema.versioning import upgrade
 
 RELEASE_RESOURCE = "zm-release.json"
 SOURCE = "zm-publish"
@@ -112,6 +114,22 @@ def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
         for key, uses in roles_used(wf).items()
         if key not in held and key in names
     )
+
+
+UNPROVED_SHOWN = 5
+
+
+def path_warnings(draft: Any, proved: set[str]) -> tuple[str, ...]:
+    """The paths no sandbox run on this draft took (#354): a warning, never a refusal."""
+    try:
+        missing = [p.id for p in paths(upgrade(draft)) if p.id not in proved]
+    except (SchemaVersionError, AttributeError, KeyError, TypeError, ValueError):
+        return ()
+    if not missing:
+        return ()
+    shown = ", ".join(missing[:UNPROVED_SHOWN]) + ("…" if len(missing) > UNPROVED_SHOWN else "")
+    n = len(missing)
+    return (f"{n} path{'s' if n != 1 else ''} not simulated: {shown}",)
 
 
 def rule_warnings(wf: Any) -> tuple[str, ...]:
@@ -361,7 +379,11 @@ async def publish(
                     )
                 ).scalars()
             )
-            warnings = role_warnings(wf, held) + rule_warnings(wf)
+            warnings = (
+                role_warnings(wf, held)
+                + rule_warnings(wf)
+                + path_warnings(draft, await drafts.proved_now(conn))
+            )
             unplaced = await org_moves.unplaced(conn, row.workflow)
 
         async with platform.begin() as conn:
