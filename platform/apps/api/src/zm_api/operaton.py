@@ -659,8 +659,14 @@ class OperatonClient:
 
     async def decision_history(self, instance_id: str) -> list[Json]:
         """The decisions evaluated in one process instance, with their outputs, each with its
-        `activityId` (issue 366; history level full, HistoricDecisionInstanceQueryDto.java)."""
-        params = {"processInstanceId": instance_id, "includeOutputs": "true"}
+        `activityId`, oldest first (issue 366; history level full,
+        HistoricDecisionInstanceQueryDto.java; unsorted, they come by id, a UUID)."""
+        params = {
+            "processInstanceId": instance_id,
+            "includeOutputs": "true",
+            "sortBy": "evaluationTime",
+            "sortOrder": "asc",
+        }
         return await self._call(
             "decision_history", "GET", "history/decision-instance", params=params
         )

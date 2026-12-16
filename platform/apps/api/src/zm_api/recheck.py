@@ -12,8 +12,13 @@ A rule is `(kind, id)` within a flow:
 - `run_if`: a stage's, by the stage's key;
 - `decision`: a decision block's branches, by the block's key;
 - `skip_if` and `route`: a step's, by the step's id;
-- `approval`: an approval step's `when`, by `<task>#<n>` (its place in the chain);
+- `approval`: an approval step's `when`, by the approval step's id (`step_ids`: by approver);
 - `rule_table`: the table a rule step looks up, by the step's id.
+
+A `run_if`, `skip_if` or approval `when` that one release has and the other hasn't is compared
+with what no condition decides (`DEFAULT`): the stage runs, the step isn't skipped, the link asks.
+A rule is only rechecked where our records show the case passed it; without that evidence (a
+branch that leaves no submission, a block never reached) it says nothing rather than guess.
 
 What happened comes from our own records (`app.submissions`, the stage marks `m_<stage>` and
 where the case is), except a rule table's outputs, which come from Operaton's decision history
@@ -36,7 +41,7 @@ from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema.approvals import step_ids
-from zm_schema.blocks import blocks_in, steps_in
+from zm_schema.blocks import is_block, is_step, sequences, stage_steps, steps_in
 from zm_schema.conditions import evaluate
 from zm_schema.models import Condition
 from zm_schema.rules import ROW
@@ -45,6 +50,8 @@ _CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 OTHERWISE = "Otherwise"
 NEXT = "Next step"
 FINISHED = ("done", "skipped")
+DEFAULT = {"run_if": True, "skip_if": False, "approval": True}
+"""What a missing condition decides: the stage runs, the step isn't skipped, the link asks."""
 
 
 @dataclass(frozen=True)
@@ -56,6 +63,12 @@ class Rule:
     """What is compared across releases."""
     item: Any = field(compare=False, hash=False)
     """The stage, block or step holding it."""
+    seq: tuple[str, ...] = field(default=(), compare=False, hash=False)
+    """The ids of the steps of the sequence holding the item, in order."""
+    nested: bool = field(default=False, compare=False, hash=False)
+    """That sequence is inside a block (a branch, a lane, a for-each), not the stage's own."""
+    gates: tuple[Any, ...] = field(default=(), compare=False, hash=False)
+    """The `when` of each branch holding the item: its sequence runs only while they hold."""
 
 
 @dataclass(frozen=True)
@@ -67,34 +80,56 @@ class Recheck:
     now: str
 
 
+def _placed(items: list[Any], nested: bool = False, gates: tuple[Any, ...] = ()) -> Any:
+    """Each step and block of `items`, with the ids of its sequence's steps, whether that
+    sequence is inside a block, and the branch conditions it runs under."""
+    seq = tuple(s["id"] for s in steps_in(items))
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        yield item, seq, nested, gates
+        if is_block(item):
+            whens = [b.get("when") for b in item.get("branches") or []]
+            for i, inner in enumerate(sequences(item)):
+                more = (whens[i],) if i < len(whens) and whens[i] else ()
+                yield from _placed(inner, True, gates + more)
+
+
 def flow_rules(workflow: Mapping[str, Any], flow_key: str) -> dict[tuple[str, str], Rule]:
-    """Every rule of the flow, by `(kind, id)`."""
+    """Every rule of the flow, by `(kind, id)`; a stage's `run_if`, a step's `skip_if` and an
+    approval step's `when` also when unset (body None: `DEFAULT`)."""
     flow = tasks._flow(workflow, flow_key)
     if flow is None:
         return {}
     out: dict[tuple[str, str], Rule] = {}
 
-    def add(kind: str, id_: str, stage: str, body: Any, item: Any) -> None:
-        out[(kind, id_)] = Rule(kind, id_, stage, body, item)
-
     for stage in tasks.flat_flow(workflow, flow)["stages"]:
-        k, items = stage["key"], stage.get("tasks") or []
-        if stage.get("run_if"):
-            add("run_if", k, k, stage["run_if"], stage)
-        for b in blocks_in(items):
-            if "branches" in b:
-                branches = [{"label": x["label"], "when": x["when"]} for x in b["branches"]]
-                add("decision", b["key"], k, {"mode": b.get("mode", "first"), "b": branches}, b)
-        for t in steps_in(items):
-            if "rule" in t:
-                add("rule_table", t["id"], k, workflow.get("rules", {}).get(t["rule"]), t)
-            if t.get("skip_if"):
-                add("skip_if", t["id"], k, t["skip_if"], t)
-            if t.get("route"):
-                add("route", t["id"], k, t["route"], t)
-            for i, link in enumerate((t.get("approval") or {}).get("chain", [])):
-                if link.get("when"):
-                    add("approval", f"{t['id']}#{i}", k, link["when"], t)
+        k = stage["key"]
+        out[("run_if", k)] = Rule("run_if", k, k, stage.get("run_if"), stage)
+        for item, seq, nested, gates in _placed(stage_steps(stage)):
+            where = {"stage": k, "item": item, "seq": seq, "nested": nested, "gates": gates}
+            if is_block(item):
+                if "branches" in item:
+                    branches = [{"label": x["label"], "when": x["when"]} for x in item["branches"]]
+                    body = {"mode": item.get("mode", "first"), "b": branches}
+                    out[("decision", item["key"])] = Rule(
+                        "decision", item["key"], body=body, **where
+                    )
+                continue
+            found = [("skip_if", item["id"], item.get("skip_if"))]
+            if "rule" in item:
+                found.append(
+                    ("rule_table", item["id"], workflow.get("rules", {}).get(item["rule"]))
+                )
+            if item.get("route"):
+                found.append(("route", item["id"], item["route"]))
+            chain = (item.get("approval") or {}).get("chain", [])
+            found += [
+                ("approval", aid, link.get("when"))
+                for aid, link in zip(step_ids(item["id"], chain), chain, strict=True)
+            ]
+            for kind, id_, body in found:
+                out[(kind, id_)] = Rule(kind, id_, body=body, **where)
     return out
 
 
@@ -146,6 +181,15 @@ class Facts:
         here = {a.split("#", 1)[0].split("__appr_", 1)[0] for a in self.at.get(stage, ())}
         return bool(ids & (set(self.done) | here))
 
+    def since(self, ids: set[str], stage: str, after: datetime) -> bool:
+        """A step of `ids` was submitted after `after`, or the case is at it now."""
+        here = {a.split("#", 1)[0].split("__appr_", 1)[0] for a in self.at.get(stage, ())}
+        return bool(ids & here) or any(t > after for i in ids for t in self.done.get(i, []))
+
+    def decides(self, rule: Rule) -> bool | None:
+        """`holds` on the rule's condition, or `DEFAULT` for one it lacks."""
+        return DEFAULT[rule.kind] if rule.body is None else self.holds(rule.body)
+
 
 def _needs(cond: Any) -> set[str]:
     """The variables other than fields a rule reads: `<task>_outcome`, `<stage>_result`,
@@ -170,6 +214,12 @@ def _ids(items: Any) -> set[str]:
     return {s["id"] for s in steps_in(items)}
 
 
+def _silent(step: Mapping[str, Any]) -> bool:
+    """A step that can run, or be passed, without a submission: one that is no task (a rule
+    table's, a wait, a connector), or one its `skip_if` may skip."""
+    return is_step(step) or bool(step.get("skip_if"))
+
+
 def _runs(yes: bool) -> str:
     return "Runs" if yes else "Skipped"
 
@@ -182,7 +232,12 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
     """What the changed `rule` decided for the case, and what it would decide now; None when the
     case hasn't passed it, it would decide the same, or it can't be read here."""
     k = rule.stage
-    finished = f.marks.get(k) in FINISHED
+    mark = f.marks.get(k)
+    finished = mark in FINISHED
+    if mark == "skipped" and rule.kind != "run_if":
+        return None  # nothing in a stage its run_if skipped was decided
+    # the item's sequence was entered and the stage finished: the case passed the item
+    passed = mark == "done" and (not rule.nested or f.touched(set(rule.seq), k))
 
     def out(was: str, now: str) -> Recheck | None:
         return None if was == now else Recheck(rule.kind, rule.id, k, was, now)
@@ -190,31 +245,35 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
     if rule.kind == "run_if":
         if not finished and k not in f.at:
             return None
-        holds = f.holds(rule.body)
-        return None if holds is None else out(_runs(f.marks.get(k) != "skipped"), _runs(holds))
+        holds = f.decides(rule)
+        return None if holds is None else out(_runs(mark != "skipped"), _runs(holds))
     if rule.kind == "skip_if":
         ran = f.touched({rule.id}, k)
-        if not ran and not finished:
-            return None
-        skip = f.holds(rule.body)
+        if not ran and (not passed or is_step(rule.item)):
+            return None  # not reached, or a step that leaves no record when it runs
+        skip = f.decides(rule)
         return None if skip is None else out(_runs(ran), _runs(not skip))
     if rule.kind == "approval":
-        task, i = rule.id.rsplit("#", 1)
-        aid = step_ids(task, rule.item["approval"]["chain"])[int(i)]
+        task = rule.item["id"]
+        chain = step_ids(task, rule.item["approval"]["chain"])
         if task not in f.done:
             return None
-        asked = aid in f.done or any(a.split("#", 1)[0] == aid for a in f.at.get(k, ()))
-        if not asked and not finished:
-            return None  # its turn hasn't come
-        holds = f.holds(rule.body)
+        here = {a.split("#", 1)[0] for a in f.at.get(k, ())}
+        asked = rule.id in f.done or rule.id in here
+        if not asked and ({task} | set(chain[: chain.index(rule.id)])) & here:
+            return None  # its turn hasn't come: the task or an earlier link is open
+        holds = f.decides(rule)
         return None if holds is None else out(_asked(asked), _asked(holds))
     if rule.kind == "decision":
         branches = rule.item["branches"]
         hit = [b["label"] for b in branches if f.touched(_ids(b["steps"]), k)]
-        # ponytail: an empty `otherwise` taken by a case still in the stage isn't seen; compare
-        # its position with the block's (migration._position) if that case comes up
-        if not hit and not finished and not f.touched(_ids(rule.item.get("otherwise")), k):
-            return None
+        if not hit and not f.touched(_ids(rule.item.get("otherwise")), k):
+            # no branch left a record: the otherwise was taken only if the block was passed and
+            # every branch would have left one. ponytail: an empty `otherwise` taken by a case
+            # still in the stage isn't seen; compare its position with the block's
+            # (migration._position) if that case comes up
+            if not passed or any(all(_silent(s) for s in steps_in(b["steps"])) for b in branches):
+                return None
         holds = [f.holds(b["when"]) for b in branches]
         if None in holds:
             return None
@@ -225,20 +284,28 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
     if rule.kind == "route":
         if rule.id not in f.done:
             return None
-        after = min(f.done[rule.id])
-        routes = rule.item["route"]
-        taken = next(
-            (
-                r["label"]
-                for r in routes
-                if any(t > after for t in f.done.get(r["to"], [])) or f.touched({r["to"]}, k)
-            ),
-            NEXT,
-        )
-        holds = [f.holds(r["when"]) for r in routes]
+        after = max(f.done[rule.id])  # the latest pass decided where it went
+        seq = list(rule.seq)
+        at = seq.index(rule.id) if rule.id in seq else len(seq)
+        taken = None
+        for r in rule.item["route"]:
+            if not f.since({r["to"]}, k, after):
+                continue
+            if r["to"] in seq and seq.index(r["to"]) > at:
+                # ponytail: steps in between that leave no record (a rule table's, a skipped one)
+                # read as jumped over; keep the step dicts on the rule if that comes up
+                if f.since(set(seq[at + 1 : seq.index(r["to"])]), k, after):
+                    continue  # the steps in between ran: it got there the default way
+            taken = r["label"]
+            break
+        if taken is None:
+            if not (f.since(set(seq[at + 1 :]), k, after) or passed):
+                return None  # it hasn't moved on yet
+            taken = NEXT
+        holds = [f.holds(r["when"]) for r in rule.item["route"]]
         if None in holds:
             return None
-        now = next((r["label"] for r, h in zip(routes, holds, strict=True) if h), NEXT)
+        now = next((r["label"] for r, h in zip(rule.item["route"], holds, strict=True) if h), NEXT)
         return out(taken, now)
     if rule.kind == "rule_table" and rule.id in f.tables:
         return out(*f.tables[rule.id])
@@ -247,13 +314,15 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
 
 def would_run(new: Mapping[str, Any], flow_key: str, stage: str, task: str, f: Facts) -> bool:
     """A step the case skips on a move (issue 333): whether its own rules would let it run on the
-    case's values now. Its stage's `run_if` must hold and its `skip_if` must not; a rule that
-    can't be read here doesn't stop it."""
+    case's values now. Its stage's `run_if` must hold, its `skip_if` must not, and so must the
+    `when` of each branch holding it; a rule that can't be read here doesn't stop it."""
     rules = flow_rules(new, flow_key)
     run_if = rules.get(("run_if", stage))
     skip_if = rules.get(("skip_if", task))
-    return (run_if is None or f.holds(run_if.body) is not False) and (
-        skip_if is None or f.holds(skip_if.body) is not True
+    return (
+        (run_if is None or f.decides(run_if) is not False)
+        and (skip_if is None or f.decides(skip_if) is not True)
+        and (skip_if is None or all(f.holds(g) is not False for g in skip_if.gates))
     )
 
 
@@ -263,10 +332,11 @@ def reads_initiator(
     """A rule to evaluate checks the initiator's groups: only then are they read."""
     rules = flow_rules(new, flow_key)
     bodies = [r.body for r in changed] + [
-        r.body
+        x
         for s in skipped
         for r in (rules.get(("run_if", s.stage)), rules.get(("skip_if", s.task)))
         if r is not None
+        for x in (r.body, *r.gates)
     ]
     return "initiator_" in _canon(bodies)
 
@@ -304,6 +374,14 @@ async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, Cas
         if r.outcome is not None:  # the latest: rows come oldest first
             out[r.case_id].values[f"{r.task_def_key}_outcome"] = r.outcome
     return out
+
+
+_EVALUATED: dict[tuple[str, str, str], list[Any]] = {}
+"""(deployment, table, inputs) → its evaluation. A deployed decision never changes, so one result
+serves every later impact: evaluating writes a history row (history level full,
+HistoryDecisionEvaluationListener), and the worker's auto-move asks again every pass."""
+_EVALUATED_MAX = 10_000
+# ponytail: cleared whole when full; an LRU if a client's tables × inputs outgrow it
 
 
 def _outputs(found: Mapping[str, Any]) -> str:
@@ -344,19 +422,25 @@ async def tables(
         ]
         if not ran:
             continue  # not looked up yet: the new table applies when it is
+        latest = max(ran, key=lambda d: str(d.get("evaluationTime") or ""))  # across stage runs
         then = {
             o.get("variableName") or o.get("clauseName"): o.get("value")
-            for o in ran[-1].get("outputs", [])
+            for o in latest.get("outputs", [])
         }
-        try:
-            decision = await operaton.decision_id(
-                new.deployment_id, f"{prefix}__rule__{r.item['rule']}"
-            )
-            result = await operaton.evaluate_decision(
-                decision, {k: values.get(k) for k in r.body.get("inputs", [])}
-            )
-        except ApiError:
-            continue
+        inputs = {k: values.get(k) for k in r.body.get("inputs", [])}
+        key = (new.deployment_id, r.item["rule"], _canon(inputs))
+        if key not in _EVALUATED:
+            try:
+                decision = await operaton.decision_id(
+                    new.deployment_id, f"{prefix}__rule__{r.item['rule']}"
+                )
+                result = await operaton.evaluate_decision(decision, inputs)
+            except ApiError:
+                continue
+            if len(_EVALUATED) >= _EVALUATED_MAX:
+                _EVALUATED.clear()
+            _EVALUATED[key] = result
+        result = _EVALUATED[key]
         now = {k: v.get("value") for k, v in (result[0] if result else {}).items()}
         out[r.id] = (_outputs(then), _outputs(now))
     return out

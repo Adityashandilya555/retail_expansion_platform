@@ -141,11 +141,11 @@ def test_an_approval_step_whose_rule_changed_is_rechecked() -> None:
 
     old, new = doc(1_000_000), doc(1_500_000)
     [rule] = recheck.changed_rules(old, new, FLOW)
-    assert rule.id == "fin_ca_entry#1"
+    assert rule.id == "fin_ca_entry__appr_management_L1"
     done = {"fin_ca_entry": [AT], "fin_ca_entry__appr_management_L1": [AT]}
     facts = recheck.Facts({"ca_amount": 1_200_000}, {"ca_amount": "number"}, {}, done=done)
     assert recheck.recheck(rule, facts) == recheck.Recheck(
-        "approval", "fin_ca_entry#1", "finance", "Asked", "Not asked"
+        "approval", "fin_ca_entry__appr_management_L1", "finance", "Asked", "Not asked"
     )
     # its turn hasn't come yet: the new rule applies when it does
     assert recheck.recheck(rule, recheck.Facts({"ca_amount": 1_200_000}, {}, {})) is None
@@ -236,3 +236,137 @@ def test_a_rule_on_an_outcome_reads_the_submission_and_one_on_an_engine_variable
         "skip_if", "bd_send_legal", "bd_loi", {"stage": "legal", "is": "ok"}, {}
     )
     assert recheck.recheck(on_stage, recheck.Facts({}, {}, {}, at=at)) is None
+
+
+# --- review of #366: no guess without evidence, defaults for added or removed conditions ---------
+
+T0, T1, T2 = (datetime(2026, 12, d, tzinfo=UTC) for d in (2, 3, 4))
+TYPES = {"ca_amount": "currency"}
+
+
+def facts(**kw: Any) -> recheck.Facts:
+    return recheck.Facts(
+        values=kw.get("values", {"ca_amount": 1_200_000}),
+        types=TYPES,
+        levels={},
+        done=kw.get("done", {}),
+        at=kw.get("at", {}),
+        marks=kw.get("marks", {}),
+    )
+
+
+def test_nothing_is_rechecked_in_a_stage_its_run_if_skipped() -> None:
+    [rule] = recheck.changed_rules(with_decision(1_500_000), with_decision(1_000_000), FLOW)
+    assert recheck.recheck(rule, facts(marks={"bd_loi": "skipped"})) is None
+    found = recheck.recheck(rule, facts(marks={"bd_loi": "done"}))
+    assert found == recheck.Recheck("decision", "ca_route", "bd_loi", "Otherwise", "Finance L3")
+
+
+def test_a_decision_whose_branch_leaves_no_record_is_left_unknown() -> None:
+    def doc(amount: int) -> dict[str, Any]:
+        out = with_decision(amount)
+        [block] = [b for b in stage(out, "bd_loi")["tasks"] if "branches" in b]
+        block["branches"][0]["steps"] = [{"id": "ca_table", "name": "CA table", "rule": "x"}]
+        return out
+
+    [rule] = recheck.changed_rules(doc(1_500_000), doc(1_000_000), FLOW)
+    assert recheck.recheck(rule, facts(marks={"bd_loi": "done"})) is None
+
+
+def test_a_condition_added_or_removed_is_compared_with_the_default() -> None:
+    gated = v1()
+    stage(gated, "finance")["run_if"] = above(1_500_000)
+    [added] = recheck.changed_rules(v1(), gated, FLOW)
+    assert (added.kind, added.id, added.body is not None) == ("run_if", "finance", True)
+    # it ran with no condition; on 12 L the new one would skip it
+    found = recheck.recheck(added, facts(marks={"finance": "done"}))
+    assert found == recheck.Recheck("run_if", "finance", "finance", "Runs", "Skipped")
+    [removed] = recheck.changed_rules(gated, v1(), FLOW)
+    found = recheck.recheck(removed, facts(marks={"finance": "skipped"}))
+    assert found == recheck.Recheck("run_if", "finance", "finance", "Skipped", "Runs")
+
+
+def chain_doc(amount: int) -> dict[str, Any]:
+    out = v1()
+    stage(out, "finance")["tasks"][0]["approval"] = {
+        "chain": [
+            {"approver": {"department": "pe", "level": 1}},
+            {"approver": {"department": "management", "level": 1}, "when": above(amount)},
+        ]
+    }
+    return out
+
+
+def test_an_approval_passed_while_its_stage_runs_is_rechecked() -> None:
+    [rule] = recheck.changed_rules(chain_doc(1_500_000), chain_doc(1_000_000), FLOW)
+    done = {"fin_ca_entry": [T0], "fin_ca_entry__appr_pe_L1": [T1]}
+    later = facts(done=done, at={"finance": {"fin_supervisor"}})
+    assert recheck.recheck(rule, later) == recheck.Recheck(
+        "approval", "fin_ca_entry__appr_management_L1", "finance", "Not asked", "Asked"
+    )
+    earlier = facts(done=done | {}, at={"finance": {"fin_ca_entry__appr_pe_L1"}})
+    assert recheck.recheck(rule, earlier) is None  # its turn hasn't come
+
+
+def route_doc(amount: int) -> dict[str, Any]:
+    out = v1()
+    entry = stage(out, "finance")["tasks"][0]
+    entry["route"] = [{"label": "Straight to admin", "to": "fin_admin", "when": above(amount)}]
+    return out
+
+
+def test_a_route_target_reached_the_default_way_is_not_the_route() -> None:
+    [rule] = recheck.changed_rules(route_doc(1_500_000), route_doc(1_000_000), FLOW)
+    default_way = {"fin_ca_entry": [T0], "fin_supervisor": [T1], "fin_admin": [T2]}
+    found = recheck.recheck(rule, facts(done=default_way, marks={"finance": "done"}))
+    assert found == recheck.Recheck(
+        "route", "fin_ca_entry", "finance", "Next step", "Straight to admin"
+    )
+    jumped = {"fin_ca_entry": [T0], "fin_admin": [T2]}
+    assert recheck.recheck(rule, facts(done=jumped, marks={"finance": "done"})) is None
+
+
+def test_would_run_reads_the_branch_holding_the_step() -> None:
+    doc = with_decision(1_500_000)
+    assert not recheck.would_run(doc, FLOW, "bd_loi", "bd_l3_check", facts())
+    assert recheck.would_run(doc, FLOW, "bd_loi", "bd_l3_check", facts(values={"ca_amount": 2e6}))
+
+
+def test_a_table_is_read_at_its_latest_run_and_evaluated_once() -> None:
+    recheck._EVALUATED.clear()
+
+    class Tables:
+        evaluated = 0
+
+        async def history_instances(self, code: str) -> list[dict[str, Any]]:
+            return [
+                {"id": "a", "processDefinitionKey": "p__finance"},
+                {"id": "b", "processDefinitionKey": "p__finance"},
+            ]
+
+        async def decision_history(self, instance: str) -> list[dict[str, Any]]:
+            old = {
+                "activityId": "t",
+                "evaluationTime": "2026-12-01T00:00:00",
+                "outputs": [{"variableName": "who", "value": "old"}],
+            }
+            new = {
+                "activityId": "t",
+                "evaluationTime": "2026-12-03T00:00:00",
+                "outputs": [{"variableName": "who", "value": "latest"}],
+            }
+            return [new] if instance == "a" else [old]
+
+        async def decision_id(self, deployment: str, key: str) -> str:
+            return "d1"
+
+        async def evaluate_decision(self, decision: str, values: Any) -> list[dict[str, Any]]:
+            Tables.evaluated += 1
+            return [{"who": {"value": "latest"}}]
+
+    rule = recheck.Rule("rule_table", "t", "finance", {"inputs": ["ca_amount"]}, {"rule": "x"})
+    new = SimpleNamespace(process_keys={FLOW: f"p__{FLOW}"}, deployment_id="dep")
+    for _ in range(2):
+        got = asyncio.run(recheck.tables(Tables(), new, FLOW, "MX-1", [rule], {"ca_amount": 1}))  # type: ignore[arg-type]
+        assert got == {"t": ("who: latest", "who: latest")}
+    assert Tables.evaluated == 1
