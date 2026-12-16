@@ -41,7 +41,7 @@ from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema.approvals import step_ids
-from zm_schema.blocks import is_block, is_step, sequences, stage_steps, steps_in
+from zm_schema.blocks import is_block, is_step, sequences, steps_in, watch_steps
 from zm_schema.conditions import evaluate
 from zm_schema.models import Condition
 from zm_schema.rules import ROW
@@ -106,7 +106,13 @@ def flow_rules(workflow: Mapping[str, Any], flow_key: str) -> dict[tuple[str, st
     for stage in tasks.flat_flow(workflow, flow)["stages"]:
         k = stage["key"]
         out[("run_if", k)] = Rule("run_if", k, k, stage.get("run_if"), stage)
-        for item, seq, nested, gates in _placed(stage_steps(stage)):
+        # a watch's step and the cleanup are paths of their own, like a branch: entered only when
+        # the watch fired or the cleanup ran, not by the stage finishing (Greptile on #380)
+        own = stage.get("tasks") if isinstance(stage.get("tasks"), list) else []
+        cleanup = stage.get("cleanup") if isinstance(stage.get("cleanup"), list) else []
+        paths = [_placed(own), *(_placed([w], True) for w in watch_steps(stage))]
+        paths.append(_placed(cleanup, True))
+        for item, seq, nested, gates in (x for path in paths for x in path):
             where = {"stage": k, "item": item, "seq": seq, "nested": nested, "gates": gates}
             if is_block(item):
                 if "branches" in item:
