@@ -20,6 +20,15 @@ export function defaultCasePage(flow: string): UiPage {
   };
 }
 
+/** The page `/app/cases/:code` draws for `flow`: the release's first `case` page for it, or the
+ * built-in one when there is none or it places no block at all (an empty page drew a blank screen;
+ * coverage refuses one at Publish, this keeps an already published release usable). */
+export function casePageFor(pages: readonly UiPage[], flow: string): UiPage {
+  const found = pages.find((p) => p.layout === "case" && p.flow === flow);
+  const placed = found && Object.values(found.regions ?? {}).some((refs) => (refs ?? []).length > 0);
+  return found && placed ? found : defaultCasePage(flow);
+}
+
 /** Visible stand-in for anything the shell can't draw; the rest of the page keeps working. */
 function Placeholder({ name, problem }: { name: string; problem: string }) {
   return (
