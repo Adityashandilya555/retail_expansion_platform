@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -28,7 +29,7 @@ from zm_api.users import seed_users
 
 from .conftest import eventually
 from .test_cases_integration import LEGAL, USERS, World, engine_client, env_vars
-from .test_publish import INI, platform_sql, register, vault_sql
+from .test_publish import INI, VAULTS, platform_sql, register, vault_sql
 from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
 
@@ -376,6 +377,28 @@ def test_an_untouched_batch_is_undone_and_a_worked_one_isnt(
     # the big batch has had Legal's steps done since (the join test): it stays
     world.http.post(f"/app/admin/imports/{imported['import']}/undo", headers=world.auth("admin"))
     assert len(codes("S")) == 36
+
+
+def test_an_undo_waits_for_the_batch_importing(world: World) -> None:
+    """Review of #376: a batch holds the import's lock while it adds rows; an undo then is refused
+    rather than overwritten by the batch's status, and goes through once the batch is in."""
+    found = upload(
+        world,
+        "cases",
+        FLOW,
+        "w.xlsx",
+        xlsx([HEADERS, ["W-1", "W1", "Pune", 1, "Legal", None, None]]),
+    )
+    post(world, f"/app/admin/imports/{found['id']}/dry-run", site_mapping(found))
+    run_all(world, found["id"])
+    dsn = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with psycopg.connect(dsn, autocommit=True) as batch:  # a batch importing: it holds the lock
+        batch.execute("select pg_advisory_lock(hashtext(%s))", (f"zm_import:{found['id']}",))
+        refused = post(world, f"/app/admin/imports/{found['id']}/undo", status=409)
+        assert "importing" in refused["detail"]
+        assert len(codes("W")) == 1
+    assert post(world, f"/app/admin/imports/{found['id']}/undo")["count"] == 1
+    assert codes("W") == {}
 
 
 def test_people_are_invited_with_department_level_and_manager(world: World) -> None:
