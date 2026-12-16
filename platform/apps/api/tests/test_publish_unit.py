@@ -94,6 +94,26 @@ def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_probl
     ]
 
 
+def without_sites() -> dict[str, Any]:
+    draft = matrix_retail()
+    draft["apps"]["pages"] = [p for p in draft["apps"]["pages"] if p["key"] != "sites"]
+    draft["apps"]["nav"] = [n for n in draft["apps"]["nav"] if n["page"] != "sites"]
+    return draft
+
+
+def test_publish_refuses_a_flow_without_its_list_page_and_preview_shows_it() -> None:
+    """#350: the error gaps stop Publish (`gaps`) with their message and tool; preview and the
+    sandbox tools (check_publish, simulate_case) still compile the draft."""
+    with pytest.raises(UnprocessableContent, match="can't be published") as e:
+        publish._compile("pilot-local", without_sites(), [], {}, gaps=True)
+    [gap] = e.value.errors or []
+    assert gap.path == "flows[0]"
+    assert "store_launch" in gap.message and "add_object_views" in gap.message
+    publish._compile("pilot-local", without_sites())
+    publish._compile("pilot-local", without_sites(), [], {})  # the sandbox tools' compile
+    publish._compile("pilot-local", matrix_retail(), [], {}, gaps=True)  # the template publishes
+
+
 class FakeRegistry:
     def __init__(self, rows: dict[str, Client]) -> None:
         self.rows = rows
@@ -476,3 +496,15 @@ def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
     assert publish.rule_warnings(migrate(doc)) == (
         "Rule table approver_matrix: row 2 is never reached: row 1 matches every case it does",
     )
+
+
+def test_publish_refuses_a_flow_whose_case_page_is_empty() -> None:
+    """Issue 350 comment: the page exists but has no blocks, which drew a blank case page."""
+    from zm_api.templates import load_templates
+
+    draft = next(t.workflow for t in load_templates() if t.key == "blank")
+    page = next(p for p in draft["apps"]["pages"] if p.get("layout") == "case")
+    page["regions"] = {"header": [], "tasks": []}
+    with pytest.raises(UnprocessableContent) as e:
+        publish._compile("pilot-local", draft, [], {}, gaps=True)
+    assert any("no case_header" in x.message for x in e.value.errors or [])

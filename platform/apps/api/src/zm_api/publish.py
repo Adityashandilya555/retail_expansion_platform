@@ -153,10 +153,12 @@ def _compile(
     draft: dict[str, Any],
     published: Sequence[dict[str, Any]] = (),
     decided: versioning.Decisions | None = None,
+    gaps: bool = False,
 ) -> tuple[Any, Release]:
     """`published`: every release's fields, which the draft may only add to; `decided`: the
     owner's migration decisions (#66), which a compatible type change waits for (None: don't
-    wait, as preview doesn't)."""
+    wait, as preview doesn't); `gaps`: refuse the coverage errors too (#350), as Publish does
+    (the sandbox tools compile a draft whose pages aren't done yet)."""
     try:
         wf = migrate(draft)
         release = compile(wf, slug)
@@ -168,6 +170,7 @@ def _compile(
         + versioning.errors(published, draft)
         # preview (decided None) shows a draft whose type change still waits for the owner
         + (versioning.pending(published, draft, decided) if decided is not None else [])
+        + (drafts.gap_errors(wf) if gaps else [])
     )
     if errors:
         raise UnprocessableContent(
@@ -292,7 +295,7 @@ async def publish(
                 raise Conflict("This client has no draft to publish yet")
             published = await releases.published_fields(conn)
             decided = await decisions.load(conn)
-            wf, release = _compile(slug, draft, published, decided)
+            wf, release = _compile(slug, draft, published, decided, gaps=True)
             live = await releases.active_release(conn)
             await _refuse_dropped_flows_with_open_cases(ctx, live, wf)
             moves = org_moves.moves_of(draft)

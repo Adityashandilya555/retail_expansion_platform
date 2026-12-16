@@ -2,7 +2,7 @@
 // pages, already filtered to this user's departments by the API.
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
+import { BlocksApi, PageRenderer, casePageFor, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider } from "@zm/ui";
 import { Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
@@ -85,13 +85,13 @@ function codePattern(pattern: string): RegExp {
   return new RegExp(`^${source.join("")}$`);
 }
 
-/** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one. */
+/** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one (`casePageFor`). */
 function CaseRoute({ ui }: { ui: AppUi }) {
   const { code = "" } = useParams();
   // ponytail: first flow whose pattern matches; read the flow from GET /app/cases/{code} (#91) if two flows share a pattern
   const flow = ui.flows.find((f) => codePattern(f.case_code).test(code));
   if (!flow) return <NotFound />;
-  const page = ui.pages.find((p) => p.layout === "case" && p.flow === flow.key) ?? defaultCasePage(flow.key);
+  const page = casePageFor(ui.pages, flow.key);
   return <PageRenderer key={code} page={page} ui={ui} />;
 }
 

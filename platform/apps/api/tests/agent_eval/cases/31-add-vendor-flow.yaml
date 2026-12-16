@@ -12,4 +12,12 @@ expect:
   count: 1
 - path: flows[key~vendor].case_code[pattern=VN-{seq:4}]
   count: 1
+- path: _blocks[block=case_table][props.flow~vendor]
+  min: 1
+- path: apps.pages[layout=case&flow~vendor]
+  count: 1
+- path: _gaps[rule=flow_list_page]
+  absent: true
+- path: _gaps[rule=flow_case_page]
+  absent: true
 - valid: true

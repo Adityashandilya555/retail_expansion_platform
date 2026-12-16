@@ -28,4 +28,8 @@ expect:
 - walk: {flow: vendor, fill: {categ: goods}, choose: {'proc\w*__L2': reject}, not_steps: [legal__], status: ^closed}
 - path: _fields[type=document&label~msme].required_if.field
   count: 1
+- path: _gaps[rule=flow_list_page]
+  absent: true
+- path: _gaps[rule=flow_case_page]
+  absent: true
 - valid: true

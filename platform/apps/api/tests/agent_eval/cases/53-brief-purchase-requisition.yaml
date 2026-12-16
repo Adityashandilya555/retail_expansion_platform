@@ -21,4 +21,8 @@ expect:
 - walk: {flow: requisition, fill: {amount: 900000}, steps: ['\[fin\w*__L3\] -> approve', 'proc\w*__L1'], status: ^completed}
 - walk: {flow: requisition, fill: {amount: 200000}, choose: {'fin\w*__L2': reject}, not_steps: ['proc\w*__'], status: ^closed}
 - walk: {flow: requisition, fill: {amount: 200000}, late: {'fin\w*__L2': P3D}, steps: ['fin\w*__L2, fin\w*__L3\] -> approve'], status: ^completed}
+- path: _gaps[rule=flow_list_page]
+  absent: true
+- path: _gaps[rule=flow_case_page]
+  absent: true
 - valid: true

@@ -43,7 +43,7 @@ from zm_api.errors import (
 )
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
-from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
+from zm_schema import SchemaVersionError, audience, catalogue, coverage, flat_stages, migrate
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
@@ -71,6 +71,7 @@ from zm_schema.models import (
     StatusDef,
     Unit,
 )
+from zm_schema.versioning import upgrade
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -3703,16 +3704,39 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
     return _ok(f"Block {a.block}", {**manifest, "goes_in": _goes_in(a.block)})
 
 
+def _gaps(doc: Doc) -> list[Doc]:
+    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it. A
+    draft of an older schema is read as it would upgrade; one that can't, as it is."""
+    try:
+        doc = upgrade(doc)
+    except (SchemaVersionError, ValueError, TypeError):
+        pass
+    return [g.as_dict() for g in coverage(doc)]
+
+
+async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    found = _gaps(doc)
+    errors = sum(g["severity"] == "error" for g in found)
+    if not found:
+        summary = "Nothing is missing"
+    else:
+        summary = f"{len(found)} things missing, {errors} of them stopping Publish"
+    return {"ok": True, "summary": summary, "gaps": found, "draft_sha256": sha}
+
+
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
+    gaps = _gaps((await _draft(ctx))[0])
     if not errors:
-        out: Result = {"ok": True, "summary": "The draft is valid"}
-        # advice Publish doesn't refuse: a watch no stage can set off (issue 249)
+        out: Result = {"ok": True, "summary": "The draft is valid", "gaps": gaps}
+        # advice: a watch no stage can set off (issue 249), what the draft is missing (#350)
         if warnings := await drafts.draft_warnings(ctx):
             out["warnings"] = [w.model_dump() for w in warnings]
         return out
     found = [e.model_dump() for e in errors]
-    return {"ok": False, "summary": f"{len(errors)} problems in the draft", "errors": found}
+    summary = f"{len(errors)} problems in the draft"
+    return {"ok": False, "summary": summary, "errors": found, "gaps": gaps}
 
 
 async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
@@ -4915,9 +4939,17 @@ TOOLS: dict[str, Tool] = {
     ),
     # checks
     "validate_draft": Tool(
-        "Every problem in the draft, each with its path; ok when there is none.",
+        "Every problem in the draft, each with its path; ok when there is none. `gaps` lists"
+        " what the draft is missing, as next_steps does.",
         NoArgs,
         read=validate_draft,
+    ),
+    "next_steps": Tool(
+        "What the draft is missing, errors first: each gap has its `rule`, `severity` (an error"
+        " stops Publish: a flow without its list page, nav item or case page), `path`, `message`"
+        " and the `tool` that closes it. Call it after adding a flow and before you finish.",
+        NoArgs,
+        read=next_steps,
     ),
     "check_publish": Tool(
         "Deploys the draft to the sandbox engine and deletes it again: what the process engine"
