@@ -4522,6 +4522,17 @@ def test_add_object_views_keeps_a_list_page_as_it_is(held: SimpleNamespace) -> N
     assert again["summary"] == "Nothing changed"
 
 
+def test_a_table_with_an_empty_stages_filter_is_no_list_page(held: SimpleNamespace) -> None:
+    """#370: `stages: []` shows no case, so add_object_views still adds a list page."""
+    page(held.doc, "sites")["regions"]["main"][0]["props"]["stages"] = []
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert any(
+        p.get("flow") == "store_launch"
+        for p in held.doc["apps"]["pages"]
+        if p["layout"] == "standard"
+    )
+
+
 def test_add_object_views_adds_only_a_missing_menu_item(held: SimpleNamespace) -> None:
     held.doc["apps"]["nav"] = [n for n in held.doc["apps"]["nav"] if n["page"] != "sites"]
     pages = copy.deepcopy(held.doc["apps"]["pages"])

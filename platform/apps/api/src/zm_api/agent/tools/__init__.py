@@ -3359,7 +3359,7 @@ def _list_pages(doc: Doc, flow: str) -> list[str]:
         and any(
             b.get("block") == "case_table"
             and b.get("props", {}).get("flow", first) == flow
-            and not b.get("props", {}).get("stages")
+            and b.get("props", {}).get("stages") is None  # `[]` shows no case (#370)
             for r in p.get("regions", {}).values()
             for b in r
         )
