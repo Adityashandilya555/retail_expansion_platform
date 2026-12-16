@@ -424,6 +424,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/imports/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Template
+         * @description An empty sheet for a flow's sites (`?flow=`) or a list's rows (`?list=`) that maps itself
+         *     on upload, with a drop-down on each column with options (issue 355).
+         */
+        get: operations["template_app_admin_imports_template_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/imports/{import_id}": {
         parameters: {
             query?: never;
@@ -456,6 +477,26 @@ export interface paths {
          *     written but the mapping, kept for the import and for the next sheet like it.
          */
         post: operations["dry_run_app_admin_imports__import_id__dry_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/imports/{import_id}/problems.xlsx": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Problems Xlsx
+         * @description The uploaded sheet with a Problem column, by the last dry run's mapping (issue 355).
+         */
+        get: operations["problems_xlsx_app_admin_imports__import_id__problems_xlsx_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -497,6 +538,28 @@ export interface paths {
          * @description Remove what the import made, while nothing has been done on it since.
          */
         post: operations["undo_import_app_admin_imports__import_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/imports/{import_id}/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Values
+         * @description The mapped select columns' distinct values (people: department and level), each with
+         *     its rows and the option it most likely is, for the admin to confirm (issue 355). A POST
+         *     because it reads the columns as mapped so far; it writes nothing.
+         */
+        post: operations["values_app_admin_imports__import_id__values_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4517,6 +4580,11 @@ export interface components {
         };
         /** DryRunOut */
         DryRunOut: {
+            /**
+             * Problems
+             * @default []
+             */
+            problems: components["schemas"]["ImportProblem"][];
             /** Ready */
             ready: number;
             /** Refused */
@@ -5052,6 +5120,22 @@ export interface components {
             statuses: {
                 [key: string]: components["schemas"]["StatusMap"];
             };
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: {
+                    [key: string]: string | null;
+                };
+            };
+        };
+        /** ImportOption */
+        ImportOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** ImportOut */
         ImportOut: {
@@ -5099,6 +5183,17 @@ export interface components {
             values: {
                 [key: string]: string[];
             };
+        };
+        /** ImportProblem */
+        ImportProblem: {
+            /** Count */
+            count: number;
+            /** Kind */
+            kind: string;
+            /** Message */
+            message: string;
+            /** Rows */
+            rows: number[];
         };
         /** ImportStage */
         ImportStage: {
@@ -7231,6 +7326,30 @@ export interface components {
             /** Live */
             live: string | null;
         };
+        /** ValueColumn */
+        ValueColumn: {
+            /** Column */
+            column: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Options */
+            options: components["schemas"]["ImportOption"][];
+            /** Values */
+            values: components["schemas"]["ValueMatch"][];
+        };
+        /** ValueMatch */
+        ValueMatch: {
+            /** Exact */
+            exact: boolean;
+            /** Rows */
+            rows: number;
+            /** Suggested */
+            suggested: string | null;
+            /** Value */
+            value: string;
+        };
         /** WebhookOut */
         WebhookOut: {
             /** Key */
@@ -8042,6 +8161,36 @@ export interface operations {
             };
         };
     };
+    template_app_admin_imports_template_get: {
+        parameters: {
+            query?: {
+                flow?: string | null;
+                list?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_import_app_admin_imports__import_id__get: {
         parameters: {
             query?: never;
@@ -8108,6 +8257,35 @@ export interface operations {
             };
         };
     };
+    problems_xlsx_app_admin_imports__import_id__problems_xlsx_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     run_app_admin_imports__import_id__run_post: {
         parameters: {
             query?: never;
@@ -8157,6 +8335,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Count"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    values_app_admin_imports__import_id__values_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportMapping"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueColumn"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
