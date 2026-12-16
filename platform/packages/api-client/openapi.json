@@ -5103,7 +5103,7 @@
                 "type": "null"
               }
             ],
-            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a\nrehearsal user (#358), who signs in with the client's test password at once.",
+            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a\nrehearsal user (issue 358), who signs in with the client's test password at once.",
             "title": "Invite Path"
           },
           "is_client_admin": {
@@ -5135,7 +5135,7 @@
           },
           "rehearsal": {
             "default": false,
-            "description": "#358: added while the client was a rehearsal: signs in with its test password.",
+            "description": "issue 358: added while the client was a rehearsal: signs in with its test password.",
             "title": "Rehearsal",
             "type": "boolean"
           },
@@ -9884,7 +9884,7 @@
           },
           "rehearsal": {
             "default": false,
-            "description": "#358: added while the client was a rehearsal: signs in with its test password.",
+            "description": "issue 358: added while the client was a rehearsal: signs in with its test password.",
             "title": "Rehearsal",
             "type": "boolean"
           },
@@ -14647,7 +14647,7 @@
     },
     "/auth/invite/accept": {
       "post": {
-        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (#358) no\ninvite is accepted (403), not even one made before it.",
+        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (issue 358) no\ninvite is accepted (403), not even one made before it.",
         "operationId": "accept_invite_auth_invite_accept_post",
         "requestBody": {
           "content": {
@@ -18110,7 +18110,7 @@
     },
     "/owner/clients/{client_id}/rehearsal/password": {
       "get": {
-        "description": "The password every rehearsal user (#358) signs in with, for the owner only.",
+        "description": "The password every rehearsal user (issue 358) signs in with, for the owner only.",
         "operationId": "get_rehearsal_password_owner_clients__client_id__rehearsal_password_get",
         "parameters": [
           {
