@@ -31,6 +31,7 @@ import { Events } from "./Events";
 import { Lifecycle } from "./Lifecycle";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
+import { RehearsalVersions } from "./RehearsalLog";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
@@ -637,7 +638,9 @@ export function ClientPage() {
             )}
 
             {/* an older release can have running sites to move (#66) */}
-            {c.status === "ready" && c.releases.length > 1 && <RunningSites clientId={id} />}
+            {/* #362: before go-live, Running sites with the rehearsal log (moves into #359's Rehearsal tab) */}
+            {c.status === "ready" &&
+              (c.stage !== "live" ? <RehearsalVersions clientId={id} /> : c.releases.length > 1 && <RunningSites clientId={id} />)}
 
             {/* webhooks of the live release's events (issue 244): the owner sets their secrets */}
             {c.status === "ready" && c.releases.length > 0 && <Events clientId={id} />}

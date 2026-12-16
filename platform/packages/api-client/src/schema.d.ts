@@ -2914,6 +2914,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Log
+         * @description Releases, moves, imports and the purge, newest first.
+         */
+        get: operations["get_log_owner_clients__client_id__rehearsal_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/rehearsal/password": {
         parameters: {
             query?: never;
@@ -5432,6 +5452,32 @@ export interface components {
             workflow: {
                 [key: string]: unknown;
             };
+        };
+        /** LogEntryOut */
+        LogEntryOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Changed Decisions
+             * @description A move's changed decisions (#366/#367), one line each: case, rule, was, now, choice.
+             * @default []
+             */
+            changed_decisions: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "release" | "move" | "import" | "purge";
+            /**
+             * Status
+             * @description A move's, an import's or the purge's status; null for a release.
+             */
+            status?: string | null;
+            /** Text */
+            text: string;
         };
         /** LoginIn */
         LoginIn: {
@@ -12348,6 +12394,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_log_owner_clients__client_id__rehearsal_log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogEntryOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

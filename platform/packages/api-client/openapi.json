@@ -5570,6 +5570,57 @@
         "title": "LiveOut",
         "type": "object"
       },
+      "LogEntryOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "changed_decisions": {
+            "default": [],
+            "description": "A move's changed decisions (#366/#367), one line each: case, rule, was, now, choice.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Decisions",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "release",
+              "move",
+              "import",
+              "purge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A move's, an import's or the purge's status; null for a release.",
+            "title": "Status"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "at",
+          "text"
+        ],
+        "title": "LogEntryOut",
+        "type": "object"
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -18004,6 +18055,54 @@
           }
         },
         "summary": "Publish Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/log": {
+      "get": {
+        "description": "Releases, moves, imports and the purge, newest first.",
+        "operationId": "get_log_owner_clients__client_id__rehearsal_log_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntryOut"
+                  },
+                  "title": "Response Get Log Owner Clients  Client Id  Rehearsal Log Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Log",
         "tags": [
           "owner"
         ]
