@@ -12,6 +12,7 @@ test_context_stack.py).
 
 import argparse
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -253,6 +254,30 @@ def test_republishing_an_unchanged_draft_makes_no_new_version(clients: Clients) 
     assert again.created is False
     assert (again.version, again.deployment_id) == (first.version, first.deployment_id)
     assert len(deployments("pilot", f"{clients.slugs['pilot']}-release")) == 1
+    assert vault_sql("pilot", "select count(*) from app.releases") == [(1,)]
+
+
+def test_a_draft_whose_only_change_is_its_brief_is_refused(clients: Clients) -> None:
+    """#373 review: the compiler ignores the brief, so a brief-only change would give back v1's
+    deployment; Publish says so (409) instead of reporting no change, and makes no version."""
+    from zm_api.errors import Conflict
+
+    async def go() -> None:
+        async with Stack(clients) as stack:
+            ctx = await stack.ctx("pilot")
+            await seed_draft(ctx, "matrix-retail")
+            await publish(ctx, stack.platform(), clients.owner)
+            item = {"id": "capex", "part": "approvals", "ask": "Who?", "state": "answered"}
+            vault_sql(
+                "pilot",
+                "update app.drafts set workflow = jsonb_set(workflow, '{brief}', %s::jsonb)"
+                " where id = 1",
+                json.dumps({"items": [item]}),
+            )
+            await publish(ctx, stack.platform(), clients.owner)
+
+    with pytest.raises(Conflict, match="Only the brief changed"):
+        asyncio.run(go())
     assert vault_sql("pilot", "select count(*) from app.releases") == [(1,)]
 
 
