@@ -466,14 +466,14 @@ async def refresh(request: Request, response: Response) -> TokenOut:
 async def accept_invite(body: InviteAcceptIn, request: Request, response: Response) -> TokenOut:
     """An invited person (S2-23) sets their password and is signed in. The token
     (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-    the transaction, so if it fails the invite still works. Until the client is live (#358) no
+    the transaction, so if it fails the invite still works. Until the client is live (issue 358) no
     invite is accepted (403), not even one made before it."""
     from zm_api.users import sync_user
 
     slug, _, raw = body.token.partition(".")
     ctx = await request.app.state.resolver.resolve(slug) if slug and raw else None
     if ctx is not None and ctx.client.stage != "live":
-        raise Forbidden(NOT_OPEN)  # a rehearsal (#358): its people are test users
+        raise Forbidden(NOT_OPEN)  # a rehearsal (issue 358): its people are test users
     user_id = None
     if ctx is not None:
         async with ctx.db.begin() as conn:

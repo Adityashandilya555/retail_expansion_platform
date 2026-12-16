@@ -41,7 +41,7 @@ class Client:
     created_at: datetime
     updated_at: datetime
     stage: Stage = "live"
-    """#358: `rehearsal` (test users, no invite links), `releasing` (the purge runs; the worker
+    """issue 358: `rehearsal` (test users, no invite links), `releasing` (the purge runs; the worker
     skips it), `live`."""
 
 
@@ -63,7 +63,7 @@ async def get_client(
 
 async def ready_clients(conn: AsyncConnection) -> list[Client]:
     """Every client whose vault is ready, by slug (the worker's per-client loops walk them). A
-    client being released (#358) isn't: nothing new starts while the purge runs."""
+    client being released (issue 358) isn't: nothing new starts while the purge runs."""
     rows = await conn.execute(
         text(
             "select * from platform.clients where status = 'ready' and stage <> 'releasing'"
