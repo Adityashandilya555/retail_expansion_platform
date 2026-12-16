@@ -256,6 +256,9 @@ def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
     (got,) = imports.plan_cases(wf, "store_launch", mapping, [*HEADERS, "Owner"], rows, set())
     assert got.plan.action == "refuse"
     assert "Owner: owner can't be imported from a sheet" in got.plan.errors
+    # grouped too, so the dry run lists it and offers the problems sheet (Greptile on #377)
+    [problem] = imports.problems([got])
+    assert (problem.kind, problem.count) == ("unsupported_field", 1)
 
 
 def test_a_sites_sheet_is_mapped_by_its_headers() -> None:

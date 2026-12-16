@@ -387,7 +387,7 @@ def test_an_undo_waits_for_the_batch_importing(world: World) -> None:
         "cases",
         FLOW,
         "w.xlsx",
-        xlsx([HEADERS, ["W-1", "W1", "Pune", 1, "Legal", None, None]]),
+        xlsx([HEADERS, ["W-1", "W1", "Pune", 1, "Legal", None, None, *REQUIRED]]),
     )
     post(world, f"/app/admin/imports/{found['id']}/dry-run", site_mapping(found))
     run_all(world, found["id"])
