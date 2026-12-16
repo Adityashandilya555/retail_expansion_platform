@@ -496,3 +496,15 @@ def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
     assert publish.rule_warnings(migrate(doc)) == (
         "Rule table approver_matrix: row 2 is never reached: row 1 matches every case it does",
     )
+
+
+def test_publish_refuses_a_flow_whose_case_page_is_empty() -> None:
+    """Issue 350 comment: the page exists but has no blocks, which drew a blank case page."""
+    from zm_api.templates import load_templates
+
+    draft = next(t.workflow for t in load_templates() if t.key == "blank")
+    page = next(p for p in draft["apps"]["pages"] if p.get("layout") == "case")
+    page["regions"] = {"header": [], "tasks": []}
+    with pytest.raises(UnprocessableContent) as e:
+        publish._compile("pilot-local", draft, [], {}, gaps=True)
+    assert any("no case_header" in x.message for x in e.value.errors or [])

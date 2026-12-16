@@ -17,6 +17,8 @@ Doc = Mapping[str, Any]
 
 PAGES_TOOL = CASE_PAGE_TOOL = NAV_TOOL = "add_object_views"
 """It adds whatever of the three a flow lacks (#351)."""
+PLACE_TOOL = "place_block"
+"""A case page that exists but places no case_header: add_object_views leaves an existing page."""
 
 
 @dataclass(frozen=True)
@@ -134,7 +136,12 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
                 listed = _str(props.get("flow", first))
                 if listed is not None:
                     listing.setdefault(listed, []).append(page_key)
-    case_flows = {_str(p.get("flow")) for _, p in pages if p.get("layout") == "case"} - {None}
+    # the case page the app opens: the first `layout: case` page for the flow (Shell's CaseRoute)
+    case_pages: dict[str, tuple[int, Mapping[str, Any]]] = {}
+    for pi, page in pages:
+        flow_key = _str(page.get("flow"))
+        if page.get("layout") == "case" and flow_key is not None:
+            case_pages.setdefault(flow_key, (pi, page))
     for fi, flow in flows:
         key = _str(flow.get("key"))
         path = join("flows", fi)
@@ -156,7 +163,8 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
                 f"flow '{key}' is listed on page {_names(lists)}, but no nav item reaches it",
                 NAV_TOOL,
             )
-        if key not in case_flows:
+        found = case_pages.get(key) if key is not None else None
+        if found is None:
             yield Gap(
                 "flow_case_page",
                 "error",
@@ -165,6 +173,23 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
                 " can't be opened",
                 CASE_PAGE_TOOL,
             )
+        elif not _has_case_header(found[1]):
+            # issue 350 comment: a case page with every region empty passed, and drew a blank
+            # screen in production; the app's built-in page is used only when there is none
+            yield Gap(
+                "flow_case_page",
+                "error",
+                join("apps.pages", found[0]),
+                f"flow '{key}''s case page '{_str(found[1].get('key'))}' has no case_header in"
+                " its header region, so a case opens on an empty page; place case_header,"
+                " case_fields, case_tasks and case_activity",
+                PLACE_TOOL,
+            )
+
+
+def _has_case_header(page: Mapping[str, Any]) -> bool:
+    header = _list(_dict(page.get("regions")).get("header"))
+    return any(isinstance(b, Mapping) and b.get("block") == "case_header" for b in header)
 
 
 def _department_pages(doc: Doc) -> Iterator[Gap]:
