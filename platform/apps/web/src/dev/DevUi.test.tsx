@@ -40,6 +40,7 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
     "Notices",
     "Brand fillers (S3-39): the generated mark's six patterns, and a missing photo",
     "Invite link (after an invite, in the console and on People)",
+    "Code to copy (assistant setup, in the console and the client app)",
     "Message box (beside the workflow canvas)",
     "Assistant tokens (AI assistants, in the console and the client app)",
     "Stage tracker",

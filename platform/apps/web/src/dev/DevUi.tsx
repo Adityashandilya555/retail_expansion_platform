@@ -32,6 +32,7 @@ import {
   FILLER_SEEDS,
   Monogram,
   Composer,
+  CopyCode,
   InviteLink,
   Tokens,
   Notice,
@@ -216,6 +217,12 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
 
           <Section title="Invite link (after an invite, in the console and on People)">
             <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" />
+          </Section>
+
+          <Section title="Code to copy (assistant setup, in the console and the client app)">
+            <Paper maw={560}>
+              <CopyCode label="Copy the Claude Code command">{'claude mcp add --transport http zmatrix https://api.example.com/mcp --header "Authorization: Bearer zmpat_…"'}</CopyCode>
+            </Paper>
           </Section>
 
           <Section title="Message box (beside the workflow canvas)">

@@ -1,10 +1,10 @@
 // AI assistants (#181, S3-07): an owner's personal access tokens for `/mcp` (#179) and how to connect
 // an assistant with one. A new token is answered once and shown once; the list has names only.
 // Assistants that signed in with OAuth (claude.ai, ChatGPT; S3-06) are listed and signed out here too.
-import { Button, Code, Group, Modal, Stack, Text, Title } from "@mantine/core";
+import { Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, notifyError, notifyInfo, PageHeader, timeText, Tokens } from "@zm/ui";
+import { CopyCode, DataTable, notifyError, notifyInfo, PageHeader, timeText, Tokens } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
@@ -26,15 +26,15 @@ function Steps({ token }: { token: string }) {
         Connect an assistant
       </Title>
       <Text size="sm">Claude Code:</Text>
-      <Code block>{`claude mcp add --transport http zmatrix ${url} --header "${header}"`}</Code>
+      <CopyCode label="Copy the Claude Code command">{`claude mcp add --transport http zmatrix ${url} --header "${header}"`}</CopyCode>
       <Text size="sm">Claude Desktop, as a server in its config (needs Node; the token stays in env, out of process arguments):</Text>
-      <Code block>
+      <CopyCode label="Copy the Claude Desktop config">
         {JSON.stringify(
           { mcpServers: { zmatrix: { command: "npx", args: ["mcp-remote", url, "--header", "Authorization:${ZM_TOKEN}"], env: { ZM_TOKEN: `Bearer ${token}` } } } },
           null,
           2,
         )}
-      </Code>
+      </CopyCode>
       <Text size="sm">
         claude.ai (Settings, Connectors, Add custom connector) and ChatGPT (a connector in developer mode): give the URL above, without a token. They send you here to
         sign in and allow them; they then show up under Signed-in assistants.
