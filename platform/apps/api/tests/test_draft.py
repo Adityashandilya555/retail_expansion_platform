@@ -460,6 +460,7 @@ def test_the_diff_is_against_the_active_release(pilot: Clients) -> None:
         "tasks": {"added": [], "removed": [], "changed": []},
         "fields": {"added": [], "removed": [], "changed": []},
         "rules": {"added": [], "removed": [], "changed": []},
+        "brief": {"added": [], "removed": [], "changed": []},
         "blocks": [],
         "theme": None,
         "accent": None,
