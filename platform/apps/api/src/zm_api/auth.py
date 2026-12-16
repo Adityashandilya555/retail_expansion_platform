@@ -473,7 +473,7 @@ async def accept_invite(body: InviteAcceptIn, request: Request, response: Respon
     slug, _, raw = body.token.partition(".")
     ctx = await request.app.state.resolver.resolve(slug) if slug and raw else None
     if ctx is not None and ctx.client.stage != "live":
-        raise Forbidden(NOT_OPEN)  # a rehearsal (#358): its people are test users
+        raise Forbidden(NOT_OPEN)  # a rehearsal (issue 358): its people are test users
     user_id = None
     if ctx is not None:
         async with ctx.db.begin() as conn:

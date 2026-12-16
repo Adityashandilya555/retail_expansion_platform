@@ -5273,7 +5273,7 @@ export interface components {
             name: string;
             /**
              * Rehearsal
-             * @description Issue 358: added while the client was a rehearsal: signs in with its test password.
+             * @description issue 358: added while the client was a rehearsal: signs in with its test password.
              * @default false
              */
             rehearsal: boolean;
@@ -7286,7 +7286,7 @@ export interface components {
             name: string;
             /**
              * Rehearsal
-             * @description Issue 358: added while the client was a rehearsal: signs in with its test password.
+             * @description issue 358: added while the client was a rehearsal: signs in with its test password.
              * @default false
              */
             rehearsal: boolean;

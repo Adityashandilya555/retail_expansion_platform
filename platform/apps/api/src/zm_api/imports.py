@@ -788,9 +788,12 @@ async def _managers(ctx: ClientContext, done: list[Planned]) -> list[str]:
         manager = p.values.get("manager")
         if manager is None:
             continue
+        user = ids.get(p.values["email"])
+        if user is None:
+            continue  # their invite failed: that row's error is reported already
         try:
             async with ctx.db.begin() as conn:
-                await people._set_manager(conn, ids[p.values["email"]], ids.get(manager))
+                await people._set_manager(conn, user, ids.get(manager))
         except ApiError as e:
             errors.append(f"Row {p.plan.row}: manager: {e.detail}")
     return errors

@@ -50,7 +50,7 @@ from zm_schema.models import Department, Region, Role
 
 Status = Literal["invited", "active", "deactivated"]
 TEST_PASSWORD = "rehearsal_password"
-"""The key of the test password (#358) in a client's sealed secrets."""
+"""The key of the test password (issue 358) in a client's sealed secrets."""
 Email = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
 ]
@@ -103,7 +103,7 @@ class UserOut(BaseModel):
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
     rehearsal: bool = False
-    """Issue 358: added while the client was a rehearsal: signs in with its test password."""
+    """issue 358: added while the client was a rehearsal: signs in with its test password."""
     unassigned: bool = False
     """Issue 332: a release is live and none of their memberships is in it ("Needs a
     department")."""
@@ -368,7 +368,7 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
     client admin could renew another admin's pending invite and accept it as them (403). The
     answer is built before the commit, so a new link is never committed without being returned.
 
-    While the client is a rehearsal (#358) the person is created `active` and `rehearsal`, with
+    While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
     the client's test password, mirrored into Operaton at once, and gets no invite or link."""
     if ctx.client.stage != "live":
         return await _rehearsal_user(ctx, body)
@@ -445,8 +445,8 @@ async def _rehearsal_user(ctx: ClientContext, body: UserIn) -> InviteOut:
 
 
 def rehearsal_password(client: Client) -> str:
-    """The rehearsal's test password (#358), sealed in the registry row; 409 until the owner sets
-    one in the console."""
+    """The rehearsal's test password (issue 358), sealed in the registry row; 409 until the
+    owner sets one in the console."""
     found = secrets.unseal(client.secrets).get(TEST_PASSWORD) if client.secrets else None
     if not found:
         raise Conflict("Set this client's test password in the console first")
