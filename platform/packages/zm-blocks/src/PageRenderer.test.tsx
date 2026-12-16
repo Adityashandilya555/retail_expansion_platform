@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
-import { PageRenderer, defaultCasePage, layouts, type BlockEntry, type UiPage } from "./index";
+import { PageRenderer, casePageFor, defaultCasePage, layouts, type BlockEntry, type UiPage } from "./index";
 import { sampleUi, testBlocks } from "./test";
 
 const pageOf = (key: string) => sampleUi.pages.find((p) => p.key === key) as UiPage;
@@ -198,6 +198,15 @@ test("the built-in case page: case_header, then case_fields, case_tasks and case
   draw(defaultCasePage("store_launch"), { path: "/app/cases/MX-0001?tab=overview" });
   expect(blockNames()).toEqual(["case_header", "case_fields"]);
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Tasks", "Activity"]);
+});
+
+test("a case page with no block falls back to the built-in one; one with blocks is used as it is", () => {
+  const empty: UiPage = { key: "site", layout: "case", flow: "store_launch", regions: { header: [], tasks: [] } };
+  expect(casePageFor([empty], "store_launch")).toEqual(defaultCasePage("store_launch"));
+  expect(casePageFor([], "store_launch")).toEqual(defaultCasePage("store_launch"));
+  const placed: UiPage = { ...empty, regions: { header: [], tasks: [{ block: "case_tasks", props: {} }] } };
+  const other: UiPage = { ...placed, key: "other", flow: "vendor" };
+  expect(casePageFor([other, placed], "store_launch")).toBe(placed);
 });
 
 test("layout manifests: names match their keys, standard has hero (max 1), main, aside; case needs a flow", () => {

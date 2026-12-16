@@ -311,3 +311,40 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
     doc: dict[str, Any] = {"schema_version": 6, "flows": [{"key": []}]}
     assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]
+
+
+# --- issue 350 comment (Shrey): a case page with no blocks --------------------------------------
+
+
+@pytest.mark.parametrize("key", ["blank", "qsr", "matrix-retail"])
+def test_a_flow_whose_case_page_has_every_region_empty_is_an_error(key: str) -> None:
+    """Seen on test-client v2: the agent made the case page with every region empty, Publish took
+    it, and `/app/cases/<code>` drew a blank page (the app's own page is used only with none)."""
+    doc = template(key)
+    pages = doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p.get("layout") == "case")
+    assert not [g for g in coverage(doc) if g.rule == "flow_case_page"]
+    pages[at]["regions"] = {region: [] for region in pages[at]["regions"]}
+    [gap] = [g for g in coverage(doc) if g.rule == "flow_case_page"]
+    assert (gap.severity, gap.path, gap.tool) == ("error", f"apps.pages[{at}]", "place_block")
+    assert "no case_header" in gap.message and "case_activity" in gap.message
+
+
+def test_a_case_page_without_case_header_is_an_error_and_with_it_isnt() -> None:
+    doc = template("matrix-retail")
+    page = next(p for p in doc["apps"]["pages"] if p.get("layout") == "case")
+    page["regions"]["header"] = [{"block": "case_fields", "props": {}}]
+    assert [g.rule for g in coverage(doc) if g.severity == "error"] == ["flow_case_page"]
+    page["regions"]["header"] = [{"block": "case_header", "props": {}}]
+    assert not [g for g in coverage(doc) if g.severity == "error"]
+
+
+def test_the_first_case_page_of_a_flow_is_the_one_judged() -> None:
+    """The app opens the first `layout: case` page for its flow: a later full one doesn't help."""
+    doc = template("blank")
+    pages = doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p.get("layout") == "case")
+    full = copy.deepcopy(pages[at]) | {"key": "case_full"}
+    pages[at]["regions"] = {}
+    pages.append(full)
+    assert [g.path for g in coverage(doc) if g.rule == "flow_case_page"] == [f"apps.pages[{at}]"]
