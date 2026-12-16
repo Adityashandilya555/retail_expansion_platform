@@ -114,6 +114,21 @@ def test_publish_refuses_a_flow_without_its_list_page_and_preview_shows_it() -> 
     publish._compile("pilot-local", matrix_retail(), [], {}, gaps=True)  # the template publishes
 
 
+def test_unproved_paths_are_a_publish_warning_never_a_refusal() -> None:
+    """#354: decided on the issue: Publish names how many paths no run took, and goes on."""
+    qsr = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+    assert publish.path_warnings(qsr, set()) == (
+        "2 paths not simulated: flow:store_launch:normal, reject:qsr_licences:close_case",
+    )
+    assert publish.path_warnings(qsr, {"flow:store_launch:normal"}) == (
+        "1 path not simulated: reject:qsr_licences:close_case",
+    )
+    both = {"flow:store_launch:normal", "reject:qsr_licences:close_case"}
+    assert publish.path_warnings(qsr, both) == ()
+    assert publish.path_warnings([], set()) == ()  # a draft that isn't one: no warning
+    publish._compile("pilot-local", qsr, [], {}, gaps=True)  # nothing refused
+
+
 class FakeRegistry:
     def __init__(self, rows: dict[str, Client]) -> None:
         self.rows = rows

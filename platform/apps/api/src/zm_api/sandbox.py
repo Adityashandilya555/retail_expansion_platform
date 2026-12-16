@@ -196,6 +196,8 @@ class Trace(BaseModel):
     """Each task completed, in order, with whom it was offered to."""
     path: list[str]
     """Every step, gateway and stage the case passed, in order, by name: the branches taken."""
+    activities: list[str] = []
+    """The same by id, wait events too: what proves a path (#354)."""
     timers: list[str]
     """Timers that fired (`advance`), by activity."""
     open_tasks: list[Traced]
@@ -417,7 +419,7 @@ async def simulate(
                 for v in await engine.history_variables([instance["id"]], names)
             }
             n = 0  # the reads below are no step's
-            path = await _path(engine, key)
+            path, activities = await _path(engine, key)
         except OperatonError as e:
             if e.upstream_message is None and e.upstream_status is None:
                 raise  # the sandbox itself didn't answer: a 502, not the draft's fault
@@ -438,6 +440,7 @@ async def simulate(
             case_status=status,
             stages=stages,
             path=path,
+            activities=activities,
         )
 
 
@@ -448,21 +451,30 @@ def _starter_groups(flow: Mapping[str, Any]) -> list[str]:
     return []
 
 
-async def _path(engine: OperatonClient, key: str) -> list[str]:
-    """Every activity of the case and its stages, by start time, named."""
+PATH_KINDS = (
+    "userTask",
+    "businessRuleTask",
+    "exclusiveGateway",
+    "parallelGateway",
+    "callActivity",
+    "serviceTask",  # a connector's step, or one that opens a case
+)
+WAIT_KINDS = ("intermediateTimer", "intermediateMessageCatch")
+"""A wait step's event (#354): in the activity ids, not the named path."""
+
+
+async def _path(engine: OperatonClient, key: str) -> tuple[list[str], list[str]]:
+    """Every activity of the case and its stages, by start time: named, then by id (waits too)."""
     acts: list[Json] = []
+    waits: list[Json] = []
     for inst in await engine.history_instances(key):
-        for kind in (
-            "userTask",
-            "businessRuleTask",
-            "exclusiveGateway",
-            "parallelGateway",
-            "callActivity",
-            "serviceTask",  # a connector's step, or one that opens a case
-        ):
+        for kind in PATH_KINDS:
             acts += await engine.history_activities(inst["id"], kind)
+        for kind in WAIT_KINDS:
+            waits += await engine.history_activities(inst["id"], kind)
     acts.sort(key=lambda a: (a.get("startTime") or "", a.get("id") or ""))
-    return [a.get("activityName") or a["activityId"] for a in acts]
+    ids = list(dict.fromkeys(a["activityId"] for a in [*acts, *waits] if a.get("activityId")))
+    return [a.get("activityName") or a["activityId"] for a in acts], ids
 
 
 # --- rule tables (issue 228) ---------------------------------------------------------------------
