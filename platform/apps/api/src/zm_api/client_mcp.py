@@ -17,7 +17,7 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import text
 from starlette.requests import Request
 
-from zm_api import client_tokens, flow_requests, people
+from zm_api import client_tokens, flow_requests, mcp_prompts, people
 from zm_api.agent import tools
 from zm_api.change_requests import _COLUMNS, ChangeRequestOut
 from zm_api.context import ClientContext
@@ -26,6 +26,7 @@ from zm_api.flow_requests import FlowCopy, SendIn
 from zm_api.mcp_endpoint import Endpoint, _refused, _request, _result
 from zm_api.registry import get_client
 
+_ON_PROMPTS = mcp_prompts.handlers(mcp_prompts.CLIENT)
 log = logging.getLogger("zm_api.client_mcp")
 
 PATH = "/app/mcp"
@@ -190,6 +191,8 @@ class ClientEndpoint(Endpoint):
             instructions=instructions(),
             on_list_tools=_on_list_tools,
             on_call_tool=_on_call_tool,
+            on_list_prompts=_ON_PROMPTS[0],
+            on_get_prompt=_ON_PROMPTS[1],
         )
 
     async def sign_in(self, request: Request, raw: str) -> Admin | None:

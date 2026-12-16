@@ -46,6 +46,7 @@ from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stage_models, validate
+from zm_schema.coverage import BEFORE_PUBLISH
 from zm_schema.errors import join
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import Place, page_warnings, stage_items, stage_tasks, watch_warnings
@@ -563,11 +564,12 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
 
 def gap_errors(doc: WorkflowV1 | dict[str, Any], errors_only: bool = True) -> list[Error]:
     """The draft's coverage gaps (#350) as problems, each saying which tool closes it: the error
-    gaps (a flow nobody can list or open), which Publish refuses, or every gap."""
+    gaps of the phases before Publish (#353: a flow nobody can list or open, an open brief item),
+    which Publish refuses, or every gap."""
     return [
         Error(g.path, f"{g.message} (fix with {g.tool})")
         for g in coverage(doc)
-        if g.severity == "error" or not errors_only
+        if (g.severity == "error" and g.phase <= BEFORE_PUBLISH) or not errors_only
     ]
 
 

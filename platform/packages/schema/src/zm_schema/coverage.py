@@ -22,6 +22,53 @@ PLACE_TOOL = "place_block"
 """A case page that exists but places no case_header: add_object_views leaves an existing page."""
 
 
+PHASES = (
+    "Brief",
+    "Lifecycle",
+    "Steps and forms",
+    "Rules",
+    "Time and automation",
+    "Views",
+    "Proof",
+    "Rehearse",
+    "Release",
+)
+"""The build procedure (#353), in order, numbered from 1. Edits may come in any order; the phase
+is where the agent's next work is."""
+BEFORE_PUBLISH = 7
+"""Publish needs phases 1 to this one free of errors (Rehearse and Release come after it)."""
+
+RULE_PHASE: dict[str, int] = {
+    "brief_open": 1,
+    "flow_statuses": 2,
+    "list_sources": 3,
+    "flow_list_page": 6,
+    "flow_case_page": 6,
+    "department_page": 6,
+    "home_hero": 6,
+    "paths_proved": 7,
+}
+"""Each coverage rule's phase."""
+
+PART_PHASE: dict[str, int] = {
+    "objects": 2,
+    "actors": 2,
+    "lifecycle": 2,
+    "steps": 3,
+    "data": 3,
+    "approvals": 4,
+    "conditions": 4,
+    "repeats": 4,
+    "exits": 4,
+    "time": 5,
+    "automation": 5,
+    "telling": 5,
+    "views": 6,
+}
+"""Each brief part's phase: the phase whose edits its answer becomes. An open item is a gap of
+phase 1 whatever its part, since asking comes before building."""
+
+
 @dataclass(frozen=True)
 class Gap:
     rule: str
@@ -32,8 +79,31 @@ class Gap:
     tool: str
     """The agent tool that closes it."""
 
-    def as_dict(self) -> dict[str, str]:
-        return asdict(self)
+    @property
+    def phase(self) -> int:
+        """The build phase this gap belongs to (#353); an unknown rule, the last before Publish."""
+        return RULE_PHASE.get(self.rule, BEFORE_PUBLISH)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "phase": self.phase}
+
+
+def phases(gaps: list[Gap]) -> list[dict[str, Any]]:
+    """Every phase in order with its gaps (as dicts) and the brief parts it builds."""
+    return [
+        {
+            "phase": n,
+            "name": name,
+            "parts": [part for part, at in PART_PHASE.items() if at == n],
+            "gaps": [g.as_dict() for g in gaps if g.phase == n],
+        }
+        for n, name in enumerate(PHASES, 1)
+    ]
+
+
+def current_phase(gaps: list[Gap]) -> int | None:
+    """The first phase with an error gap; None when none has one."""
+    return min((g.phase for g in gaps if g.severity == "error"), default=None)
 
 
 def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> list[Gap]:

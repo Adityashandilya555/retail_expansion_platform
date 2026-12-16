@@ -4814,3 +4814,55 @@ def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: Simpl
     for state in ("answered", "default", "not_needed"):
         held.doc["brief"]["items"][0]["state"] = state
         publish._compile("pilot-local", held.doc, [], {}, gaps=True)
+
+
+# --- #353: phases -----------------------------------------------------------------------------
+
+
+def test_next_steps_on_a_blank_draft_with_open_brief_items_is_phase_1_asking_them(
+    held: SimpleNamespace,
+) -> None:
+    from zm_api.templates import load_templates
+
+    held.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "blank"))
+    open_ = [brief_item("who_starts"), brief_item("capex")]
+    held.doc["brief"] = {"items": [*open_, brief_item("audit", "not_needed")]}
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 1
+    assert steps["ask"] == [{k: i[k] for k in ("id", "part", "ask")} for i in open_]
+    assert "work on phase 1, Brief" in steps["summary"]
+    assert "ask the owner 2 open questions in one message" in steps["summary"]
+    assert [p["name"] for p in steps["phases"]][:2] == ["Brief", "Lifecycle"]
+    assert [g["rule"] for g in steps["phases"][0]["gaps"]] == ["brief_open", "brief_open"]
+
+
+def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_views(
+    held: SimpleNamespace,
+) -> None:
+    apps = held.doc["apps"]
+    apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
+    apps["nav"] = [n for n in apps["nav"] if n["page"] != "sites"]
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 6 and steps["ask"] == []
+    [gap] = [g for g in steps["phases"][5]["gaps"] if g["severity"] == "error"]
+    assert gap["rule"] == "flow_list_page" and "add_object_views" in gap["tool"]
+    assert "work on phase 6, Views" in steps["summary"]
+
+
+def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) -> None:
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] is None and steps["ask"] == []
+    assert "work on phase" not in steps["summary"]
+
+
+def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNamespace) -> None:
+    """#353 with #354: the proof gaps sit in phase 7 (Proof) as warnings, so they never make the
+    current phase; `scripts` still gives a skeleton for each."""
+    steps = call(held, "next_steps", {})
+    proof = steps["phases"][6]
+    assert proof["name"] == "Proof"
+    unproved_ids = {g["message"].split()[1] for g in proof["gaps"] if g["rule"] == "paths_proved"}
+    assert "flow:store_launch:normal" in unproved_ids
+    assert all(g["severity"] == "warning" for g in proof["gaps"])
+    assert steps["phase"] is None
+    assert {s["id"] for s in steps["scripts"]} == unproved_ids
