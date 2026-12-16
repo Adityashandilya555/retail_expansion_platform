@@ -663,6 +663,10 @@ export function Import({ ui }: { ui: AppUi | null }) {
       save(blob as Blob, `${found.file_name.replace(/\.[^.]+$/, "")}-problems.xlsx`);
     });
 
+  // no step changes once the import runs, nor while its first batch is on its way: leaving then would strand its
+  // progress and Undo on a step the page no longer shows (a first batch that failed lets the admin go back)
+  const locked = !!progress || (name === "Import" && busy);
+
   const go = (to: number) => {
     setActive(to);
     if (steps[to] === "Dry run" && !dry) void dryRun();
@@ -754,14 +758,14 @@ export function Import({ ui }: { ui: AppUi | null }) {
         description="Bring in sites already under way, people or list rows from a sheet. A dry run shows what each row will become; nothing is written until you import."
         actions={found && <Button variant="default" onClick={restart}>Start over</Button>}
       />
-      <Stepper active={active} onStepClick={(to) => !progress && go(to)} allowNextStepsSelect={false} size="sm">
+      <Stepper active={active} onStepClick={(to) => !locked && go(to)} allowNextStepsSelect={false} size="sm">
         {steps.map((label, i) => (
           <Stepper.Step key={label} label={label}>
             {i === active && content()}
           </Stepper.Step>
         ))}
       </Stepper>
-      {found && !progress && (
+      {found && !locked && (
         <Group>
           {active > 0 && (
             <Button variant="default" onClick={() => go(active - 1)}>

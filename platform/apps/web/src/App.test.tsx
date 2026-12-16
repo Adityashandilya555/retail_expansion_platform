@@ -1592,6 +1592,35 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();
 });
 
+test("PR 379 review: while the first batch is on its way the steps stay put, so its progress and Undo show", { timeout: 20_000 }, async () => {
+  let release = (): void => undefined;
+  const first = new Promise<Response>((resolve) => (release = () => resolve(json(progress(2, true)))));
+  adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
+    "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
+    "POST /app/admin/imports/imp-1/run": () => first,
+    "GET /app/admin/imports": () => json([]),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
+  expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
+  await toStatuses(user);
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run
+  expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Import 1 rows" }));
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /Dry run/ })); // the step: nothing happens
+  expect(screen.queryByText("1 to import, 0 imported before, 1 refused.")).toBeNull();
+  release();
+  expect(await screen.findByText("1 imported, 0 skipped, 1 failed of 2.")).toBeDefined();
+});
+
 test("issue 346: the dry run counts the rows to import by where they land", async () => {
   const { outcomeCounts } = await import("./Import");
   const row = (n: number, action: "import" | "refuse", outcome: "open" | "completed" | "closed" | null) => ({ row: n, ref: `S-${n}`, action, outcome, stages: [], errors: [] });
