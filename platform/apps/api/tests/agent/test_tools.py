@@ -21,6 +21,7 @@ import pytest
 
 from zm_api import connections, decisions, drafts, releases, sandbox
 from zm_api.agent import tools
+from zm_api.errors import BadRequest
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import migrate
@@ -1454,6 +1455,20 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(releases, "active_release", none)
     monkeypatch.setattr(releases, "published_fields", unpublished)
     monkeypatch.setattr(decisions, "load", undecided)  # validate's migration decisions (#66)
+
+    state.checks = []  # #354: the proof records, as app.draft_checks holds them
+
+    async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
+                           paths: Any, ok: bool, by: Any) -> None:  # fmt: skip
+        state.checks.append(
+            {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok}
+        )
+
+    async def proved(_conn: Any, sha: str) -> set[str]:
+        return {p for c in state.checks if c["sha"] == sha for p in c["paths"]}
+
+    monkeypatch.setattr(drafts, "record_check", record_check)
+    monkeypatch.setattr(drafts, "proved", proved)
     return state
 
 
@@ -4430,3 +4445,99 @@ def test_list_field_types_lists_the_units(held: SimpleNamespace) -> None:
     assert [u["unit"] for u in data["units"]] == list(get_args(Unit))
     assert {"unit": "sq_ft", "reads": "sq ft"} in data["units"]
     assert data["units_for"] == ["number", "computed"]
+
+
+# --- #354: proof records --------------------------------------------------------------------------
+
+
+def fake_sandbox(monkeypatch: pytest.MonkeyPatch, trace: sandbox.Trace) -> list[Any]:
+    """`simulate_case` with a sandbox that answers `trace` and records the scripts it ran."""
+    ran: list[Any] = []
+
+    class Engine:
+        async def aclose(self) -> None:
+            pass
+
+    async def simulate(_e: Any, _s: str, _w: Any, _r: Any, flow: str, script: Any) -> Any:
+        ran.append((flow, script.model_dump()))
+        return trace
+
+    monkeypatch.setattr(sandbox, "client", lambda *_a, **_k: Engine())
+    monkeypatch.setattr(sandbox, "simulate", simulate)
+    return ran
+
+
+COMPLETED = sandbox.Trace(
+    steps=[], path=[], timers=[], open_tasks=[], case_status="completed", stages={},
+    activities=["bd_review_draft"],
+)  # fmt: skip
+
+
+def unproved(held: SimpleNamespace) -> list[str]:
+    return [
+        g["message"].split()[1]
+        for g in call(held, "next_steps", {})["gaps"]
+        if g["rule"] == "paths_proved"
+    ]
+
+
+def test_a_simulated_normal_path_is_proved_until_the_next_edit(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_sandbox(monkeypatch, COMPLETED)
+    normal = "flow:store_launch:normal"
+    assert normal in unproved(held)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    result = call(held, "simulate_case", {"flow": "store_launch", "script": script})
+    assert result["ok"] and normal in result["data"]["proved"], result
+    [check] = held.checks
+    assert (check["kind"], check["flow"], check["ok"], check["sha"]) == (
+        "simulate", "store_launch", True, sha(held.doc)
+    )  # fmt: skip
+    assert normal not in unproved(held)
+    assert normal not in [g["path"] for g in call(held, "validate_draft", {})["gaps"]]
+    # any edit is a new draft: what was proved before it doesn't count
+    assert call(held, "add_field", sent("add_field", ADD_FIELD))["ok"]
+    assert normal in unproved(held)
+
+
+def test_a_missing_path_comes_with_a_skeleton_that_run_clears_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = fake_sandbox(monkeypatch, COMPLETED)
+    scripts = {s["id"]: s for s in call(held, "next_steps", {})["scripts"]}
+    skeleton = scripts["flow:store_launch:normal"]
+    assert skeleton["flow"] == "store_launch" and skeleton["hint"]
+    filled = {**skeleton["script"], "start": {k: "x" for k in skeleton["script"]["start"]}}
+    assert call(held, "simulate_case", {"flow": skeleton["flow"], "script": filled})["ok"]
+    assert ran[0][1]["steps"] == [
+        {"task": None, "values": {}, "outcome": None, "auto": True, "advance": None}
+    ]
+    assert "flow:store_launch:normal" not in {
+        s["id"] for s in call(held, "next_steps", {})["scripts"]
+    }
+
+
+def test_a_failed_simulation_is_recorded_and_proves_nothing(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_sandbox(monkeypatch, COMPLETED)
+
+    async def refused(*_: Any) -> Any:
+        raise BadRequest("'nope' isn't open (step 1); open: nothing")
+
+    monkeypatch.setattr(sandbox, "simulate", refused)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"] is False
+    assert [(c["ok"], c["paths"]) for c in held.checks] == [(False, [])]
+    assert "flow:store_launch:normal" in unproved(held)
+
+
+def test_with_no_sandbox_nothing_is_recorded(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "client", lambda *_a, **_k: None)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    result = call(held, "simulate_case", {"flow": "store_launch", "script": script})
+    assert result == {"ok": False, "summary": tools.NO_SANDBOX}
+    assert held.checks == []
