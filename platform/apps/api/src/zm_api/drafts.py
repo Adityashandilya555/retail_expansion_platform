@@ -123,6 +123,8 @@ class DraftDiff(BaseModel):
     """By field key."""
     rules: KeyChanges
     """By rule table key (issue 228)."""
+    brief: KeyChanges
+    """By brief item id (issue 352): what the agent asked, and the answers."""
     blocks: list[str]
     """Keys of pages whose blocks changed, added and removed pages included."""
     theme: ValueChange | None
@@ -260,6 +262,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             "fields": {},
             "rules": {},
             "blocks": {},
+            "brief": {},
             "theme": None,
             "accent": None,
         }
@@ -303,6 +306,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
         },
         "rules": {k: t.model_dump() for k, t in wf.rules.items()},
         "blocks": {p.key: p.model_dump()["regions"] for p in wf.apps.pages},
+        "brief": {i.id: i.model_dump() for i in wf.brief.items},
         "theme": wf.apps.theme,
         "accent": wf.apps.accent,
     }
@@ -329,6 +333,7 @@ def diff(live: dict[str, Any] | None, draft: dict[str, Any]) -> DraftDiff:
         tasks=_by_key(old["tasks"], new["tasks"]),
         fields=_by_key(old["fields"], new["fields"]),
         rules=_by_key(old["rules"], new["rules"]),
+        brief=_by_key(old["brief"], new["brief"]),
         blocks=sorted(blocks.added + blocks.removed + blocks.changed),
         theme=_changed(old["theme"], new["theme"]),
         accent=_changed(old["accent"], new["accent"]),

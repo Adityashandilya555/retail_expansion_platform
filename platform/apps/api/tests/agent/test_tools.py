@@ -1224,6 +1224,10 @@ ARGS["apply_batch"] = sent(
 ARGS["get_flow"] = {"flow": "store_launch"}
 ARGS["list_changes"] = {"limit": 5}
 ARGS["undo_change"] = {}
+ARGS |= {  # #352: test_set_brief_* runs them
+    "set_brief": sent("set_brief", {"items": []}),
+    "get_brief": {},
+}
 ARGS["reset_draft"] = {
     "source": {"template": "blank", "client": None, "version": None},
     "confirmed": False,
@@ -4430,3 +4434,51 @@ def test_list_field_types_lists_the_units(held: SimpleNamespace) -> None:
     assert [u["unit"] for u in data["units"]] == list(get_args(Unit))
     assert {"unit": "sq_ft", "reads": "sq ft"} in data["units"]
     assert data["units_for"] == ["number", "computed"]
+
+
+# --- #352: the brief ------------------------------------------------------------------------------
+
+
+def brief_item(i: str, state: str = "open", answer: str | None = None) -> Doc:
+    return {"id": i, "part": "approvals", "ask": f"Who approves {i}?", "state": state,
+            "answer": answer, "refs": []}  # fmt: skip
+
+
+def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNamespace) -> None:
+    undoable(held)
+    before = copy.deepcopy(held.doc)
+    first = call(
+        held, "set_brief", sent("set_brief", {"items": [brief_item("capex"), brief_item("audit")]})
+    )
+    assert first["ok"] and first["summary"] == "Brief: capex open, audit open", first
+    answered = brief_item("capex", "answered", "The CFO above ₹50 L")
+    assert call(held, "set_brief", sent("set_brief", {"items": [answered]}))["ok"]
+    assert [(i["id"], i["state"]) for i in held.doc["brief"]["items"]] == [
+        ("capex", "answered"),
+        ("audit", "open"),
+    ]
+    assert held.doc["brief"]["items"][0]["answer"] == "The CFO above ₹50 L"
+    assert "answer" not in held.doc["brief"]["items"][1]  # null is left out
+    assert [c["tool"] for c in held.log] == ["set_brief", "set_brief"]
+    read = call(held, "get_brief", {})
+    assert read["summary"] == "The brief: 2 items, 1 open (audit)"
+    diffed = call(held, "diff_vs_live", {})["data"]["brief"]
+    assert diffed == {"added": ["audit", "capex"], "removed": [], "changed": []}
+    assert call(held, "undo_change", {})["ok"]
+    assert call(held, "undo_change", {})["ok"]
+    assert held.doc == before
+
+
+def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: SimpleNamespace) -> None:
+    from zm_api import publish
+    from zm_api.errors import UnprocessableContent
+
+    held.doc["brief"] = {"items": [brief_item("capex")]}
+    with pytest.raises(UnprocessableContent) as e:
+        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
+    assert [x.path for x in e.value.errors or []] == ["brief.items[0]"]
+    assert "'capex'" in (e.value.errors or [])[0].message
+    assert "brief_open" in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
+    for state in ("answered", "default", "not_needed"):
+        held.doc["brief"]["items"][0]["state"] = state
+        publish._compile("pilot-local", held.doc, [], {}, gaps=True)

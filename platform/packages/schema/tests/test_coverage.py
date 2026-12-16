@@ -267,7 +267,7 @@ def test_a_table_with_an_empty_stages_filter_lists_nothing(full: dict[str, Any])
 
 
 MALFORMED: list[Any] = [
-    {"schema_version": 5, "flows": [{"key": []}]},
+    {"schema_version": 6, "flows": [{"key": []}]},
     {"flows": [{"key": {"a": 1}, "stages": "nope", "statuses": [1]}]},
     {"flows": [{"key": "f", "stages": [1, "x", {"use": []}, {"use": "missing"}]}]},
     {"flows": [{"key": "f", "stages": [{"department": ["d"]}]}], "subflows": []},
@@ -309,5 +309,5 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 
 
 def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
-    doc: dict[str, Any] = {"schema_version": 5, "flows": [{"key": []}]}
+    doc: dict[str, Any] = {"schema_version": 6, "flows": [{"key": []}]}
     assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]

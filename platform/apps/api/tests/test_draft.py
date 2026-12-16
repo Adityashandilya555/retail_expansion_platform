@@ -231,6 +231,7 @@ def test_no_difference_between_draft_and_live_is_an_empty_diff() -> None:
         "tasks": {"added": [], "removed": [], "changed": []},
         "fields": {"added": [], "removed": [], "changed": []},
         "rules": {"added": [], "removed": [], "changed": []},
+        "brief": {"added": [], "removed": [], "changed": []},
         "blocks": [],
         "theme": None,
         "accent": None,
