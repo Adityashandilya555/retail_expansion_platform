@@ -258,3 +258,56 @@ def test_list_sources(full: dict[str, Any]) -> None:
 def test_a_draft_that_isnt_valid_still_gets_its_gaps() -> None:
     assert coverage({"flows": "nope"}) == []
     assert rules({"flows": [{"key": "f"}]}, "error") == ["flow_list_page", "flow_case_page"]
+
+
+def test_a_table_with_an_empty_stages_filter_lists_nothing(full: dict[str, Any]) -> None:
+    """The browser's inTableScope keeps no case for `stages: []`: it is no list page."""
+    full["apps"]["pages"][1]["regions"]["main"][0]["props"]["stages"] = []
+    assert [g.rule for g in gaps(full, "flow_list_page")] == ["flow_list_page"]
+
+
+MALFORMED: list[Any] = [
+    {"schema_version": 5, "flows": [{"key": []}]},
+    {"flows": [{"key": {"a": 1}, "stages": "nope", "statuses": [1]}]},
+    {"flows": [{"key": "f", "stages": [1, "x", {"use": []}, {"use": "missing"}]}]},
+    {"flows": [{"key": "f", "stages": [{"department": ["d"]}]}], "subflows": []},
+    {"flows": [{"key": "f", "stages": [{"use": "s"}]}], "subflows": {"s": {"stages": [7]}}},
+    {"flows": [{"key": "f"}], "apps": {"pages": [{"key": [], "regions": "r"}], "nav": "n"}},
+    {"flows": [{"key": "f"}], "apps": {"pages": [{"key": "p", "regions": {"main": "x"}}]}},
+    {"flows": [{"key": "f"}], "apps": {"pages": [{"key": "p", "regions": {"main": [1]}}]}},
+    {
+        "flows": [{"key": "f"}],
+        "apps": {
+            "pages": [
+                {"key": "p", "department": {}, "flow": [], "layout": "case"},
+                {"key": "q", "regions": {"m": [{"block": "case_table", "props": {"flow": []}}]}},
+                {"key": "r", "regions": {"m": [{"block": "kpi_strip", "props": "x"}]}},
+                {
+                    "key": "s",
+                    "regions": {"m": [{"block": "x", "props": {"tiles": [1, {"kpi": []}]}}]},
+                },
+                {"key": "t", "regions": {"m": [{"block": "x", "props": {"measure": {"kpi": {}}}}]}},
+            ],
+            "nav": [1, {"page": []}, {"page": "p"}],
+        },
+    },
+    {"flows": [{"key": "f"}], "org": {"departments": [{"key": []}, 3, {"key": "d"}]}},
+    {"flows": [{"key": "f"}], "kpis": [{"key": []}, "k", {"key": "k"}]},
+    {"flows": [{"key": "f"}], "fields": [{"options_from": {"list": []}}]},
+    {"flows": [{"key": "f"}], "fields": {"a": {"options_from": {"list": []}}, "b": 3}},
+    {"flows": [{"key": "f"}], "lists": [{"key": []}, 2], "fields": {"a": {"source": "x"}}},
+    {"flows": [1, None, []], "apps": [], "org": [], "kpis": {}, "lists": {}},
+    {"flows": None},
+    {},
+]
+
+
+@pytest.mark.parametrize("doc", MALFORMED)
+def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
+    for gap in coverage(doc):
+        assert gap.severity in ("error", "warning") and isinstance(gap.message, str)
+
+
+def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
+    doc: dict[str, Any] = {"schema_version": 5, "flows": [{"key": []}]}
+    assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]
