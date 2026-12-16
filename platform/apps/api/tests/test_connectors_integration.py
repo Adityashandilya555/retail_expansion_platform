@@ -150,6 +150,10 @@ def world() -> Iterator[World]:
 
         async def setup() -> tuple[uuid.UUID, str, dict[str, uuid.UUID]]:
             client_id, slug = await register()
+            # a live client's steps call out (#364: a rehearsal's never do)
+            await platform_sql(
+                "update platform.clients set stage = 'live' where id = :i", i=client_id
+            )
             vault_sql(
                 "pilot",
                 "insert into app.drafts (id, workflow, template_key) values (1, %s::jsonb, 'x')",

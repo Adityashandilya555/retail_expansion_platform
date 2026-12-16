@@ -31,6 +31,7 @@ import { Events } from "./Events";
 import { Lifecycle } from "./Lifecycle";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
+import { RehearsalConnectors } from "./RehearsalConnectors";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
@@ -649,6 +650,9 @@ export function ClientPage() {
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
             {c.status === "ready" && (c.stage === "live" ? <ClientAdmin clientId={id} /> : <TestPassword clientId={id} />)}
+
+            {/* #364: how each connector step answers while nothing may reach another system */}
+            {c.status === "ready" && c.stage !== "live" && <RehearsalConnectors clientId={id} />}
 
             <Lifecycle client={c} />
           </Stack>

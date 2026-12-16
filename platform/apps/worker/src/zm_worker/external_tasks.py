@@ -261,19 +261,26 @@ async def _fail(
 async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     """Run the step's connector, save its values as the client's system user, then complete the
     task with the few a rule reads (D5). They are saved first and once per task, so a run repeated
-    after a crash only completes. Returns `ran`, `resumed` (an earlier try had saved it),
-    `sent_back` (to the step's `on_error`), `refused` (an incident) or `retry`."""
+    after a crash only completes. While the client isn't live (#364) a connector that reaches
+    another system never runs: `connectors.stand_in` answers in its place. Returns `ran`,
+    `stood_in`, `resumed` (an earlier try had saved it), `sent_back` (to the step's `on_error`),
+    `refused` (an incident) or `retry`."""
     try:
         step, run = await connectors.load(ctx, task)
         it = step.integration
         outcome = "resumed"
         if run is None:
-            outcome = "ran"
+            rehearsal = ctx.client.stage != "live" and it["connector"] in connectors.STANDS_IN
+            outcome = "stood_in" if rehearsal else "ran"
             try:
-                found = await connectors.CONNECTORS[it["connector"]](step)
+                comment = None
+                if rehearsal:
+                    found, comment = await connectors.stand_in(step)
+                else:
+                    found = await connectors.CONNECTORS[it["connector"]](step)
                 keys = list(it.get("outputs", {}).values())
-                found = hooks.check_fields(step.workflow, keys, found, required=True)
-                run = connections.Run(found, connections.DONE, None)
+                found = hooks.check_fields(step.workflow, keys, found, required=not rehearsal)
+                run = connections.Run(found, connections.DONE, comment)
             except DataRefused as e:
                 if it.get("on_error") is None:
                     raise Refused(str(e)) from e
