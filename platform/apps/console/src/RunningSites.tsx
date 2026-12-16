@@ -468,8 +468,16 @@ export function RunningSites({ clientId }: { clientId: string }) {
   const moves = useQuery({
     queryKey: ["moves", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/migration/moves", path)),
-    // a running move is polled; the read that sees it finished records the cases it moved
-    refetchInterval: (q) => (q.state.data?.some((m) => m.status === "running") ? 3000 : false),
+    // a running move is polled; the read that sees it finished records the cases it moved. Then
+    // the worker reopens the stages chosen for it (#367), so those are polled until it has
+    refetchInterval: (q) =>
+      q.state.data?.some((m) => m.status === "running")
+        ? 3000
+        : q.state.data?.some((m) =>
+              Object.values(m.rechecks ?? {}).some((s) => s.choice === "reopen" && s.outcome == null),
+            )
+          ? 5000
+          : false,
   });
   const running = moves.data?.some((m) => m.status === "running") ?? false;
   const [wasRunning, setWasRunning] = useState(false);
@@ -523,7 +531,7 @@ export function RunningSites({ clientId }: { clientId: string }) {
         <Stack component="ul" gap={2} m={0} p={0} style={{ listStyle: "none" }} aria-label="Changed decisions settled">
           {settled.map(([code, s]) => (
             <Text component="li" key={code} size="sm">
-              {`${code}: ${s.choice === "keep" ? `kept (${s.rechecks.map(changedLine).join("; ")})` : (s.outcome ?? `${s.stage_name} starts again once it moved`)}`}
+              {`${code}: ${s.choice === "keep" ? `kept (${s.rechecks.map(changedLine).join("; ")})` : (s.outcome ?? `${s.stage_name} starts again once it moved (within a minute)`)}`}
             </Text>
           ))}
         </Stack>

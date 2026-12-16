@@ -6611,7 +6611,8 @@ export interface components {
             choice: "keep" | "reopen";
             /**
              * Outcome
-             * @description `reopen`: "Reopened", or why not, once the move finished; null before, and for `keep`.
+             * @description `reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
+             *     move finished); null before, and for `keep`.
              */
             outcome?: string | null;
             /** Rechecks */

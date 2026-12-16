@@ -1,9 +1,10 @@
 """#367: a move settles the changed decisions of issue 366: keep them, or reopen the stage."""
 
 import asyncio
-import json
 import uuid
-from datetime import UTC, datetime
+from collections import Counter
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,7 +13,7 @@ import pytest
 from zm_api import migration, recheck, repair
 from zm_api.errors import Conflict
 
-from .test_auto_move_unit import FLOW, FinishingVault, LockVault, Mappings, v1
+from .test_auto_move_unit import FLOW, FinishingVault, LockVault, v1
 
 CHANGED = recheck.Recheck("decision", "ca_route", "legal", "Finance L3", "Otherwise")
 
@@ -65,21 +66,11 @@ def entry(choice: str) -> dict[str, Any]:
     }
 
 
-class Settling(FinishingVault):
-    def __init__(self, cases: list[Any], row: dict[str, Any]) -> None:
-        super().__init__(cases, row)
-        self.rechecks: dict[str, Any] | None = None
-
-    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Mappings:
-        if str(statement).startswith("update app.case_migrations set rechecks"):
-            self.rechecks = json.loads((params or {})["r"])
-            return Mappings(None)
-        return await super().execute(statement, params)
-
-
-def test_a_finished_move_reopens_the_stage_for_the_cases_it_moved_with_reopen(
+def test_a_finished_move_leaves_the_reopens_to_the_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The read that finishes a move reopens nothing (a dropped request would lose it): it marks
+    the cases Operaton didn't move, and leaves the others pending for `finish_reopens`."""
     owner = uuid.uuid4()
     ids = [uuid.uuid4() for _ in range(3)]
     row = {
@@ -101,14 +92,12 @@ def test_a_finished_move_reopens_the_stage_for_the_cases_it_moved_with_reopen(
         SimpleNamespace(id=i, code=f"MX-{n}", process_instance_id=f"i{n}")
         for n, i in enumerate(ids, 1)
     ]
-    reopened: list[tuple[Any, str, str]] = []
 
     async def release_of(conn: Any, version: int) -> Any:
         return SimpleNamespace(deployment_id="d2")
 
-    async def reopen(ctx: Any, by: Any, code: str, stage: str, reason: str) -> str:
-        reopened.append((by, code, stage))
-        return "Reopened"
+    async def reopen(*_: Any) -> str:
+        raise AssertionError("a read must not reopen")
 
     class Engine:
         async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
@@ -123,23 +112,87 @@ def test_a_finished_move_reopens_the_stage_for_the_cases_it_moved_with_reopen(
 
     monkeypatch.setattr(migration, "_release", release_of)
     monkeypatch.setattr(migration, "reopen_stage", reopen)
-    vault = Settling(cases, row)
     done = asyncio.run(
-        migration.refresh(SimpleNamespace(db=vault, operaton=Engine()), migration._move(row))
-    )  # type: ignore[arg-type]
-    assert reopened == [(owner, "MX-1", "legal")]
-    assert vault.rechecks is not None
-    assert [vault.rechecks[c]["outcome"] for c in ("MX-1", "MX-2", "MX-3")] == [
-        "Reopened",
+        migration.refresh(
+            SimpleNamespace(db=FinishingVault(cases, row), operaton=Engine()),  # type: ignore[arg-type]
+            migration._move(row),
+        )
+    )
+    assert [done.rechecks[c]["outcome"] for c in ("MX-1", "MX-2", "MX-3")] == [
+        None,  # the worker reopens it
         None,
         "Not moved, so not reopened",  # it would otherwise read "starts again" for ever
     ]
     out = migration._move_out(done).rechecks
-    assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == (
-        "reopen",
-        "Reopened",
-        "keep",
+    assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == ("reopen", None, "keep")
+
+
+class Reopening:
+    """`finish_reopens`' reads and writes on `app.case_migrations`; `taken` are the codes another
+    worker claimed first."""
+
+    def __init__(self, row: Any, taken: frozenset[str] = frozenset()) -> None:
+        self.row, self.taken = row, taken
+        self.claimed: list[str] = []
+        self.outcomes: dict[str, str] = {}
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+        sql, p = str(statement), params or {}
+        if sql.startswith("select id, to_version, started_by, rechecks"):
+            assert p["p"] == migration._PENDING
+            return SimpleNamespace(all=lambda: [self.row])
+        if "'claimed_at'" in sql:
+            won = p["c"] not in self.taken
+            if won:
+                self.claimed.append(p["c"])
+            return SimpleNamespace(rowcount=int(won))
+        if "'outcome'" in sql:
+            self.outcomes[p["c"]] = p["o"]
+            return SimpleNamespace(rowcount=1)
+        raise AssertionError(sql)
+
+    @asynccontextmanager
+    async def connect(self):  # noqa: ANN202
+        yield self
+
+    begin = connect
+
+
+def test_the_worker_reopens_each_chosen_stage_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    owner, now = uuid.uuid4(), datetime.now(UTC)
+    move = uuid.uuid4()
+    row = SimpleNamespace(
+        id=move,
+        to_version=2,
+        started_by=owner,
+        stale=now - timedelta(minutes=10),
+        rechecks={
+            "MX-1": entry("reopen"),
+            "MX-2": entry("keep"),
+            "MX-3": {**entry("reopen"), "outcome": "Reopened"},  # done on an earlier pass
+            # a worker died after claiming it: it may have restarted, so it's not done again
+            "MX-4": {**entry("reopen"), "claimed_at": (now - timedelta(hours=1)).isoformat()},
+            "MX-5": {**entry("reopen"), "claimed_at": now.isoformat()},  # another worker, now
+            "MX-6": entry("reopen"),  # another worker claims it first
+        },
     )
+    reopened: list[tuple[Any, str, str, str]] = []
+
+    async def reopen(ctx: Any, by: Any, code: str, stage: str, reason: str) -> str:
+        reopened.append((by, code, stage, reason))
+        return "Reopened"
+
+    monkeypatch.setattr(migration, "reopen_stage", reopen)
+    vault = Reopening(row, taken=frozenset({"MX-6"}))
+    counts = asyncio.run(migration.finish_reopens(SimpleNamespace(db=vault)))  # type: ignore[arg-type]
+    assert reopened == [
+        (owner, "MX-1", "legal", f"Changed decision settled on the move {move} to v2: reopen")
+    ]
+    assert vault.claimed == ["MX-1"]  # claimed before its repair
+    assert set(vault.outcomes) == {"MX-1", "MX-4"}
+    assert vault.outcomes["MX-1"] == "Reopened"
+    assert vault.outcomes["MX-4"].startswith("Not known: reopening was cut off")
+    assert counts == Counter(reopened=1, reopen_cut_off=1)
 
 
 def test_reopening_goes_back_to_the_stage_or_reopens_a_closed_case(

@@ -6,8 +6,9 @@ For each client it finishes task submissions stuck between Operaton and the clie
 (#332, `zm_api.org_moves.finish`), emails its pending invites (S2-23, `zm_worker.invites`) and
 due-soon reminders (#219, `zm_worker.reminders`) after the working-day deadlines (issue 257,
 `zm_worker.working_days`), notifications from the engine's history and the outbox
-(#231, `zm_worker.notify`), then records a move of running cases Operaton
-finished (#66, `zm_api.migration.settle`) and, with none running, starts the next move of
+(#231, `zm_worker.notify`), reopens the stages an owner chose to reopen on a finished move of
+running sites (#367, `zm_api.migration.finish_reopens`), then records a move of running cases
+Operaton finished (#66, `zm_api.migration.settle`) and, with none running, starts the next move of
 running sites to a release published with "Move running sites" (issue 333,
 `zm_api.migration.auto_move`). One
 client failing (vault or engine down) is logged and doesn't stop the others. Needs
@@ -58,6 +59,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await reminders.escalate_to_managers(ctx)
                     # the bell fills without mail; mail rows wait until there is a sender (#231)
                     out[row.slug] += await notify.send(ctx, mail)
+                    # #367: "Reopen the stage" for the cases a finished move took
+                    out[row.slug] += await migration.finish_reopens(ctx)
                     if not await migration.settle(ctx):
                         # issue 333: a release published with "Move running sites" moves them
                         # here, one move per pass, once the running one is recorded

@@ -1097,6 +1097,14 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     skipped = {code: [s.__dict__ for s in found] for code, found in move.skipped.items()}
     skipped = {code: steps for code, steps in skipped.items() if code in codes}
     status: Status = "failed" if any(b.failed for b in batches) else "done"
+    # #367: a case Operaton didn't move isn't reopened; the worker reopens the others
+    # (`finish_reopens`), never this read, so a dropped request can't lose one
+    rechecks = {
+        code: {**s, "outcome": "Not moved, so not reopened"}
+        if s.get("choice") == "reopen" and code not in codes
+        else s
+        for code, s in move.rechecks.items()
+    }
     async with ctx.db.begin() as conn:
         if moved:
             await conn.execute(
@@ -1109,7 +1117,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                     text(
                         "update app.case_migrations set status = :s, moved = :m,"
                         " finished_at = now(), batches = cast(:b as jsonb),"
-                        " skipped = cast(:sk as jsonb)"
+                        " skipped = cast(:sk as jsonb), rechecks = cast(:r as jsonb)"
                         " where id = :id and status = 'running'"
                         f" returning {_MOVE_COLUMNS}"
                     ),
@@ -1118,6 +1126,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                         "m": len(moved),
                         "b": json.dumps([b.__dict__ for b in batches]),
                         "sk": json.dumps(skipped),
+                        "r": json.dumps(rechecks or None),
                         "id": move.id,
                     },
                 )
@@ -1127,27 +1136,78 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         )
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
-    done = _move(row)
-    # #367: the cases moved with "Reopen the stage", once, by the read that finished the move
-    # ponytail: a crash between the update above and these repairs leaves them undone (outcome
-    # null); the owner reopens by hand. A queue of its own if that ever happens
-    reopen = [c for c, s in done.rechecks.items() if s.get("choice") == "reopen"]
-    if reopen and done.started_by is not None:
-        for code in reopen:
-            entry = done.rechecks[code]
-            if code not in codes:  # Operaton didn't move it
-                entry["outcome"] = "Not moved, so not reopened"
-                continue
-            reason = f"Changed decision settled on the move {move.id} to v{done.to_version}: reopen"
-            entry["outcome"] = await reopen_stage(
-                ctx, done.started_by, code, entry["stage"], reason
-            )
-        async with ctx.db.begin() as conn:
+    return _move(row)
+
+
+_PENDING = '$.* ? (@.choice == "reopen" && @.outcome == null)'
+_CLAIM_TIMEOUT = "10 minutes"
+
+
+async def finish_reopens(ctx: ClientContext) -> Counter[str]:
+    """#367 "Reopen the stage" for the cases a finished move took to its release. The worker runs
+    it each pass, never a request, so a dropped connection can't lose one. At most once a case:
+    each is claimed (`claimed_at`) before its repair, so two workers never restart a stage twice;
+    a claim whose worker died before writing the outcome is reported, not repeated, since a second
+    restart would throw away the work done since the first."""
+    out: Counter[str] = Counter()
+    async with ctx.db.connect() as conn:
+        rows = (
             await conn.execute(
-                text("update app.case_migrations set rechecks = cast(:r as jsonb) where id = :id"),
-                {"r": json.dumps(done.rechecks), "id": move.id},
+                text(
+                    "select id, to_version, started_by, rechecks,"
+                    f" now() - interval '{_CLAIM_TIMEOUT}' as stale"
+                    " from app.case_migrations where status <> 'running'"
+                    " and started_by is not null and jsonb_path_exists(rechecks, :p)"
+                ),
+                {"p": _PENDING},
             )
-    return done
+        ).all()
+    for row in rows:
+        for code, entry in row.rechecks.items():
+            if entry.get("choice") != "reopen" or entry.get("outcome") is not None:
+                continue
+            claimed = entry.get("claimed_at")
+            if claimed is not None:
+                if datetime.fromisoformat(claimed) < row.stale:
+                    await _reopened(
+                        ctx,
+                        row.id,
+                        code,
+                        "Not known: reopening was cut off; check the case, and reopen the stage"
+                        " by hand if it didn't start again",
+                    )
+                    out["reopen_cut_off"] += 1
+                continue
+            async with ctx.db.begin() as conn:
+                won = (
+                    await conn.execute(
+                        text(
+                            "update app.case_migrations set rechecks = jsonb_set(rechecks,"
+                            " array[cast(:c as text), 'claimed_at'], to_jsonb(now()))"
+                            " where id = :id and rechecks->cast(:c as text)->>'outcome' is null"
+                            " and rechecks->cast(:c as text)->>'claimed_at' is null"
+                        ),
+                        {"id": row.id, "c": code},
+                    )
+                ).rowcount
+            if not won:  # another worker has it
+                continue
+            reason = f"Changed decision settled on the move {row.id} to v{row.to_version}: reopen"
+            outcome = await reopen_stage(ctx, row.started_by, code, entry["stage"], reason)
+            await _reopened(ctx, row.id, code, outcome)
+            out["reopened" if outcome == "Reopened" else "reopen_refused"] += 1
+    return out
+
+
+async def _reopened(ctx: ClientContext, move_id: UUID, code: str, outcome: str) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "update app.case_migrations set rechecks = jsonb_set(rechecks,"
+                " array[cast(:c as text), 'outcome'], to_jsonb(cast(:o as text))) where id = :id"
+            ),
+            {"id": move_id, "c": code, "o": outcome},
+        )
 
 
 async def _get(ctx: ClientContext, move_id: UUID) -> Move:
@@ -1292,7 +1352,8 @@ class SettledOut(BaseModel):
     stage_name: str
     rechecks: list[RecheckOut]
     outcome: str | None = None
-    """`reopen`: "Reopened", or why not, once the move finished; null before, and for `keep`."""
+    """`reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
+    move finished); null before, and for `keep`."""
 
 
 class BatchOut(BaseModel):

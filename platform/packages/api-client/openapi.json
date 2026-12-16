@@ -8339,7 +8339,7 @@
                 "type": "null"
               }
             ],
-            "description": "`reopen`: \"Reopened\", or why not, once the move finished; null before, and for `keep`.",
+            "description": "`reopen`: \"Reopened\", or why not, once the worker reopened it (its next pass after the\nmove finished); null before, and for `keep`.",
             "title": "Outcome"
           },
           "rechecks": {
