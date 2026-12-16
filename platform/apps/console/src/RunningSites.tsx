@@ -44,11 +44,6 @@ export function decisionsOf(to: number, c: RunningOut): string {
   return JSON.stringify([to, c.rechecks ?? []]);
 }
 
-/** "Reopen the stage" would start a stage its rule now skips (a repair starts it past that rule): only Keep then. */
-export function keepOnly(c: RunningOut): boolean {
-  return (c.rechecks ?? []).some((r) => r.kind === "run_if" && r.now === "Skipped");
-}
-
 /** One line for a move, as the owner reads it. */
 export function moveLine(m: MoveOut): string {
   const what = `v${m.from_version} → v${m.to_version}, ${m.cases} ${m.cases === 1 ? "site" : "sites"}`;
@@ -403,7 +398,7 @@ function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: s
                   >
                     <Group gap="sm" mt={4}>
                       <Radio value="keep" label="Keep" disabled={busy} />
-                      <Radio value="reopen" label="Reopen the stage" disabled={busy || keepOnly(c)} />
+                      <Radio value="reopen" label="Reopen the stage" disabled={busy || c.keep_only === true} />
                     </Group>
                   </Radio.Group>
                 )}

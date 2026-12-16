@@ -1456,8 +1456,11 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 text(
                     "select to_version, finished_at as at, started_by,"
                     " rechecks -> cast(:k as text) as settled"
-                    " from app.case_migrations where status = 'done'"
-                    " and rechecks -> cast(:k as text) is not null order by finished_at"
+                    # a failed move moved some cases: those not moved are marked (`moved` false)
+                    " from app.case_migrations where status in ('done', 'failed')"
+                    " and rechecks -> cast(:k as text) is not null"
+                    " and rechecks -> cast(:k as text) ->> 'moved' is distinct from 'false'"
+                    " order by finished_at"
                 ),
                 {"k": case.code},
             )

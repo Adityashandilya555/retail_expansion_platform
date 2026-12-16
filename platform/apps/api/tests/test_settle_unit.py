@@ -56,6 +56,57 @@ def test_the_choice_reopens_the_earliest_stage_a_changed_rule_is_in() -> None:
     }
 
 
+def test_reopen_goes_by_the_run_order_not_the_list_order() -> None:
+    """Greptile on #381: stages run by `after`, and the list needn't follow it. Design (listed
+    first here) runs after Legal: reopening Legal reaches Design's changed decision too."""
+    doc = v1()
+    stages = next(f for f in doc["flows"] if f["key"] == FLOW)["stages"]
+    design = next(s for s in stages if s["key"] == "design")
+    stages.remove(design)
+    stages.insert(0, design)
+    later = recheck.Recheck("skip_if", "design_recce", "design", "Runs", "Skipped")
+    found = migration.settled(doc, [with_rechecks("MX-1", later, CHANGED)], {"MX-1": "reopen"})
+    assert found["MX-1"]["stage"] == "legal"
+    # a later stage's run_if now skipping it doesn't stop reopening the earlier one
+    gone = recheck.Recheck("run_if", "design", "design", "Runs", "Skipped")
+    assert migration.reopen_target(doc, FLOW, [gone, CHANGED])[1] is False
+    assert migration.reopen_target(doc, FLOW, [gone])[1] is True
+
+
+def test_a_reopen_it_cant_carry_out_is_refused_before_the_engine_moves_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on #381: `start` checked the choices only once the engine's batches were running,
+    so a 422 rolled back the record while Operaton moved the cases anyway."""
+
+    async def idle(*_: Any) -> bool:
+        return False
+
+    gone = recheck.Recheck("run_if", "finance", "finance", "Runs", "Skipped")
+
+    async def impact(*_: Any, **__: Any) -> migration.Impact:
+        return migration.Impact(2, [migration.FromRelease(1, [with_rechecks("MX-1", gone)])])
+
+    async def release_of(conn: Any, version: int) -> Any:
+        return SimpleNamespace(workflow=v1())
+
+    class Untouched:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"the engine was called: {name}")
+
+    class Vault(LockVault):
+        connect = LockVault.begin
+
+    monkeypatch.setattr(migration, "settle", idle)
+    monkeypatch.setattr(migration, "impact", impact)
+    monkeypatch.setattr(migration, "_release", release_of)
+    ctx: Any = SimpleNamespace(
+        db=Vault(None), client=SimpleNamespace(slug="pilot-local"), operaton=Untouched()
+    )
+    with pytest.raises(migration.UnprocessableContent, match="keep it"):
+        asyncio.run(migration.start(ctx, 1, ["MX-1"], uuid.uuid4(), choices={"MX-1": "reopen"}))
+
+
 def entry(choice: str) -> dict[str, Any]:
     return {
         "choice": choice,
@@ -125,6 +176,8 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
     ]
     out = migration._move_out(done).rechecks
     assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == ("reopen", None, "keep")
+    # Greptile on #381: a case it didn't move is marked, so its activity leaves the move out
+    assert [done.rechecks[c].get("moved") for c in ("MX-1", "MX-2", "MX-3")] == [None, None, False]
 
 
 class Reopening:

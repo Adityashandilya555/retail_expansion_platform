@@ -6491,6 +6491,13 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Keep Only
+             * @description The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
+             *     Keep.
+             * @default false
+             */
+            keep_only: boolean;
+            /**
              * Moves
              * @description True: it moves cleanly.
              */

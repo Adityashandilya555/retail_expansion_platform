@@ -8076,6 +8076,12 @@
             "title": "Flow",
             "type": "string"
           },
+          "keep_only": {
+            "default": false,
+            "description": "The stage \"Reopen the stage\" would reopen is one its rule now skips (issue 367): offer only\nKeep.",
+            "title": "Keep Only",
+            "type": "boolean"
+          },
           "moves": {
             "description": "True: it moves cleanly.",
             "title": "Moves",

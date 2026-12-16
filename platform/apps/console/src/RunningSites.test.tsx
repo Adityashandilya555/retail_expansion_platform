@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { byStage, changedLine, decisionsOf, keepOnly, RunningSites, shownSteps, startedBy } from "./RunningSites";
+import { byStage, changedLine, decisionsOf, RunningSites, shownSteps, startedBy } from "./RunningSites";
 
 type MoveOut = components["schemas"]["MoveOut"];
 type MigrationImpactOut = components["schemas"]["MigrationImpactOut"];
@@ -38,8 +38,8 @@ const impact: MigrationImpactOut = {
     {
       version: 1,
       cases: [
-        { code: "MX-0007", flow: "store_launch", stages: ["Design"], open_steps: ["Upload 2D layout"], moves: false, problems: ["Upload recce isn't in v2"], notes: [], skipped: [], rechecks: [] },
-        { code: "MX-0009", flow: "store_launch", stages: ["Design"], open_steps: ["Review recce"], moves: true, problems: [], notes: [], skipped: [fireNoc, kyc], rechecks: [] },
+        { code: "MX-0007", flow: "store_launch", stages: ["Design"], open_steps: ["Upload 2D layout"], moves: false, problems: ["Upload recce isn't in v2"], notes: [], skipped: [], rechecks: [], keep_only: false },
+        { code: "MX-0009", flow: "store_launch", stages: ["Design"], open_steps: ["Review recce"], moves: true, problems: [], notes: [], skipped: [fireNoc, kyc], rechecks: [], keep_only: false },
       ],
     },
   ],
@@ -137,7 +137,7 @@ test("issue 333: while the move runs, its sites' skipped steps wait", async () =
 
 const finance = { kind: "decision" as const, rule: "ca_route", stage: "legal", was: "Finance L3", now: "Otherwise" };
 const byRule = { stage: "legal", stage_name: "Legal", task: "legal_waiver", name: "Waiver", would_run: false };
-const mx11 = { code: "MX-0011", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [kyc, byRule], rechecks: [finance] };
+const mx11 = { code: "MX-0011", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [kyc, byRule], rechecks: [finance], keep_only: false };
 const rechecked: MigrationImpactOut = {
   to_version: 2,
   releases: [
@@ -145,7 +145,7 @@ const rechecked: MigrationImpactOut = {
       version: 1,
       cases: [
         mx11,
-        { code: "MX-0013", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [], rechecks: [] },
+        { code: "MX-0013", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [], rechecks: [], keep_only: false },
       ],
     },
   ],
@@ -198,12 +198,23 @@ test("#367: Keep all settles every site with changed decisions", async () => {
   expect(screen.getByRole("button", { name: "Move 1 to v2" })).toHaveProperty("disabled", false);
 });
 
-test("#367 review: a choice holds only for the decisions it was made on; Reopen is off when the stage's rule now skips it", async () => {
+test("#367 review: a choice holds only for the decisions it was made on", () => {
   const c = mx11;
   expect(decisionsOf(2, c)).not.toBe(decisionsOf(3, c)); // another publish: choose again
-  expect(decisionsOf(2, c)).not.toBe(decisionsOf(2, { ...c, rechecks: [{ ...finance, now: "Finance L3" }] }));
-  expect(keepOnly(c)).toBe(false);
-  expect(keepOnly({ ...c, rechecks: [{ kind: "run_if", rule: "legal", stage: "legal", was: "Runs", now: "Skipped" }] })).toBe(true);
+  expect(decisionsOf(2, c)).not.toBe(decisionsOf(2, { ...c, rechecks: [{ ...finance, now: "Finance L3" }], keep_only: false }));
+});
+
+test("#367 review: Reopen is off only when the stage it would reopen now skips itself (keep_only)", async () => {
+  const skips = { kind: "run_if" as const, rule: "finance", stage: "finance", was: "Runs", now: "Skipped" };
+  // a later stage's run_if changed too: the API still reopens the earlier one, so Reopen stays on
+  const two: MigrationImpactOut = {
+    ...rechecked,
+    releases: [{ version: 1, cases: [{ ...mx11, rechecks: [...(mx11.rechecks ?? []), skips] }, { ...mx11, code: "MX-0012", keep_only: true }] }],
+  };
+  draw({ "GET /migration/moves": () => json([]), "GET /migration": () => json(two) });
+  const table = await screen.findByRole("table", { name: "Running sites on v1" });
+  const reopen = within(table).getAllByRole("radio", { name: "Reopen the stage" });
+  expect(reopen.map((r) => (r as HTMLInputElement).disabled)).toEqual([false, true]);
 });
 
 test("#367 review: Keep all leaves a Reopen already chosen", async () => {

@@ -225,6 +225,8 @@ class Running:
     """Steps of the new release it will never reach (issue 333, `skipped_steps`)."""
     rechecks: list[recheck.Recheck] = field(default_factory=list)
     """Changed rules it passed that would decide otherwise now (issue 366); auto-move leaves it."""
+    keep_only: bool = False
+    """The stage "Reopen the stage" would reopen is one its rule now skips (#367): only Keep."""
 
     @property
     def moves(self) -> bool:
@@ -579,6 +581,7 @@ async def _assess(
                 ),
             )
         out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
+        out.keep_only = reopen_target(new.workflow, case.flow, out.rechecks)[1]
         out.skipped = [
             replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
             for x in out.skipped
@@ -769,6 +772,23 @@ def _move(row: Mapping[str, Any]) -> Move:
     )
 
 
+def reopen_target(
+    workflow: Mapping[str, Any], flow_key: str, rechecks: list[recheck.Recheck]
+) -> tuple[Mapping[str, Any], bool]:
+    """The stage "Reopen the stage" reopens (#367): of the stages with changed decisions, one no
+    other of them runs before (`after`), so reopening it reaches the rest; and whether its own
+    `run_if` now skips it, when only Keep is offered (a repair starts the stage itself, past that
+    rule)."""
+    stages = (tasks._flow(workflow, flow_key) or {"stages": []})["stages"]  # flat: keeps `via`
+    ruled = {x.stage for x in rechecks}
+    later = {k for o in ruled for k in cases._after(stages, o)}
+    first = next((s for s in stages if s["key"] in ruled - later), {})
+    keep_only = any(
+        x.kind == "run_if" and x.stage == first.get("key") and x.now == "Skipped" for x in rechecks
+    )
+    return first, keep_only
+
+
 def settled(
     workflow: Mapping[str, Any], running: Iterable[Running], settle: Mapping[str, Choice]
 ) -> dict[str, dict[str, Any]]:
@@ -779,13 +799,8 @@ def settled(
     for r in running:
         if not r.rechecks:
             continue
-        flow = tasks._flow(workflow, r.flow) or {"stages": []}  # flat already: keeps `via`
-        ruled = {x.stage for x in r.rechecks}
-        first = next((s for s in flow["stages"] if s["key"] in ruled), {})
-        if settle[r.code] == "reopen" and any(
-            x.kind == "run_if" and x.stage == first.get("key") and x.now == "Skipped"
-            for x in r.rechecks
-        ):  # a repair starts the stage itself, past the run_if that now skips it
+        first, keep_only = reopen_target(workflow, r.flow, r.rechecks)
+        if settle[r.code] == "reopen" and keep_only:
             raise UnprocessableContent(
                 f"{r.code}: its stage's rule now skips it, so it can't be reopened: keep it"
             )
@@ -887,6 +902,8 @@ async def start(
         async with ctx.db.connect() as conn:
             old = await _release(conn, from_version)
             new = await _release(conn, found.to_version)
+        # refuses a choice it can't carry out (422) before the engine changes anything
+        rechecks = settled(new.workflow, running.values(), choices)
         plans = await Plans.between(ctx.operaton, old, new)
         main_keys = {old.process_keys[r.flow] for r in running.values()}
         by_key: dict[str, list[str]] = {}
@@ -936,7 +953,7 @@ async def start(
                             "b": json.dumps([b.__dict__ for b in batches]),
                             "by": by,
                             "s": json.dumps(skipped_of(running.values())),
-                            "r": json.dumps(settled(new.workflow, running.values(), choices)),
+                            "r": json.dumps(rechecks),
                         },
                     )
                 )
@@ -1097,12 +1114,14 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     skipped = {code: [s.__dict__ for s in found] for code, found in move.skipped.items()}
     skipped = {code: steps for code, steps in skipped.items() if code in codes}
     status: Status = "failed" if any(b.failed for b in batches) else "done"
-    # #367: a case Operaton didn't move isn't reopened; the worker reopens the others
-    # (`finish_reopens`), never this read, so a dropped request can't lose one
+    # #367: a case Operaton didn't move isn't reopened, nor in its activity (`moved` false); the
+    # worker reopens the others (`finish_reopens`), never this read, so a dropped request can't
+    # lose one
     rechecks = {
-        code: {**s, "outcome": "Not moved, so not reopened"}
-        if s.get("choice") == "reopen" and code not in codes
-        else s
+        code: s
+        if code in codes
+        else {**s, "moved": False}
+        | ({"outcome": "Not moved, so not reopened"} if s.get("choice") == "reopen" else {})
         for code, s in move.rechecks.items()
     }
     async with ctx.db.begin() as conn:
@@ -1306,6 +1325,9 @@ class RunningOut(BaseModel):
     rechecks: list[RecheckOut] = []
     """Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move
     on publish leaves it on its release, for a person to settle."""
+    keep_only: bool = False
+    """The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
+    Keep."""
 
 
 class FromReleaseOut(BaseModel):
@@ -1407,6 +1429,7 @@ def _impact_out(found: Impact) -> MigrationImpactOut:
                         notes=r.notes,
                         skipped=_skipped_out(r.skipped),
                         rechecks=[RecheckOut(**x.__dict__) for x in r.rechecks],
+                        keep_only=r.keep_only,
                     )
                     for r in g.cases
                 ],
