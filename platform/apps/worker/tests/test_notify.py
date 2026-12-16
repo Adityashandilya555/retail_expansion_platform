@@ -194,6 +194,7 @@ class Db:
             for n in self.notifications:
                 if n["channel"] == "email" and n["sent_at"] is None:
                     n["sent_at"] = NOW
+                    n["suppressed_at"] = NOW if p["rehearsal"] else None
                     user = self.users[n["user"]]
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
@@ -263,7 +264,7 @@ def hist_task(task_id: str = "t1", **kw: Any) -> dict[str, Any]:
 
 
 def cycle(
-    db: Db, engine: Engine, now: datetime = NOW, mail: bool = True
+    db: Db, engine: Engine, now: datetime = NOW, mail: bool = True, stage: str = "live"
 ) -> tuple[Counter[str], list[httpx.Request]]:
     sent: list[httpx.Request] = []
 
@@ -272,7 +273,7 @@ def cycle(
         return httpx.Response(200, json={"id": "e"})
 
     async def go() -> Counter[str]:
-        ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p"))
+        ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p", stage=stage))
         if not mail:
             return await notify.send(ctx, None, now=now)
         async with httpx.AsyncClient(transport=httpx.MockTransport(sink)) as client:
@@ -343,6 +344,31 @@ def test_escalation_to_role_cfo_notifies_the_cfo_in_app() -> None:
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
     assert db.kinds().count("escalated") == 1 and len(db.notifications) == 1
+
+
+def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:
+    """#361: a rehearsal's people have made-up addresses; the mail is settled, never sent."""
+    both = [
+        {"on": "approved", "to": "initiator", "channel": "email"},
+        {"on": "approved", "to": "initiator", "channel": "in_app"},
+    ]
+    db = Db(workflow(notify=both))
+    seed(db, "approved", actor=BEN)
+    out, sent = cycle(db, Engine(), stage="rehearsal")
+    assert sent == []  # no Resend call
+    assert out["email_suppressed"] == 1 and out["emailed"] == 0
+    got = {(n["channel"], n["sent_at"], n.get("suppressed_at")) for n in db.notifications}
+    assert got == {("in_app", None, None), ("email", NOW, NOW)}
+    _, again = cycle(db, Engine(), NOW + timedelta(minutes=1), stage="rehearsal")
+    assert again == []
+
+
+def test_a_live_client_mails_as_before() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    out, sent = cycle(db, Engine(), stage="live")
+    assert len(sent) == 1 and out["emailed"] == 1
+    assert db.notifications[0]["suppressed_at"] is None
 
 
 def test_email_off_still_gets_in_app() -> None:

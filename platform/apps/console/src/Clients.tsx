@@ -29,6 +29,7 @@ import { Broadcasts } from "./Broadcasts";
 import { Connections } from "./Connections";
 import { Events } from "./Events";
 import { Lifecycle } from "./Lifecycle";
+import { Outbox } from "./Outbox";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RunningSites } from "./RunningSites";
@@ -649,6 +650,9 @@ export function ClientPage() {
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
             {c.status === "ready" && (c.stage === "live" ? <ClientAdmin clientId={id} /> : <TestPassword clientId={id} />)}
+
+            {/* mail held back while rehearsing (#361); moves into the Rehearsal tab (#359) */}
+            {c.status === "ready" && c.stage === "rehearsal" && <Outbox clientId={id} />}
 
             <Lifecycle client={c} />
           </Stack>

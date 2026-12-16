@@ -580,22 +580,29 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
 
 
 async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str]) -> None:
+    """Mails the due `email` rows. A rehearsal's (#361) are settled as suppressed instead: its
+    people have made-up addresses; the owner sees them in the console's outbox."""
+    rehearsal = ctx.client.stage == "rehearsal"
     async with ctx.db.begin() as conn:
         rows = [
             dict(r)
             for r in (
                 await conn.execute(
                     text(
-                        "update app.notifications n set sent_at = now() from app.users u"
+                        "update app.notifications n set sent_at = now(),"
+                        " suppressed_at = case when :rehearsal then now() end from app.users u"
                         " where u.id = n.user_id and n.id in (select id from app.notifications"
                         " where channel = 'email' and sent_at is null order by id limit :n"
                         " for update skip locked) returning n.id, n.title, n.link, u.email,"
                         " u.preferences->>'email_notifications' as pref"
                     ),
-                    {"n": BATCH},
+                    {"n": BATCH, "rehearsal": rehearsal},
                 )
             ).mappings()
         ]
+    if rehearsal:
+        out["email_suppressed"] += len(rows)
+        return
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     for row in rows:
         if row["pref"] == "off":
@@ -630,7 +637,8 @@ async def send(
     ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
 ) -> Counter[str]:
     """One pass: poll the engine's history, turn new events into notifications, mail the unsent.
-    Counts `events`, `notified_in_app`, `notified_email`, `emailed`, `email_failed`."""
+    Counts `events`, `notified_in_app`, `notified_email`, `emailed`, `email_failed`,
+    `email_suppressed`."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     await poll(ctx, now, out)
