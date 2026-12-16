@@ -21,6 +21,7 @@ import pytest
 
 from zm_api import connections, decisions, drafts, releases, sandbox
 from zm_api.agent import tools
+from zm_api.errors import BadRequest
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
@@ -1462,6 +1463,20 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(releases, "active_release", none)
     monkeypatch.setattr(releases, "published_fields", unpublished)
     monkeypatch.setattr(decisions, "load", undecided)  # validate's migration decisions (#66)
+
+    state.checks = []  # #354: the proof records, as app.draft_checks holds them
+
+    async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
+                           paths: Any, ok: bool, by: Any) -> None:  # fmt: skip
+        state.checks.append(
+            {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok}
+        )
+
+    async def proved(_conn: Any, sha: str) -> set[str]:
+        return {p for c in state.checks if c["sha"] == sha for p in c["paths"]}
+
+    monkeypatch.setattr(drafts, "record_check", record_check)
+    monkeypatch.setattr(drafts, "proved", proved)
     return state
 
 
@@ -4439,6 +4454,135 @@ def test_list_field_types_lists_the_units(held: SimpleNamespace) -> None:
     assert data["units_for"] == ["number", "computed"]
 
 
+# --- #354: proof records --------------------------------------------------------------------------
+
+
+def fake_sandbox(monkeypatch: pytest.MonkeyPatch, trace: sandbox.Trace) -> list[Any]:
+    """`simulate_case` with a sandbox that answers `trace` and records the scripts it ran."""
+    ran: list[Any] = []
+
+    class Engine:
+        async def aclose(self) -> None:
+            pass
+
+    async def simulate(_e: Any, _s: str, _w: Any, _r: Any, flow: str, script: Any) -> Any:
+        ran.append((flow, script.model_dump()))
+        return trace
+
+    monkeypatch.setattr(sandbox, "client", lambda *_a, **_k: Engine())
+    monkeypatch.setattr(sandbox, "simulate", simulate)
+    return ran
+
+
+COMPLETED = sandbox.Trace(
+    steps=[], path=[], timers=[], open_tasks=[], case_status="completed", stages={},
+    activities=["bd_review_draft"],
+)  # fmt: skip
+
+
+def unproved(held: SimpleNamespace) -> list[str]:
+    return [
+        g["message"].split()[1]
+        for g in call(held, "next_steps", {})["gaps"]
+        if g["rule"] == "paths_proved"
+    ]
+
+
+def test_a_simulated_normal_path_is_proved_until_the_next_edit(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_sandbox(monkeypatch, COMPLETED)
+    normal = "flow:store_launch:normal"
+    assert normal in unproved(held)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    result = call(held, "simulate_case", {"flow": "store_launch", "script": script})
+    assert result["ok"] and normal in result["data"]["proved"], result
+    [check] = held.checks
+    assert (check["kind"], check["flow"], check["ok"], check["sha"]) == (
+        "simulate", "store_launch", True, sha(held.doc)
+    )  # fmt: skip
+    assert normal not in unproved(held)
+    assert normal not in [g["path"] for g in call(held, "validate_draft", {})["gaps"]]
+    # any edit is a new draft: what was proved before it doesn't count
+    assert call(held, "add_field", sent("add_field", ADD_FIELD))["ok"]
+    assert normal in unproved(held)
+
+
+def test_a_missing_path_comes_with_a_skeleton_that_run_clears_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = fake_sandbox(monkeypatch, COMPLETED)
+    scripts = {s["id"]: s for s in call(held, "next_steps", {})["scripts"]}
+    skeleton = scripts["flow:store_launch:normal"]
+    assert skeleton["flow"] == "store_launch" and skeleton["hint"]
+    filled = {**skeleton["script"], "start": {k: "x" for k in skeleton["script"]["start"]}}
+    assert call(held, "simulate_case", {"flow": skeleton["flow"], "script": filled})["ok"]
+    assert ran[0][1]["steps"] == [
+        {"task": None, "values": {}, "outcome": None, "auto": True, "advance": None}
+    ]
+    assert "flow:store_launch:normal" not in {
+        s["id"] for s in call(held, "next_steps", {})["scripts"]
+    }
+
+
+def test_a_failed_simulation_is_recorded_and_proves_nothing(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_sandbox(monkeypatch, COMPLETED)
+
+    async def refused(*_: Any) -> Any:
+        raise BadRequest("'nope' isn't open (step 1); open: nothing")
+
+    monkeypatch.setattr(sandbox, "simulate", refused)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"] is False
+    assert [(c["ok"], c["paths"]) for c in held.checks] == [(False, [])]
+    assert "flow:store_launch:normal" in unproved(held)
+
+
+def test_with_no_sandbox_nothing_is_recorded(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sandbox, "client", lambda *_a, **_k: None)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    result = call(held, "simulate_case", {"flow": "store_launch", "script": script})
+    assert result == {"ok": False, "summary": tools.NO_SANDBOX}
+    assert held.checks == []
+
+
+def test_a_proof_names_the_draft_that_ran_even_when_an_edit_lands_between_reads(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#372 review: the sha was read, then the draft read again to compile it; an edit between the
+    two made the record claim one draft for a run of another. Here every read is followed by
+    another session's edit: the run and its record must still be of the same draft."""
+    read_before = drafts.read
+    reads: dict[str, str] = {}  # each read's sha -> its flow name
+
+    async def read_then_edited(conn: Any) -> tuple[Doc, str]:
+        doc, at = await read_before(conn)
+        reads[at] = doc["flows"][0]["name"]
+        edited = copy.deepcopy(doc)
+        edited["flows"][0]["name"] += " (edited)"
+        held.doc = edited  # lands right after this read
+        return doc, at
+
+    ran: list[str] = []
+
+    async def simulate(_e: Any, _s: str, workflow: Any, *_a: Any) -> Any:
+        ran.append(workflow["flows"][0]["name"])
+        return COMPLETED
+
+    fake_sandbox(monkeypatch, COMPLETED)
+    monkeypatch.setattr(sandbox, "simulate", simulate)
+    monkeypatch.setattr(drafts, "read", read_then_edited)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"]
+    [check] = held.checks
+    assert [reads[check["sha"]]] == ran  # the record names the very draft that ran
+    assert check["sha"] != sha(held.doc)  # and the edit after it isn't proved
+
+
 # --- #351: a flow's pages and a department's page ---------------------------------------------
 
 
@@ -4709,3 +4853,16 @@ def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) 
     steps = call(held, "next_steps", {})
     assert steps["phase"] is None and steps["ask"] == []
     assert "work on phase" not in steps["summary"]
+
+
+def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNamespace) -> None:
+    """#353 with #354: the proof gaps sit in phase 7 (Proof) as warnings, so they never make the
+    current phase; `scripts` still gives a skeleton for each."""
+    steps = call(held, "next_steps", {})
+    proof = steps["phases"][6]
+    assert proof["name"] == "Proof"
+    unproved_ids = {g["message"].split()[1] for g in proof["gaps"] if g["rule"] == "paths_proved"}
+    assert "flow:store_launch:normal" in unproved_ids
+    assert all(g["severity"] == "warning" for g in proof["gaps"])
+    assert steps["phase"] is None
+    assert {s["id"] for s in steps["scripts"]} == unproved_ids
