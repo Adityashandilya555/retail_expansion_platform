@@ -1,8 +1,9 @@
 # Plan: build a client structurally, rehearse it with sample data, then release
 
-Status: **proposal** (2026-12-16). No code yet. Each part below becomes spec issues once agreed.
+Status: **proposal** (2026-12-16; revised the same day for review comments, the connector study and
+CMMN). No code yet. Each part below becomes spec issues once agreed.
 
-Three asks, one plan:
+Five asks, one plan:
 
 1. **Build** a client's app by a procedure the server checks, starting from the business objects the
    process revolves around, instead of a prompt the agent may or may not follow.
@@ -11,6 +12,10 @@ Three asks, one plan:
 3. **Rehearse** every publish in the client's own vault: fake members with test passwords, sample
    sites, a version change and its migration. Then **Release** wipes the rehearsal and the real
    client is invited. No separate environment.
+4. **Connectors**: decide what runs them, keep rehearsals from calling real systems, and leave room
+   for a catalogue like Flowable's without configuring one now.
+5. **Version changes**: see what CMMN would teach about decisions a case already passed when its
+   flow changes.
 
 ## 1. What happens today (from the code)
 
@@ -109,7 +114,7 @@ First rules:
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |
 | every lookup's source and every `options_from` list exists and has rows planned (Lists page or import) | warning |
-| every connector step's connection and every event's secret is set in the console (`connections.py`, `hooks.py`) | warning at Publish, so the owner sets them |
+| every connector step's connection and every event's secret is set in the console (`connections.py`, `hooks.py`) | warning at Release to client (a rehearsal never calls out, C2) |
 | every path was proved (A4) | error before Publish |
 
 The two page rules can be errors at once, because all three templates already pass them.
@@ -148,7 +153,9 @@ recorded run took on the current draft:
 - each reject outcome;
 - each lane;
 - each wait or timer (`advance`);
-- each connector step, both done and `refused`;
+- each connector step done, and `refused` too when the step has `on_error` (`simulate_case` accepts
+  `refused` only then, `sandbox.py:327-330`). A step without `on_error` fails into Attention, which
+  the rehearsal shows (C2);
 - each approval threshold, just below and just above.
 
 `next_steps` writes the missing scripts' skeletons.
@@ -213,8 +220,13 @@ nothing new has to be provisioned. The alternatives cost more:
 - `platform.clients` gains `stage`: `rehearsal` then `live`, beside the existing `status`
   (provisioning, ready, revoked).
 - New clients start in rehearsal. The console shows a Rehearsal banner and a Rehearsal tab.
-- `invite_client_admin` (`people.py:417`) is refused until the client is live, so no real person
-  can join a rehearsal.
+- **Everyone who joins a rehearsal is a rehearsal user.** Refusing `invite_client_admin`
+  (`people.py:417`) alone isn't enough: the test admin could still invite someone through
+  `people.invite` (`people.py:355`), the one path behind inviting a person and the people importer
+  (`imports.py:775`), and the link it returns works with `POST /auth/invite/accept`
+  (`auth.py:464`). So in rehearsal `people.invite` creates a rehearsal user with the test
+  password and returns no link, and accepting an invite is refused. A link shared by hand can't
+  bring a real person in.
 
 ### C2. Publish, then rehearse
 
@@ -237,8 +249,15 @@ then offers the **rehearsal cast**:
   - invites and notification emails to rehearsal users aren't sent. The worker skips them
     (`zm_worker/invites.py`, the `app.events` outbox in `notifications.py`), and the console lists
     what would have gone;
-  - a connector step with no connection set fails into Attention, where it is done by hand
-    (#245);
+  - **connector steps never call out in rehearsal, even with a connection set.** Today `http_post`
+    sends whenever `connections.load` finds its connection (`zm_worker/connectors.py:248`), and
+    `email` sends to the address it resolves, connection or not (`connectors.py:281`). The worker
+    runs every connector step (Part D), so one check there covers them all: in rehearsal it calls
+    nothing and completes the step with a stand-in answer. The owner picks it per step in the
+    Rehearsal tab: *done* with sample outputs (`preview_mock` values by output type; the default),
+    *refused* (only with `on_error`), or *stop* for Attention, to be done by hand (#245). An email
+    the step would have sent goes to the rehearsal outbox. `pdf_letter` runs as usual: it only
+    makes a file;
   - a waiting event is "Mark received" by hand (`hooks.py`).
 
 ### C3. Change the flow and watch the app handle it
@@ -259,7 +278,15 @@ One button, **Release to client**. It opens a confirmation that counts what goes
 
 - the rehearsal members (`app.users.rehearsal`) and their Operaton users;
 - every case of every release (the process instances, cascade, and their `app` rows);
-- imports, outbox rows and sample list rows.
+- imports, outbox rows and sample list rows;
+- **run records of schedules and date rules** (`app.schedule_runs`, `app.date_rule_runs`). Their
+  `started_case_id` is `on delete set null` (`0027_schedules.sql:18,31`), so a run would outlive
+  its rehearsal case, and `_schedule_done` (`zm_worker/schedules.py:177`) would then skip the
+  first real cycle.
+
+While it runs, the client's stage is `releasing`. The worker's per-client jobs (schedules, date
+rules, connector steps, reminders) serve only `rehearsal` and `live` clients, so nothing new
+starts mid-purge; the engine's own timers go with their process instances.
 
 Releases and the draft stay. The client's stage then turns `live`, and inviting the real client
 admin opens. It runs as a worker step, idempotent and resumable like the `delete` step, so a crash
@@ -275,7 +302,120 @@ A live client's changes are tried with what already exists:
 A full rehearsal of a live client (a temporary twin client, provisioned and deleted on demand)
 is a later decision (D5), not part of this plan.
 
-## 5. Order of work
+## 5. Part D: connectors now, and room for a catalogue
+
+### What runs a connector step today
+
+- The compiler makes a connector step an **external task** on topic `zm.<connector>`
+  (`packages/compiler/src/zm_compiler/compile.py:106-108, 902-916`; `bpmn.py:351-355`). With
+  `on_error` it adds an error boundary for `ZM_<connector>_FAILED` (`compile.py:111-113`).
+- Our worker runs the three kinds: `http_post` (`zm_worker/connectors.py:248`), `email` (`:281`)
+  and `pdf_letter` (`:359`). It refuses private and loopback addresses before any request (`:13`).
+- No answer, 5xx, 408, 425 or 429: three tries, then an incident. 400, 409 or 422: the step's
+  `refused` (the BPMN error `on_error` catches; without one, an incident). Anything else: an
+  incident at once (`docs/TRANSACTIONS.md:76-102`).
+- Each client's connections (URL and secret) are sealed in its vault (`zm_api/connections.py`).
+  Inbound, a webhook event (`add_event`, `hooks.py`) resumes a waiting step, or someone marks it
+  received.
+
+### Operaton's own connector stack, studied
+
+Operaton has `connect` modules (`http-connector`, `soap-http-connector`) and a connect plugin that
+reads `<operaton:connector>` on service tasks (`engine-plugins/connect-plugin`,
+`ConnectorParseListener.java:32-82`). It doesn't suit us:
+
+- **Not in the image we run.** Operaton Run adds only the plugin and `connect-core`
+  (`distro/run/core/pom.xml:37-40`); the HTTP and SOAP clients are test-scope in the plugin's pom.
+  A connector step would fail with "No connector found" unless we add a jar to
+  `configuration/userlib/`, which means a custom image.
+- **Weak error handling.** A 4xx or 5xx answer returns normally, or throws an exception with
+  `throw-http-error`, never a BPMN error (`AbstractHttpConnector.java:116-126`). Our `refused`
+  path would need a script per step.
+- **No test mode.** Only Java code can intercept a request (`ConnectorRequestInterceptor`).
+
+**Decision (D7): keep external tasks and our worker as the one connector runtime.** It runs on
+the stock image, needs no `area:engine` change, and gives one place for retries, secrets, the
+address guard and the rehearsal switch (C2).
+
+### Flowable, as the model for what comes later
+
+From `flowable-engine` (open source, read for ideas only):
+
+- **HTTP task:** method, URL, headers, body, timeout; `handleStatusCodes` turns chosen codes into
+  a BPMN error, `failStatusCodes` fails the step, and the response can be saved as fields
+  (`BaseHttpActivityDelegate.java:47-206`). Its HTTP client can be replaced, which is how
+  Flowable mocks calls in tests.
+- **Event registry:** inbound and outbound *channels* (JMS, RabbitMQ, Kafka, Camel; no AWS in open
+  source) and *event definitions* (payload fields, which one correlates to a case, key detection,
+  de-duplicated starts), deployed and versioned like models (`ChannelJsonConverter.java:71-83`,
+  `InboundChannelModel.java`, `EventModel.java`).
+- The **service registry** and the **AI connectors** in your screenshot are not in the open-source
+  engine (Flowable Work, paid).
+
+### Room left, nothing configured now
+
+| Now | Later, without reshaping the schema |
+|---|---|
+| three kinds fixed in code (`zm_schema/connectors.py`) | a catalogue as data: kind, operations, typed inputs and outputs, a status-code → outcome map (Flowable's handle/fail codes); each kind one worker handler |
+| a connection is a URL and a secret | auth kinds (API key header, OAuth client credentials) and a "test this connection" call |
+| inbound: webhook events | inbound channels (RabbitMQ, Kafka, SQS) feeding the same event definitions: key detection, case-code correlation, de-duplication |
+| outbound: steps only | outbound channels: publish a case's stage or status change to a topic (SNS, Kafka) |
+| rehearsal stand-in answers (C2) | the same switch serves a per-connection test endpoint or recorded answers |
+
+The one rule now: anything new fits a step's
+`integration: {connector, connection, inputs, outputs, on_error}` and runs as an external task, so
+adding a kind never changes `workflow.json` or the compiler.
+
+## 6. Part E: version changes, CMMN's lesson without CMMN
+
+### The problem
+
+- Each case stays on its release: stages are call activities with
+  `calledElementBinding="deployment"`, and rule tables are DMN called with
+  `decisionRefBinding="deployment"` (`bpmn.py:338-361`).
+- Moving cases to a new release (`migration.py`) moves their position only. A decision the case
+  already passed isn't taken again under the new rules, and a new step placed before its position
+  is never reached; #333 lists those as `skipped_steps`.
+
+### What CMMN offers
+
+- **Operaton's CMMN won't help.** It is still in the engine, but the REST docs mark it "scheduled
+  for removal in a future major release" (`engine-rest-openapi/.../lib/utils.ftl:2`), and it has
+  no case migration.
+- **Flowable's CMMN does re-check after a move.** Its sentries are an "if" condition on case data
+  plus "on" parts (another item's lifecycle event). After a case migrates, the new definition's
+  conditions are evaluated (`AbstractCmmnDynamicStateManager.java:125-160`), so a new step whose
+  condition already holds starts. An "on" part whose event happened before the move doesn't fire.
+- **Flowable's BPMN migration re-checks nothing**, the same as Operaton's.
+
+So the lesson: a step that should run *because of data* can be re-checked after a move, while a
+step that runs *because a token passed* can't. We keep BPMN and Operaton, and make re-checking
+explicit.
+
+### What we take (no engine change)
+
+1. **Keep data rules as the way steps are chosen.** `skip_if`, a stage's `run_if`, decisions and
+   watches are already typed conditions on fields: our "if" parts. The procedure (Part A) prefers
+   them.
+2. **Record decisions as facts.** Each decision, rule table and skip evaluated for a case stores
+   its inputs and outcome (`app.case_decisions`), as CMMN stores satisfied sentry parts. Completed
+   steps are already facts (submissions, stage history).
+3. **Re-check on the move.** After cases move (`migration.start`, `auto_move`), evaluate the new
+   release's conditions on each case's data:
+   - a decision it passed now gives another outcome: flag "decision changed: was A, now B" on
+     Running sites, with *keep* or *reopen the stage*;
+   - a new step behind its position: *would run* (its condition holds) or *skipped by its rule*.
+     Only the first is offered for reopening, which narrows #333's `skipped_steps`;
+   - the new release's watches whose rule already holds fire once.
+4. **Show it before anything moves.** `migration.impact` gains, per case, the decisions that would
+   change and the steps that would run, so the owner decides with the numbers. In rehearsal (C3)
+   it runs on the sample sites first.
+5. **Rule tables stay pinned.** As an option, not the default: a rule table marked "applies to
+   running cases" is compiled with `latest` binding (Operaton's default when none is set,
+   `BaseCallableElement.java:79`), so an updated table reaches running cases without moving them.
+   PRODUCT.md says running sites stay on their version, so this is decision D8.
+
+## 7. Order of work
 
 Each line is one spec issue (`.github/ISSUE_TEMPLATE/zm_spec.yml`). Sizes follow
 `platform/labels.yml`.
@@ -289,16 +429,21 @@ Each line is one spec issue (`.github/ISSUE_TEMPLATE/zm_spec.yml`). Sizes follow
 | 5 | `app.draft_checks` (proof records) and the path coverage rule | agent, backend | M |
 | 6 | import: `values` mapping, template sheet, grouped dry run (API) | backend | M |
 | 7 | import wizard as a Stepper: columns per field, values, one choice per status | frontend | L → split 7a columns and values, 7b statuses and dry run |
-| 8 | client `stage` rehearsal/live; invites refused in rehearsal | backend | S |
+| 8 | client `stage` rehearsal/releasing/live; in rehearsal `people.invite` makes rehearsal users and accepting is refused | backend | M |
 | 9 | rehearsal cast: members from personas, shared test password, "Open the app as" | backend, frontend | M |
 | 10 | sample sites from `preview_mock` through `start_imported` | backend | M |
 | 11 | rehearsal outbox: no mail to rehearsal users, console list | backend | S |
 | 12 | Rehearsal tab: members, sites, migration impact, log | frontend | M |
-| 13 | Release to client: worker purge step and confirmation | backend, frontend | M |
+| 13 | Release to client: worker purge step (cases, users, imports, outbox, schedule and date-rule runs; jobs paused while `releasing`) and confirmation | backend, frontend | M |
+| 14 | connector steps in rehearsal: no call out, stand-in answer per step (done, refused, stop), emails to the outbox | backend, frontend | M |
+| 15 | decision records (`app.case_decisions`) | backend | M |
+| 16 | re-check on move: impact shows changed decisions and steps that would run; reopen offered only for those | backend, frontend | L → split 16a impact, 16b Running sites |
+| 17 | (only if D8) rule tables that apply to running cases: `latest` binding | compiler | S |
 
-1 and 2 alone stop the missing-page class of bug, and can ship first.
+1 and 2 alone stop the missing-page class of bug, and can ship first. 14 must ship with 9, so the
+first rehearsal can't reach a real system.
 
-## 6. Decisions to make
+## 8. Decisions to make
 
 | | Question | Proposed |
 |---|---|---|
@@ -308,8 +453,11 @@ Each line is one spec issue (`.github/ISSUE_TEMPLATE/zm_spec.yml`). Sizes follow
 | D4 | After Release, release numbers continue, or restart at v1 | continue (history stays true) |
 | D5 | Rehearsing a live client's change: preview and sandbox now, or a twin client | preview and sandbox now; twin later if needed |
 | D6 | One shared test password, or one per member | one, rotatable |
+| D7 | Connector runtime: our worker on external tasks, or Operaton's connect plugin | our worker (stock image, one rehearsal switch) |
+| D8 | Rule tables that apply to running cases (`latest` binding) | not by default; opt-in per table later |
+| D9 | A connector step's default answer in rehearsal | done, with sample outputs |
 
-## 7. Out of scope
+## 9. Out of scope
 
-New blocks or layouts; real connector endpoints; Operaton changes (no `area:engine`); tenant
-isolation inside a vault.
+New blocks or layouts; real connector endpoints; a connector catalogue, channels and queues (room
+is left in Part D); CMMN; Operaton changes (no `area:engine`); tenant isolation inside a vault.
