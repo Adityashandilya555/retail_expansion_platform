@@ -1,8 +1,9 @@
 """Rehearsal outbox (#361) on the local stack: `pytest -m integration` after scripts/dev-up.sh.
 
-A client on the qsr vault (pg-iso + operaton-iso: needs no Supabase CLI) in rehearsal: a test user is added (no invite is sealed, so the invite sender has nothing to
-send), a notification mail is due, and the worker's pass calls Resend for none of it but settles
-the row as suppressed; the owner reads it in the outbox. Back to live, the same pass mails it."""
+A client on the qsr vault (pg-iso + operaton-iso: needs no Supabase CLI) in rehearsal: a test
+user is added (no invite is sealed, so the invite sender has nothing to send), a notification mail
+is due, and the worker's pass calls Resend for none of it but settles the row as suppressed; the
+owner reads it in the outbox. Back to live, the same pass mails it."""
 
 import argparse
 import asyncio

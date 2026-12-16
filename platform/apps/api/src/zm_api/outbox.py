@@ -1,5 +1,5 @@
-"""The rehearsal outbox (#361): the mail the worker held back while a client rehearses (#358), so
-the owner sees what would have gone without anyone's made-up address getting it."""
+"""The rehearsal outbox (issue 361): the mail the worker held back while a client rehearses
+(issue 358), so the owner sees what would have gone without anyone's made-up address getting it."""
 
 from datetime import datetime
 from uuid import UUID
