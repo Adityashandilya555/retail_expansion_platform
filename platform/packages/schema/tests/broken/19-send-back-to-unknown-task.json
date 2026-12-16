@@ -2,7 +2,7 @@
   "expected_path": "flows[0].stages[0].tasks[0].approval.send_back_to",
   "expected_message": "is not a task in stage",
   "document": {
-    "schema_version": 5,
+    "schema_version": 6,
     "org": {
       "departments": [
         {

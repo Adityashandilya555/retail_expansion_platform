@@ -4545,6 +4545,8 @@ export interface components {
              * @description Keys of pages whose blocks changed, added and removed pages included.
              */
             blocks: string[];
+            /** @description By brief item id (issue 352): what the agent asked, and the answers. */
+            brief: components["schemas"]["KeyChanges"];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
             /** @description By rule table key (issue 228). */
@@ -6219,6 +6221,35 @@ export interface components {
             /** Event */
             event: string;
         };
+        /**
+         * RecheckOut
+         * @description A changed rule the case passed that would decide otherwise now (issue 366).
+         */
+        RecheckOut: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "decision" | "route" | "skip_if" | "run_if" | "approval" | "rule_table";
+            /**
+             * Now
+             * @description What it would decide on the case's values now.
+             */
+            now: string;
+            /**
+             * Rule
+             * @description The decision's key, the step's id (an approval step's is named by its approver), or the
+             *     stage's key.
+             */
+            rule: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Was
+             * @description What it decided for the case, e.g. a branch's label.
+             */
+            was: string;
+        };
         /** Refused */
         Refused: {
             /** Category */
@@ -6571,6 +6602,13 @@ export interface components {
              */
             problems: string[];
             /**
+             * Rechecks
+             * @description Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move
+             *     on publish leaves it on its release, for a person to settle.
+             * @default []
+             */
+            rechecks: components["schemas"]["RecheckOut"][];
+            /**
              * Skipped
              * @description Steps of the active release it would never reach once moved (issue 333): new steps in a
              *     stage it finished, or earlier in the stage it is in.
@@ -6709,6 +6747,13 @@ export interface components {
              * @description The step's id.
              */
             task: string;
+            /**
+             * Would Run
+             * @description Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or
+             *     its stage's `run_if` skips it anyway, so reopening the stage wouldn't run it.
+             * @default true
+             */
+            would_run: boolean;
         };
         /** StageDates */
         StageDates: {

@@ -1,0 +1,390 @@
+"""Coverage (#350): what a draft is missing, each gap naming the agent tool that closes it.
+
+Validation checks that what exists is consistent; coverage checks that nothing is missing: each
+flow's list page, case page and nav item, department pages, Home's hero, statuses, lists."""
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from zm_schema import WorkflowV1, coverage
+from zm_schema.coverage import Gap
+
+TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
+
+
+def template(key: str) -> dict[str, Any]:
+    return json.loads((TEMPLATES / key / "workflow.json").read_text())
+
+
+def rules(doc: dict[str, Any], severity: str | None = None) -> list[str]:
+    return [g.rule for g in coverage(doc) if severity is None or g.severity == severity]
+
+
+def gaps(doc: dict[str, Any], rule: str) -> list[Gap]:
+    return [g for g in coverage(doc) if g.rule == rule]
+
+
+@pytest.fixture
+def full() -> dict[str, Any]:
+    """The blank template made complete: a department page, a hero on Home, statuses set."""
+    doc = template("blank")
+    doc["apps"]["pages"].append(
+        {
+            "key": "admin",
+            "layout": "standard",
+            "department": "admin",
+            "regions": {"main": [{"block": "task_inbox"}]},
+        }
+    )
+    doc["apps"]["nav"].append({"page": "admin", "label": "Admin", "visible_to": ["admin"]})
+    home = doc["apps"]["pages"][0]
+    assert home["key"] == "home"
+    home["regions"]["hero"] = [{"block": "welcome_hero"}]
+    flow = doc["flows"][0]
+    flow["statuses"] = [{"key": "open", "label": "Open"}]
+    flow["stages"][0]["sets_status"] = {"start": "open"}
+    WorkflowV1.model_validate(doc)
+    assert coverage(doc) == [], coverage(doc)
+    return doc
+
+
+@pytest.mark.parametrize("key", ["blank", "qsr", "matrix-retail"])
+def test_the_templates_have_no_error_gap(key: str) -> None:
+    assert rules(template(key), "error") == []
+
+
+def test_a_model_is_read_as_its_document() -> None:
+    doc = template("matrix-retail")
+    assert coverage(WorkflowV1.model_validate(doc)) == coverage(doc)
+
+
+def test_gaps_are_errors_first_and_name_their_tool(full: dict[str, Any]) -> None:
+    del full["apps"]["pages"][0]["regions"]["hero"]  # a warning
+    full["apps"]["pages"] = [p for p in full["apps"]["pages"] if p["layout"] != "case"]
+    found = coverage(full)
+    assert [g.severity for g in found] == ["error", "warning"]
+    assert all(g.tool and g.message and g.path for g in found)
+    assert found[0].as_dict() == {
+        "rule": "flow_case_page",
+        "severity": "error",
+        "path": "flows[0]",
+        "message": found[0].message,
+        "tool": found[0].tool,
+        "phase": 6,  # Views (#353)
+    }
+
+
+# --- flow_list_page --------------------------------------------------------------------------
+
+
+def test_flow_list_page_missing_names_the_flow_and_the_tool() -> None:
+    doc = template("matrix-retail")
+    doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p["key"] != "sites"]
+    doc["apps"]["nav"] = [n for n in doc["apps"]["nav"] if n["page"] != "sites"]
+    # the department pages' tables show each department's share: they don't count
+    (gap,) = gaps(doc, "flow_list_page")
+    assert gap.severity == "error"
+    assert gap.path == "flows[0]"
+    assert "store_launch" in gap.message
+    assert gap.tool == "add_object_views"
+
+
+def test_flow_list_page_without_a_nav_item_is_an_error(full: dict[str, Any]) -> None:
+    full["apps"]["nav"] = [n for n in full["apps"]["nav"] if n["page"] != "list"]
+    (gap,) = gaps(full, "flow_list_page")
+    assert gap.severity == "error"
+    assert "'list'" in gap.message and "nav" in gap.message
+    assert gap.tool == "add_object_views"
+
+
+def test_a_case_table_without_a_flow_lists_the_first_flow(full: dict[str, Any]) -> None:
+    table = full["apps"]["pages"][1]["regions"]["main"][0]
+    assert table["block"] == "case_table"
+    table["props"] = {}
+    assert gaps(full, "flow_list_page") == []
+
+
+def test_a_table_of_some_stages_or_on_a_department_page_is_no_list_page(
+    full: dict[str, Any],
+) -> None:
+    lists = full["apps"]["pages"][1]
+    lists["regions"]["main"][0]["props"]["stages"] = ["s1"]
+    assert [g.rule for g in gaps(full, "flow_list_page")] == ["flow_list_page"]
+    del lists["regions"]["main"][0]["props"]["stages"]
+    lists["department"] = "admin"
+    assert [g.rule for g in gaps(full, "flow_list_page")] == ["flow_list_page"]
+
+
+def test_each_flow_needs_its_own_list_page(two_flows: dict[str, Any]) -> None:
+    doc = copy.deepcopy(two_flows)
+    first, second = (f["key"] for f in doc["flows"])
+    doc["apps"] = {
+        "nav": [{"page": "list", "label": "Cases", "visible_to": ["*"]}],
+        "pages": [
+            {
+                "key": "list",
+                "layout": "standard",
+                "regions": {"main": [{"block": "case_table", "props": {"flow": first}}]},
+            },
+            *(
+                {"key": f"case_{f}", "layout": "case", "flow": f, "regions": {}}
+                for f in (first, second)
+            ),
+        ],
+    }
+    found = gaps(doc, "flow_list_page")
+    assert [g.path for g in found] == ["flows[1]"]
+    assert second in found[0].message
+
+
+# --- flow_case_page --------------------------------------------------------------------------
+
+
+def test_flow_case_page(full: dict[str, Any]) -> None:
+    assert gaps(full, "flow_case_page") == []
+    full["apps"]["pages"] = [p for p in full["apps"]["pages"] if p["layout"] != "case"]
+    (gap,) = gaps(full, "flow_case_page")
+    assert gap.severity == "error"
+    assert gap.path == "flows[0]" and "main" in gap.message
+
+
+def test_a_case_page_of_another_flow_does_not_count(full: dict[str, Any]) -> None:
+    case = next(p for p in full["apps"]["pages"] if p["layout"] == "case")
+    case["flow"] = "other"
+    assert rules(full, "error") == ["flow_case_page"]
+
+
+# --- department_page -------------------------------------------------------------------------
+
+
+def test_department_page(full: dict[str, Any]) -> None:
+    assert gaps(full, "department_page") == []
+    full["apps"]["nav"] = [n for n in full["apps"]["nav"] if n["page"] != "admin"]
+    (gap,) = gaps(full, "department_page")
+    assert gap.severity == "warning"
+    assert gap.tool == "add_department_page"
+    assert "admin" in gap.message
+    full["apps"]["pages"] = [p for p in full["apps"]["pages"] if p["key"] != "admin"]
+    (gap,) = gaps(full, "department_page")
+    assert gap.path == "org.departments[0]"
+
+
+def test_a_department_owning_no_stage_needs_no_page(full: dict[str, Any]) -> None:
+    full["org"]["departments"].append(
+        {"key": "audit", "name": "Audit", "levels": [{"n": 1, "name": "Auditor"}]}
+    )
+    assert gaps(full, "department_page") == []
+
+
+# --- home_hero -------------------------------------------------------------------------------
+
+
+def test_home_hero(full: dict[str, Any]) -> None:
+    assert gaps(full, "home_hero") == []
+    del full["apps"]["pages"][0]["regions"]["hero"]
+    (gap,) = gaps(full, "home_hero")
+    assert gap.severity == "warning" and gap.tool == "place_block"
+    assert gap.path == "apps.pages[0]"
+
+
+def test_every_kpi_is_shown_by_a_tile() -> None:
+    doc = template("matrix-retail")
+    shown = gaps(doc, "home_hero")
+    kpis = {k["key"] for k in doc["kpis"]}
+    hidden = {g.message.split("'")[1] for g in shown}
+    assert hidden < kpis  # the template places some KPIs, not every one
+    doc["apps"]["pages"][1]["regions"].setdefault("hero", []).append(
+        {
+            "block": "kpi_strip",
+            "props": {"tiles": [{"kind": "kpi", "kpi": k} for k in sorted(hidden)]},
+        }
+    )
+    assert gaps(doc, "home_hero") == []
+
+
+def test_a_trend_chart_shows_its_kpi(full: dict[str, Any]) -> None:
+    full["kpis"] = [{"key": "done", "label": "Done", "type": "count", "to": "s1"}]
+    (gap,) = gaps(full, "home_hero")
+    assert gap.path == "kpis[0]"
+    full["apps"]["pages"][0]["regions"]["main"].append(
+        {"block": "trend_chart", "props": {"measure": {"kpi": "done"}}}
+    )
+    assert gaps(full, "home_hero") == []
+
+
+# --- flow_statuses ---------------------------------------------------------------------------
+
+
+def test_flow_statuses(full: dict[str, Any]) -> None:
+    assert gaps(full, "flow_statuses") == []
+    del full["flows"][0]["stages"][0]["sets_status"]
+    (gap,) = gaps(full, "flow_statuses")
+    assert gap.severity == "warning" and gap.tool == "set_sets_status"
+    full["flows"][0]["statuses"] = []
+    (gap,) = gaps(full, "flow_statuses")
+    assert gap.tool == "set_statuses"
+
+
+def test_an_outcome_sets_a_status(full: dict[str, Any]) -> None:
+    flow = full["flows"][0]
+    del flow["stages"][0]["sets_status"]
+    task = flow["stages"][0]["tasks"][0]
+    task["outcomes"] = [{"id": "done", "label": "Done", "sets_status": "open"}]
+    assert gaps(full, "flow_statuses") == []
+
+
+# --- list_sources ----------------------------------------------------------------------------
+
+
+def test_list_sources(full: dict[str, Any]) -> None:
+    columns = [{"key": "name", "label": "Name"}]
+    full["lists"] = [{"key": "cities", "label": "Cities", "columns": columns}]
+    full["fields"]["city"] = {
+        "type": "select",
+        "label": "City",
+        "options_from": {"list": "cities", "label": "name"},
+    }
+    full["fields"]["vendor"] = {"type": "text", "label": "Vendor", "source": {"list": "cities"}}
+    assert gaps(full, "list_sources") == []
+    full["lists"] = []
+    found = gaps(full, "list_sources")
+    assert [g.path for g in found] == ["fields.city.options_from.list", "fields.vendor.source.list"]
+    assert all(g.severity == "warning" and g.tool == "add_list" for g in found)
+
+
+def test_a_draft_that_isnt_valid_still_gets_its_gaps() -> None:
+    assert coverage({"flows": "nope"}) == []
+    assert rules({"flows": [{"key": "f"}]}, "error") == ["flow_list_page", "flow_case_page"]
+
+
+def test_a_table_with_an_empty_stages_filter_lists_nothing(full: dict[str, Any]) -> None:
+    """The browser's inTableScope keeps no case for `stages: []`: it is no list page."""
+    full["apps"]["pages"][1]["regions"]["main"][0]["props"]["stages"] = []
+    assert [g.rule for g in gaps(full, "flow_list_page")] == ["flow_list_page"]
+
+
+MALFORMED: list[Any] = [
+    {"schema_version": 6, "flows": [{"key": []}]},
+    {"flows": [{"key": {"a": 1}, "stages": "nope", "statuses": [1]}]},
+    {"flows": [{"key": "f", "stages": [1, "x", {"use": []}, {"use": "missing"}]}]},
+    {"flows": [{"key": "f", "stages": [{"department": ["d"]}]}], "subflows": []},
+    {"flows": [{"key": "f", "stages": [{"use": "s"}]}], "subflows": {"s": {"stages": [7]}}},
+    {"flows": [{"key": "f"}], "apps": {"pages": [{"key": [], "regions": "r"}], "nav": "n"}},
+    {"flows": [{"key": "f"}], "apps": {"pages": [{"key": "p", "regions": {"main": "x"}}]}},
+    {"flows": [{"key": "f"}], "apps": {"pages": [{"key": "p", "regions": {"main": [1]}}]}},
+    {
+        "flows": [{"key": "f"}],
+        "apps": {
+            "pages": [
+                {"key": "p", "department": {}, "flow": [], "layout": "case"},
+                {"key": "q", "regions": {"m": [{"block": "case_table", "props": {"flow": []}}]}},
+                {"key": "r", "regions": {"m": [{"block": "kpi_strip", "props": "x"}]}},
+                {
+                    "key": "s",
+                    "regions": {"m": [{"block": "x", "props": {"tiles": [1, {"kpi": []}]}}]},
+                },
+                {"key": "t", "regions": {"m": [{"block": "x", "props": {"measure": {"kpi": {}}}}]}},
+            ],
+            "nav": [1, {"page": []}, {"page": "p"}],
+        },
+    },
+    {"flows": [{"key": "f"}], "org": {"departments": [{"key": []}, 3, {"key": "d"}]}},
+    {"flows": [{"key": "f"}], "kpis": [{"key": []}, "k", {"key": "k"}]},
+    {"flows": [{"key": "f"}], "fields": [{"options_from": {"list": []}}]},
+    {"flows": [{"key": "f"}], "fields": {"a": {"options_from": {"list": []}}, "b": 3}},
+    {"flows": [{"key": "f"}], "lists": [{"key": []}, 2], "fields": {"a": {"source": "x"}}},
+    {"flows": [1, None, []], "apps": [], "org": [], "kpis": {}, "lists": {}},
+    {"flows": None},
+    {},
+]
+
+
+@pytest.mark.parametrize("doc", MALFORMED)
+def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
+    for gap in coverage(doc):
+        assert gap.severity in ("error", "warning") and isinstance(gap.message, str)
+
+
+def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
+    doc: dict[str, Any] = {"schema_version": 6, "flows": [{"key": []}]}
+    assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]
+
+
+# --- #353: phases ------------------------------------------------------------------------------
+
+
+def test_every_rule_and_brief_part_has_one_phase() -> None:
+    import re
+    import sys
+    from typing import get_args
+
+    from zm_schema import PHASES
+    from zm_schema.models import BriefPart
+
+    module = sys.modules["zm_schema.coverage"]  # the package's `coverage` is the function
+    emitted = set(re.findall(r'Gap\(\s*"(\w+)"', Path(module.__file__).read_text()))
+    assert emitted <= set(module.RULE_PHASE), emitted - set(module.RULE_PHASE)
+    assert set(module.PART_PHASE) == set(get_args(BriefPart))
+    assert all(1 <= n <= module.BEFORE_PUBLISH for n in module.RULE_PHASE.values())
+    assert all(1 < n < module.BEFORE_PUBLISH for n in module.PART_PHASE.values())
+    assert len(PHASES) == 9 and PHASES[module.BEFORE_PUBLISH - 1] == "Proof"
+
+
+def test_an_open_brief_item_is_phase_1_and_a_missing_page_phase_6() -> None:
+    from zm_schema import current_phase, phases
+
+    doc = template("blank")
+    doc["brief"] = {"items": [{"id": "capex", "part": "approvals", "ask": "Who?", "state": "open"}]}
+    found = coverage(doc)
+    assert current_phase(found) == 1
+    listed = phases(found)
+    assert [p["phase"] for p in listed] == list(range(1, 10))
+    assert [g["rule"] for g in listed[0]["gaps"]] == ["brief_open"]
+    assert "approvals" in listed[3]["parts"] and listed[3]["name"] == "Rules"
+    doc["brief"]["items"][0]["state"] = "answered"
+    assert current_phase(coverage(doc)) is None
+    doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p.get("layout") != "case"]
+    found = coverage(doc)
+    assert current_phase(found) == 6
+    assert all(g["phase"] == 6 for g in phases(found)[5]["gaps"])
+
+
+# --- issue 350 comment (Shrey): a case page with no blocks --------------------------------------
+
+
+@pytest.mark.parametrize("key", ["blank", "qsr", "matrix-retail"])
+def test_a_flow_whose_case_page_has_every_region_empty_is_an_error(key: str) -> None:
+    """Seen on test-client v2: the agent made the case page with every region empty, Publish took
+    it, and `/app/cases/<code>` drew a blank page (the app's own page is used only with none)."""
+    doc = template(key)
+    pages = doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p.get("layout") == "case")
+    assert not [g for g in coverage(doc) if g.rule == "flow_case_page"]
+    pages[at]["regions"] = {region: [] for region in pages[at]["regions"]}
+    [gap] = [g for g in coverage(doc) if g.rule == "flow_case_page"]
+    assert (gap.severity, gap.path, gap.tool) == ("error", f"apps.pages[{at}]", "add_object_views")
+    assert "no case_header" in gap.message and "empty page" in gap.message
+
+
+def test_a_case_page_without_case_header_is_an_error_and_with_it_isnt() -> None:
+    doc = template("matrix-retail")
+    page = next(p for p in doc["apps"]["pages"] if p.get("layout") == "case")
+    page["regions"]["header"] = [{"block": "case_fields", "props": {}}]
+    assert [g.rule for g in coverage(doc) if g.severity == "error"] == ["flow_case_page"]
+    page["regions"]["header"] = [{"block": "case_header", "props": {}}]
+    assert not [g for g in coverage(doc) if g.severity == "error"]
+
+
+def test_the_first_case_page_of_a_flow_is_the_one_judged() -> None:
+    """The app opens the first `layout: case` page for its flow: a later full one doesn't help."""
+    doc = template("blank")
+    pages = doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p.get("layout") == "case")
+    full = copy.deepcopy(pages[at]) | {"key": "case_full"}
+    pages[at]["regions"] = {}
+    pages.append(full)
+    assert [g.path for g in coverage(doc) if g.rule == "flow_case_page"] == [f"apps.pages[{at}]"]

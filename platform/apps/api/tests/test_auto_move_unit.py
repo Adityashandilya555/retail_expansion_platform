@@ -164,6 +164,7 @@ def test_the_impact_lists_the_steps_a_case_would_skip() -> None:
         "stage_name": "BD - LOI",
         "task": "bd_fire_noc",
         "name": "Fire NOC upload",
+        "would_run": True,
     }
 
 
@@ -185,6 +186,7 @@ def test_a_move_keeps_the_skipped_steps_per_case_and_who_started_it() -> None:
                 "stage_name": "Legal",
                 "task": "legal_fire_noc",
                 "name": "Fire NOC upload",
+                "would_run": True,
             }
         ]
     }

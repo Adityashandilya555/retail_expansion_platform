@@ -14,8 +14,8 @@ const problem = (status: number, detail: string) => json({ type: "about:blank", 
 
 afterEach(() => vi.unstubAllGlobals());
 
-const fireNoc = { stage: "legal", stage_name: "Legal", task: "legal_fire_noc", name: "Fire NOC upload" };
-const kyc = { stage: "legal", stage_name: "Legal", task: "legal_kyc", name: "KYC check" };
+const fireNoc = { stage: "legal", stage_name: "Legal", task: "legal_fire_noc", name: "Fire NOC upload", would_run: true };
+const kyc = { stage: "legal", stage_name: "Legal", task: "legal_kyc", name: "KYC check", would_run: true };
 
 const moved: MoveOut = {
   id: "5f1a0f8e-2b7c-4c1e-9a3d-7e6b5c4d3a21",
@@ -37,8 +37,8 @@ const impact: MigrationImpactOut = {
     {
       version: 1,
       cases: [
-        { code: "MX-0007", flow: "store_launch", stages: ["Design"], open_steps: ["Upload 2D layout"], moves: false, problems: ["Upload recce isn't in v2"], notes: [], skipped: [] },
-        { code: "MX-0009", flow: "store_launch", stages: ["Design"], open_steps: ["Review recce"], moves: true, problems: [], notes: [], skipped: [fireNoc, kyc] },
+        { code: "MX-0007", flow: "store_launch", stages: ["Design"], open_steps: ["Upload 2D layout"], moves: false, problems: ["Upload recce isn't in v2"], notes: [], skipped: [], rechecks: [] },
+        { code: "MX-0009", flow: "store_launch", stages: ["Design"], open_steps: ["Review recce"], moves: true, problems: [], notes: [], skipped: [fireNoc, kyc], rechecks: [] },
       ],
     },
   ],
@@ -118,7 +118,7 @@ test("issue 333: a moved site that closed since is reopened at the stage instead
 test("issue 333: an owner's move names no automatic move, and a running move lists no skipped steps yet", () => {
   expect(startedBy({ ...moved, started_by: "7a2c3b4d-0000-4000-8000-000000000001" })).toBeNull();
   expect(startedBy({ ...moved, status: "running" })).toBe("Moving automatically on publish");
-  expect(byStage([fireNoc, kyc, { stage: "design", stage_name: "Design", task: "d1", name: "Site survey" }])).toEqual([
+  expect(byStage([fireNoc, kyc, { stage: "design", stage_name: "Design", task: "d1", name: "Site survey", would_run: true }])).toEqual([
     { stage: "legal", stageName: "Legal", line: "Fire NOC upload (Legal), KYC check (Legal)" },
     { stage: "design", stageName: "Design", line: "Site survey (Design)" },
   ]);

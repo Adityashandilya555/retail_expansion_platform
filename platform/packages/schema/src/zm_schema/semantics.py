@@ -432,6 +432,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     event_keys = {e.key for e in doc.events}
     event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}
 
+    # #352: the brief's items are upserted by id
+    brief_ids: set[str] = set()
+    for i, item in enumerate(doc.brief.items):
+        if item.id in brief_ids:
+            err(join("brief.items", i, "id"), f"duplicate brief item id '{item.id}'")
+        brief_ids.add(item.id)
+
     def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
         """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
         allowed = {

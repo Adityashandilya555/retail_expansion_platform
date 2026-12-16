@@ -27,7 +27,16 @@ from sqlalchemy import text
 from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 
-from zm_api import drafts, imports, mcp_oauth, owner_tokens, releases, settings, templates
+from zm_api import (
+    drafts,
+    imports,
+    mcp_oauth,
+    mcp_prompts,
+    owner_tokens,
+    releases,
+    settings,
+    templates,
+)
 from zm_api.agent import tools
 from zm_api.auth import RateLimit
 from zm_api.context import ClientContext
@@ -38,6 +47,7 @@ from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
 
+_ON_PROMPTS = mcp_prompts.handlers(mcp_prompts.OWNER)
 log = logging.getLogger("zm_api.mcp")
 
 PATH = "/mcp"
@@ -292,6 +302,8 @@ def server() -> Server:
         on_call_tool=_on_call_tool,
         on_list_resources=_on_list_resources,
         on_read_resource=_on_read_resource,
+        on_list_prompts=_ON_PROMPTS[0],
+        on_get_prompt=_ON_PROMPTS[1],
     )
 
 

@@ -56,7 +56,7 @@ MAX_SIZE = 400_000  # characters of JSON: one admin's edits in the table every c
 TOOLS = frozenset(
     # reads, each of the working copy only
     "get_overview get_flow get_task get_form get_rule_table explain_flow list_field_types"
-    " test_condition"
+    " test_condition next_steps"
     # flows and their stages
     " add_flow update_flow set_flow_start set_schedule add_date_rule update_date_rule"
     " remove_date_rule add_stage update_stage remove_stage set_after"

@@ -247,6 +247,7 @@ def test_running_sites_follow_a_publish_with_the_box_checked(moving: Site) -> No
         "stage_name": "BD - Site qualification",
         "task": "bd_fire_noc",
         "name": "Fire NOC upload",
+        "would_run": True,  # issue 366: its own rules would run it on the case's values now
     }
     assert move["skipped"] == {a: [fire_noc], b: [fire_noc]}
     stored = vault_sql("pilot", "select skipped from app.case_migrations")[0][0]

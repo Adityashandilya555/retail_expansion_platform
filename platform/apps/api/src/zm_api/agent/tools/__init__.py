@@ -20,7 +20,7 @@ import copy
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
@@ -35,6 +35,7 @@ from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
+    BadRequest,
     Conflict,
     FieldError,
     Forbidden,
@@ -43,7 +44,18 @@ from zm_api.errors import (
 )
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
-from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
+from zm_schema import (
+    PHASES,
+    SchemaVersionError,
+    audience,
+    catalogue,
+    coverage,
+    current_phase,
+    flat_stages,
+    migrate,
+    paths,
+    phases,
+)
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
@@ -62,6 +74,8 @@ from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
 from zm_schema.models import (
     Approver,
+    BriefPart,
+    BriefState,
     Condition,
     FieldDef,
     FieldType,
@@ -71,6 +85,7 @@ from zm_schema.models import (
     StatusDef,
     Unit,
 )
+from zm_schema.versioning import upgrade
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -625,6 +640,26 @@ class FlowStart(_Edit):
     performers: list[StartPerformer]
     form: str
     """As `start_form` of add_flow."""
+
+
+class BriefItemIn(_Args):
+    id: str
+    """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
+    part: BriefPart
+    ask: str
+    """The question, as you asked it."""
+    state: BriefState
+    """`open` until the owner answers (`answered`), accepts your default (`default`) or says it
+    doesn't apply (`not_needed`). An open item stops Publish."""
+    answer: str | None
+    """The owner's words, or the default they accepted; null while open."""
+    refs: list[str]
+    """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
+
+
+class BriefItems(_Edit):
+    items: list[BriefItemIn]
+    """Items to add or replace, by id; items not named stay as they are."""
 
 
 class FlowRef(_Edit):
@@ -2034,7 +2069,32 @@ def add_flow(doc: Doc, a: NewFlow) -> Patch:
         "stages": [a.first_stage.model_dump(exclude_none=True)],
     }
     form = _start_form(doc, a.start_form, a.case_label)
-    return [*form, {"op": "add", "path": "/flows/-", "value": flow}]
+    # #351: with its list page, nav item and case page, in the same change
+    return with_object_views(doc, [*form, {"op": "add", "path": "/flows/-", "value": flow}])
+
+
+def set_brief(doc: Doc, a: BriefItems) -> Patch:
+    """#352: the brief's items upserted by id, in their order; new ones at the end."""
+    items = [dict(i) for i in doc.get("brief", {}).get("items", [])]
+    at = {item["id"]: n for n, item in enumerate(items)}
+    for item in a.items:
+        value = item.model_dump(exclude_none=True)
+        if item.id in at:
+            items[at[item.id]] = value
+        else:
+            at[item.id] = len(items)
+            items.append(value)
+    return [{"op": "add", "path": "/brief", "value": {**doc.get("brief", {}), "items": items}}]
+
+
+async def get_brief(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    items = doc.get("brief", {}).get("items", [])
+    still = [i["id"] for i in items if i.get("state", "open") == "open"]
+    summary = f"The brief: {len(items)} items, {len(still)} open" + (
+        f" ({', '.join(still)})" if still else ""
+    )
+    return _ok(summary, {"items": items}, draft_sha256=sha)
 
 
 def update_flow(doc: Doc, a: FlowChanges) -> Patch:
@@ -3309,6 +3369,197 @@ def set_nav(doc: Doc, a: Nav) -> Patch:
     return [{"op": "add", "path": "/apps/nav", "value": a.model_dump()["items"]}]
 
 
+# --- #351: a flow's pages and a department's page, from the templates' recipes -------------------
+
+CARDS_UP_TO = 8  # stages: a flow with more is a table (configure.md's list page recipe)
+SHORT_TYPES = frozenset(
+    {"text", "number", "currency", "percent", "date", "select", "yes_no", "user"}
+)
+"""Start fields short enough for a list column or the case header."""
+LIST_TABS = [
+    {"kind": "open_cases", "label": "Active"},
+    {"kind": "awaiting_me"},
+    {"kind": "done", "label": "Completed"},
+    {"kind": "closed", "label": "Closed"},
+]
+
+
+def _start_fields(doc: Doc, flow: Doc) -> list[str]:
+    """The flow's start form fields of a short type, in form order."""
+    form = doc.get("forms", {}).get(flow.get("start", {}).get("form"), {})
+    ids = [c["field"] for s in form.get("sections", []) for r in s["rows"] for c in r]
+    fields = doc.get("fields", {})
+    return [i for i in dict.fromkeys(ids) if fields.get(i, {}).get("type") in SHORT_TYPES]
+
+
+def _free_key(doc: Doc, *wanted: str, adding: Collection[str] = ()) -> str:
+    """The first of `wanted` that is a page key the draft doesn't have, nor `adding` (keys the
+    same patch adds before it); the last one numbered."""
+    taken = {p["key"] for p in doc.get("apps", {}).get("pages", [])} | set(adding)
+    ok = [w for w in wanted if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", w)]
+    for w in ok:
+        if w not in taken:
+            return w
+    base = ok[-1] if ok else "page"
+    return next(f"{base}_{n}" for n in range(2, 1000) if f"{base}_{n}" not in taken)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _list_pages(doc: Doc, flow: str) -> list[str]:
+    """Keys of the pages listing all of `flow`'s cases (#350's `flow_list_page`)."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    return [
+        p["key"]
+        for p in doc.get("apps", {}).get("pages", [])
+        if p.get("department") is None
+        and any(
+            b.get("block") == "case_table"
+            and b.get("props", {}).get("flow", first) == flow
+            and b.get("props", {}).get("stages") is None  # `[]` shows no case (#370)
+            for r in p.get("regions", {}).values()
+            for b in r
+        )
+    ]
+
+
+def object_views(doc: Doc, flow_key: str) -> Patch:
+    """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
+    and its case page. Its first case page (the one the app opens) is repaired: filled when it
+    has no block, given a case_header above its blocks when it has none. Other pages it has are
+    kept as they are. Props as matrix-retail's Sites and Site pages."""
+    fi = _flow(doc, flow_key)
+    flow = doc["flows"][fi]
+    apps = doc.get("apps", {})
+    pages, nav = apps.get("pages", []), apps.get("nav", [])
+    shown = _start_fields(doc, flow)
+    title = next((f for f in shown if doc["fields"][f]["type"] == "text"), None)
+    others = [f for f in shown if f != title]
+    noun = _slug(flow.get("case_label", "")) or _slug(flow_key)
+    plural = flow.get("case_label", flow_key).strip()
+    plural = plural if plural.endswith("s") else f"{plural}s"
+    patch: Patch = []
+    added: list[str] = []  # page keys this patch adds, so a later one can't take them (#371 review)
+    lists = _list_pages(doc, flow_key)
+    if not lists:
+        key = _free_key(doc, f"{noun}s", f"{flow_key}_list")
+        added.append(key)
+        table: Doc = {
+            "flow": flow_key,
+            "columns": ["code", title or "title", *others[:1], "stage", "status", "open_tasks"],
+            "tabs": copy.deepcopy(LIST_TABS),
+        }
+        if len(flat_stages(doc, flow)) <= CARDS_UP_TO:
+            table |= {"view": "cards", "subtitle_fields": others[:1]}
+        # `flow` set: remove_flow takes the page along
+        main = [{"block": "case_table", "props": table}]
+        page = {"key": key, "layout": "standard", "flow": flow_key, "regions": {"main": main}}
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+        lists = [key]
+    if not {n["page"] for n in nav} & set(lists):
+        # after the last item opening a page that isn't a department's: lists come before those
+        plain = {p["key"] for p in pages if p.get("department") is None} | {lists[0]}
+        at = max((i + 1 for i, n in enumerate(nav) if n["page"] in plain), default=len(nav))
+        item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
+        patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
+    header: Doc = {"fields": others[:2]}
+    if title is not None:
+        header = {"title_field": title, **header}
+    regions: Doc = {
+        "header": [{"block": "case_header", "props": header}],
+        "overview": [{"block": "case_fields"}],
+        "tasks": [{"block": "case_tasks"}],
+    }
+    # the page the app opens for the flow: its first case page (Shell's casePageFor)
+    at = next(
+        (i for i, p in enumerate(pages) if p.get("layout") == "case" and p.get("flow") == flow_key),
+        None,
+    )
+    if at is None:
+        key = _free_key(doc, noun, f"{flow_key}_case", adding=added)
+        page = {"key": key, "layout": "case", "flow": flow_key, "regions": regions}
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+    elif not _has_case_header(pages[at]):
+        # an empty case page drew a blank screen (issue 350 comment): fill it, or put the header
+        # above the blocks it has
+        placed = pages[at].get("regions") or {}
+        if not any(placed.values()):
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions"), "value": regions}
+            )
+        else:
+            top = [*regions["header"], *(placed.get("header") or [])]
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
+            )
+    return patch
+
+
+def _has_case_header(page: Doc) -> bool:
+    header = (page.get("regions") or {}).get("header") or []
+    return any(isinstance(b, dict) and b.get("block") == "case_header" for b in header)
+
+
+def with_object_views(doc: Doc, patch: Patch) -> Patch:
+    """`patch`, then the pages of each flow it adds: one change, so one undo takes them all."""
+    after = jsonpatch.apply_patch(doc, patch)
+    had = {f["key"] for f in doc.get("flows", [])}
+    for flow in [f["key"] for f in after["flows"] if f["key"] not in had]:
+        views = object_views(after, flow)
+        after = jsonpatch.apply_patch(after, views)
+        patch = [*patch, *views]
+    return patch
+
+
+def add_object_views(doc: Doc, a: FlowRef) -> Patch:
+    return object_views(doc, a.flow)
+
+
+def add_department_page(doc: Doc, a: DepartmentRef) -> Patch:
+    """The department page recipe (configure.md): a kpi_strip of its stages, the team's tasks and
+    a case_table of its stages, the stage pipeline; and the nav item, visible to it. Over the
+    first flow it owns stages in. Kept as it is when it has both."""
+    depts = doc["org"]["departments"]
+    di = _index(depts, a.key, "department")
+    dept = depts[di]
+    owned = [
+        (f["key"], [s["key"] for s in flat_stages(doc, f) if s.get("department") == a.key])
+        for f in doc["flows"]
+    ]
+    flow, stages = next(((f, st) for f, st in owned if st), (None, []))
+    if flow is None:
+        raise UnprocessableContent(f"Department '{a.key}' owns no stage: its page has no cases")
+    apps = doc.get("apps", {})
+    own = [p["key"] for p in apps.get("pages", []) if p.get("department") == a.key]
+    patch: Patch = []
+    if not own:
+        tiles = [{"kind": "in_stage", "stage": st} for st in stages[:3]]
+        tiles.append({"kind": "awaiting_me"})
+        if len(tiles) < 3:
+            tiles.append({"kind": "overdue"})
+        page = {
+            "key": _free_key(doc, a.key, f"{_slug(a.key)}_page", "department"),
+            "layout": "standard",
+            "department": a.key,
+            "regions": {
+                "hero": [{"block": "kpi_strip", "props": {"flow": flow, "tiles": tiles}}],
+                "main": [
+                    {"block": "task_inbox", "props": {"scope": "team"}},
+                    {"block": "case_table", "props": {"flow": flow, "stages": stages}},
+                ],
+                "aside": [{"block": "stage_pipeline", "props": {"flow": flow}}],
+            },
+        }
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+        own = [page["key"]]
+    if not {n["page"] for n in apps.get("nav", [])} & set(own):
+        item = {"page": own[0], "label": dept["name"], "visible_to": [a.key]}
+        patch.append({"op": "add", "path": "/apps/nav/-", "value": item})
+    return patch
+
+
 # --- reads ---------------------------------------------------------------------------------------
 
 
@@ -3578,8 +3829,9 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         ctx,
         author,
         "import_fragment",
-        lambda doc: (
-            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch
+        lambda doc: with_object_views(  # #351: a flow comes with its pages
+            doc,
+            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch,
         ),
         summary,
         draft_sha256=a.draft_sha256,
@@ -3703,16 +3955,87 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
     return _ok(f"Block {a.block}", {**manifest, "goes_in": _goes_in(a.block)})
 
 
+def _upgraded(doc: Doc) -> Doc:
+    """A draft of an older schema as it would upgrade; one that can't, as it is."""
+    try:
+        return upgrade(doc)
+    except (SchemaVersionError, ValueError, TypeError):
+        return doc
+
+
+def _gaps(doc: Doc, proved: set[str] | None = None) -> list[Doc]:
+    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it; with
+    `proved`, the paths no sandbox run on it took (#354)."""
+    return [g.as_dict() for g in coverage(_upgraded(doc), proved)]
+
+
+async def _proved(ctx: ClientContext, sha: str) -> set[str] | None:
+    """The path ids the runs on this draft took (#354); None on a client admin's working copy,
+    which no run is recorded on (and whose reads never touch the client's database)."""
+    if ctx.working is not None:
+        return None
+    async with ctx.db.connect() as conn:
+        return await drafts.proved(conn, sha)
+
+
+def _open_items(doc: Doc) -> list[Doc]:
+    """The brief's open items (#352), to ask the owner in one message."""
+    brief = doc.get("brief")
+    items = brief.get("items") if isinstance(brief, dict) else None
+    return [
+        {k: i.get(k) for k in ("id", "part", "ask")}
+        for i in (items if isinstance(items, list) else [])
+        if isinstance(i, dict) and i.get("state", "open") == "open"
+    ]
+
+
+async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
+    """#353: the phase to work on, every phase's gaps, and the brief's open items to ask."""
+    doc, sha = await _draft(ctx)
+    doc = _upgraded(doc)
+    proved = await _proved(ctx, sha)
+    found = coverage(doc, proved)
+    errors = sum(g.severity == "error" for g in found)
+    phase, ask = current_phase(found), _open_items(doc)
+    if not found:
+        summary = "Nothing is missing"
+    else:
+        summary = f"{len(found)} things missing, {errors} of them stopping Publish"
+    if phase is not None:
+        summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
+    if ask:
+        summary += f"; ask the owner {len(ask)} open questions in one message"
+    out: Result = {
+        "ok": True,
+        "summary": summary,
+        "phase": phase,
+        "phases": phases(found),
+        "ask": ask,
+        "gaps": [g.as_dict() for g in found],
+        "draft_sha256": sha,
+    }
+    if proved is not None:
+        # #354: a skeleton script per path not simulated yet, to fill in and run
+        try:
+            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id not in proved]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            out["scripts"] = []
+    return out
+
+
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
+    doc, sha = await _draft(ctx)
+    gaps = _gaps(doc, await _proved(ctx, sha))
     if not errors:
-        out: Result = {"ok": True, "summary": "The draft is valid"}
-        # advice Publish doesn't refuse: a watch no stage can set off (issue 249)
+        out: Result = {"ok": True, "summary": "The draft is valid", "gaps": gaps}
+        # advice: a watch no stage can set off (issue 249), what the draft is missing (#350)
         if warnings := await drafts.draft_warnings(ctx):
             out["warnings"] = [w.model_dump() for w in warnings]
         return out
     found = [e.model_dump() for e in errors]
-    return {"ok": False, "summary": f"{len(errors)} problems in the draft", "errors": found}
+    summary = f"{len(errors)} problems in the draft"
+    return {"ok": False, "summary": summary, "errors": found, "gaps": gaps}
 
 
 async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3732,16 +4055,24 @@ class CaseScript(_Args):
 NO_SANDBOX = "The sandbox engine isn't set up here; Publish still checks the draft itself"
 
 
-async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
-    """The draft compiled as Publish compiles it (published fields, migration decisions)."""
+async def _compiled_draft(ctx: ClientContext) -> tuple[Doc, Any, Doc, str]:
+    """The draft compiled as Publish compiles it (published fields, migration decisions), with
+    the draft and its sha256 read in the same statement: a proof (#354) names the draft that ran,
+    even when an edit lands while the sandbox runs it (#372 review)."""
     from zm_api import decisions, publish  # publish imports drafts, which these tools use
 
     async with ctx.db.connect() as conn:
-        draft = await drafts._draft(conn)
+        draft, sha = await drafts.read(conn)
         published = await releases.published_fields(conn)
         decided = await decisions.load(conn)
     wf, release = publish._compile(ctx.client.slug, draft, published, decided)
-    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release
+    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release, draft, sha
+
+
+async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
+    """The draft compiled as Publish compiles it."""
+    workflow, release, _, _ = await _compiled_draft(ctx)
+    return workflow, release
 
 
 async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3755,22 +4086,50 @@ async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
     return {"ok": False, "summary": "The process engine refused the draft", "engine": found}
 
 
+async def _record(
+    ctx: ClientContext,
+    sha: str,
+    kind: str,
+    flow: str | None,
+    script: Any,
+    took: list[str],
+    ok: bool,
+) -> None:
+    """A proof record (#354): the run and the path ids it took, on the draft it ran."""
+    async with ctx.db.begin() as conn:
+        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None)
+
+
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
-    workflow, release = await _compiled(ctx)
+    workflow, release, doc, sha = await _compiled_draft(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
+    script = a.script.model_dump()
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
+    except BadRequest:
+        await _record(ctx, sha, "simulate", a.flow, script, [], False)  # it proved nothing
+        raise
     finally:
         await engine.aclose()
-    return _ok(f"A case of '{a.flow}' walked on the sandbox", trace.model_dump())
+    run = paths.Run(
+        flow=a.flow,
+        activities=trace.activities,
+        outcomes=[(s.task, s.outcome) for s in trace.steps],
+        case_status=trace.case_status,
+    )
+    took = paths.taken(doc, run)
+    await _record(ctx, sha, "simulate", a.flow, script, took, True)
+    return _ok(
+        f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
+    )
 
 
 async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
-    if a.key not in (await _draft(ctx))[0].get("rules", {}):
+    _, release, doc, sha = await _compiled_draft(ctx)
+    if a.key not in doc.get("rules", {}):
         raise NotFound(f"No rule table '{a.key}' in the draft")
-    _, release = await _compiled(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
@@ -3778,6 +4137,7 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
     finally:
         await engine.aclose()
+    await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, [], True)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     return _ok(f"{said} in rule table '{a.key}'", found)
 
@@ -4048,6 +4408,12 @@ TOOLS: dict[str, Tool] = {
     ),
     "get_task": Tool(
         "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
+    ),
+    "get_brief": Tool(
+        "The brief (#352): what you asked the owner about their process and the answers, by"
+        " part, each `open`, `answered`, `default` or `not_needed`.",
+        NoArgs,
+        read=get_brief,
     ),
     "get_rule_table": Tool(
         "One rule table as the draft holds it, every row: read it before set_rule_table, which"
@@ -4351,10 +4717,38 @@ TOOLS: dict[str, Tool] = {
         " with add_stage.",
         NewFlow,
         edit=add_flow,
-        summary=lambda a: (
-            f'Added flow: {a.name}. Add its case page: set_page with layout "case"'
-            f' and flow "{a.key}"'
-        ),
+        summary=lambda a: f"Added flow: {a.name}, with its list page, menu item and case page",
+        strict=False,
+    ),
+    "add_object_views": Tool(
+        "Give a flow what it lacks of its pages (add_flow and import_fragment already do): the"
+        " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
+        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
+        " repairs the case page the app opens: one with no block is filled (header, fields,"
+        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
+        " they are; adjust them with set_page and place_block.",
+        FlowRef,
+        edit=add_object_views,
+        summary=lambda a: f"Pages for flow {a.flow}",
+        strict=False,
+    ),
+    "add_department_page": Tool(
+        "Give a department that owns stages its page and menu item, if it lacks them: a"
+        " kpi_strip of its stages, the team's task_inbox and a case_table of its stages, and the"
+        " stage_pipeline; the menu item is visible to the department.",
+        DepartmentRef,
+        edit=add_department_page,
+        summary=lambda a: f"Department page for {a.key}",
+        strict=False,
+    ),
+    "set_brief": Tool(
+        "Add or replace brief items by id: each question you ask the owner (`part` names what it"
+        " is about), its state and the answer, and the draft paths it became (`refs`). Record a"
+        " question as `open` when you ask it and update it when answered; an open item stops"
+        " Publish.",
+        BriefItems,
+        edit=set_brief,
+        summary=lambda a: "Brief: " + ", ".join(f"{i.id} {i.state}" for i in a.items),
         strict=False,
     ),
     "update_flow": Tool(
@@ -4915,9 +5309,26 @@ TOOLS: dict[str, Tool] = {
     ),
     # checks
     "validate_draft": Tool(
-        "Every problem in the draft, each with its path; ok when there is none.",
+        "Every problem in the draft, each with its path; ok when there is none. `gaps` lists"
+        " what the draft is missing, as next_steps does.",
         NoArgs,
         read=validate_draft,
+    ),
+    "next_steps": Tool(
+        "The build procedure's state. `phase`: the first phase with an error gap (1 Brief,"
+        " 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof,"
+        " 8 Rehearse, 9 Release), null when no coverage error is left (Publish also checks the"
+        " draft against earlier releases: validate_draft, check_publish). `ask`: the brief's open"
+        " items,"
+        " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
+        " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
+        " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
+        " warnings (phase 7) name the paths (branches, rejects, waits, connectors) no"
+        " simulate_case run took on this draft; `scripts` holds a skeleton for each: fill in its"
+        " values and run it with simulate_case. Call it first, and again after each set of edits"
+        " until no error is left.",
+        NoArgs,
+        read=next_steps,
     ),
     "check_publish": Tool(
         "Deploys the draft to the sandbox engine and deletes it again: what the process engine"

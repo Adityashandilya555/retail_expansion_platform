@@ -1,0 +1,26 @@
+id: 56-procedure-closes-every-phase
+area: flow
+mode: configure
+start:
+  template: blank
+turns:
+- 'Keep the blank template. Set up asset purchases: a store manager asks for a fixed asset, it gets
+  approved, then Procurement buys it and Finance capitalises it.'
+- |-
+  Departments: Stores (Store Manager, Area Manager), Procurement (Buyer), Finance (Accountant,
+  Finance Controller). A Store Manager starts a case, called an Asset request, giving the item, the
+  reason and the cost in rupees. The Area Manager approves, and the Finance Controller too above
+  ₹5 lakh; a reject closes the case. Then the Buyer enters the PO number and uploads the invoice,
+  then the Accountant enters the asset tag. No deadlines, nobody withdraws or holds a case, the
+  usual notifications are fine, and the default pages are fine. That's everything: build it.
+expect:
+# #353: from the answered brief, next_steps until nothing stops Publish
+- path: _gaps[severity=error]
+  absent: true
+- path: brief.items[state=open]
+  absent: true
+- path: brief.items[]
+  min: 1
+- walk: {flow: asset, fill: {cost: 100000}, steps: ['stor\w*__L2.*approve'], not_steps: ['fin\w*__L2'], status: ^completed}
+- walk: {flow: asset, fill: {cost: 1000000}, steps: ['stor\w*__L2.*approve', 'fin\w*__L2.*approve'], status: ^completed}
+- valid: true

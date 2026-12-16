@@ -1,0 +1,415 @@
+"""What a draft is missing (#350): validation checks that what exists is consistent, coverage that
+nothing the client needs is absent. Each gap names the agent tool that closes it.
+
+Error gaps (a flow nobody can list or open) make Publish refuse; warnings are advice. Coverage
+reads the document as JSON, so it works on a draft that isn't valid yet, and a model is read as
+its document."""
+
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+from zm_schema.errors import join
+from zm_schema.models import WorkflowV1
+from zm_schema.paths import paths
+
+Severity = Literal["error", "warning"]
+Doc = Mapping[str, Any]
+
+PAGES_TOOL = CASE_PAGE_TOOL = NAV_TOOL = "add_object_views"
+"""It adds whatever of the three a flow lacks (#351), and fills a case page with no case_header."""
+
+
+PHASES = (
+    "Brief",
+    "Lifecycle",
+    "Steps and forms",
+    "Rules",
+    "Time and automation",
+    "Views",
+    "Proof",
+    "Rehearse",
+    "Release",
+)
+"""The build procedure (#353), in order, numbered from 1. Edits may come in any order; the phase
+is where the agent's next work is."""
+BEFORE_PUBLISH = 7
+"""Publish needs phases 1 to this one free of errors (Rehearse and Release come after it)."""
+
+RULE_PHASE: dict[str, int] = {
+    "brief_open": 1,
+    "flow_statuses": 2,
+    "list_sources": 3,
+    "flow_list_page": 6,
+    "flow_case_page": 6,
+    "department_page": 6,
+    "home_hero": 6,
+    "paths_proved": 7,
+}
+"""Each coverage rule's phase."""
+
+PART_PHASE: dict[str, int] = {
+    "objects": 2,
+    "actors": 2,
+    "lifecycle": 2,
+    "steps": 3,
+    "data": 3,
+    "approvals": 4,
+    "conditions": 4,
+    "repeats": 4,
+    "exits": 4,
+    "time": 5,
+    "automation": 5,
+    "telling": 5,
+    "views": 6,
+}
+"""Each brief part's phase: the phase whose edits its answer becomes. An open item is a gap of
+phase 1 whatever its part, since asking comes before building."""
+
+
+@dataclass(frozen=True)
+class Gap:
+    rule: str
+    severity: Severity
+    path: str
+    """Where the gap is: the flow, department, page, KPI or field it is about."""
+    message: str
+    tool: str
+    """The agent tool that closes it."""
+
+    @property
+    def phase(self) -> int:
+        """The build phase this gap belongs to (#353); an unknown rule, the last before Publish."""
+        return RULE_PHASE.get(self.rule, BEFORE_PUBLISH)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "phase": self.phase}
+
+
+def phases(gaps: list[Gap]) -> list[dict[str, Any]]:
+    """Every phase in order with its gaps (as dicts) and the brief parts it builds."""
+    return [
+        {
+            "phase": n,
+            "name": name,
+            "parts": [part for part, at in PART_PHASE.items() if at == n],
+            "gaps": [g.as_dict() for g in gaps if g.phase == n],
+        }
+        for n, name in enumerate(PHASES, 1)
+    ]
+
+
+def current_phase(gaps: list[Gap]) -> int | None:
+    """The first phase with an error gap; None when none has one."""
+    return min((g.phase for g in gaps if g.severity == "error"), default=None)
+
+
+def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> list[Gap]:
+    """Every gap in `doc`, errors first (each in the rules' order). `proved`: the path ids the
+    sandbox runs recorded on this draft took (#354); None leaves `paths_proved` out."""
+    if isinstance(doc, WorkflowV1):
+        doc = doc.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if not isinstance(doc, Mapping):
+        return []
+    found = [
+        *_flow_pages(doc),
+        *_department_pages(doc),
+        *_home_hero(doc),
+        *_flow_statuses(doc),
+        *_list_sources(doc),
+        *_brief_open(doc),
+        *(_paths_proved(doc, proved) if proved is not None else ()),
+    ]
+    return sorted(found, key=lambda g: g.severity != "error")
+
+
+# --- reading the document defensively ----------------------------------------------------------
+
+
+def _list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _dict(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _str(value: Any) -> str | None:
+    """`value` if it is a string: an identifier of any other type (a list, a number…) names
+    nothing, and never becomes a dict key or set member."""
+    return value if isinstance(value, str) else None
+
+
+def _stages(doc: Doc, flow: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The flow's stages, each sub-flow use replaced by its sub-flow's stages (as `flat_stages`),
+    skipping whatever isn't shaped like one."""
+    subflows = _dict(doc.get("subflows"))
+    out: list[Mapping[str, Any]] = []
+    for entry in _list(flow.get("stages")):
+        if not isinstance(entry, Mapping):
+            continue
+        if "use" not in entry:
+            out.append(entry)
+            continue
+        use = _str(entry.get("use"))
+        sub = _dict(subflows.get(use)) if use is not None else {}
+        out += [st for st in _list(sub.get("stages")) if isinstance(st, Mapping)]
+    return out
+
+
+def _flows(doc: Doc) -> list[tuple[int, Mapping[str, Any]]]:
+    return [(i, f) for i, f in enumerate(_list(doc.get("flows"))) if isinstance(f, Mapping)]
+
+
+def _pages(doc: Doc) -> list[tuple[int, Mapping[str, Any]]]:
+    pages = _list(_dict(doc.get("apps")).get("pages"))
+    return [(i, p) for i, p in enumerate(pages) if isinstance(p, Mapping)]
+
+
+def _nav_pages(doc: Doc) -> list[str]:
+    nav = _list(_dict(doc.get("apps")).get("nav"))
+    return [n["page"] for n in nav if isinstance(n, Mapping) and isinstance(n.get("page"), str)]
+
+
+def _blocks(page: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each block placed on the page: its region and the block."""
+    for region, placed in _dict(page.get("regions")).items():
+        for block in _list(placed):
+            if isinstance(block, Mapping):
+                yield region, block
+
+
+def _props(block: Mapping[str, Any]) -> Mapping[str, Any]:
+    return _dict(block.get("props"))
+
+
+# --- the rules ---------------------------------------------------------------------------------
+
+
+def _flow_pages(doc: Doc) -> Iterator[Gap]:
+    """`flow_list_page` and `flow_case_page`: each flow has a page listing all its cases (a
+    case_table for it, one naming no flow lists the first, with no `stages` filter, on a page that
+    isn't a department's) that a nav item reaches, and a case page (`layout: case` with the flow
+    set). A department page's table shows that department's share, so it doesn't count."""
+    flows = _flows(doc)
+    first = _str(flows[0][1].get("key")) if flows else None
+    pages = _pages(doc)
+    nav = set(_nav_pages(doc))
+    listing: dict[str, list[str]] = {}
+    for _, page in pages:
+        page_key = _str(page.get("key"))
+        if page.get("department") is not None or page_key is None:
+            continue
+        for _, block in _blocks(page):
+            props = _props(block)
+            # only an absent `stages` lists every case: the table shows none for `[]` (the
+            # browser's inTableScope keeps a case whose stage is one of them)
+            if block.get("block") == "case_table" and props.get("stages") is None:
+                listed = _str(props.get("flow", first))
+                if listed is not None:
+                    listing.setdefault(listed, []).append(page_key)
+    # the case page the app opens: the first `layout: case` page for the flow (Shell's CaseRoute)
+    case_pages: dict[str, tuple[int, Mapping[str, Any]]] = {}
+    for pi, page in pages:
+        flow_key = _str(page.get("flow"))
+        if page.get("layout") == "case" and flow_key is not None:
+            case_pages.setdefault(flow_key, (pi, page))
+    for fi, flow in flows:
+        key = _str(flow.get("key"))
+        path = join("flows", fi)
+        lists = listing.get(key, []) if key is not None else []
+        if not lists:
+            yield Gap(
+                "flow_list_page",
+                "error",
+                path,
+                f"flow '{key}' has no list page: no page outside the department pages holds a"
+                " case_table of all its cases, so nobody can find them",
+                PAGES_TOOL,
+            )
+        elif not nav & set(lists):
+            yield Gap(
+                "flow_list_page",
+                "error",
+                path,
+                f"flow '{key}' is listed on page {_names(lists)}, but no nav item reaches it",
+                NAV_TOOL,
+            )
+        found = case_pages.get(key) if key is not None else None
+        if found is None:
+            yield Gap(
+                "flow_case_page",
+                "error",
+                path,
+                f"flow '{key}' has no case page (layout case, flow '{key}'), so its cases"
+                " can't be opened",
+                CASE_PAGE_TOOL,
+            )
+        elif not _has_case_header(found[1]):
+            # issue 350 comment: a case page with every region empty passed, and drew a blank
+            # screen in production; the app's built-in page is used only when there is none
+            yield Gap(
+                "flow_case_page",
+                "error",
+                join("apps.pages", found[0]),
+                f"flow '{key}''s case page '{_str(found[1].get('key'))}' has no case_header in"
+                " its header region, so a case opens on an empty page",
+                CASE_PAGE_TOOL,
+            )
+
+
+def _has_case_header(page: Mapping[str, Any]) -> bool:
+    header = _list(_dict(page.get("regions")).get("header"))
+    return any(isinstance(b, Mapping) and b.get("block") == "case_header" for b in header)
+
+
+def _department_pages(doc: Doc) -> Iterator[Gap]:
+    """`department_page`: each department owning a stage has a page (`department` set) and a nav
+    item reaching it (the recipe in the agent's configure prompt)."""
+    owning: set[str] = set()
+    for _, flow in _flows(doc):
+        owning |= {d for st in _stages(doc, flow) if (d := _str(st.get("department")))}
+    nav = set(_nav_pages(doc))
+    pages: dict[str, list[str]] = {}
+    for _, page in _pages(doc):
+        dept, page_key = _str(page.get("department")), _str(page.get("key"))
+        if dept is not None and page_key is not None:
+            pages.setdefault(dept, []).append(page_key)
+    departments = _list(_dict(doc.get("org")).get("departments"))
+    for di, dept in enumerate(departments):
+        key = _str(_dict(dept).get("key"))
+        if key is None or key not in owning:
+            continue
+        own = pages.get(key, [])
+        if not own:
+            message = f"department '{key}' owns stages but has no department page"
+        elif not nav & set(own):
+            message = f"department '{key}' has page {_names(own)}, but no nav item reaches it"
+        else:
+            continue
+        yield Gap(
+            "department_page", "warning", join("org.departments", di), message,
+            "add_department_page",
+        )  # fmt: skip
+
+
+def _home_hero(doc: Doc) -> Iterator[Gap]:
+    """`home_hero`: Home (the first nav item's page, where the app opens) has a block in its
+    `hero` region, and every KPI is shown by a tile (a `kpi` tile, or a trend chart's measure)
+    on some page."""
+    nav = _nav_pages(doc)
+    pages = _pages(doc)
+    home = next(((i, p) for i, p in pages if nav and p.get("key") == nav[0]), None)
+    if home is not None and not _list(_dict(home[1].get("regions")).get("hero")):
+        yield Gap(
+            "home_hero",
+            "warning",
+            join("apps.pages", home[0]),
+            f"Home (page '{home[1].get('key')}') has no hero: add a welcome_hero with the"
+            " client's figures",
+            "place_block",
+        )
+    shown: set[str | None] = set()
+    for _, page in pages:
+        for _, block in _blocks(page):
+            props = _props(block)
+            shown |= {_str(_dict(t).get("kpi")) for t in _list(props.get("tiles"))}
+            shown.add(_str(_dict(props.get("measure")).get("kpi")))
+    for ki, kpi in enumerate(_list(doc.get("kpis"))):
+        key = _str(_dict(kpi).get("key"))
+        if key is not None and key not in shown:
+            yield Gap(
+                "home_hero",
+                "warning",
+                join("kpis", ki),
+                f"KPI '{key}' is computed but no tile shows it",
+                "place_block",
+            )
+
+
+def _sets_status(value: Any) -> bool:
+    """Whether anything in `value` (a flow, a stage, a task…) sets a business status."""
+    if isinstance(value, Mapping):
+        if value.get("sets_status"):
+            return True
+        return any(_sets_status(v) for v in value.values())
+    return any(_sets_status(v) for v in _list(value))
+
+
+def _flow_statuses(doc: Doc) -> Iterator[Gap]:
+    """`flow_statuses`: each flow has business statuses, and a stage, step, outcome or approval
+    sets one (sub-flow stages count for the flows using them)."""
+    for fi, flow in _flows(doc):
+        key = flow.get("key")
+        path = join("flows", fi)
+        if not _list(flow.get("statuses")):
+            yield Gap(
+                "flow_statuses",
+                "warning",
+                path,
+                f"flow '{key}' has no business statuses: its cases show only open or completed",
+                "set_statuses",
+            )
+            continue
+        if not _sets_status(_stages(doc, flow)) and not _sets_status(flow.get("broadcasts")):
+            yield Gap(
+                "flow_statuses",
+                "warning",
+                path,
+                f"flow '{key}' has statuses but nothing sets them",
+                "set_sets_status",
+            )
+
+
+def _list_sources(doc: Doc) -> Iterator[Gap]:
+    """`list_sources`: every list a field looks up (`source.list`) or takes its options from
+    (`options_from.list`) exists."""
+    lists = {_str(_dict(x).get("key")) for x in _list(doc.get("lists"))}
+    for fid, field in _dict(doc.get("fields")).items():
+        for part in ("options_from", "source"):
+            name = _str(_dict(_dict(field).get(part)).get("list"))
+            if name is not None and name not in lists:
+                yield Gap(
+                    "list_sources",
+                    "warning",
+                    f"fields.{fid}.{part}.list",
+                    f"field '{fid}' reads list '{name}', which doesn't exist",
+                    "add_list",
+                )
+
+
+def _names(keys: list[Any]) -> str:
+    return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
+
+
+def _brief_open(doc: Doc) -> Iterator[Gap]:
+    """`brief_open` (#352): an item of the brief still `open` stops Publish. A draft with no items
+    passes, so a client from before the brief is unaffected."""
+    for i, item in enumerate(_list(_dict(doc.get("brief")).get("items"))):
+        item = _dict(item)
+        if item.get("state", "open") == "open":
+            yield Gap(
+                "brief_open",
+                "error",
+                join("brief.items", i),
+                f"brief item '{_str(item.get('id')) or i}' is still open: {item.get('ask')}",
+                "set_brief",
+            )
+
+
+def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
+    """`paths_proved` (#354): each path no sandbox run recorded on this draft took. A warning,
+    never an error: Publish reports it and doesn't refuse (decided on #354)."""
+    try:
+        found = paths(doc)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return
+    for p in found:
+        if p.id not in proved:
+            yield Gap(
+                "paths_proved",
+                "warning",
+                p.where,
+                f"path {p.id} isn't simulated on this draft",
+                "simulate_case",
+            )

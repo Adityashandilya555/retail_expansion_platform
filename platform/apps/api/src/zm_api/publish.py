@@ -18,8 +18,9 @@
    publishes at once deploy and number their versions in the same order.
    A new release that carries org moves (issue 332, `zm_api.org_moves`) moves the memberships they
    name in the same transaction, records them, plans its open tasks' candidate-group changes and
-   clears the draft's moves. A draft whose only change is its moves is refused (409): the
-   deployment would be the existing release's, and moves go out with the org change they serve.
+   clears the draft's moves. A draft whose only change is its moves, or its brief (#352, which
+   the compiler ignores), is refused (409): the deployment would be the existing release's, and
+   moves go out with the org change they serve, the brief with the draft's next change.
 5. Index it in `platform.releases` (idempotent, so a retried publish repairs a missing row), and
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
@@ -65,7 +66,9 @@ from zm_api.registry import get_client
 from zm_compiler import CompileError, Release, compile, process_key
 from zm_schema import SchemaVersionError, migrate
 from zm_schema import rules as rule_tables
+from zm_schema.paths import paths
 from zm_schema.semantics import roles_used
+from zm_schema.versioning import upgrade
 
 RELEASE_RESOURCE = "zm-release.json"
 SOURCE = "zm-publish"
@@ -75,6 +78,12 @@ ONLY_MOVES = (
     "Only the org moves changed, so the release would be v{version} again: moves go out with the"
     " org change they serve"
 )
+ONLY_BRIEF = (
+    "Only the brief changed, so the release would be v{version} again: the brief is kept in the"
+    " draft and goes out with your next change"
+)
+"""#373 review: the compiler ignores the brief, so a brief-only draft gives back the existing
+deployment; refused like a moves-only one rather than reported as a release."""
 
 _log = logging.getLogger("zm_api.publish")
 
@@ -114,6 +123,22 @@ def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
     )
 
 
+UNPROVED_SHOWN = 5
+
+
+def path_warnings(draft: Any, proved: set[str]) -> tuple[str, ...]:
+    """The paths no sandbox run on this draft took (#354): a warning, never a refusal."""
+    try:
+        missing = [p.id for p in paths(upgrade(draft)) if p.id not in proved]
+    except (SchemaVersionError, AttributeError, KeyError, TypeError, ValueError):
+        return ()
+    if not missing:
+        return ()
+    shown = ", ".join(missing[:UNPROVED_SHOWN]) + ("…" if len(missing) > UNPROVED_SHOWN else "")
+    n = len(missing)
+    return (f"{n} path{'s' if n != 1 else ''} not simulated: {shown}",)
+
+
 def rule_warnings(wf: Any) -> tuple[str, ...]:
     """Rows of a `first` rule table that no case reaches (issue 228): never blocking."""
     return tuple(
@@ -122,6 +147,13 @@ def rule_warnings(wf: Any) -> tuple[str, ...]:
         for p in rule_tables.table_problems(table, wf.fields, set())
         if p.warning
     )
+
+
+def _brief_items(workflow: Any) -> list[Any]:
+    """A workflow's brief items (#352); none for one from before schema v6."""
+    brief = workflow.get("brief") if isinstance(workflow, dict) else None
+    items = brief.get("items") if isinstance(brief, dict) else None
+    return items if isinstance(items, list) else []
 
 
 def release_json(release: Release) -> bytes:
@@ -153,10 +185,12 @@ def _compile(
     draft: dict[str, Any],
     published: Sequence[dict[str, Any]] = (),
     decided: versioning.Decisions | None = None,
+    gaps: bool = False,
 ) -> tuple[Any, Release]:
     """`published`: every release's fields, which the draft may only add to; `decided`: the
     owner's migration decisions (#66), which a compatible type change waits for (None: don't
-    wait, as preview doesn't)."""
+    wait, as preview doesn't); `gaps`: refuse the coverage errors too (#350), as Publish does
+    (the sandbox tools compile a draft whose pages aren't done yet)."""
     try:
         wf = migrate(draft)
         release = compile(wf, slug)
@@ -168,6 +202,7 @@ def _compile(
         + versioning.errors(published, draft)
         # preview (decided None) shows a draft whose type change still waits for the owner
         + (versioning.pending(published, draft, decided) if decided is not None else [])
+        + (drafts.gap_errors(wf) if gaps else [])
     )
     if errors:
         raise UnprocessableContent(
@@ -292,7 +327,7 @@ async def publish(
                 raise Conflict("This client has no draft to publish yet")
             published = await releases.published_fields(conn)
             decided = await decisions.load(conn)
-            wf, release = _compile(slug, draft, published, decided)
+            wf, release = _compile(slug, draft, published, decided, gaps=True)
             live = await releases.active_release(conn)
             await _refuse_dropped_flows_with_open_cases(ctx, live, wf)
             moves = org_moves.moves_of(draft)
@@ -334,6 +369,8 @@ async def publish(
                 await _clear_moves(conn, draft, row.version, published_by)
             elif moves:
                 raise Conflict(ONLY_MOVES.format(version=row.version))
+            elif _brief_items(draft) != _brief_items(row.workflow):
+                raise Conflict(ONLY_BRIEF.format(version=row.version))
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
             await conn.execute(
@@ -358,7 +395,11 @@ async def publish(
                     )
                 ).scalars()
             )
-            warnings = role_warnings(wf, held) + rule_warnings(wf)
+            warnings = (
+                role_warnings(wf, held)
+                + rule_warnings(wf)
+                + path_warnings(draft, await drafts.proved_now(conn))
+            )
             unplaced = await org_moves.unplaced(conn, row.workflow)
 
         async with platform.begin() as conn:

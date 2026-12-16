@@ -43,7 +43,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -54,7 +54,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, corrections, releases, repair, tasks
+from zm_api import cases, corrections, recheck, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
@@ -220,6 +220,8 @@ class Running:
     form filling the field sends it, and the case's form may be behind it."""
     skipped: list["Skipped"] = field(default_factory=list)
     """Steps of the new release it will never reach (issue 333, `skipped_steps`)."""
+    rechecks: list[recheck.Recheck] = field(default_factory=list)
+    """Changed rules it passed that would decide otherwise now (issue 366); auto-move leaves it."""
 
     @property
     def moves(self) -> bool:
@@ -235,6 +237,9 @@ class Skipped:
     stage_name: str
     task: str
     name: str
+    would_run: bool = True
+    """Its own rules (its stage's `run_if`, its `skip_if`) would run it on the case's values now
+    (issue 366); False: it is skipped by its rule anyway."""
 
 
 _GATEWAY = re.compile(r"(?:split|join|enter)(\d+)")
@@ -459,9 +464,10 @@ async def _assess(
     has: set[str],
     gate: asyncio.Semaphore,
     counts: dict[str, int] | None = None,
+    rec: recheck.CaseRecords | None = None,
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
-    from `old` to `new`."""
+    from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366)."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
@@ -544,6 +550,36 @@ async def _assess(
             for why in plan.failures.get(a.get("activityId"), []):
                 out.problems.append(f"{name}: {why}")
     out.skipped = await _skipped(operaton, plans, old, new, case, children, subflows, at)
+    changed = recheck.changed_rules(old.workflow, new.workflow, case.flow)
+    if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
+        rec = rec or recheck.CaseRecords()
+        main = case.process_instance_id
+        read = recheck.reads_initiator(new.workflow, case.flow, changed, out.skipped)
+        async with gate:  # its Operaton reads count against _PARALLEL like the ones above
+            facts = recheck.Facts(
+                values={
+                    **rec.values,
+                    "initiator_groups": (
+                        await operaton.variable(main, "initiator_groups") if read else None
+                    ),
+                },
+                types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
+                levels=tasks._org_levels(new.workflow),
+                done=rec.done,
+                at=at,
+                # ponytail: the main process's marks; a sub-flow's stage marks its own process
+                marks={
+                    k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}
+                },
+                tables=await recheck.tables(
+                    operaton, new, case.flow, case.code, changed, rec.values
+                ),
+            )
+        out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
+        out.skipped = [
+            replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
+            for x in out.skipped
+        ]
     out.notes = _required_notes(
         old.workflow.get("fields", {}), new.workflow.get("fields", {}), case.started_version, has
     )
@@ -638,6 +674,7 @@ async def impact(
         olds = {v: await _release(conn, v) for v in sorted({c.release_version for c in found})}
         valued = await _valued(conn, [c.id for c in found])
         counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
+        recs = await recheck.records(conn, [c.id for c in found])
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
@@ -655,6 +692,7 @@ async def impact(
                     valued.get(c.id, set()),
                     gate,
                     counts.get(c.id),
+                    recs.get(c.id),
                 )
                 for c in mine
             )
@@ -724,7 +762,7 @@ def _move(row: Mapping[str, Any]) -> Move:
     )
 
 
-def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, str]]]:
+def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, Any]]]:
     """`app.case_migrations.skipped` (issue 333): case code → its skipped steps, for the cases
     that skip any."""
     return {r.code: [s.__dict__ for s in r.skipped] for r in running if r.skipped}
@@ -895,7 +933,8 @@ async def auto_move(ctx: ClientContext) -> Counter[str]:
     One move per pass, as only one runs at a time (`case_migrations_one_running`). A pass that
     finds none to move clears the flag, and so does a move of this kind that Operaton stopped
     (it would only fail again: the owner looks at it under Running sites). Cases that can't move
-    stay on their release, listed there with their problems."""
+    stay on their release, listed there with their problems, and so do cases with a changed rule
+    that would decide otherwise now (issue 366): a person settles those (#367)."""
     async with ctx.db.connect() as conn:
         active = (
             await conn.execute(
@@ -918,7 +957,7 @@ async def auto_move(ctx: ClientContext) -> Counter[str]:
         found = await impact(ctx, from_version=version)
         if found.to_version != active:  # a publish meanwhile: its own flag decides
             return Counter()
-        clean = [r.code for g in found.releases for r in g.cases if r.moves]
+        clean = [r.code for g in found.releases for r in g.cases if r.moves and not r.rechecks]
         if not clean:
             continue
         try:
@@ -1077,6 +1116,25 @@ class SkippedStepOut(BaseModel):
     task: str
     """The step's id."""
     name: str
+    would_run: bool = True
+    """Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or
+    its stage's `run_if` skips it anyway, so reopening the stage wouldn't run it."""
+
+
+class RecheckOut(BaseModel):
+    """A changed rule the case passed that would decide otherwise now (issue 366)."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    kind: Literal["decision", "route", "skip_if", "run_if", "approval", "rule_table"]
+    rule: str
+    """The decision's key, the step's id (an approval step's is named by its approver), or the
+    stage's key."""
+    stage: str
+    was: str
+    """What it decided for the case, e.g. a branch's label."""
+    now: str
+    """What it would decide on the case's values now."""
 
 
 def _skipped_out(found: list[Skipped]) -> list[SkippedStepOut]:
@@ -1100,6 +1158,9 @@ class RunningOut(BaseModel):
     skipped: list[SkippedStepOut] = []
     """Steps of the active release it would never reach once moved (issue 333): new steps in a
     stage it finished, or earlier in the stage it is in."""
+    rechecks: list[RecheckOut] = []
+    """Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move
+    on publish leaves it on its release, for a person to settle."""
 
 
 class FromReleaseOut(BaseModel):
@@ -1170,6 +1231,7 @@ def _impact_out(found: Impact) -> MigrationImpactOut:
                         problems=r.problems,
                         notes=r.notes,
                         skipped=_skipped_out(r.skipped),
+                        rechecks=[RecheckOut(**x.__dict__) for x in r.rechecks],
                     )
                     for r in g.cases
                 ],

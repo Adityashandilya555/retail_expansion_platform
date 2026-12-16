@@ -76,7 +76,17 @@ root one is listed. Client admins see the count in the nav, and the owner sees i
 ## Connector steps (#245)
 
 A step with `integration` is an external task on the topic `zm.<connector>`: `http_post`, `email` or `pdf_letter`
-(`zm_schema.connectors` describes them, `zm_worker.connectors` runs them). One run, in order:
+(`zm_schema.connectors` describes them, `zm_worker.connectors` runs them).
+
+**The worker is the one connector runtime** ([ADR-004](decisions/ADR-004-connector-runtime.md)): we don't use
+Operaton's connect plugin, whose HTTP connector isn't in the Run image and never raises a BPMN error. A new connector
+kind fits `integration: {connector, connection, inputs, outputs, on_error}` and adds exactly one worker handler
+(`zm_worker.connectors.CONNECTORS`), one manifest (`zm_schema.connectors.CONNECTORS`) and its name to the allowed
+`Integration.connector` names, with the JSON Schema and TS types regenerated. The `integration` object's shape and the
+compiler don't change for it. A Flowable-style catalogue (status-code outcomes, inbound and outbound channels) is
+room left for later, behind the worker, and nothing of it is built.
+
+One run, in order:
 
 1. The worker locks the task for 5 minutes and reads the step from the case's own release.
 2. It runs the connector.
