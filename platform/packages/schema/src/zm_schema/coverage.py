@@ -11,7 +11,6 @@ from typing import Any, Literal
 
 from zm_schema.errors import join
 from zm_schema.models import WorkflowV1
-from zm_schema.subflows import flat_stages
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -61,6 +60,29 @@ def _dict(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _str(value: Any) -> str | None:
+    """`value` if it is a string: an identifier of any other type (a list, a number…) names
+    nothing, and never becomes a dict key or set member."""
+    return value if isinstance(value, str) else None
+
+
+def _stages(doc: Doc, flow: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The flow's stages, each sub-flow use replaced by its sub-flow's stages (as `flat_stages`),
+    skipping whatever isn't shaped like one."""
+    subflows = _dict(doc.get("subflows"))
+    out: list[Mapping[str, Any]] = []
+    for entry in _list(flow.get("stages")):
+        if not isinstance(entry, Mapping):
+            continue
+        if "use" not in entry:
+            out.append(entry)
+            continue
+        use = _str(entry.get("use"))
+        sub = _dict(subflows.get(use)) if use is not None else {}
+        out += [st for st in _list(sub.get("stages")) if isinstance(st, Mapping)]
+    return out
+
+
 def _flows(doc: Doc) -> list[tuple[int, Mapping[str, Any]]]:
     return [(i, f) for i, f in enumerate(_list(doc.get("flows"))) if isinstance(f, Mapping)]
 
@@ -96,22 +118,27 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
     isn't a department's) that a nav item reaches, and a case page (`layout: case` with the flow
     set). A department page's table shows that department's share, so it doesn't count."""
     flows = _flows(doc)
-    first = flows[0][1].get("key") if flows else None
+    first = _str(flows[0][1].get("key")) if flows else None
     pages = _pages(doc)
     nav = set(_nav_pages(doc))
-    listing: dict[Any, list[str]] = {}
+    listing: dict[str, list[str]] = {}
     for _, page in pages:
-        if page.get("department") is not None:
+        page_key = _str(page.get("key"))
+        if page.get("department") is not None or page_key is None:
             continue
         for _, block in _blocks(page):
             props = _props(block)
-            if block.get("block") == "case_table" and not props.get("stages"):
-                listing.setdefault(props.get("flow", first), []).append(page.get("key"))
-    case_flows = {p.get("flow") for _, p in pages if p.get("layout") == "case"}
+            # only an absent `stages` lists every case: the table shows none for `[]` (the
+            # browser's inTableScope keeps a case whose stage is one of them)
+            if block.get("block") == "case_table" and props.get("stages") is None:
+                listed = _str(props.get("flow", first))
+                if listed is not None:
+                    listing.setdefault(listed, []).append(page_key)
+    case_flows = {_str(p.get("flow")) for _, p in pages if p.get("layout") == "case"} - {None}
     for fi, flow in flows:
-        key = flow.get("key")
+        key = _str(flow.get("key"))
         path = join("flows", fi)
-        lists = listing.get(key, [])
+        lists = listing.get(key, []) if key is not None else []
         if not lists:
             yield Gap(
                 "flow_list_page",
@@ -143,22 +170,19 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
 def _department_pages(doc: Doc) -> Iterator[Gap]:
     """`department_page`: each department owning a stage has a page (`department` set) and a nav
     item reaching it (the recipe in the agent's configure prompt)."""
-    owning: set[Any] = set()
+    owning: set[str] = set()
     for _, flow in _flows(doc):
-        try:
-            stages = flat_stages(doc, flow)
-        except (AttributeError, TypeError):
-            continue
-        owning |= {st.get("department") for st in stages if isinstance(st, Mapping)}
+        owning |= {d for st in _stages(doc, flow) if (d := _str(st.get("department")))}
     nav = set(_nav_pages(doc))
-    pages: dict[Any, list[str]] = {}
+    pages: dict[str, list[str]] = {}
     for _, page in _pages(doc):
-        if page.get("department") is not None:
-            pages.setdefault(page["department"], []).append(page.get("key"))
+        dept, page_key = _str(page.get("department")), _str(page.get("key"))
+        if dept is not None and page_key is not None:
+            pages.setdefault(dept, []).append(page_key)
     departments = _list(_dict(doc.get("org")).get("departments"))
     for di, dept in enumerate(departments):
-        key = _dict(dept).get("key")
-        if key not in owning:
+        key = _str(_dict(dept).get("key"))
+        if key is None or key not in owning:
             continue
         own = pages.get(key, [])
         if not own:
@@ -189,14 +213,14 @@ def _home_hero(doc: Doc) -> Iterator[Gap]:
             " client's figures",
             "place_block",
         )
-    shown: set[Any] = set()
+    shown: set[str | None] = set()
     for _, page in pages:
         for _, block in _blocks(page):
             props = _props(block)
-            shown |= {_dict(t).get("kpi") for t in _list(props.get("tiles"))}
-            shown.add(_dict(props.get("measure")).get("kpi"))
+            shown |= {_str(_dict(t).get("kpi")) for t in _list(props.get("tiles"))}
+            shown.add(_str(_dict(props.get("measure")).get("kpi")))
     for ki, kpi in enumerate(_list(doc.get("kpis"))):
-        key = _dict(kpi).get("key")
+        key = _str(_dict(kpi).get("key"))
         if key is not None and key not in shown:
             yield Gap(
                 "home_hero",
@@ -231,11 +255,7 @@ def _flow_statuses(doc: Doc) -> Iterator[Gap]:
                 "set_statuses",
             )
             continue
-        try:
-            stages = flat_stages(doc, flow)
-        except (AttributeError, TypeError):
-            stages = []
-        if not _sets_status(stages) and not _sets_status(flow.get("broadcasts")):
+        if not _sets_status(_stages(doc, flow)) and not _sets_status(flow.get("broadcasts")):
             yield Gap(
                 "flow_statuses",
                 "warning",
@@ -248,10 +268,10 @@ def _flow_statuses(doc: Doc) -> Iterator[Gap]:
 def _list_sources(doc: Doc) -> Iterator[Gap]:
     """`list_sources`: every list a field looks up (`source.list`) or takes its options from
     (`options_from.list`) exists."""
-    lists = {_dict(x).get("key") for x in _list(doc.get("lists"))}
+    lists = {_str(_dict(x).get("key")) for x in _list(doc.get("lists"))}
     for fid, field in _dict(doc.get("fields")).items():
         for part in ("options_from", "source"):
-            name = _dict(_dict(field).get(part)).get("list")
+            name = _str(_dict(_dict(field).get(part)).get("list"))
             if name is not None and name not in lists:
                 yield Gap(
                     "list_sources",

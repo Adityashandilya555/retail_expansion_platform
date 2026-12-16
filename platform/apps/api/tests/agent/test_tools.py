@@ -1672,6 +1672,20 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
     assert "1 of them stopping Publish" in steps["summary"]
 
 
+def test_a_malformed_flow_key_keeps_validate_draft_and_next_steps_answering(
+    held: SimpleNamespace,
+) -> None:
+    """#370 review: coverage must not raise on a draft the schema refuses (an unhashable key),
+    or validate_draft loses its errors and next_steps fails."""
+    held.doc["flows"][0]["key"] = []
+    checked = call(held, "validate_draft", {})
+    assert checked["ok"] is False and checked["errors"], checked
+    assert "flow_list_page" in [g["rule"] for g in checked["gaps"]]
+    steps = call(held, "next_steps", {})
+    assert steps["ok"] is True
+    assert steps["gaps"][0]["severity"] == "error"
+
+
 def test_update_task_sets_every_value_so_a_form_or_shown_fields_can_be_cleared(
     held: SimpleNamespace,
 ) -> None:
