@@ -108,11 +108,12 @@ test("import · the four sites land where their statuses say, and Undo removes t
     await page.getByRole("button", { name: "Import 4 rows" }).click();
     await expect(page.getByText("4 imported, 0 skipped, 0 failed of 4.")).toBeVisible({ timeout: 120_000 });
 
-    // each site where its status put it: the Sites page's tabs, and the stage on its card
+    // each site where its status put it: the Sites page's tabs, and the stage on its card (by
+    // the stage's short name: Qualify, Legal DD)
     const card = (name: string) => page.getByRole("article").filter({ hasText: name });
     await page.goto("/app/sites");
-    await expect(card("E2E Import Koramangala")).toContainText("BD - Site qualification");
-    await expect(card("E2E Import Bandra")).toContainText("Legal - Due diligence");
+    await expect(card("E2E Import Koramangala")).toContainText("At Qualify");
+    await expect(card("E2E Import Bandra")).toContainText("At Legal DD");
     await page.getByRole("tab", { name: "Completed" }).click();
     await expect(card("E2E Import Anna Nagar")).toBeVisible();
     await page.getByRole("tab", { name: "Closed" }).click();
