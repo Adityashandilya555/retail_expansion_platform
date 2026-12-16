@@ -239,6 +239,25 @@ def test_formula_fields_are_computed_from_the_mapped_values() -> None:
     ) == ["S-03 lacks Rent per sq ft, which a rule uses"]
 
 
+def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
+    """Review of #346: a value mapped onto a computed field is replaced by its formula, and a column
+    mapped onto a field a sheet can't fill (computed, user, document) refuses the row."""
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", MAPPING, HEADERS, [site(1, "Legal")], set()
+    )
+    planned[0].values |= {"carpet_area": 1000, "rent_per_sqft": "1"}
+    forms = {"x": {"schema": RENT_PER_SQFT}}
+    imports.with_formulas(forms, planned)
+    assert planned[0].values["rent_per_sqft"] == 220
+    wf = matrix_retail()
+    wf["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Owner": "owner"}})
+    rows = [site(1, "Legal", Owner="anyone")]
+    (got,) = imports.plan_cases(wf, "store_launch", mapping, [*HEADERS, "Owner"], rows, set())
+    assert got.plan.action == "refuse"
+    assert "Owner: owner can't be imported from a sheet" in got.plan.errors
+
+
 def test_a_sites_sheet_is_mapped_by_its_headers() -> None:
     found = imports.suggest_cases(
         matrix_retail(), ["Site ID", "Site name", "City", "Status", "LOI signed on"]
@@ -500,3 +519,89 @@ def test_the_problems_sheet_marks_the_refused_rows() -> None:
         None,
         "The status 'On hold' isn't mapped to a stage",
     ]
+
+
+def test_a_saved_choice_no_longer_an_option_refuses_the_row() -> None:
+    """Review of #355: a mapping saved before a release removed the option isn't taken as is."""
+    chosen = MAPPING.model_copy(update={"values": {"city": {"Bangalore": "chennai"}}})
+    rows = [site(1, "Legal", City="Bangalore")]
+    (row,) = imports.plan_cases(with_city_options(), "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
+
+
+def test_leave_empty_invites_a_person_without_a_department() -> None:
+    """Review of #355: a department matched to "Leave empty" is no department, not the cell's."""
+    left = PEOPLE.model_copy(update={"values": {"department": {"BD": None}}})
+    (p,) = imports.plan_people(DEPTS, [], left, [person(1)], {})
+    assert p.plan.action == "import" and "membership" not in p.values
+    no_level = PEOPLE.model_copy(update={"values": {"level": {"1": None}}})
+    (p,) = imports.plan_people(DEPTS, [], no_level, [person(1)], {})
+    assert p.plan.action == "refuse"
+
+
+def test_a_field_shown_only_by_a_rule_is_not_required_on_import() -> None:
+    """Review of #355: the form requires a `visible_if` field only while it shows."""
+    schema = {
+        "properties": {
+            "site_name": {"type": "string"},
+            "city": {"type": "string", "x-zm-visible-if": {"field": "x", "op": "eq", "value": 1}},
+        },
+        "required": ["site_name", "city"],
+    }
+    release = ui_release(workflow=matrix_retail())
+    release.forms["start:store_launch"] = {"schema": schema}
+    assert imports.start_required(release, "store_launch") == ["site_name"]
+
+
+def test_template_headers_stay_distinct() -> None:
+    """Review of #355: a field labelled like another column, or two stages sharing a name, get
+    their keys, and the sheet still maps itself."""
+    wf = matrix_retail()
+    wf["fields"]["city"]["label"] = "Status"
+    flow = next(f for f in wf["flows"] if f["key"] == "store_launch")
+    flow["stages"][1]["name"] = flow["stages"][0]["name"]
+    release = ui_release(workflow=wf)
+    from openpyxl import load_workbook
+
+    headers = [
+        c.value
+        for c in load_workbook(io.BytesIO(imports.template_sheet(release, "store_launch", None)))[
+            "Import"
+        ][1]
+    ]
+    assert len(headers) == len(set(headers)) and "Status (city)" in headers
+    found = imports.suggest_cases(wf, headers, "store_launch")
+    assert found.status_column == "Status"
+    assert len(found.dates) == len(flow["stages"])
+
+
+def test_downloads_are_safe_for_any_name_and_cell() -> None:
+    """Review of #355: a non-latin-1, quoted or multi-line name still gives a valid header, and a
+    sheet cell starting with "=" comes back as text, not a formula."""
+    for name in ["Sites – Dec.xlsx", 'a"b.xlsx', "a\r\nb.xlsx"]:
+        value = imports._attachment(name)["Content-Disposition"]
+        value.encode("latin-1")
+        assert "\r" not in value and "\n" not in value and value.count('"') == 2
+    from openpyxl import load_workbook
+
+    rows = [site(1, "On hold", Site='=HYPERLINK("http://x")')]
+    planned = imports.plan_cases(matrix_retail(), "store_launch", MAPPING, HEADERS, rows, set())
+    batch = imports.Batch(
+        id=uuid.uuid4(),
+        kind="cases",
+        target="store_launch",
+        file_name="s.csv",
+        headers=HEADERS,
+        rows=rows,
+        mapping=None,
+        status="ready",
+        total=1,
+        position=0,
+        imported=0,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_at=datetime.now(UTC),
+    )
+    sheet = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
+    assert {c.data_type for c in sheet[2]} <= {"s", "n"}

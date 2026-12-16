@@ -1619,9 +1619,13 @@ test("issue 346: Import lists past imports with Undo; a refusal shows the API's 
   expect(within(past).getByText("8 imported · 0 skipped · 0 failed")).toBeDefined();
   expect(within(past).queryByRole("button", { name: "Undo people.xlsx" })).toBeNull(); // people: deactivate instead
   await user.click(within(past).getByRole("button", { name: "Undo worked.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Undo import" }));
   expect(await screen.findByText("2 of its cases have had steps done since: it can't be undone")).toBeDefined();
   expect(within(past).getByRole("button", { name: "Undo worked.xlsx" })).toBeDefined();
   await user.click(within(past).getByRole("button", { name: "Undo 4-sites-import.csv" }));
+  const asked = await screen.findByRole("dialog", { name: "Undo 4-sites-import.csv?" });
+  expect(within(asked).getByText(/Its 8 sites are deleted/)).toBeDefined();
+  await user.click(within(asked).getByRole("button", { name: "Undo import" }));
   expect(await within(past).findByText("Undone")).toBeDefined();
   expect(seen.filter((r) => r.method === "POST").map((r) => new URL(r.url).pathname)).toEqual(["/app/admin/imports/imp-8/undo", "/app/admin/imports/imp-9/undo"]);
 });
