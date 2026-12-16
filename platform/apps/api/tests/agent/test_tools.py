@@ -23,7 +23,7 @@ from zm_api import connections, decisions, drafts, releases, sandbox
 from zm_api.agent import tools
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
-from zm_schema import migrate
+from zm_schema import coverage, migrate
 from zm_schema.blocks import blocks_in, tasks_in
 from zm_schema.models import FieldType, Unit
 
@@ -1224,6 +1224,10 @@ ARGS["apply_batch"] = sent(
 ARGS["get_flow"] = {"flow": "store_launch"}
 ARGS["list_changes"] = {"limit": 5}
 ARGS["undo_change"] = {}
+ARGS |= {  # #351: test_add_object_views_* and test_add_department_page_* run them
+    "add_object_views": sent("add_object_views", {"flow": "store_launch"}),
+    "add_department_page": sent("add_department_page", {"key": "legal"}),
+}
 ARGS["reset_draft"] = {
     "source": {"template": "blank", "client": None, "version": None},
     "confirmed": False,
@@ -2542,8 +2546,7 @@ def test_add_flow_adds_the_flow_its_first_stage_and_a_start_form(held: SimpleNam
     result = call(held, "add_flow", flow_args())
     assert result["ok"], result
     assert result["summary"] == (
-        'Added flow: Vendor onboarding. Add its case page: set_page with layout "case"'
-        ' and flow "vendor_onboarding"'
+        "Added flow: Vendor onboarding, with its list page, menu item and case page"
     )
     flow = held.doc["flows"][1]
     assert [s["key"] for s in flow["stages"]] == ["vetting"]
@@ -4416,3 +4419,160 @@ def test_list_field_types_lists_the_units(held: SimpleNamespace) -> None:
     assert [u["unit"] for u in data["units"]] == list(get_args(Unit))
     assert {"unit": "sq_ft", "reads": "sq ft"} in data["units"]
     assert data["units_for"] == ["number", "computed"]
+
+
+# --- #351: a flow's pages and a department's page ---------------------------------------------
+
+
+def page_errors(doc: Doc) -> list[str]:
+    return [g.rule for g in coverage(doc) if g.severity == "error"]
+
+
+def test_add_flow_brings_its_pages_and_one_undo_takes_them_all(held: SimpleNamespace) -> None:
+    undoable(held)
+    before = copy.deepcopy(held.doc)
+    assert call(held, "add_flow", flow_args())["ok"]
+    assert page_errors(held.doc) == []
+    vendors, vendor = held.doc["apps"]["pages"][-2:]
+    assert vendors == {
+        "key": "vendors",
+        "layout": "standard",
+        "flow": "vendor_onboarding",
+        "regions": {
+            "main": [
+                {
+                    "block": "case_table",
+                    "props": {
+                        "flow": "vendor_onboarding",
+                        "columns": ["code", "title", "stage", "status", "open_tasks"],
+                        "tabs": [
+                            {"kind": "open_cases", "label": "Active"},
+                            {"kind": "awaiting_me"},
+                            {"kind": "done", "label": "Completed"},
+                            {"kind": "closed", "label": "Closed"},
+                        ],
+                        "view": "cards",
+                        "subtitle_fields": [],
+                    },
+                }
+            ]
+        },
+    }
+    assert vendor["key"] == "vendor" and vendor["layout"] == "case"
+    assert vendor["flow"] == "vendor_onboarding"
+    assert vendor["regions"]["header"] == [
+        {"block": "case_header", "props": {"title_field": "title", "fields": []}}
+    ]
+    # the menu: Home, Sites, then Vendors before the department pages
+    assert [n["page"] for n in held.doc["apps"]["nav"][:3]] == ["home", "sites", "vendors"]
+    assert held.doc["apps"]["nav"][2] == {
+        "page": "vendors",
+        "label": "Vendors",
+        "visible_to": ["*"],
+    }
+    assert len(held.log) == 1  # one change
+    assert call(held, "undo_change", {})["ok"]
+    assert held.doc == before
+
+
+def test_the_list_page_takes_the_start_fields_as_columns(held: SimpleNamespace) -> None:
+    """Start fields as matrix-retail's Sites: the first text field is the title, the next short
+    one a column and the cards' subtitle, the next two the case header's."""
+    held.doc["apps"]["pages"] = [
+        p for p in held.doc["apps"]["pages"] if p["key"] not in ("sites", "site")
+    ]
+    held.doc["apps"]["nav"] = [n for n in held.doc["apps"]["nav"] if n["page"] != "sites"]
+    result = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert result["ok"], result
+    by_key = {p["key"]: p for p in held.doc["apps"]["pages"]}
+    table = by_key["sites"]["regions"]["main"][0]["props"]
+    assert table["columns"] == ["code", "site_name", "city", "stage", "status", "open_tasks"]
+    assert "view" not in table  # 10 stages: a table, not cards
+    header = by_key["site"]["regions"]["header"][0]["props"]
+    assert header == {"title_field": "site_name", "fields": ["city", "store_model"]}
+    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks"]
+    assert page_errors(held.doc) == []
+
+
+def test_add_object_views_keeps_a_list_page_as_it_is(held: SimpleNamespace) -> None:
+    held.doc["apps"]["pages"] = [p for p in held.doc["apps"]["pages"] if p["key"] != "site"]
+    sites = json.dumps(page(held.doc, "sites"))
+    nav = copy.deepcopy(held.doc["apps"]["nav"])
+    result = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert result["ok"], result
+    assert json.dumps(page(held.doc, "sites")) == sites  # byte-identical
+    assert held.doc["apps"]["nav"] == nav
+    [added] = [p for p in held.doc["apps"]["pages"] if p["layout"] == "case"]
+    assert added["flow"] == "store_launch"
+    again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert again["summary"] == "Nothing changed"
+
+
+def test_add_object_views_adds_only_a_missing_menu_item(held: SimpleNamespace) -> None:
+    held.doc["apps"]["nav"] = [n for n in held.doc["apps"]["nav"] if n["page"] != "sites"]
+    pages = copy.deepcopy(held.doc["apps"]["pages"])
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"] == pages
+    assert held.doc["apps"]["nav"][1] == {"page": "sites", "label": "Sites", "visible_to": ["*"]}
+
+
+def test_import_fragment_of_a_flow_brings_its_pages(held: SimpleNamespace) -> None:
+    result = call(held, "import_fragment", ARGS["import_fragment"])
+    assert result["ok"], result
+    assert "copy" in [f["key"] for f in held.doc["flows"]]
+    assert page_errors(held.doc) == []
+    # the case label is Site, whose page keys the draft has: the flow's key names them
+    assert {p["key"] for p in held.doc["apps"]["pages"] if p.get("flow") == "copy"} == {
+        "copy_list",
+        "copy_case",
+    }
+    assert len(held.log) == 1
+
+
+def test_add_department_page_twice_adds_one_page_and_one_menu_item(held: SimpleNamespace) -> None:
+    apps = held.doc["apps"]
+    apps["pages"] = [p for p in apps["pages"] if p["key"] != "legal"]
+    apps["nav"] = [n for n in apps["nav"] if n["page"] != "legal"]
+    first = call(held, "add_department_page", sent("add_department_page", {"key": "legal"}))
+    assert first["ok"], first
+    second = call(held, "add_department_page", sent("add_department_page", {"key": "legal"}))
+    assert second["summary"] == "Nothing changed"
+    apps = held.doc["apps"]
+    [legal] = [p for p in apps["pages"] if p.get("department") == "legal"]
+    assert legal == {
+        "key": "legal",
+        "layout": "standard",
+        "department": "legal",
+        "regions": {
+            "hero": [
+                {
+                    "block": "kpi_strip",
+                    "props": {
+                        "flow": "store_launch",
+                        "tiles": [
+                            {"kind": "in_stage", "stage": "legal"},
+                            {"kind": "awaiting_me"},
+                            {"kind": "overdue"},
+                        ],
+                    },
+                }
+            ],
+            "main": [
+                {"block": "task_inbox", "props": {"scope": "team"}},
+                {"block": "case_table", "props": {"flow": "store_launch", "stages": ["legal"]}},
+            ],
+            "aside": [{"block": "stage_pipeline", "props": {"flow": "store_launch"}}],
+        },
+    }
+    assert [n for n in apps["nav"] if n["page"] == "legal"] == [
+        {"page": "legal", "label": "Legal", "visible_to": ["legal"]}
+    ]
+    assert not [g for g in coverage(held.doc) if g.rule == "department_page"]
+
+
+def test_add_department_page_refuses_a_department_without_stages(held: SimpleNamespace) -> None:
+    held.doc["org"]["departments"].append(
+        {"key": "audit", "name": "Audit", "levels": [{"n": 1, "name": "Auditor"}]}
+    )
+    result = call(held, "add_department_page", sent("add_department_page", {"key": "audit"}))
+    assert result["ok"] is False and "owns no stage" in result["summary"]

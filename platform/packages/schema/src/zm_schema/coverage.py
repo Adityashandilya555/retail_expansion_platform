@@ -16,9 +16,8 @@ from zm_schema.subflows import flat_stages
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
 
-PAGES_TOOL = "add_object_views (or set_page with a case_table, then add_nav_item)"
-CASE_PAGE_TOOL = "add_object_views (or set_page with layout case and the flow)"
-NAV_TOOL = "add_nav_item"
+PAGES_TOOL = CASE_PAGE_TOOL = NAV_TOOL = "add_object_views"
+"""It adds whatever of the three a flow lacks (#351)."""
 
 
 @dataclass(frozen=True)

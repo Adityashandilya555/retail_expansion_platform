@@ -2035,7 +2035,8 @@ def add_flow(doc: Doc, a: NewFlow) -> Patch:
         "stages": [a.first_stage.model_dump(exclude_none=True)],
     }
     form = _start_form(doc, a.start_form, a.case_label)
-    return [*form, {"op": "add", "path": "/flows/-", "value": flow}]
+    # #351: with its list page, nav item and case page, in the same change
+    return with_object_views(doc, [*form, {"op": "add", "path": "/flows/-", "value": flow}])
 
 
 def update_flow(doc: Doc, a: FlowChanges) -> Patch:
@@ -3310,6 +3311,174 @@ def set_nav(doc: Doc, a: Nav) -> Patch:
     return [{"op": "add", "path": "/apps/nav", "value": a.model_dump()["items"]}]
 
 
+# --- #351: a flow's pages and a department's page, from the templates' recipes -------------------
+
+CARDS_UP_TO = 8  # stages: a flow with more is a table (configure.md's list page recipe)
+SHORT_TYPES = frozenset(
+    {"text", "number", "currency", "percent", "date", "select", "yes_no", "user"}
+)
+"""Start fields short enough for a list column or the case header."""
+LIST_TABS = [
+    {"kind": "open_cases", "label": "Active"},
+    {"kind": "awaiting_me"},
+    {"kind": "done", "label": "Completed"},
+    {"kind": "closed", "label": "Closed"},
+]
+
+
+def _start_fields(doc: Doc, flow: Doc) -> list[str]:
+    """The flow's start form fields of a short type, in form order."""
+    form = doc.get("forms", {}).get(flow.get("start", {}).get("form"), {})
+    ids = [c["field"] for s in form.get("sections", []) for r in s["rows"] for c in r]
+    fields = doc.get("fields", {})
+    return [i for i in dict.fromkeys(ids) if fields.get(i, {}).get("type") in SHORT_TYPES]
+
+
+def _free_key(doc: Doc, *wanted: str) -> str:
+    """The first of `wanted` that is a page key the draft doesn't have (the last one numbered)."""
+    taken = {p["key"] for p in doc.get("apps", {}).get("pages", [])}
+    ok = [w for w in wanted if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", w)]
+    for w in ok:
+        if w not in taken:
+            return w
+    base = ok[-1] if ok else "page"
+    return next(f"{base}_{n}" for n in range(2, 1000) if f"{base}_{n}" not in taken)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _list_pages(doc: Doc, flow: str) -> list[str]:
+    """Keys of the pages listing all of `flow`'s cases (#350's `flow_list_page`)."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    return [
+        p["key"]
+        for p in doc.get("apps", {}).get("pages", [])
+        if p.get("department") is None
+        and any(
+            b.get("block") == "case_table"
+            and b.get("props", {}).get("flow", first) == flow
+            and not b.get("props", {}).get("stages")
+            for r in p.get("regions", {}).values()
+            for b in r
+        )
+    ]
+
+
+def object_views(doc: Doc, flow_key: str) -> Patch:
+    """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
+    and its case page; pages it has are kept as they are. Props as matrix-retail's Sites and
+    Site pages."""
+    fi = _flow(doc, flow_key)
+    flow = doc["flows"][fi]
+    apps = doc.get("apps", {})
+    pages, nav = apps.get("pages", []), apps.get("nav", [])
+    shown = _start_fields(doc, flow)
+    title = next((f for f in shown if doc["fields"][f]["type"] == "text"), None)
+    others = [f for f in shown if f != title]
+    noun = _slug(flow.get("case_label", "")) or _slug(flow_key)
+    plural = flow.get("case_label", flow_key).strip()
+    plural = plural if plural.endswith("s") else f"{plural}s"
+    patch: Patch = []
+    lists = _list_pages(doc, flow_key)
+    if not lists:
+        key = _free_key(doc, f"{noun}s", f"{flow_key}_list")
+        table: Doc = {
+            "flow": flow_key,
+            "columns": ["code", title or "title", *others[:1], "stage", "status", "open_tasks"],
+            "tabs": copy.deepcopy(LIST_TABS),
+        }
+        if len(flat_stages(doc, flow)) <= CARDS_UP_TO:
+            table |= {"view": "cards", "subtitle_fields": others[:1]}
+        # `flow` set: remove_flow takes the page along
+        main = [{"block": "case_table", "props": table}]
+        page = {"key": key, "layout": "standard", "flow": flow_key, "regions": {"main": main}}
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+        lists = [key]
+    if not {n["page"] for n in nav} & set(lists):
+        # after the last item opening a page that isn't a department's: lists come before those
+        plain = {p["key"] for p in pages if p.get("department") is None} | {lists[0]}
+        at = max((i + 1 for i, n in enumerate(nav) if n["page"] in plain), default=len(nav))
+        item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
+        patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
+    if not any(p.get("layout") == "case" and p.get("flow") == flow_key for p in pages):
+        key = _free_key(doc, noun, f"{flow_key}_case")
+        header: Doc = {"fields": others[:2]}
+        if title is not None:
+            header = {"title_field": title, **header}
+        page = {
+            "key": key,
+            "layout": "case",
+            "flow": flow_key,
+            "regions": {
+                "header": [{"block": "case_header", "props": header}],
+                "overview": [{"block": "case_fields"}],
+                "tasks": [{"block": "case_tasks"}],
+            },
+        }
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+    return patch
+
+
+def with_object_views(doc: Doc, patch: Patch) -> Patch:
+    """`patch`, then the pages of each flow it adds: one change, so one undo takes them all."""
+    after = jsonpatch.apply_patch(doc, patch)
+    had = {f["key"] for f in doc.get("flows", [])}
+    for flow in [f["key"] for f in after["flows"] if f["key"] not in had]:
+        views = object_views(after, flow)
+        after = jsonpatch.apply_patch(after, views)
+        patch = [*patch, *views]
+    return patch
+
+
+def add_object_views(doc: Doc, a: FlowRef) -> Patch:
+    return object_views(doc, a.flow)
+
+
+def add_department_page(doc: Doc, a: DepartmentRef) -> Patch:
+    """The department page recipe (configure.md): a kpi_strip of its stages, the team's tasks and
+    a case_table of its stages, the stage pipeline; and the nav item, visible to it. Over the
+    first flow it owns stages in. Kept as it is when it has both."""
+    depts = doc["org"]["departments"]
+    di = _index(depts, a.key, "department")
+    dept = depts[di]
+    owned = [
+        (f["key"], [s["key"] for s in flat_stages(doc, f) if s.get("department") == a.key])
+        for f in doc["flows"]
+    ]
+    flow, stages = next(((f, st) for f, st in owned if st), (None, []))
+    if flow is None:
+        raise UnprocessableContent(f"Department '{a.key}' owns no stage: its page has no cases")
+    apps = doc.get("apps", {})
+    own = [p["key"] for p in apps.get("pages", []) if p.get("department") == a.key]
+    patch: Patch = []
+    if not own:
+        tiles = [{"kind": "in_stage", "stage": st} for st in stages[:3]]
+        tiles.append({"kind": "awaiting_me"})
+        if len(tiles) < 3:
+            tiles.append({"kind": "overdue"})
+        page = {
+            "key": _free_key(doc, a.key, f"{_slug(a.key)}_page", "department"),
+            "layout": "standard",
+            "department": a.key,
+            "regions": {
+                "hero": [{"block": "kpi_strip", "props": {"flow": flow, "tiles": tiles}}],
+                "main": [
+                    {"block": "task_inbox", "props": {"scope": "team"}},
+                    {"block": "case_table", "props": {"flow": flow, "stages": stages}},
+                ],
+                "aside": [{"block": "stage_pipeline", "props": {"flow": flow}}],
+            },
+        }
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+        own = [page["key"]]
+    if not {n["page"] for n in apps.get("nav", [])} & set(own):
+        item = {"page": own[0], "label": dept["name"], "visible_to": [a.key]}
+        patch.append({"op": "add", "path": "/apps/nav/-", "value": item})
+    return patch
+
+
 # --- reads ---------------------------------------------------------------------------------------
 
 
@@ -3579,8 +3748,9 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         ctx,
         author,
         "import_fragment",
-        lambda doc: (
-            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch
+        lambda doc: with_object_views(  # #351: a flow comes with its pages
+            doc,
+            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch,
         ),
         summary,
         draft_sha256=a.draft_sha256,
@@ -4375,10 +4545,26 @@ TOOLS: dict[str, Tool] = {
         " with add_stage.",
         NewFlow,
         edit=add_flow,
-        summary=lambda a: (
-            f'Added flow: {a.name}. Add its case page: set_page with layout "case"'
-            f' and flow "{a.key}"'
-        ),
+        summary=lambda a: f"Added flow: {a.name}, with its list page, menu item and case page",
+        strict=False,
+    ),
+    "add_object_views": Tool(
+        "Give a flow what it lacks of its pages (add_flow and import_fragment already do): the"
+        " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
+        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. Pages it has"
+        " stay as they are; adjust them with set_page and place_block.",
+        FlowRef,
+        edit=add_object_views,
+        summary=lambda a: f"Pages for flow {a.flow}",
+        strict=False,
+    ),
+    "add_department_page": Tool(
+        "Give a department that owns stages its page and menu item, if it lacks them: a"
+        " kpi_strip of its stages, the team's task_inbox and a case_table of its stages, and the"
+        " stage_pipeline; the menu item is visible to the department.",
+        DepartmentRef,
+        edit=add_department_page,
+        summary=lambda a: f"Department page for {a.key}",
         strict=False,
     ),
     "update_flow": Tool(
