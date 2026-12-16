@@ -1677,7 +1677,8 @@ export interface paths {
          * Accept Invite
          * @description An invited person (S2-23) sets their password and is signed in. The token
          *     (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-         *     the transaction, so if it fails the invite still works.
+         *     the transaction, so if it fails the invite still works. Until the client is live (#358) no
+         *     invite is accepted (403), not even one made before it.
          */
         post: operations["accept_invite_auth_invite_accept_post"];
         delete?: never;
@@ -2913,6 +2914,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Rehearsal Password
+         * @description The password every rehearsal user (#358) signs in with, for the owner only.
+         */
+        get: operations["get_rehearsal_password_owner_clients__client_id__rehearsal_password_get"];
+        put?: never;
+        /**
+         * New Rehearsal Password
+         * @description A new test password: sealed into the registry row, then every rehearsal user's password is
+         *     re-hashed to it, so the old one stops working. Only before the client is live (409).
+         */
+        post: operations["new_rehearsal_password_owner_clients__client_id__rehearsal_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/resume": {
         parameters: {
             query?: never;
@@ -4050,6 +4076,11 @@ export interface components {
             /** Slug */
             slug: string;
             /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "rehearsal" | "releasing" | "live";
+            /**
              * Status
              * @enum {string}
              */
@@ -4097,6 +4128,11 @@ export interface components {
             name: string;
             /** Slug */
             slug: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "rehearsal" | "releasing" | "live";
             /**
              * Status
              * @enum {string}
@@ -5170,16 +5206,14 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /**
-             * Invite Expires At
-             * Format: date-time
-             */
-            invite_expires_at: string;
+            /** Invite Expires At */
+            invite_expires_at: string | null;
             /**
              * Invite Path
-             * @description `/invite/<token>` on the client app. It works once; inviting again kills it.
+             * @description `/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
+             *     rehearsal user (#358), who signs in with the client's test password at once.
              */
-            invite_path: string;
+            invite_path: string | null;
             /** Is Client Admin */
             is_client_admin: boolean;
             /** Memberships */
@@ -5191,6 +5225,12 @@ export interface components {
             moved_in?: number | null;
             /** Name */
             name: string;
+            /**
+             * Rehearsal
+             * @description #358: added while the client was a rehearsal: signs in with its test password.
+             * @default false
+             */
+            rehearsal: boolean;
             /**
              * Reports To
              * @description Issue 256: their reporting manager, or null.
@@ -6125,6 +6165,11 @@ export interface components {
             key: string;
             /** Name */
             name: string;
+        };
+        /** RehearsalPasswordOut */
+        RehearsalPasswordOut: {
+            /** Password */
+            password: string | null;
         };
         /** RejectIn */
         RejectIn: {
@@ -7178,6 +7223,12 @@ export interface components {
             moved_in?: number | null;
             /** Name */
             name: string;
+            /**
+             * Rehearsal
+             * @description #358: added while the client was a rehearsal: signs in with its test password.
+             * @default false
+             */
+            rehearsal: boolean;
             /**
              * Reports To
              * @description Issue 256: their reporting manager, or null.
@@ -12297,6 +12348,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_rehearsal_password_owner_clients__client_id__rehearsal_password_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalPasswordOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    new_rehearsal_password_owner_clients__client_id__rehearsal_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalPasswordOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

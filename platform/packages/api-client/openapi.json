@@ -2105,6 +2105,15 @@
             "title": "Slug",
             "type": "string"
           },
+          "stage": {
+            "enum": [
+              "rehearsal",
+              "releasing",
+              "live"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "new",
@@ -2141,6 +2150,7 @@
           "workspace_code",
           "template_key",
           "status",
+          "stage",
           "created_at",
           "last_release",
           "steps",
@@ -2243,6 +2253,15 @@
             "title": "Slug",
             "type": "string"
           },
+          "stage": {
+            "enum": [
+              "rehearsal",
+              "releasing",
+              "live"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "new",
@@ -2272,6 +2291,7 @@
           "workspace_code",
           "template_key",
           "status",
+          "stage",
           "created_at",
           "last_release"
         ],
@@ -5063,14 +5083,28 @@
             "type": "string"
           },
           "invite_expires_at": {
-            "format": "date-time",
-            "title": "Invite Expires At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Expires At"
           },
           "invite_path": {
-            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it.",
-            "title": "Invite Path",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a\nrehearsal user (#358), who signs in with the client's test password at once.",
+            "title": "Invite Path"
           },
           "is_client_admin": {
             "title": "Is Client Admin",
@@ -5098,6 +5132,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "rehearsal": {
+            "default": false,
+            "description": "#358: added while the client was a rehearsal: signs in with its test password.",
+            "title": "Rehearsal",
+            "type": "boolean"
           },
           "reports_to": {
             "anyOf": [
@@ -7270,6 +7310,26 @@
           "name"
         ],
         "title": "Region",
+        "type": "object"
+      },
+      "RehearsalPasswordOut": {
+        "properties": {
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "RehearsalPasswordOut",
         "type": "object"
       },
       "RejectIn": {
@@ -9770,6 +9830,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "rehearsal": {
+            "default": false,
+            "description": "#358: added while the client was a rehearsal: signs in with its test password.",
+            "title": "Rehearsal",
+            "type": "boolean"
           },
           "reports_to": {
             "anyOf": [
@@ -14530,7 +14596,7 @@
     },
     "/auth/invite/accept": {
       "post": {
-        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works.",
+        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (#358) no\ninvite is accepted (403), not even one made before it.",
         "operationId": "accept_invite_auth_invite_accept_post",
         "requestBody": {
           "content": {
@@ -17938,6 +18004,92 @@
           }
         },
         "summary": "Publish Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/password": {
+      "get": {
+        "description": "The password every rehearsal user (#358) signs in with, for the owner only.",
+        "operationId": "get_rehearsal_password_owner_clients__client_id__rehearsal_password_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalPasswordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Rehearsal Password",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "A new test password: sealed into the registry row, then every rehearsal user's password is\nre-hashed to it, so the old one stops working. Only before the client is live (409).",
+        "operationId": "new_rehearsal_password_owner_clients__client_id__rehearsal_password_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalPasswordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "New Rehearsal Password",
         "tags": [
           "owner"
         ]

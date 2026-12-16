@@ -79,6 +79,7 @@ def make(rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch) -> Any:
             workspace_code="PILOT-1",
             template_key="qsr",
             status=conn.row["status"],
+            stage="live",
             created_at=AT,
             last_release=None,
             steps=steps,

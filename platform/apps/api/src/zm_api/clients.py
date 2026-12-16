@@ -41,7 +41,7 @@ from zm_api.errors import (
     ServiceUnavailable,
     UnprocessableContent,
 )
-from zm_api.registry import Client
+from zm_api.registry import Client, Stage
 from zm_schema import validate
 from zm_schema.models import Id
 
@@ -131,6 +131,8 @@ class ClientOut(BaseModel):
     workspace_code: str
     template_key: str
     status: ClientStatus
+    stage: Stage
+    """#358: `rehearsal` until released: its people are test users and nobody gets an invite."""
     created_at: datetime
     last_release: int | None
     """The newest release's version; null before the first publish."""
@@ -249,7 +251,7 @@ def engine_history(row: Any) -> EngineHistory:
 
 
 _CLIENTS = (
-    "select id, slug, name, workspace_code, template_key, status, created_at,"
+    "select id, slug, name, workspace_code, template_key, status, stage, created_at,"
     " (select max(version) from platform.releases r where r.client_id = c.id) as last_release"
     " from platform.clients c"
 )

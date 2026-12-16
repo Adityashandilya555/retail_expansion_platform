@@ -100,6 +100,7 @@ function detail(over: Partial<ClientDetail> = {}): ClientDetail {
     slug: "matrix-retail",
     name: "Matrix Retail",
     workspace_code: "MATRIX-RETAIL-7Q2K",
+    stage: "live",
     template_key: "matrix-retail",
     status: "provisioning",
     created_at: AT,
@@ -759,6 +760,24 @@ test("a look the API refuses stays unsaved and says why", async () => {
   expect(await screen.findByText("The change would make the draft invalid")).toBeDefined();
   expect(checkedPreset()).toEqual(["Quartz"]);
 }, LOOK_TIMEOUT);
+
+// --- a rehearsal (#358) -----------------------------------------------------------------------
+
+test("a rehearsal client shows its banner and test password instead of the client admin invite", async () => {
+  let password: string | null = null;
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone) })),
+    [`GET /owner/clients/${ID}/rehearsal/password`]: () => json({ password }),
+    [`POST /owner/clients/${ID}/rehearsal/password`]: () => json({ password: (password = "new-test-pw") }),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  expect(await screen.findByText(/Everyone added here is a test user/)).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Invite client admin" })).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "Set a password" }));
+  expect(await screen.findByText("new-test-pw")).toBeDefined();
+  expect(screen.getByRole("button", { name: "New password" })).toBeDefined();
+});
 
 // --- the client admin's invite (#169) ---------------------------------------------------------
 

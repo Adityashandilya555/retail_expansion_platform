@@ -50,6 +50,13 @@ export const CLIENT_STATUS: Record<ClientOut["status"], [StatusTone, string]> = 
   revoked: ["warning", "Revoked"],
   deleting: ["closed", "Deleting"],
 };
+/** #358: shown only before the client is live. */
+export const CLIENT_STAGE: Record<ClientOut["stage"], [StatusTone, string]> = {
+  rehearsal: ["open", "Rehearsal"],
+  releasing: ["warning", "Releasing"],
+  live: ["done", "Live"],
+};
+
 const STEP_STATUS: Record<StepOut["status"], [StatusTone, string]> = {
   pending: ["queued", "Pending"],
   running: ["open", "Running"],
@@ -84,7 +91,16 @@ export function ClientsList() {
         columns={[
           { key: "name", header: "Name", sortValue: (c) => c.name },
           { key: "workspace_code", header: "Workspace code", render: (c) => <Code>{c.workspace_code}</Code> },
-          { key: "status", header: "Status", render: (c) => <Status of={CLIENT_STATUS} status={c.status} /> },
+          {
+            key: "status",
+            header: "Status",
+            render: (c) => (
+              <Group gap="xs" wrap="nowrap">
+                <Status of={CLIENT_STATUS} status={c.status} />
+                {c.stage !== "live" && <Status of={CLIENT_STAGE} status={c.stage} />}
+              </Group>
+            ),
+          },
           { key: "last_release", header: "Last release", render: (c) => (c.last_release ? `v${c.last_release}` : "—") },
         ]}
       />
@@ -356,7 +372,8 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
     }
   }
 
-  if (sent) {
+  // a live client's invite always has a link (#358: a rehearsal's is refused before this)
+  if (sent?.invite_path && sent.invite_expires_at) {
     return (
       <Stack>
         <InviteLink url={onWeb(sent.invite_path)} expiresAt={sent.invite_expires_at} />
@@ -378,6 +395,49 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
         </Group>
       </Stack>
     </form>
+  );
+}
+
+/** #358: the one password every rehearsal user signs in with; a new one replaces it for all of them. */
+function TestPassword({ clientId }: { clientId: string }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { client_id: clientId } } };
+  const key = ["rehearsal-password", clientId];
+  const current = useQuery({ queryKey: key, queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/password", path)), gcTime: 0 });
+  const [pending, setPending] = useState(false);
+
+  async function renew() {
+    setPending(true);
+    try {
+      queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/password", path)));
+    } catch (e) {
+      notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't make a new test password.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const password = current.data?.password;
+  return (
+    <Stack gap="sm">
+      <Group justify="space-between">
+        <Title order={2} size="h3">
+          Test password
+        </Title>
+        <Button variant="default" loading={pending} onClick={() => void renew()}>
+          {password ? "New password" : "Set a password"}
+        </Button>
+      </Group>
+      <Text size="sm">
+        {password ? (
+          <>
+            Every test user signs in with <Code>{password}</Code>. A new password replaces it for all of them.
+          </>
+        ) : (
+          "Set one before adding people: each test user signs in with it."
+        )}
+      </Text>
+    </Stack>
   );
 }
 
@@ -485,6 +545,15 @@ export function ClientPage() {
             <Text size="sm">Last updated {new Date(client.dataUpdatedAt).toLocaleTimeString()}.</Text>
           </Notice>
         )}
+        {c.stage !== "live" && (
+          <Notice tone="warning" title={c.stage === "rehearsal" ? "Rehearsal" : "Releasing"}>
+            <Text size="sm">
+              {c.stage === "rehearsal"
+                ? "Everyone added here is a test user who signs in with the test password. Nobody gets an invite until the client is released."
+                : "The client is being released: the worker leaves it alone until it is live."}
+            </Text>
+          </Notice>
+        )}
         <Tabs.Panel value="overview">
           <Stack gap="xl">
             <Stack gap="sm">
@@ -579,7 +648,7 @@ export function ClientPage() {
             {/* broadcast steps of the live release (issue 248): sent to many running cases */}
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
-            {c.status === "ready" && <ClientAdmin clientId={id} />}
+            {c.status === "ready" && (c.stage === "live" ? <ClientAdmin clientId={id} /> : <TestPassword clientId={id} />)}
 
             <Lifecycle client={c} />
           </Stack>
