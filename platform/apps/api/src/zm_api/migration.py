@@ -57,7 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import cases, corrections, recheck, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import Conflict, NotFound, UnprocessableContent
+from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
@@ -730,12 +730,15 @@ class Move:
     `move_running` (issue 333)."""
     skipped: dict[str, list[Skipped]] = field(default_factory=dict)
     """Case code → the steps of `to_version` it never reaches (issue 333), as the move started."""
+    rechecks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Case code → its changed decisions as the owner settled them (#367, `settled`)."""
 
 
 _MOVE_COLUMNS = (
     "id, from_version, to_version, case_ids, batches, status, moved, started_at, finished_at,"
-    " started_by, skipped"
+    " started_by, skipped, rechecks"
 )
+Choice = Literal["keep", "reopen"]
 
 
 def _move(row: Mapping[str, Any]) -> Move:
@@ -754,7 +757,49 @@ def _move(row: Mapping[str, Any]) -> Move:
             code: [Skipped(**s) for s in steps]
             for code, steps in (row.get("skipped") or {}).items()
         },
+        rechecks=row.get("rechecks") or {},
     )
+
+
+def settled(
+    workflow: Mapping[str, Any], running: Iterable[Running], settle: Mapping[str, Choice]
+) -> dict[str, dict[str, Any]]:
+    """`app.case_migrations.rechecks` (#367): per case with changed decisions, the owner's choice
+    and the stage "Reopen the stage" reopens: the earliest stage a changed rule is in (in a
+    sub-flow: its use, as a repair reaches it)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in running:
+        if not r.rechecks:
+            continue
+        flow = tasks._flow(workflow, r.flow) or {"stages": []}
+        ruled = {x.stage for x in r.rechecks}
+        first = next(
+            (s for s in tasks.flat_flow(workflow, flow)["stages"] if s["key"] in ruled), {}
+        )
+        out[r.code] = {
+            "choice": settle[r.code],
+            "stage": first.get("via") or first.get("key") or r.rechecks[0].stage,
+            "stage_name": first.get("via_name") or first.get("name") or r.rechecks[0].stage,
+            "rechecks": [x.__dict__ for x in r.rechecks],
+            "outcome": None,
+        }
+    return out
+
+
+async def reopen_stage(ctx: ClientContext, by: UUID, code: str, stage: str, reason: str) -> str:
+    """#367 "Reopen the stage" once the case moved: a repair `move` back to the stage (the stage
+    it is in starts again at its first step), or `reopen` at it once the case closed. What
+    happened, for the owner."""
+    for action in ("move", "reopen"):
+        body = repair.RepairIn(action=action, stage=stage, reason=reason)
+        try:
+            await repair.repair(ctx, by, "owner", code, body)
+            return "Reopened"
+        except ApiError as e:
+            if action == "move" and (e.detail or "").startswith("Only an open case"):
+                continue
+            return f"Not reopened: {e.detail or e}"
+    return "Not reopened"
 
 
 def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, Any]]]:
@@ -770,13 +815,17 @@ async def start(
     by: UUID | None,
     *,
     to_version: int | None = None,
+    choices: Mapping[str, Choice] | None = None,
 ) -> Move:
     """Move `codes` (cases of `from_version`) to the active release: each must still move
     cleanly (409 otherwise, naming why), and no other move may be running (409). `by` is the
     owner who confirmed it, or None for the worker's move on publish (`auto_move`), which names
     the release it moves to (`to_version`): 409 unless that release is still the active one and
-    still chosen to move running sites."""
+    still chosen to move running sites. A case with changed decisions (issue 366) moves only once
+    `choices` holds the owner's choice for it (#367): keep what was decided, or reopen the stage
+    once the move finished (`refresh`)."""
     codes = sorted(set(codes))
+    choices = choices or {}
     if not codes:
         raise Conflict("Pick at least one case to move")
     slug = ctx.client.slug
@@ -815,6 +864,9 @@ async def start(
         stuck = [f"{r.code}: {'; '.join(r.problems)}" for r in running.values() if not r.moves]
         if stuck:
             raise Conflict("These cases can't move: " + " | ".join(stuck))
+        unsettled = [c for c, r in running.items() if r.rechecks and c not in choices]
+        if unsettled:
+            raise Conflict("Settle the changed decisions first: " + ", ".join(unsettled))
         async with ctx.db.connect() as conn:
             old = await _release(conn, from_version)
             new = await _release(conn, found.to_version)
@@ -856,8 +908,8 @@ async def start(
                     await lock.execute(
                         text(
                             "insert into app.case_migrations (from_version, to_version, case_ids,"
-                            " batches, started_by, skipped) values (:f, :t, :ids,"
-                            " cast(:b as jsonb), :by, cast(:s as jsonb))"
+                            " batches, started_by, skipped, rechecks) values (:f, :t, :ids,"
+                            " cast(:b as jsonb), :by, cast(:s as jsonb), cast(:r as jsonb))"
                             f" returning {_MOVE_COLUMNS}"
                         ),
                         {
@@ -867,6 +919,7 @@ async def start(
                             "b": json.dumps([b.__dict__ for b in batches]),
                             "by": by,
                             "s": json.dumps(skipped_of(running.values())),
+                            "r": json.dumps(settled(new.workflow, running.values(), choices)),
                         },
                     )
                 )
@@ -1057,7 +1110,24 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         )
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
-    return _move(row)
+    done = _move(row)
+    # #367: the cases moved with "Reopen the stage", once, by the read that finished the move
+    # ponytail: a crash between the update above and these repairs leaves them undone (outcome
+    # null); the owner reopens by hand. A queue of its own if that ever happens
+    reopen = [c for c, s in done.rechecks.items() if s.get("choice") == "reopen" and c in codes]
+    if reopen and done.started_by is not None:
+        for code in reopen:
+            entry = done.rechecks[code]
+            reason = f"Changed decision settled on the move to v{done.to_version}: reopen"
+            entry["outcome"] = await reopen_stage(
+                ctx, done.started_by, code, entry["stage"], reason
+            )
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("update app.case_migrations set rechecks = cast(:r as jsonb) where id = :id"),
+                {"r": json.dumps(done.rechecks), "id": move.id},
+            )
+    return done
 
 
 async def _get(ctx: ClientContext, move_id: UUID) -> Move:
@@ -1172,10 +1242,29 @@ class MigrationImpactOut(BaseModel):
 
 
 class MoveIn(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
     from_version: int = Field(ge=1)
     codes: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
         min_length=1, max_length=500
     )
+    settle: dict[Annotated[str, Field(max_length=100)], Choice] = {}
+    """Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
+    `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise)."""
+
+
+class SettledOut(BaseModel):
+    """A case's changed decisions as the owner settled them on the move (issue 367)."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    choice: Choice
+    stage: str
+    """The stage `reopen` reopens."""
+    stage_name: str
+    rechecks: list[RecheckOut]
+    outcome: str | None = None
+    """`reopen`: "Reopened", or why not, once the move finished; null before, and for `keep`."""
 
 
 class BatchOut(BaseModel):
@@ -1207,6 +1296,9 @@ class MoveOut(BaseModel):
     skipped: dict[str, list[SkippedStepOut]] = {}
     """Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
     skip any."""
+    rechecks: dict[str, SettledOut] = {}
+    """Case code → its changed decisions and the owner's choice (issue 367); only the cases with
+    any."""
 
 
 def _impact_out(found: Impact) -> MigrationImpactOut:
@@ -1241,6 +1333,7 @@ def _move_out(move: Move) -> MoveOut:
             **move.__dict__,
             "batches": [BatchOut(**b.__dict__) for b in move.batches],
             "skipped": {code: _skipped_out(found) for code, found in move.skipped.items()},
+            "rechecks": {code: SettledOut(**s) for code, s in move.rechecks.items()},
         }
     )
 
@@ -1261,8 +1354,10 @@ async def get_impact(
 @routes.post(MIGRATION, status_code=201)
 async def post_move(client_id: UUID, body: MoveIn, ctx: OwnedClient, owner: OwnerCtx) -> MoveOut:
     """Move the cases to the active release (a person confirms, never the agent): 409 when one
-    can't move any more or another move is running."""
-    return _move_out(await start(ctx, body.from_version, body.codes, owner.owner_id))
+    can't move any more, has changed decisions not settled, or another move is running."""
+    return _move_out(
+        await start(ctx, body.from_version, body.codes, owner.owner_id, choices=body.settle)
+    )
 
 
 @routes.get(MIGRATION + "/moves")

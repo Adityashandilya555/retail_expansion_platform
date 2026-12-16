@@ -5,7 +5,10 @@ process instance modification (`POST /process-instance/{id}/modification`) and r
 (`POST /process-definition/{id}/restart`), on the release the case runs. Neither skips listeners
 or IO mappings. The stages are `call_<stage>` call activities of the main process:
 
-- **move** cancels the running stages (all, or `branches`) and starts the target stage;
+- **move** cancels the running stages (all, or `branches`) and starts the target stage; to a
+  stage running now (#367) it modifies that stage's own process instead: back to its start, its
+  open steps cancelled, in one request (a lone cancel would end the stage and the case goes on),
+  and its call activity never restarted (that would leave two of its process);
 - **skip** cancels a running stage and continues after it;
 - **reopen** restarts a closed case's main process (a new instance with the same business key
   and last variables) at the stage, with the parallel branches the close cancelled.
@@ -235,6 +238,8 @@ async def plan(
     running, waiting = _running(tree), _waiting(tree)
     on = {k for _, k in running}
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+    if action == "move" and stage in on:
+        return await _plan_restart(ctx, case, stage, branches, on, open_tasks, workflow)
     if action == "skip":
         if stage not in on:
             raise Conflict("That stage isn't running, so it can't be skipped")
@@ -305,6 +310,50 @@ async def plan(
             for t in ts
         ],
         starts,
+        notes,
+    )
+
+
+async def _plan_restart(
+    ctx: ClientContext,
+    case: tasks.Case,
+    stage: str,
+    branches: list[str] | None,
+    on: set[str],
+    open_tasks: list[Json],
+    workflow: Mapping[str, Any],
+) -> Plan:
+    """#367: a move to a stage that runs is one modification of the stage's own process: start
+    before its start event, cancel what runs in it. The case's other stages keep running."""
+    if branches is not None and set(branches) - {stage}:
+        raise Conflict("That stage is running: it starts again on its own; move the others apart")
+    entry = next((s for s in _entries(workflow, case.flow) if s["key"] == stage), {})
+    ends = f"__sub__{entry['use']}" if "use" in entry else f"__{stage}"
+    children = await ctx.operaton.find_instances({"superProcessInstance": case.process_instance_id})
+    child = next((c for c in children if str(c.get("definitionKey", "")).endswith(ends)), None)
+    if child is None:
+        raise Conflict("That stage's process isn't running; look again")
+    tree = await ctx.operaton.activity_instances(child["id"])
+    waiting = _waiting({"childTransitionInstances": tree.get("childTransitionInstances", [])})
+    now = [*tree.get("childActivityInstances", []), *tree.get("childTransitionInstances", [])]
+    mine = []
+    for t in open_tasks:
+        found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
+        if (found_in.get("via") or found_in.get("key")) == stage:  # as `plan` reads them
+            mine.append(t)
+    notes = ["The other running stages keep running"] if on - {stage} else []
+    return Plan(
+        "move",
+        stage,
+        child["id"],
+        None,
+        [
+            {"type": "startBeforeActivity", "activityId": "start"},  # first: it keeps it alive
+            *[_cancel(str(a["id"]), waiting) for a in now],
+        ],
+        [],
+        [CancelOut(task_id=t["id"], name=t["name"], stage=stage) for t in mine],
+        [stage],
         notes,
     )
 

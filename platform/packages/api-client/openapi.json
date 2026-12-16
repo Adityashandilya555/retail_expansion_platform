@@ -5771,6 +5771,22 @@
             "minimum": 1.0,
             "title": "From Version",
             "type": "integer"
+          },
+          "settle": {
+            "additionalProperties": {
+              "enum": [
+                "keep",
+                "reopen"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "description": "Issue 367: case code \u2192 what to do with its changed decisions: `keep` what was decided, or\n`reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise).",
+            "propertyNames": {
+              "maxLength": 100
+            },
+            "title": "Settle",
+            "type": "object"
           }
         },
         "required": [
@@ -5825,6 +5841,15 @@
             ],
             "description": "How many cases run on `to_version` now; null while running.",
             "title": "Moved"
+          },
+          "rechecks": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettledOut"
+            },
+            "default": {},
+            "description": "Case code \u2192 its changed decisions and the owner's choice (issue 367); only the cases with\nany.",
+            "title": "Rechecks",
+            "type": "object"
           },
           "skipped": {
             "additionalProperties": {
@@ -8290,6 +8315,55 @@
           "required"
         ],
         "title": "SetRequired",
+        "type": "object"
+      },
+      "SettledOut": {
+        "description": "A case's changed decisions as the owner settled them on the move (issue 367).",
+        "properties": {
+          "choice": {
+            "enum": [
+              "keep",
+              "reopen"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`reopen`: \"Reopened\", or why not, once the move finished; null before, and for `keep`.",
+            "title": "Outcome"
+          },
+          "rechecks": {
+            "items": {
+              "$ref": "#/components/schemas/RecheckOut"
+            },
+            "title": "Rechecks",
+            "type": "array"
+          },
+          "stage": {
+            "description": "The stage `reopen` reopens.",
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_name": {
+            "title": "Stage Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choice",
+          "stage",
+          "stage_name",
+          "rechecks"
+        ],
+        "title": "SettledOut",
         "type": "object"
       },
       "SheetIn": {
@@ -17684,7 +17758,7 @@
         ]
       },
       "post": {
-        "description": "Move the cases to the active release (a person confirms, never the agent): 409 when one\ncan't move any more or another move is running.",
+        "description": "Move the cases to the active release (a person confirms, never the agent): 409 when one\ncan't move any more, has changed decisions not settled, or another move is running.",
         "operationId": "post_move_owner_clients__client_id__migration_post",
         "parameters": [
           {

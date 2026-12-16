@@ -2,8 +2,10 @@
 // active release. Nothing moves until the owner confirms; Operaton runs the move in batches, and this polls the move
 // until it finished (reading it records the cases that moved). A release published with "Move running sites" has the
 // worker move them instead (issue 333): such a move has no owner ("Moved automatically on publish"). A moved site never
-// runs the new steps before the point it was at; they are listed per site with a "Reopen stage" repair.
-import { Button, Checkbox, Group, Menu, Modal, Stack, Text, TextInput, Title } from "@mantine/core";
+// runs the new steps before the point it was at; they are listed per site with a "Reopen stage" repair, those its own
+// rule would skip anyway only on request (#367). A changed rule a site passed that would decide otherwise now (issue
+// 366) is settled per site before it moves: keep what was decided, or reopen the stage once it moved.
+import { Button, Checkbox, Group, Menu, Modal, Radio, Stack, Switch, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, Notice, notifyError, notifyInfo, RepairDialog, StatusPill } from "@zm/ui";
@@ -14,6 +16,27 @@ type RunningOut = components["schemas"]["RunningOut"];
 type FromReleaseOut = components["schemas"]["FromReleaseOut"];
 type MoveOut = components["schemas"]["MoveOut"];
 type SkippedStepOut = components["schemas"]["SkippedStepOut"];
+type RecheckOut = components["schemas"]["RecheckOut"];
+type Choice = "keep" | "reopen";
+
+const CHANGED: Record<RecheckOut["kind"], string> = {
+  decision: "Decision changed",
+  route: "Route changed",
+  skip_if: "Step rule changed",
+  run_if: "Stage rule changed",
+  approval: "Approval rule changed",
+  rule_table: "Rule table changed",
+};
+
+/** A changed rule a site passed (issue 366), as the owner reads it. */
+export function changedLine(r: RecheckOut): string {
+  return `${CHANGED[r.kind]}: was ${r.was}, now ${r.now}`;
+}
+
+/** The skipped steps shown: by default only those that would run for the site (#367). */
+export function shownSteps(steps: SkippedStepOut[], all: boolean): SkippedStepOut[] {
+  return all ? steps : steps.filter((s) => s.would_run !== false); // an older API sends none: it runs
+}
 
 /** One line for a move, as the owner reads it. */
 export function moveLine(m: MoveOut): string {
@@ -218,10 +241,10 @@ function ReopenStage({ clientId, code, stage, stageName }: { clientId: string; c
 
 /** The recent moves' sites that skipped new steps, each stage with "Reopen stage" (issue 333). Nothing reopens on its
  * own. */
-function SkippedSteps({ clientId, moves }: { clientId: string; moves: MoveOut[] }) {
+function SkippedSteps({ clientId, moves, all }: { clientId: string; moves: MoveOut[]; all: boolean }) {
   const sites = moves
     .filter((m) => m.status !== "running")
-    .flatMap((m) => Object.entries(m.skipped ?? {}).map(([code, steps]) => ({ code, to: m.to_version, stages: byStage(steps) })))
+    .flatMap((m) => Object.entries(m.skipped ?? {}).map(([code, steps]) => ({ code, to: m.to_version, stages: byStage(shownSteps(steps, all)) })))
     .filter((s) => s.stages.length > 0);
   if (sites.length === 0) return null;
   return (
@@ -252,14 +275,17 @@ function SkippedSteps({ clientId, moves }: { clientId: string; moves: MoveOut[] 
   );
 }
 
-function FromRelease({ clientId, group, to, busy }: { clientId: string; group: FromReleaseOut; to: number; busy: boolean }) {
+function FromRelease({ clientId, group, to, busy, all: allSteps }: { clientId: string; group: FromReleaseOut; to: number; busy: boolean; all: boolean }) {
   const queries = useQueryClient();
   const movable = group.cases.filter((c) => c.moves).map((c) => c.code);
+  const rechecked = group.cases.filter((c) => (c.rechecks ?? []).length > 0).map((c) => c.code);
   const [picked, setPicked] = useState<string[]>([]);
+  const [settle, setSettle] = useState<Record<string, Choice>>({});
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const chosen = picked.filter((code) => movable.includes(code)); // a refetch may have dropped one
   const all = movable.length > 0 && chosen.length === movable.length;
+  const unsettled = chosen.filter((code) => rechecked.includes(code) && !settle[code]);
 
   function toggle(code: string, on: boolean) {
     setPicked((now) => (on ? [...now.filter((c) => c !== code), code] : now.filter((c) => c !== code)));
@@ -271,11 +297,12 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
       await must(
         api.POST("/owner/clients/{client_id}/migration", {
           params: { path: { client_id: clientId } },
-          body: { from_version: group.version, codes: chosen },
+          body: { from_version: group.version, codes: chosen, settle: Object.fromEntries(chosen.flatMap((c) => (settle[c] ? [[c, settle[c]]] : []))) },
         }),
       );
       setConfirming(false);
       setPicked([]);
+      setSettle({});
       notifyInfo("Moving", `${chosen.length} ${chosen.length === 1 ? "site is" : "sites are"} moving to v${to}.`);
       await queries.invalidateQueries({ queryKey: ["moves", clientId] });
     } catch (e) {
@@ -293,10 +320,18 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
         <Title order={3} size="h4">
           On v{group.version}
         </Title>
-        <Button disabled={busy || chosen.length === 0} onClick={() => setConfirming(true)}>
-          Move {chosen.length || ""} to v{to}
-        </Button>
+        <Group gap="xs">
+          {rechecked.length > 0 && (
+            <Button variant="default" disabled={busy} onClick={() => setSettle(Object.fromEntries(rechecked.map((c) => [c, "keep" as const])))}>
+              Keep all
+            </Button>
+          )}
+          <Button disabled={busy || chosen.length === 0 || unsettled.length > 0} onClick={() => setConfirming(true)}>
+            Move {chosen.length || ""} to v{to}
+          </Button>
+        </Group>
       </Group>
+      {unsettled.length > 0 && <Text size="sm">{`Settle the changed decisions first: ${unsettled.join(", ")}`}</Text>}
       <DataTable<RunningOut>
         caption={`Running sites on v${group.version}`}
         rows={group.cases}
@@ -329,8 +364,21 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
                     {line}
                   </Text>
                 ))}
-                {(c.skipped ?? []).length > 0 && (
-                  <Text size="xs">{`Skips ${byStage(c.skipped ?? []).map((g) => g.line).join(", ")}: they don't run once it moves`}</Text>
+                {shownSteps(c.skipped ?? [], allSteps).length > 0 && (
+                  <Text size="xs">{`Skips ${byStage(shownSteps(c.skipped ?? [], allSteps)).map((g) => g.line).join(", ")}: they don't run once it moves`}</Text>
+                )}
+                {(c.rechecks ?? []).length > 0 && (
+                  <Radio.Group
+                    label={(c.rechecks ?? []).map(changedLine).join("; ")}
+                    aria-label={`Changed decisions of ${c.code}`}
+                    value={settle[c.code] ?? null}
+                    onChange={(v) => setSettle((now) => ({ ...now, [c.code]: v as Choice }))}
+                  >
+                    <Group gap="sm" mt={4}>
+                      <Radio value="keep" label="Keep" disabled={busy} />
+                      <Radio value="reopen" label="Reopen the stage" disabled={busy} />
+                    </Group>
+                  </Radio.Group>
                 )}
               </Stack>
             ),
@@ -354,6 +402,11 @@ function FromRelease({ clientId, group, to, busy }: { clientId: string; group: F
             the step {chosen.length === 1 ? "it is" : "they are"} on. Open steps keep their assignees. This can't be undone;
             to go back, publish the old configuration again.
           </Text>
+          {chosen
+            .filter((c) => settle[c] === "reopen")
+            .map((c) => (
+              <Text key={c} size="sm">{`${c}: the stage with the changed decision starts again once it moved.`}</Text>
+            ))}
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setConfirming(false)}>
               Cancel
@@ -400,6 +453,9 @@ export function RunningSites({ clientId }: { clientId: string }) {
     queryFn: () => must(api.GET("/owner/clients/{client_id}/migration", path)),
   });
   const latest = moves.data?.[0];
+  const [allSkipped, setAllSkipped] = useState(false);
+  const byRule = [...(moves.data ?? []).flatMap((m) => Object.values(m.skipped ?? {}).flat()), ...(impact.data?.releases ?? []).flatMap((g) => g.cases.flatMap((c) => c.skipped ?? []))].some((s) => s.would_run === false);
+  const settled = Object.entries(latest?.rechecks ?? {});
 
   return (
     <Stack gap="sm">
@@ -434,7 +490,17 @@ export function RunningSites({ clientId }: { clientId: string }) {
             )}
           </Group>
         ))}
-      {moves.data && <SkippedSteps clientId={clientId} moves={moves.data} />}
+      {latest && settled.length > 0 && (
+        <Stack component="ul" gap={2} m={0} p={0} style={{ listStyle: "none" }} aria-label="Changed decisions settled">
+          {settled.map(([code, s]) => (
+            <Text component="li" key={code} size="sm">
+              {`${code}: ${s.choice === "keep" ? `kept (${s.rechecks.map(changedLine).join("; ")})` : (s.outcome ?? `${s.stage_name} starts again once it moved`)}`}
+            </Text>
+          ))}
+        </Stack>
+      )}
+      {byRule && <Switch label="Show steps skipped by their rule" checked={allSkipped} onChange={(e) => setAllSkipped(e.currentTarget.checked)} />}
+      {moves.data && <SkippedSteps clientId={clientId} moves={moves.data} all={allSkipped} />}
       {impact.isError && (
         <Notice tone="error" title="Couldn't check the running sites">
           <Text size="sm">{impact.error.message}</Text>
@@ -447,7 +513,7 @@ export function RunningSites({ clientId }: { clientId: string }) {
           <Stack component="ul" gap="lg" m={0} p={0} style={{ listStyle: "none" }}>
             {impact.data.releases.map((group) => (
               <li key={group.version}>
-                <FromRelease clientId={clientId} group={group} to={impact.data.to_version ?? 0} busy={running} />
+                <FromRelease clientId={clientId} group={group} to={impact.data.to_version ?? 0} busy={running} all={allSkipped} />
               </li>
             ))}
           </Stack>

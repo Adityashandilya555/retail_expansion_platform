@@ -2798,7 +2798,7 @@ export interface paths {
         /**
          * Post Move
          * @description Move the cases to the active release (a person confirms, never the agent): 409 when one
-         *     can't move any more or another move is running.
+         *     can't move any more, has changed decisions not settled, or another move is running.
          */
         post: operations["post_move_owner_clients__client_id__migration_post"];
         delete?: never;
@@ -5490,6 +5490,15 @@ export interface components {
             codes: string[];
             /** From Version */
             from_version: number;
+            /**
+             * Settle
+             * @description Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
+             *     `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise).
+             * @default {}
+             */
+            settle: {
+                [key: string]: "keep" | "reopen";
+            };
         };
         /** MoveOut */
         MoveOut: {
@@ -5511,6 +5520,15 @@ export interface components {
              * @description How many cases run on `to_version` now; null while running.
              */
             moved: number | null;
+            /**
+             * Rechecks
+             * @description Case code → its changed decisions and the owner's choice (issue 367); only the cases with
+             *     any.
+             * @default {}
+             */
+            rechecks: {
+                [key: string]: components["schemas"]["SettledOut"];
+            };
             /**
              * Skipped
              * @description Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
@@ -6578,6 +6596,31 @@ export interface components {
             kind: "set_required";
             /** Required */
             required: boolean;
+        };
+        /**
+         * SettledOut
+         * @description A case's changed decisions as the owner settled them on the move (issue 367).
+         */
+        SettledOut: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "keep" | "reopen";
+            /**
+             * Outcome
+             * @description `reopen`: "Reopened", or why not, once the move finished; null before, and for `keep`.
+             */
+            outcome?: string | null;
+            /** Rechecks */
+            rechecks: components["schemas"]["RecheckOut"][];
+            /**
+             * Stage
+             * @description The stage `reopen` reopens.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
         };
         /** SheetIn */
         SheetIn: {

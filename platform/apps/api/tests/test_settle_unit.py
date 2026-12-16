@@ -1,0 +1,167 @@
+"""#367: a move settles the changed decisions of issue 366: keep them, or reopen the stage."""
+
+import asyncio
+import json
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import migration, recheck, repair
+from zm_api.errors import Conflict
+
+from .test_auto_move_unit import FLOW, FinishingVault, LockVault, Mappings, v1
+
+CHANGED = recheck.Recheck("decision", "ca_route", "legal", "Finance L3", "Otherwise")
+
+
+def with_rechecks(code: str, *found: recheck.Recheck) -> migration.Running:
+    return migration.Running(code, FLOW, rechecks=list(found))
+
+
+def test_a_move_with_changed_decisions_not_settled_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def idle(*_: Any) -> bool:
+        return False
+
+    async def impact(*_: Any, **__: Any) -> migration.Impact:
+        cases = [with_rechecks("MX-1"), with_rechecks("MX-2", CHANGED)]
+        return migration.Impact(2, [migration.FromRelease(1, cases)])
+
+    monkeypatch.setattr(migration, "settle", idle)
+    monkeypatch.setattr(migration, "impact", impact)
+    ctx: Any = SimpleNamespace(db=LockVault(None), client=SimpleNamespace(slug="pilot-local"))
+    with pytest.raises(Conflict, match="Settle the changed decisions first: MX-2"):
+        asyncio.run(migration.start(ctx, 1, ["MX-1", "MX-2"], uuid.uuid4()))
+
+
+def test_the_choice_reopens_the_earliest_stage_a_changed_rule_is_in() -> None:
+    later = recheck.Recheck("skip_if", "design_recce", "design", "Runs", "Skipped")
+    found = migration.settled(
+        v1(),
+        [with_rechecks("MX-1", later, CHANGED), with_rechecks("MX-2")],
+        {"MX-1": "reopen"},
+    )
+    assert set(found) == {"MX-1"}  # no rechecks: nothing to settle
+    assert found["MX-1"] == {
+        "choice": "reopen",
+        "stage": "legal",
+        "stage_name": "Legal - Due diligence",
+        "rechecks": [later.__dict__, CHANGED.__dict__],
+        "outcome": None,
+    }
+
+
+def entry(choice: str) -> dict[str, Any]:
+    return {
+        "choice": choice,
+        "stage": "legal",
+        "stage_name": "Legal",
+        "rechecks": [CHANGED.__dict__],
+        "outcome": None,
+    }
+
+
+class Settling(FinishingVault):
+    def __init__(self, cases: list[Any], row: dict[str, Any]) -> None:
+        super().__init__(cases, row)
+        self.rechecks: dict[str, Any] | None = None
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Mappings:
+        if str(statement).startswith("update app.case_migrations set rechecks"):
+            self.rechecks = json.loads((params or {})["r"])
+            return Mappings(None)
+        return await super().execute(statement, params)
+
+
+def test_a_finished_move_reopens_the_stage_for_the_cases_it_moved_with_reopen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = uuid.uuid4()
+    ids = [uuid.uuid4() for _ in range(3)]
+    row = {
+        "id": uuid.uuid4(),
+        "from_version": 1,
+        "to_version": 2,
+        "case_ids": ids,
+        "batches": [{"id": "b1", "process": "p", "total": 3, "completed": 3, "finished": True}],
+        "status": "running",
+        "moved": None,
+        "started_at": datetime.now(UTC),
+        "finished_at": None,
+        "started_by": owner,
+        "skipped": {},
+        # MX-3 stayed on v1: Operaton didn't move it, so nothing reopens for it
+        "rechecks": {"MX-1": entry("reopen"), "MX-2": entry("keep"), "MX-3": entry("reopen")},
+    }
+    cases = [
+        SimpleNamespace(id=i, code=f"MX-{n}", process_instance_id=f"i{n}")
+        for n, i in enumerate(ids, 1)
+    ]
+    reopened: list[tuple[Any, str, str]] = []
+
+    async def release_of(conn: Any, version: int) -> Any:
+        return SimpleNamespace(deployment_id="d2")
+
+    async def reopen(ctx: Any, by: Any, code: str, stage: str, reason: str) -> str:
+        reopened.append((by, code, stage))
+        return "Reopened"
+
+    class Engine:
+        async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
+            return [{"id": "def-v2"}]
+
+        async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+            return [
+                {"id": "i1", "definitionId": "def-v2"},
+                {"id": "i2", "definitionId": "def-v2"},
+                {"id": "i3", "definitionId": "def-v1"},
+            ]
+
+    monkeypatch.setattr(migration, "_release", release_of)
+    monkeypatch.setattr(migration, "reopen_stage", reopen)
+    vault = Settling(cases, row)
+    done = asyncio.run(
+        migration.refresh(SimpleNamespace(db=vault, operaton=Engine()), migration._move(row))
+    )  # type: ignore[arg-type]
+    assert reopened == [(owner, "MX-1", "legal")]
+    assert vault.rechecks is not None
+    assert [vault.rechecks[c]["outcome"] for c in ("MX-1", "MX-2", "MX-3")] == [
+        "Reopened",
+        None,
+        None,
+    ]
+    out = migration._move_out(done).rechecks
+    assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == (
+        "reopen",
+        "Reopened",
+        "keep",
+    )
+
+
+def test_reopening_goes_back_to_the_stage_or_reopens_a_closed_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried: list[str] = []
+    refuse: dict[str, str] = {"move": "Only an open case can be moved or have a stage skipped"}
+
+    async def fake(ctx: Any, by: Any, kind: str, code: str, body: repair.RepairIn) -> Any:
+        tried.append(body.action)
+        if body.action in refuse:
+            raise Conflict(refuse[body.action])
+        return None
+
+    monkeypatch.setattr(repair, "repair", fake)
+    by = uuid.uuid4()
+    assert asyncio.run(migration.reopen_stage(None, by, "MX-1", "legal", "r")) == "Reopened"  # type: ignore[arg-type]
+    assert tried == ["move", "reopen"]  # closed: reopened at the stage
+    tried.clear()
+    refuse["move"] = "That stage's process isn't running; look again"
+    assert (
+        asyncio.run(migration.reopen_stage(None, by, "MX-1", "legal", "r"))  # type: ignore[arg-type]
+        == "Not reopened: That stage's process isn't running; look again"
+    )
+    assert tried == ["move"]

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { byStage, RunningSites, startedBy } from "./RunningSites";
+import { byStage, changedLine, RunningSites, shownSteps, startedBy } from "./RunningSites";
 
 type MoveOut = components["schemas"]["MoveOut"];
 type MigrationImpactOut = components["schemas"]["MigrationImpactOut"];
@@ -29,6 +29,7 @@ const moved: MoveOut = {
   finished_at: "2026-12-15T09:01:00Z",
   started_by: null,
   skipped: { "MX-0012": [fireNoc] },
+  rechecks: {},
 };
 
 const impact: MigrationImpactOut = {
@@ -131,4 +132,84 @@ test("issue 333: while the move runs, its sites' skipped steps wait", async () =
   });
   expect(await screen.findByText("Moving automatically on publish")).toBeDefined();
   expect(screen.queryByRole("list", { name: "Skipped steps" })).toBeNull();
+});
+
+const finance = { kind: "decision" as const, rule: "ca_route", stage: "legal", was: "Finance L3", now: "Otherwise" };
+const byRule = { stage: "legal", stage_name: "Legal", task: "legal_waiver", name: "Waiver", would_run: false };
+const rechecked: MigrationImpactOut = {
+  to_version: 2,
+  releases: [
+    {
+      version: 1,
+      cases: [
+        { code: "MX-0011", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [kyc, byRule], rechecks: [finance] },
+        { code: "MX-0013", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [], rechecks: [] },
+      ],
+    },
+  ],
+};
+
+test("#367: a changed decision is settled per site before the move, Keep or Reopen the stage", async () => {
+  const { sent, user } = draw({
+    "GET /migration/moves": () => json([]),
+    "GET /migration": () => json(rechecked),
+    "POST /migration": () => json({ ...moved, id: "m2", status: "running", moved: null, finished_at: null }, 201),
+  });
+  const table = await screen.findByRole("table", { name: "Running sites on v1" });
+  expect(within(table).getByText("Decision changed: was Finance L3, now Otherwise")).toBeDefined();
+  await user.click(within(table).getByRole("checkbox", { name: "Move MX-0011" }));
+  await user.click(within(table).getByRole("checkbox", { name: "Move MX-0013" }));
+  const move = screen.getByRole("button", { name: "Move 2 to v2" });
+  expect(move).toHaveProperty("disabled", true);
+  expect(screen.getByText("Settle the changed decisions first: MX-0011")).toBeDefined();
+  await user.click(within(table).getByRole("radio", { name: "Reopen the stage" }));
+  expect(move).toHaveProperty("disabled", false);
+  await user.click(move);
+  expect(await screen.findByText("MX-0011: the stage with the changed decision starts again once it moved.")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Move" }));
+  await waitFor(() => expect(sent.some((r) => r.method === "POST")).toBe(true));
+  expect(sent.find((r) => r.method === "POST")?.body).toEqual({ from_version: 1, codes: ["MX-0011", "MX-0013"], settle: { "MX-0011": "reopen" } });
+});
+
+test("#367: Keep all settles every site with changed decisions", async () => {
+  const { user } = draw({ "GET /migration/moves": () => json([]), "GET /migration": () => json(rechecked) });
+  const table = await screen.findByRole("table", { name: "Running sites on v1" });
+  await user.click(screen.getByRole("button", { name: "Keep all" }));
+  expect(within(table).getByRole("radio", { name: "Keep" })).toHaveProperty("checked", true);
+  await user.click(within(table).getByRole("checkbox", { name: "Move MX-0011" }));
+  expect(screen.getByRole("button", { name: "Move 1 to v2" })).toHaveProperty("disabled", false);
+});
+
+test("#367: skipped steps list only those that would run, the rest on request", async () => {
+  expect(shownSteps([kyc, byRule], false)).toEqual([kyc]);
+  expect(shownSteps([kyc, byRule], true)).toEqual([kyc, byRule]);
+  expect(changedLine({ ...finance, kind: "rule_table", was: "approver: legal__L2", now: "approver: management__L1" })).toBe(
+    "Rule table changed: was approver: legal__L2, now approver: management__L1",
+  );
+  const { user } = draw({ "GET /migration/moves": () => json([]), "GET /migration": () => json(rechecked) });
+  const table = await screen.findByRole("table", { name: "Running sites on v1" });
+  expect(within(table).getByText("Skips KYC check (Legal): they don't run once it moves")).toBeDefined();
+  await user.click(screen.getByRole("switch", { name: "Show steps skipped by their rule" }));
+  expect(within(table).getByText("Skips KYC check (Legal), Waiver (Legal): they don't run once it moves")).toBeDefined();
+});
+
+test("#367: a finished move says how each site's changed decisions were settled", async () => {
+  draw({
+    "GET /migration/moves": () =>
+      json([
+        {
+          ...moved,
+          started_by: "7a2c3b4d-0000-4000-8000-000000000001",
+          rechecks: {
+            "MX-0011": { choice: "reopen", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: "Reopened" },
+            "MX-0014": { choice: "keep", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: null },
+          },
+        },
+      ]),
+    "GET /migration": () => json({ to_version: 2, releases: [] }),
+  });
+  const list = await screen.findByRole("list", { name: "Changed decisions settled" });
+  expect(within(list).getByText("MX-0011: Reopened")).toBeDefined();
+  expect(within(list).getByText("MX-0014: kept (Decision changed: was Finance L3, now Otherwise)")).toBeDefined();
+  await expectNoAxeViolations(document.body);
 });
