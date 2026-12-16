@@ -3756,7 +3756,8 @@
               "held",
               "resumed",
               "escalated",
-              "broadcast"
+              "broadcast",
+              "settled"
             ],
             "title": "Kind",
             "type": "string"

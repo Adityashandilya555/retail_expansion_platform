@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import migration, recheck, repair
+from zm_api import cases, migration, recheck, repair
 from zm_api.errors import Conflict
 
 from .test_auto_move_unit import FLOW, FinishingVault, LockVault, v1
@@ -259,3 +259,34 @@ def test_settle_names_only_moved_cases_and_reopen_never_runs_a_stage_its_rule_sk
     with pytest.raises(migration.UnprocessableContent, match="keep it"):
         migration.settled(v1(), [case], {"MX-1": "reopen"})
     assert migration.settled(v1(), [case], {"MX-1": "keep"})["MX-1"]["stage"] == "finance"
+
+
+def test_a_case_activity_records_each_settle_choice() -> None:
+    """Review of #381: a Keep is on the case's record as a Reopen is, with the release it moved to,
+    who chose (the owner) and how a reopen went."""
+    at = datetime(2026, 12, 16, 9, tzinfo=UTC)
+    owner = uuid.uuid4()
+    rows = [
+        SimpleNamespace(
+            to_version=3,
+            at=at,
+            started_by=owner,
+            settled={"choice": "keep", "stage": "legal", "outcome": None},
+        ),
+        SimpleNamespace(
+            to_version=4,
+            at=at + timedelta(days=1),
+            started_by=owner,
+            settled={"choice": "reopen", "stage": "legal", "outcome": "Reopened"},
+        ),
+    ]
+    kept, reopened = cases.settled_events(rows)
+    assert (kept.kind, kept.action, kept.label, kept.by, kept.by_name) == (
+        "settled",
+        "keep",
+        "v3",
+        owner,
+        "Owner",
+    )
+    assert (reopened.action, reopened.stage, reopened.outcome) == ("reopen", "legal", "Reopened")
+    assert "settled" in cases.EventKind.__args__
