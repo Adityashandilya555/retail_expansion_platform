@@ -206,7 +206,8 @@ class RowPlan(BaseModel):
 
 class ImportProblem(BaseModel):
     kind: str
-    """e.g. `required_missing`, `not_an_option`, `unreadable`, `status_not_mapped`."""
+    """e.g. `required_missing`, `not_an_option`, `unreadable`, `status_not_mapped`,
+    `unsupported_field`."""
     message: str
     """What is wrong, the same for every row it counts: "No Site name"."""
     count: int
@@ -487,7 +488,7 @@ def plan_cases(
                 p.refuse("unknown_field", f"{header}: no field {key}")
                 continue
             if defs[key].get("type") not in FIELD_TYPES:
-                p.plan.errors.append(f"{header}: {key} can't be imported from a sheet")
+                p.refuse("unsupported_field", f"{header}: {key} can't be imported from a sheet")
                 continue
             value, problem = _value(defs[key], row.get(header), mapping.values.get(key))
             if problem:
