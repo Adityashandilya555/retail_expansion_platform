@@ -523,3 +523,11 @@ def test_publish_refuses_a_flow_whose_case_page_is_empty() -> None:
     with pytest.raises(UnprocessableContent) as e:
         publish._compile("pilot-local", draft, [], {}, gaps=True)
     assert any("no case_header" in x.message for x in e.value.errors or [])
+
+
+def test_brief_items_read_none_from_a_workflow_before_v6() -> None:
+    """#373 review: a release from before the brief compares as an empty one."""
+    item = {"id": "a", "part": "steps", "ask": "?", "state": "open"}
+    assert publish._brief_items({"brief": {"items": [item]}}) == [item]
+    assert publish._brief_items({"schema_version": 5}) == []
+    assert publish._brief_items({"brief": None}) == publish._brief_items(None) == []
