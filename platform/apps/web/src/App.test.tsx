@@ -1745,7 +1745,14 @@ test("#356: a value that isn't an option shows matched to its likely option, and
   await user.click(await screen.findByRole("button", { name: "Dry run" }));
   await screen.findByText("1 to import, 0 imported before, 1 refused.");
   const dry = (await bodies(seen, "POST")).at(-1) as { values: Record<string, Record<string, string | null>> };
-  expect(dry.values).toEqual({ city: { Bangalore: "bengaluru" } });
+  expect(dry.values).toEqual({ city: { Bangalore: "bengaluru", Mumbai: "mumbai" } }); // an exact label match too
+});
+
+test("#356 review: an exact match that isn't the option's id is sent, so the level shown is the level imported", async () => {
+  const { withSuggestions } = await import("./Import");
+  const m = { columns: { Level: "level" }, dates: {}, statuses: {}, values: {} };
+  const level = { column: "Level", field: "level", label: "Level", options: [{ id: "1", label: "Level 1" }], values: [{ value: "Level 1", rows: 2, suggested: "1", exact: true }, { value: "1", rows: 1, suggested: "1", exact: true }] };
+  expect(withSuggestions(m, [level]).values).toEqual({ level: { "Level 1": "1" } });
 });
 
 test("#356: a column feeds one field; picking it for another moves it", async () => {

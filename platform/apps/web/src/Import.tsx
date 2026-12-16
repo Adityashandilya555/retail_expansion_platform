@@ -49,7 +49,7 @@ function save(blob: Blob, name: string) {
   a.href = url;
   a.download = name;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0); // revoked at once, some browsers cancel the download
 }
 
 /** `record` with `key` set to `value`, or without `key` when `value` is null. */
@@ -183,7 +183,8 @@ export function missingColumns(found: ImportOut, m: ImportMapping): string[] {
 function Columns({ found, mapping, onChange }: { found: ImportOut; mapping: ImportMapping; onChange: (m: ImportMapping) => void }) {
   const headers = found.headers.map((h) => ({ value: h, label: h }));
   const rows = fieldRows(found);
-  const used = new Set(rows.map((f) => columnOf(mapping, f.key)).filter((h): h is string => !!h));
+  const dates = Object.values(mapping.dates ?? {}).flatMap((d) => [d.started, d.ended]);
+  const used = new Set([...rows.map((f) => columnOf(mapping, f.key)), ...dates].filter((h): h is string => !!h));
   const left = found.headers.filter((h) => !used.has(h));
   return (
     <Stack gap="sm">
@@ -255,12 +256,13 @@ export function withValue(m: ImportMapping, field: string, value: string, option
   return { ...m, values: put(m.values ?? {}, field, Object.keys(kept).length ? kept : null) };
 }
 
-/** The mapping with each unmatched value's suggested option chosen, where nothing was chosen for it yet. */
+/** The mapping with each value's suggested option chosen, where nothing was chosen for it yet; an exact match is sent
+ * too when it isn't the option's id ("Level 1" is level 1), so what the page shows selected is what is imported. */
 export function withSuggestions(m: ImportMapping, columns: ValueColumn[]): ImportMapping {
   let out = m;
   for (const c of columns)
     for (const v of c.values)
-      if (!v.exact && v.suggested && !(v.value in (out.values?.[c.field] ?? {}))) out = withValue(out, c.field, v.value, v.suggested);
+      if (v.suggested && v.suggested !== v.value && !(v.value in (out.values?.[c.field] ?? {}))) out = withValue(out, c.field, v.value, v.suggested);
   return out;
 }
 
@@ -608,6 +610,9 @@ export function Import({ ui }: { ui: AppUi | null }) {
               onDone={(f) => {
                 setFound(f);
                 setMapping(f.mapping);
+                setDry(null); // a new file: the last one's dry run and import no longer apply
+                setProgress(null);
+                setUndone(null);
                 setActive(1);
               }}
             />
@@ -628,7 +633,17 @@ export function Import({ ui }: { ui: AppUi | null }) {
           )}
         </Stepper.Step>
         <Stepper.Step label={STEPS[2]}>
-          {values.isPending ? <Text c="dimmed">Reading the values…</Text> : <Values columns={values.data ?? []} mapping={chosen} onChange={change} />}
+          {values.isError ? (
+            <Alert color={TONE_COLORS.error} title="Couldn't read the sheet's values">
+              <Button variant="default" size="xs" onClick={() => void values.refetch()}>
+                Retry
+              </Button>
+            </Alert>
+          ) : values.isPending ? (
+            <Text c="dimmed">Reading the values…</Text>
+          ) : (
+            <Values columns={values.data} mapping={chosen} onChange={change} />
+          )}
         </Stepper.Step>
         <Stepper.Step label={STEPS[3]}>
           {found &&
@@ -676,7 +691,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
             </Button>
           )}
           {active < STEPS.length - 1 && (
-            <Button disabled={active === 1 && missing.length > 0} onClick={() => setActive(active + 1)}>
+            <Button disabled={(active === 1 && missing.length > 0) || (active === 2 && !values.isSuccess)} onClick={() => setActive(active + 1)}>
               Next
             </Button>
           )}
