@@ -7223,6 +7223,51 @@
         "title": "ReceivedOut",
         "type": "object"
       },
+      "RecheckOut": {
+        "description": "A changed rule the case passed that would decide otherwise now (issue 366).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "decision",
+              "route",
+              "skip_if",
+              "run_if",
+              "approval",
+              "rule_table"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "now": {
+            "description": "What it would decide on the case's values now.",
+            "title": "Now",
+            "type": "string"
+          },
+          "rule": {
+            "description": "The decision's key, the step's id (`<task>#<n>`: an approval step), or the stage's key.",
+            "title": "Rule",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "was": {
+            "description": "What it decided for the case, e.g. a branch's label.",
+            "title": "Was",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "rule",
+          "stage",
+          "was",
+          "now"
+        ],
+        "title": "RecheckOut",
+        "type": "object"
+      },
       "Refused": {
         "properties": {
           "category": {
@@ -8030,6 +8075,15 @@
             "title": "Problems",
             "type": "array"
           },
+          "rechecks": {
+            "default": [],
+            "description": "Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move\non publish leaves it on its release, for a person to settle.",
+            "items": {
+              "$ref": "#/components/schemas/RecheckOut"
+            },
+            "title": "Rechecks",
+            "type": "array"
+          },
           "skipped": {
             "default": [],
             "description": "Steps of the active release it would never reach once moved (issue 333): new steps in a\nstage it finished, or earlier in the stage it is in.",
@@ -8339,6 +8393,12 @@
             "description": "The step's id.",
             "title": "Task",
             "type": "string"
+          },
+          "would_run": {
+            "default": true,
+            "description": "Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or\nits stage's `run_if` skips it anyway, so reopening the stage wouldn't run it.",
+            "title": "Would Run",
+            "type": "boolean"
           }
         },
         "required": [

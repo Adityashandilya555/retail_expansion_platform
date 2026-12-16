@@ -657,6 +657,14 @@ class OperatonClient:
         executions = [r.get("execution") for r in results if isinstance(r, dict)]
         return [str(e["processInstanceId"]) for e in executions if isinstance(e, dict)]
 
+    async def decision_history(self, instance_id: str) -> list[Json]:
+        """The decisions evaluated in one process instance, with their outputs, each with its
+        `activityId` (issue 366; history level full, HistoricDecisionInstanceQueryDto.java)."""
+        params = {"processInstanceId": instance_id, "includeOutputs": "true"}
+        return await self._call(
+            "decision_history", "GET", "history/decision-instance", params=params
+        )
+
     async def history_instance(self, instance_id: str) -> Json:
         """`GET /history/process-instance/{id}`: its `state` (ACTIVE, COMPLETED,
         EXTERNALLY_TERMINATED, ...) and `endTime`."""
