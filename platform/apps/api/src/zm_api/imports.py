@@ -149,6 +149,11 @@ class ImportSummary(BaseModel):
     created_at: datetime
 
 
+class PastImport(ImportSummary):
+    by: str | None = None
+    """Who ran it: their name, else their email (issue 346)."""
+
+
 class RowPlan(BaseModel):
     row: int
     """The row's number in the sheet (the header is row 1)."""
@@ -397,17 +402,40 @@ def plan_cases(
     return out
 
 
+def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]) -> None:
+    """Each row's formula fields computed from its mapped values, as a step submit computes them
+    (`tasks.with_computed`), so they are stored and sent to the engine and a rule reading one
+    holds (issue 346). A formula is the field's, so every form that has it computes it alike."""
+    computing = [
+        f
+        for f in forms.values()
+        if any(x.get("x-zm-formula") for x in f["schema"].get("properties", {}).values())
+    ]
+    for p in planned:
+        for form in computing:
+            got = tasks.with_computed(form, p.values)
+            p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
+
+
+SHOWN_REFS = 10
+"""Rows a rule warning names before "and N more"."""
+
+
 def rule_warnings(
     planned: list[Planned], rule_fields: Iterable[str], labels: Mapping[str, str]
 ) -> list[str]:
-    """ "12 rows lack Monthly rent, which a rule uses": a rule over a blank value won't hold."""
+    """ "OLD-003, OLD-005 lack Monthly rent, which a rule uses": a rule over a blank value won't
+    hold, so the rows are named (up to 10, then "and N more") and the sheet can be fixed."""
     ready = [p for p in planned if p.plan.action == "import"]
     out = []
     for f in sorted(set(rule_fields)):
-        lacking = sum(1 for p in ready if f not in p.values)
+        lacking = [p.plan.ref or f"row {p.plan.row}" for p in ready if f not in p.values]
         if lacking:
-            rows = "1 row lacks" if lacking == 1 else f"{lacking} rows lack"
-            out.append(f"{rows} {labels.get(f, f)}, which a rule uses")
+            named = ", ".join(lacking[:SHOWN_REFS])
+            if len(lacking) > SHOWN_REFS:
+                named += f" and {len(lacking) - SHOWN_REFS} more"
+            verb = "lacks" if len(lacking) == 1 else "lack"
+            out.append(f"{named} {verb} {labels.get(f, f)}, which a rule uses")
     return out
 
 
@@ -642,6 +670,7 @@ async def plan(
     warnings: list[str] = []
     if batch.kind == "cases":
         planned = plan_cases(wf, str(batch.target), mapping, batch.headers, batch.rows, existing)
+        with_formulas(release.forms, planned)
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
@@ -975,16 +1004,18 @@ def _kept(saved: Mapping[str, Any], headers: list[str]) -> ImportMapping:
 
 
 @routes.get("")
-async def list_imports(ctx: ClientCtx) -> list[ImportSummary]:
-    """The 50 latest imports."""
+async def list_imports(ctx: ClientCtx) -> list[PastImport]:
+    """The 50 latest imports, with who ran each: the Import page lists them with Undo."""
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
-                "select id, kind, target, file_name, status, total, imported, skipped, failed,"
-                " created_at from app.imports order by created_at desc limit 50"
+                "select i.id, i.kind, i.target, i.file_name, i.status, i.total, i.imported,"
+                " i.skipped, i.failed, i.created_at, coalesce(nullif(u.name, ''), u.email) as by"
+                " from app.imports i left join app.users u on u.id = i.created_by"
+                " order by i.created_at desc limit 50"
             )
         )
-        return [ImportSummary(**r) for r in rows.mappings()]
+        return [PastImport(**r) for r in rows.mappings()]
 
 
 @routes.post("", status_code=201)

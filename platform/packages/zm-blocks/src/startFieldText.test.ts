@@ -45,3 +45,21 @@ test("an id the form doesn't know, or any other value, shows as it is drawn", ()
   expect(startFieldText(withMulti as typeof flow, "formats", "gone")).toBe("gone");
   expect(startFieldText(undefined, "city", "Bengaluru")).toBe("Bengaluru");
 });
+
+test("issue 346: a viewer who may not start the flow reads labels from its start_fields, never JSON or ids", () => {
+  const nonStarter = flow && {
+    ...flow,
+    start_form: null,
+    start_fields: [
+      { key: "city_pick", label: "City", type: "lookup" },
+      { key: "region", label: "Region", type: "select", options: [{ id: "west", label: "West" }] },
+      { key: "formats", label: "Formats", type: "multi_select", options: [{ id: "kiosk", label: "Kiosk" }, { id: "qsr", label: "QSR" }] },
+      { key: "carpet_area", label: "Carpet area", type: "number", unit: "sq_ft" },
+    ],
+  };
+  const f = nonStarter as typeof flow;
+  expect(startFieldText(f, "city_pick", { id: "6d73", label: "Ahmedabad", source: "list:cities" })).toBe("Ahmedabad");
+  expect(startFieldText(f, "region", "west")).toBe("West");
+  expect(startFieldText(f, "formats", ["kiosk", "qsr"])).toBe("Kiosk, QSR");
+  expect(startFieldText(f, "carpet_area", 1200)).toBe("1,200 sq ft");
+});

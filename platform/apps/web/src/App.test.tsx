@@ -1570,6 +1570,7 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Dry run" }));
   expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
+  expect(screen.getByText("1 in a stage · 0 completed · 0 closed")).toBeDefined(); // issue 346
   expect(screen.getByText("The status 'On hold' isn't mapped to a stage")).toBeDefined();
   expect(screen.getByText("1 row lacks Monthly rent, which a rule uses")).toBeDefined();
   const [upload, mapping] = (await bodies(seen, "POST")) as [{ kind: string; target: string; content: string }, unknown];
@@ -1582,6 +1583,45 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   expect(await screen.findByText("Undone: 1 removed.")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Start over" }));
   expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();
+});
+
+test("issue 346: the dry run counts the rows to import by where they land", async () => {
+  const { outcomeCounts } = await import("./Import");
+  const row = (n: number, action: "import" | "refuse", outcome: "open" | "completed" | "closed" | null) => ({ row: n, ref: `S-${n}`, action, outcome, stages: [], errors: [] });
+  const closed = Array.from({ length: 8 }, (_, i) => row(i + 2, "import", "closed"));
+  expect(outcomeCounts(closed)).toBe("0 in a stage · 0 completed · 8 closed");
+  const mixed = [row(2, "import", "open"), row(3, "import", "completed"), row(4, "import", "closed"), row(5, "refuse", null)];
+  expect(outcomeCounts(mixed)).toBe("1 in a stage · 1 completed · 1 closed");
+});
+
+const PAST = [
+  { id: "imp-9", kind: "cases", target: "store_launch", file_name: "4-sites-import.csv", status: "done", total: 8, imported: 8, skipped: 0, failed: 0, created_at: "2026-12-15T18:26:00Z", by: "Kiran" },
+  { id: "imp-8", kind: "cases", target: "store_launch", file_name: "worked.xlsx", status: "done", total: 2, imported: 2, skipped: 0, failed: 0, created_at: "2026-12-14T10:00:00Z", by: "Kiran" },
+  { id: "imp-7", kind: "people", target: null, file_name: "people.xlsx", status: "done", total: 3, imported: 3, skipped: 0, failed: 0, created_at: "2026-12-13T10:00:00Z", by: "Kiran" },
+];
+
+test("issue 346: Import lists past imports with Undo; a refusal shows the API's message and removes nothing", async () => {
+  let undone = false;
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "GET /app/admin/imports": () => json(undone ? [{ ...PAST[0], status: "undone" }, ...PAST.slice(1)] : PAST),
+    "POST /app/admin/imports/imp-9/undo": () => ((undone = true), json({ count: 8 })),
+    "POST /app/admin/imports/imp-8/undo": () => problem(409, "2 of its cases have had steps done since: it can't be undone"),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  const past = await screen.findByRole("table", { name: "Past imports" });
+  expect(within(past).getByText("4-sites-import.csv")).toBeDefined();
+  expect(within(past).getAllByText("Sites").length).toBe(2);
+  expect(within(past).getByText("People")).toBeDefined();
+  expect(within(past).getByText("8 imported · 0 skipped · 0 failed")).toBeDefined();
+  expect(within(past).queryByRole("button", { name: "Undo people.xlsx" })).toBeNull(); // people: deactivate instead
+  await user.click(within(past).getByRole("button", { name: "Undo worked.xlsx" }));
+  expect(await screen.findByText("2 of its cases have had steps done since: it can't be undone")).toBeDefined();
+  expect(within(past).getByRole("button", { name: "Undo worked.xlsx" })).toBeDefined();
+  await user.click(within(past).getByRole("button", { name: "Undo 4-sites-import.csv" }));
+  expect(await within(past).findByText("Undone")).toBeDefined();
+  expect(seen.filter((r) => r.method === "POST").map((r) => new URL(r.url).pathname)).toEqual(["/app/admin/imports/imp-8/undo", "/app/admin/imports/imp-9/undo"]);
 });
 
 test("S3-59: a status's picks become where the case is", async () => {

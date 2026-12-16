@@ -72,10 +72,22 @@ export function display(value: unknown): string {
   return String(value);
 }
 
-/** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else just
- * its workflow `type` and `unit` (a value from a release before the API sent properties, a computed field: issue 339). */
+/** A start field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
+ * form itself only comes to those who may start the flow. */
+function startFieldOf(flow: Flow | undefined, key: string): FieldSchema | undefined {
+  const f = flow?.start_fields.find((x) => x.key === key);
+  if (!f) return undefined;
+  return { "x-zm-type": f.type, ...(f.options && { "x-zm-options": f.options }), ...(f.unit && { "x-zm-unit": f.unit }) };
+}
+
+/** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else the flow's
+ * start field (a viewer who may not start the flow, issue 346), else just its workflow `type` and `unit` (a value
+ * from a release before the API sent properties, a computed field: issue 339). */
 const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null, unit?: string | null): FieldSchema | undefined =>
-  property ?? (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ?? (type ? { "x-zm-type": type, ...(unit && { "x-zm-unit": unit }) } : undefined);
+  property ??
+  (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ??
+  startFieldOf(flow, key) ??
+  (type ? { "x-zm-type": type, ...(unit && { "x-zm-unit": unit }) } : undefined);
 
 /** A start field's value as people read it: a select's option label (the start form's
  * `x-zm-options`), not its id, and a multi-select's labels joined (design QA, S2-19); a percent,

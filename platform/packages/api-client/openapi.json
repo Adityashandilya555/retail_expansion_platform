@@ -4929,78 +4929,6 @@
         "title": "ImportStage",
         "type": "object"
       },
-      "ImportSummary": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "failed": {
-            "title": "Failed",
-            "type": "integer"
-          },
-          "file_name": {
-            "title": "File Name",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "imported": {
-            "title": "Imported",
-            "type": "integer"
-          },
-          "kind": {
-            "enum": [
-              "cases",
-              "people",
-              "list"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "skipped": {
-            "title": "Skipped",
-            "type": "integer"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "kind",
-          "target",
-          "file_name",
-          "status",
-          "total",
-          "imported",
-          "skipped",
-          "failed",
-          "created_at"
-        ],
-        "title": "ImportSummary",
-        "type": "object"
-      },
       "InviteAcceptIn": {
         "properties": {
           "password": {
@@ -6431,6 +6359,89 @@
           "layout"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "PastImport": {
+        "properties": {
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "imported": {
+            "title": "Imported",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "cases",
+              "people",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "file_name",
+          "status",
+          "total",
+          "imported",
+          "skipped",
+          "failed",
+          "created_at"
+        ],
+        "title": "PastImport",
         "type": "object"
       },
       "PeopleOut": {
@@ -9334,9 +9345,34 @@
             "title": "Label",
             "type": "string"
           },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UiOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
           "type": {
             "title": "Type",
             "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
           }
         },
         "required": [
@@ -9416,6 +9452,24 @@
           "start_form"
         ],
         "title": "UiFlow",
+        "type": "object"
+      },
+      "UiOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "UiOption",
         "type": "object"
       },
       "UiRelease": {
@@ -11035,7 +11089,7 @@
     },
     "/app/admin/imports": {
       "get": {
-        "description": "The 50 latest imports.",
+        "description": "The 50 latest imports, with who ran each: the Import page lists them with Undo.",
         "operationId": "list_imports_app_admin_imports_get",
         "responses": {
           "200": {
@@ -11043,7 +11097,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ImportSummary"
+                    "$ref": "#/components/schemas/PastImport"
                   },
                   "title": "Response List Imports App Admin Imports Get",
                   "type": "array"
