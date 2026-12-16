@@ -1592,6 +1592,40 @@ test("S3-59: a status's picks become where the case is", async () => {
   expect(statusOf(["closed:legal"])).toEqual({ outcome: "closed", stages: ["legal"] });
 });
 
+test("a status row: the box just ticked wins; Completed and Closed stand alone, stages combine", async () => {
+  const { nextPicks } = await import("./Import");
+  expect(nextPicks(["closed:legal"], ["closed:legal", "closed:bd_qualification"])).toEqual(["closed:bd_qualification"]);
+  expect(nextPicks(["closed:legal"], ["closed:legal", "legal"])).toEqual(["legal"]);
+  expect(nextPicks(["legal"], ["legal", "completed"])).toEqual(["completed"]);
+  expect(nextPicks(["completed"], ["completed", "legal"])).toEqual(["legal"]);
+  expect(nextPicks(["legal"], ["legal", "bd_qualification"])).toEqual(["legal", "bd_qualification"]); // parallel work
+  expect(nextPicks(["legal", "bd_qualification"], ["legal"])).toEqual(["legal"]); // unticking
+});
+
+test("S3-59: ticking another box in a status row moves the tick there", async () => {
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
+  const launched = within(await screen.findByRole("group", { name: "Launched" }));
+  const box = (name: string) => launched.getByRole("checkbox", { name }) as HTMLInputElement;
+  expect(box("Completed").checked).toBe(true);
+  await user.click(box("Closed in Legal"));
+  expect([box("Completed").checked, box("Closed in Legal").checked]).toEqual([false, true]);
+  await user.click(box("Closed in BD qualification"));
+  expect([box("Closed in Legal").checked, box("Closed in BD qualification").checked]).toEqual([false, true]);
+  await user.click(screen.getByRole("button", { name: "Dry run" }));
+  expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
+  const [, mapping] = (await bodies(seen, "POST")) as [unknown, { statuses: Record<string, unknown> }];
+  expect(mapping.statuses.Launched).toEqual({ outcome: "closed", stages: ["bd_qualification"] });
+});
+
 // S3-58: the client admin's Holidays page
 const DIWALI = { id: 1, date: "2026-11-08", name: "Diwali", region: null };
 const RAJYOTSAVA = { id: 2, date: "2026-11-01", name: "Rajyotsava", region: "ka" };
