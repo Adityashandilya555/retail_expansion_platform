@@ -1,0 +1,315 @@
+# Plan: build a client structurally, rehearse it with sample data, then release
+
+Status: **proposal** (2026-12-16). No code yet. Each part below becomes spec issues once agreed.
+
+Three asks, one plan:
+
+1. **Build** a client's app by a procedure the server checks, starting from the business objects the
+   process revolves around, instead of a prompt the agent may or may not follow.
+2. **Import** data through a wizard that asks one clear question per step, instead of a grid of
+   checkboxes.
+3. **Rehearse** every publish in the client's own vault: fake members with test passwords, sample
+   sites, a version change and its migration. Then **Release** wipes the rehearsal and the real
+   client is invited. No separate environment.
+
+## 1. What happens today (from the code)
+
+### The build procedure is prose
+
+- Everything the agent should cover is a list in the prompt: departments, what a case is called,
+  stages, steps, approvals, conditions, deadlines, rejects, notifications
+  (`apps/api/src/zm_api/agent/prompts/configure.md:34-48`). So are the page recipes, "The list page
+  (e.g. Sites)" among them (`configure.md:158`).
+- `/mcp` sends the same prose as its server instructions (`mcp_endpoint.py:50-55`, everything from
+  "Read before you edit."). The console's agent, an outside Claude and `/app/mcp` all depend on
+  the model reading it and following it.
+- Nothing checks that it was followed. Validation checks that what exists is consistent
+  (`packages/schema/src/zm_schema/semantics.py:2171-2262`: page keys, layouts, regions, blocks,
+  nav targets). It never asks whether something is missing. The page warnings cover only "a page
+  that is a single table with no hero" and "a stage with no short name" (`semantics.py:2470-2503`).
+- Nothing requires a flow to have its pages. The templates ship them (`blank`, `qsr`,
+  `matrix-retail`: home, a list page with `case_table`, a case page, nav), but `add_flow` and
+  `import_fragment` add none. The prompt mentions the case page in one sentence (`configure.md:81`)
+  and the list page only as a recipe. The eval for a new flow
+  (`tests/agent_eval/cases/31-add-vendor-flow.yaml`) checks the flow, its starter, its case code
+  and `valid: true`, and nothing about pages. **That is how the recent client went out without its
+  Sites page:** every check passed.
+
+### Test data and versions are only ever tried on the real client
+
+- The preview studio's data is believable but mock (`preview_mock.dataset`, `preview_mock.py:741`).
+  It covers cases at every stage, people per department and level, and values per field type, but
+  nobody can sign in to it.
+- The sandbox engine (`sandbox.py`, #226) deploys a draft, walks a scripted case
+  (`simulate_case`) and deletes it again. It proves the BPMN, not the app.
+- Fake people can be made: `users.seed_users` (`users.py:163`) creates active users with passwords
+  and memberships and mirrors them into Operaton. Only `scripts/e2e_users.py` and
+  `matrix-retail/demo-users.json` use it, and the console has no way in.
+- Version changes have real machinery. Release vN is immutable (`publish.py`), and running sites
+  can be moved: impact, move, auto-move (#333) and skipped steps (`migration.py`). The only place
+  to see it work is a client's real cases.
+
+### Import is one screen of choices
+
+- `apps/web/src/Import.tsx:106-195` puts everything on one screen: columns, ID, status, the status
+  map and the stage dates.
+- The status map is a `Checkbox.Group` per distinct status value (`Import.tsx:161`). Each one
+  offers every stage, plus Completed, plus "Closed in" every stage: **2n+1 checkboxes per value**,
+  21 for a 10-stage flow. #345 made a new tick move the old one; the grid stayed.
+- A select cell that doesn't match an option exactly refuses its row ("'Bengaluru' isn't an
+  option of City", `imports.py:275-294`), and there is no step to map sheet values to options.
+- Columns are matched by name similarity ≥ 0.75 (`imports.py:254`). Required fields left without
+  a column only show up as per-row errors in the dry run. There is no sheet to download that
+  already matches the flow.
+
+## 2. Part A: the build procedure, object first, checked by code
+
+The idea: what the agent must cover becomes **data in the draft** plus **a function that says what
+is missing**. Every surface (dock, `/mcp`, `/app/mcp`) reads the same answer from a tool. The
+prompt keeps only *how* to model things, not *what* to remember.
+
+### A1. The brief is data (`workflow.json` `brief`, schema v6)
+
+A `brief` section, written by `set_brief` and read by `get_brief`. Like every edit it goes through
+`drafts.apply_change`, so it gets the change log, undo, `draft_sha256` and `diff_vs_live` for free.
+The compiler ignores it.
+
+| Brief part | Holds | Becomes |
+|---|---|---|
+| **objects** | each thing the process revolves around (Site, Vendor, Purchase order): label, case code, the field that names one, list columns, who starts one, objects it links to (lookup, `start_case`), whether old records will be imported | one flow each, its list page and case page |
+| **actors** | departments and levels, roles, regions, reporting managers | `org` |
+| **lifecycle** | per object: stages, their order, what runs at the same time | stages, `after`, lanes (`add_parallel`) |
+| **steps** | per stage: who does it, what they fill in, documents, buttons | tasks, forms, fields, document slots, outcomes |
+| **approvals** | who approves what, from which amount, N-of-M | `set_approval_chain` |
+| **conditions** | what only some cases need, what data decides | `set_skip_if`, `add_decision`, `set_routes`, `run_if`, rule tables, `add_watch` |
+| **repeats** | work per item of a list | `add_for_each` |
+| **time** | deadlines and escalation, waits, recurring and date-driven starts | `set_sla`, `add_wait`, `set_schedule`, `add_date_rule` |
+| **automation** | other systems: connector steps, events, one case opening another | `add_step` integration, `add_event`, `start_case` |
+| **exits** | reject, withdraw, hold, cleanup after a close | `on_reject`, `set_flow_controls`, `set_cleanup` |
+| **telling** | business statuses, who is told of what | `set_statuses`, `set_sets_status`, `set_notifications` |
+| **views** | home, department pages, KPIs | pages, nav, `add_kpi` |
+| **data** | sheet of old records expected; how many sample sites to rehearse with | import (Part B), rehearsal (Part C) |
+
+Each item carries a state: `open`, `answered` (with the owner's words), `default` (our default,
+offered and accepted) or `not_needed`. The agent's "ask every gap in one message"
+(`configure.md:47`) becomes "ask the brief's open items".
+
+### A2. Coverage is a function: `zm_schema.coverage(doc) -> list[Gap]`
+
+It sits next to `page_warnings`. `validate_draft` returns its gaps, and a new read tool,
+**`next_steps`**, returns them grouped by phase (A3). Each gap names the tool that closes it.
+First rules:
+
+| Rule | Severity |
+|---|---|
+| every flow has a **list page** (`case_table` whose `flow` is it) **and a nav item** to it | **error** (the Sites miss) |
+| every flow has a **case page** (`layout: case`, `flow` set) | **error** |
+| every brief item is `answered`, `default` or `not_needed` | error before Publish |
+| every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
+| a home page with a hero; every KPI shown by some tile | warning |
+| every flow has business statuses, and something sets them | warning |
+| every lookup's source and every `options_from` list exists and has rows planned (Lists page or import) | warning |
+| every connector step's connection and every event's secret is set in the console (`connections.py`, `hooks.py`) | warning at Publish, so the owner sets them |
+| every path was proved (A4) | error before Publish |
+
+The two page rules can be errors at once, because all three templates already pass them.
+
+### A3. Phases: the server says where the build is
+
+`next_steps` works out the phase from the brief and the coverage. Nothing here is a mode the
+model keeps in its head:
+
+1. **Brief**: objects and actors
+2. **Lifecycle**: flows, stages, lanes
+3. **Steps and forms**: tasks, fields, documents, approvals
+4. **Rules**: decisions, skips, routes, `run_if`, rule tables, watches, for-each
+5. **Time and automation**: SLAs, waits, schedules, date rules, events, connectors, `start_case`,
+   sub-flows
+6. **Views**: object pages, department pages, home, KPIs, nav, statuses, notifications
+7. **Proof**: `validate_draft`, `check_publish`, a simulation of every path (A4)
+8. **Rehearse** (Part C)
+9. **Release** (Part C)
+
+Edits may come in any order, as the owner talks. Publish needs phases 1-7 clear of errors. The
+prompt's method shrinks to "call `next_steps`, close its gaps, call it again". The modelling
+rules stay, because they are about how to model, not what to remember. `/mcp` and `/app/mcp` get
+the same behaviour with no prompt changes, since it is a tool. MCP `prompts` (`build_client`,
+`change_flow`) start by calling it.
+
+### A4. Proof is a record, not a claim
+
+Today "simulate each branch and each reject" (`configure.md:68-70`) is something the agent says it
+did. Instead, every `simulate_case` and `test_rule_table` run is recorded against the
+`draft_sha256` it ran on (client table `app.draft_checks`). Coverage then lists the paths no
+recorded run took on the current draft:
+
+- the normal path;
+- each decision branch;
+- each reject outcome;
+- each lane;
+- each wait or timer (`advance`);
+- each connector step, both done and `refused`;
+- each approval threshold, just below and just above.
+
+`next_steps` writes the missing scripts' skeletons.
+
+### A5. Recipes become tools
+
+The page recipes in `configure.md:145-172` move into code:
+
+- `add_object_views(flow)` makes the list page (`case_table` with the Active, Awaiting me,
+  Completed and Closed tabs; cards for 8 stages or fewer), the case page (`case_header`,
+  `case_fields`, `case_tasks`) and the nav item.
+- `add_flow` and `import_fragment` call it, so a new flow can't arrive without its pages.
+- `add_department_page(department)` does the same for a department page.
+
+### A6. Evals
+
+- `31-add-vendor-flow` and the brief cases `52`-`54` expect a list page, a case page and a nav
+  item for each flow.
+- New cases: a scheduled flow, a connector with a refusal, parallel lanes with a join, a date
+  rule.
+- A procedure case: the agent calls `next_steps` until no error is left, and asks the brief's open
+  items in one message.
+
+## 3. Part B: import, step by step
+
+A Mantine `Stepper` in the client app's Import (`Import.tsx`), with the same wizard in the console
+for a rehearsal client (Part C). One question per step:
+
+| Step | Asks | Instead of |
+|---|---|---|
+| 1. What and file | which object (flow), people or a data list; the sheet. **"Download a sheet for Sites"**: the flow's fields as headers, with ID, Status and the stage dates, and a drop-down per select (openpyxl, which the API already uses to read) | guessing the headers |
+| 2. Columns | one row **per field**, required fields first: the column it comes from, three sample values, and how sure the match is (`sheets.similarity`; the agent's `propose_import_mapping` as a suggestion). Columns left over are listed as "not imported". A required field with no column blocks Next. | one row per column; a missing required field found per row in the dry run |
+| 3. Values (new) | for each select, lookup, department or level column, each distinct sheet value against the options, matched by similarity; an unmatched one gets "→ option" or "leave empty" | a row refused for "Bengaluru" vs "Bangalore" |
+| 4. Statuses | one row per distinct status value, **with its count of rows**, and one choice "where is a site with this status": *In stage…* / *Completed* / *Closed in stage…*. "In several stages" opens a multi-select of only the stages that can run together (`imports._after`). | 2n+1 checkboxes per value |
+| 5. Dates | per stage, the column with its end date (optional) | same, kept |
+| 6. Dry run | problems **grouped by kind with counts**, then rows; download the sheet back with a "Problem" column. Writes nothing. | a flat per-row list |
+| 7. Import | batches with progress; undo while nothing was done on the sites since (unchanged) | same, kept |
+
+API changes:
+- `ImportMapping` gains `values: {field: {sheet_value: option_id}}`, which `_value` reads first.
+- New: `GET /app/admin/imports/template?flow=` returns the sheet.
+- The dry run returns grouped problems.
+
+The import engine itself (`start_imported`, stage tokens, undo) does not change.
+
+## 4. Part C: rehearse in the client's own vault, then release
+
+### Where the rehearsal lives
+
+**Decision:** before a client goes live, the rehearsal runs **in that client's own vault**: its
+Supabase project and its Operaton. Until its admin is invited, the vault holds no real data, so
+nothing new has to be provisioned. The alternatives cost more:
+
+- **A vault per rehearsal** means another Supabase project and another Railway Operaton per client
+  (`clients.py` provisioning). That is the separate environment we want to avoid.
+- **Test data beside a live client's real data** means scoping about 450 `app.<table>` references in
+  37 API modules, plus Operaton tenants, which nothing uses today (`operaton.py` only reads
+  `tenantId`). A missed filter would show fake data to real people.
+
+### C1. A client is in rehearsal until it is released
+
+- `platform.clients` gains `stage`: `rehearsal` then `live`, beside the existing `status`
+  (provisioning, ready, revoked).
+- New clients start in rehearsal. The console shows a Rehearsal banner and a Rehearsal tab.
+- `invite_client_admin` (`people.py:417`) is refused until the client is live, so no real person
+  can join a rehearsal.
+
+### C2. Publish, then rehearse
+
+Publish works as it does now: release vN on the client's Operaton. In rehearsal the Publish dialog
+then offers the **rehearsal cast**:
+
+- **Test client admin and members.** By default one person per persona from the preview's persona
+  list (`GET /owner/clients/{id}/preview/personas`, `preview.py:489`): each department and level,
+  each role holder, each region approver, managers set. They are created with `users.seed_users`
+  and flagged `app.users.rehearsal`. The owner can add more fake members (name, department,
+  level, role, region, manager). Every member shares **one test password**, shown in the console
+  (sealed; "new password" replaces it).
+- **Sign in as.** Each member has an "Open the app as" button that signs the owner in to the client
+  app as that member. This only works for rehearsal users.
+- **Sample sites.** "Add 20 sample sites": `preview_mock.dataset` makes the values and the
+  positions, and `imports.start_imported` places them. That is the same path a real import takes,
+  so the import gets rehearsed too. The sites land in the right stages with tasks in the right
+  inboxes. Data lists get sample rows. Alternatively, "Import a sheet" (Part B).
+- **Nothing leaves the vault:**
+  - invites and notification emails to rehearsal users aren't sent. The worker skips them
+    (`zm_worker/invites.py`, the `app.events` outbox in `notifications.py`), and the console lists
+    what would have gone;
+  - a connector step with no connection set fails into Attention, where it is done by hand
+    (#245);
+  - a waiting event is "Mark received" by hand (`hooks.py`).
+
+### C3. Change the flow and watch the app handle it
+
+1. Edit the draft with the agent, as usual.
+2. Publish v2 while rehearsing.
+3. The Rehearsal tab shows the migration impact for the sample sites (`migration.impact`).
+4. The owner can move them, or publish with "Move running sites" (#333), or leave them on v1.
+5. Then open the app as the members: v1 and v2 sites side by side
+   (`app.cases.release_version`), skipped steps offered for reopening, and fields v2 requires
+   only where the owner decided they bind (#66).
+
+A rehearsal log lists each release, move and sample batch.
+
+### C4. Release
+
+One button, **Release to client**. It opens a confirmation that counts what goes:
+
+- the rehearsal members (`app.users.rehearsal`) and their Operaton users;
+- every case of every release (the process instances, cascade, and their `app` rows);
+- imports, outbox rows and sample list rows.
+
+Releases and the draft stay. The client's stage then turns `live`, and inviting the real client
+admin opens. It runs as a worker step, idempotent and resumable like the `delete` step, so a crash
+halfway finishes on the next pass.
+
+### C5. After go-live
+
+A live client's changes are tried with what already exists:
+- the preview studio and personas;
+- the sandbox's `check_publish` and `simulate_case`;
+- the migration impact over the real cases before any move.
+
+A full rehearsal of a live client (a temporary twin client, provisioned and deleted on demand)
+is a later decision (D5), not part of this plan.
+
+## 5. Order of work
+
+Each line is one spec issue (`.github/ISSUE_TEMPLATE/zm_spec.yml`). Sizes follow
+`platform/labels.yml`.
+
+| # | Issue | Area | Size |
+|---|---|---|---|
+| 1 | `coverage()` with the two page errors, `next_steps` tool; evals expect pages | agent, backend | M |
+| 2 | `add_object_views`, `add_department_page`; `add_flow` and `import_fragment` call them | agent | M |
+| 3 | schema v6 `brief`, `set_brief` / `get_brief`, migration from v5 | backend | M |
+| 4 | phases in `next_steps`; `configure.md` method rewritten around it; MCP prompts | agent | M |
+| 5 | `app.draft_checks` (proof records) and the path coverage rule | agent, backend | M |
+| 6 | import: `values` mapping, template sheet, grouped dry run (API) | backend | M |
+| 7 | import wizard as a Stepper: columns per field, values, one choice per status | frontend | L → split 7a columns and values, 7b statuses and dry run |
+| 8 | client `stage` rehearsal/live; invites refused in rehearsal | backend | S |
+| 9 | rehearsal cast: members from personas, shared test password, "Open the app as" | backend, frontend | M |
+| 10 | sample sites from `preview_mock` through `start_imported` | backend | M |
+| 11 | rehearsal outbox: no mail to rehearsal users, console list | backend | S |
+| 12 | Rehearsal tab: members, sites, migration impact, log | frontend | M |
+| 13 | Release to client: worker purge step and confirmation | backend, frontend | M |
+
+1 and 2 alone stop the missing-page class of bug, and can ship first.
+
+## 6. Decisions to make
+
+| | Question | Proposed |
+|---|---|---|
+| D1 | Brief inside `workflow.json` (undo, log, diff for free) or its own table | inside, schema v6 |
+| D2 | A flow without its list page or case page: error or warning | error (templates already pass) |
+| D3 | Rehearse in the client's own vault before go-live | yes |
+| D4 | After Release, release numbers continue, or restart at v1 | continue (history stays true) |
+| D5 | Rehearsing a live client's change: preview and sandbox now, or a twin client | preview and sandbox now; twin later if needed |
+| D6 | One shared test password, or one per member | one, rotatable |
+
+## 7. Out of scope
+
+New blocks or layouts; real connector endpoints; Operaton changes (no `area:engine`); tenant
+isolation inside a vault.
