@@ -32,6 +32,7 @@ export function summary(diff: DraftDiff): string[] {
     ...keyed("Stages", diff.stages),
     ...keyed("Tasks", diff.tasks),
     ...keyed("Rule tables", diff.rules),
+    ...keyed("Brief", diff.brief),
     ...(diff.blocks.length ? [`Pages with changed blocks: ${diff.blocks.join(", ")}`] : []),
     ...(diff.theme ? [`Theme: ${diff.theme.live ?? "none"} → ${diff.theme.draft ?? "none"}`] : []),
     ...(diff.accent ? [`Accent: ${diff.accent.live ?? "none"} → ${diff.accent.draft ?? "none"}`] : []),
