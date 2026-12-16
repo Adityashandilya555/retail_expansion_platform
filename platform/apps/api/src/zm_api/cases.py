@@ -972,7 +972,7 @@ class Event:
     # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason;
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
-    # reopen, `label` the release it moved to, `stage` the one reopened, `outcome` how that went
+    # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
 
 def settled_events(moves: Iterable[Any]) -> list[Event]:
@@ -987,7 +987,7 @@ def settled_events(moves: Iterable[Any]) -> list[Event]:
             by_name="Owner",
             action=m.settled.get("choice"),
             label=f"v{m.to_version}",
-            outcome=m.settled.get("outcome"),
+            reason=m.settled.get("outcome"),
         )
         for m in moves
     ]

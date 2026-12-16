@@ -187,7 +187,7 @@ test("issue 248: an escalation names its step, target, actor and reason; a broad
   ]);
 });
 
-test("#367 review: a move's settled decisions read as kept, or as the stage reopened and how it went", async () => {
+test("issue 367 review: a move's settled decisions read as kept, or as the stage reopened and how it went", async () => {
   const settled = { kind: "settled" as const, by: "o-1", by_name: "Owner", label: "v3", stage: "legal" };
   drawPage(activityPage, {
     path: PATH,
@@ -196,7 +196,7 @@ test("#367 review: a move's settled decisions read as kept, or as the stage reop
         sampleCase({
           events: [
             { ...settled, at: "2026-12-16T09:00:00Z", action: "keep" },
-            { ...settled, at: "2026-12-17T09:00:00Z", label: "v4", action: "reopen", outcome: "Reopened" },
+            { ...settled, at: "2026-12-17T09:00:00Z", label: "v4", action: "reopen", reason: "Reopened" },
           ],
         }),
     },

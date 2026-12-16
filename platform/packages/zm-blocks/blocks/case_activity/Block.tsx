@@ -11,7 +11,8 @@ const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "clos
 
 const BREACHES = { approve: "Auto-approved", reject: "Auto-rejected", send_back: "Auto-sent back" } as const;
 
-const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at" } as const;
+// `keep` is only a settled choice (issue 367), never a repair; listed so every action has its words
+const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at", keep: "Kept at" } as const;
 
 /** how a connector's step ended (issue 245) */
 const CONNECTOR = { done: "done", refused: "refused: sent back to a person", by_hand: "done by hand" } as const;
@@ -67,10 +68,10 @@ export function CaseActivity({ ui, page }: BlockProps) {
     if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 248: an escalation by hand (the step stays open) and a broadcast step
     if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
-    // #367: the owner's choice on a move with changed decisions
+    // issue 367: the owner's choice on a move with changed decisions
     if (e.kind === "settled")
       return e.action === "reopen"
-        ? `Moved to ${e.label ?? "a new release"}: ${stageName(e.stage)} reopened for its changed decisions${e.outcome ? ` (${e.outcome})` : ""}`
+        ? `Moved to ${e.label ?? "a new release"}: ${stageName(e.stage)} reopened for its changed decisions${e.reason ? ` (${e.reason})` : ""}`
         : `Moved to ${e.label ?? "a new release"}: its changed decisions kept as they were`;
     if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes

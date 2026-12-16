@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, migration, recheck, repair
+from zm_api import cases, cases_routes, migration, recheck, repair
 from zm_api.errors import Conflict
 
 from .test_auto_move_unit import FLOW, FinishingVault, LockVault, v1
@@ -288,5 +288,8 @@ def test_a_case_activity_records_each_settle_choice() -> None:
         owner,
         "Owner",
     )
-    assert (reopened.action, reopened.stage, reopened.outcome) == ("reopen", "legal", "Reopened")
+    assert (reopened.action, reopened.stage, reopened.reason) == ("reopen", "legal", "Reopened")
+    # and the API sends them: a choice or an outcome its model doesn't take would be a 500
+    for e in (kept, reopened):
+        cases_routes.EventOut.model_validate(e, from_attributes=True)
     assert "settled" in cases.EventKind.__args__

@@ -3657,7 +3657,8 @@
                 "enum": [
                   "move",
                   "skip",
-                  "reopen"
+                  "reopen",
+                  "keep"
                 ],
                 "type": "string"
               },
@@ -3665,7 +3666,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`).",
             "title": "Action"
           },
           "at": {
@@ -3820,7 +3821,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`, `corrected`: why.",
+            "description": "`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its\n`label` is the release it moved to.",
             "title": "Reason"
           },
           "stage": {

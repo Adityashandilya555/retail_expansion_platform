@@ -4638,9 +4638,10 @@ export interface components {
         EventOut: {
             /**
              * Action
-             * @description `repaired`: what was done; `stage` is its target.
+             * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
+             *     on a move with changed decisions, `keep` or `reopen` (of `stage`).
              */
-            action?: ("move" | "skip" | "reopen") | null;
+            action?: ("move" | "skip" | "reopen" | "keep") | null;
             /**
              * At
              * Format: date-time
@@ -4685,7 +4686,8 @@ export interface components {
             outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
-             * @description `repaired`, `corrected`: why.
+             * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
+             *     `label` is the release it moved to.
              */
             reason?: string | null;
             /** Stage */
