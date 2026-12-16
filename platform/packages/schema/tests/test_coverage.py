@@ -366,8 +366,8 @@ def test_a_flow_whose_case_page_has_every_region_empty_is_an_error(key: str) -> 
     assert not [g for g in coverage(doc) if g.rule == "flow_case_page"]
     pages[at]["regions"] = {region: [] for region in pages[at]["regions"]}
     [gap] = [g for g in coverage(doc) if g.rule == "flow_case_page"]
-    assert (gap.severity, gap.path, gap.tool) == ("error", f"apps.pages[{at}]", "place_block")
-    assert "no case_header" in gap.message and "case_activity" in gap.message
+    assert (gap.severity, gap.path, gap.tool) == ("error", f"apps.pages[{at}]", "add_object_views")
+    assert "no case_header" in gap.message and "empty page" in gap.message
 
 
 def test_a_case_page_without_case_header_is_an_error_and_with_it_isnt() -> None:

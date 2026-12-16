@@ -17,9 +17,7 @@ Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
 
 PAGES_TOOL = CASE_PAGE_TOOL = NAV_TOOL = "add_object_views"
-"""It adds whatever of the three a flow lacks (#351)."""
-PLACE_TOOL = "place_block"
-"""A case page that exists but places no case_header: add_object_views leaves an existing page."""
+"""It adds whatever of the three a flow lacks (#351), and fills a case page with no case_header."""
 
 
 PHASES = (
@@ -255,9 +253,8 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
                 "error",
                 join("apps.pages", found[0]),
                 f"flow '{key}''s case page '{_str(found[1].get('key'))}' has no case_header in"
-                " its header region, so a case opens on an empty page; place case_header,"
-                " case_fields, case_tasks and case_activity",
-                PLACE_TOOL,
+                " its header region, so a case opens on an empty page",
+                CASE_PAGE_TOOL,
             )
 
 
