@@ -5462,7 +5462,8 @@ export interface components {
             at: string;
             /**
              * Changed Decisions
-             * @description A move's changed decisions (#366/#367), one line each: case, rule, was, now, choice.
+             * @description A move's changed decisions (issues 366 and 367), one line each: case, rule, was, now,
+             *     choice.
              * @default []
              */
             changed_decisions: string[];

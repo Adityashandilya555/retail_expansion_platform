@@ -1,9 +1,9 @@
-"""The rehearsal log (#362): what happened to a client's versions while it rehearses, newest first.
+"""The rehearsal log (issue 362): what happened to a client's versions in rehearsal, newest first.
 
 One read over what is already recorded: releases (`app.releases`), moves of running sites
-(`app.case_migrations`), imports and sample batches (`app.imports`) and the purge (#363, the
-provisioning step `release`). A move's changed decisions (#366/#367: its `rechecks`) show when
-the move recorded any; before that column exists the move simply has none.
+(`app.case_migrations`), imports and sample batches (`app.imports`) and the purge (issue 363, the
+provisioning step `release`). A move's changed decisions (issues 366 and 367: its `rechecks`) show
+when the move recorded any; before that column exists the move simply has none.
 """
 
 from collections.abc import Iterable, Mapping
@@ -32,7 +32,8 @@ class LogEntryOut(BaseModel):
     status: str | None = None
     """A move's, an import's or the purge's status; null for a release."""
     changed_decisions: list[str] = []
-    """A move's changed decisions (#366/#367), one line each: case, rule, was, now, choice."""
+    """A move's changed decisions (issues 366 and 367), one line each: case, rule, was, now,
+    choice."""
 
 
 def _line(item: Mapping[str, Any], code: Any = None) -> str:
