@@ -177,3 +177,36 @@ def test_each_path_has_a_skeleton_script_the_tool_takes() -> None:
 def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
     paths(doc)
     coverage(doc, set())
+
+
+# --- #372 review ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ran", ["wait__event", "wait__timeout"])
+def test_a_wait_with_a_timeout_is_proved_by_its_event_or_its_timer(ran: str) -> None:
+    """The compiler names the event gateway (or the `remind` sub-process) after the step, and the
+    sandbox collects only its message catch `<id>__event` and timer `<id>__timeout`."""
+    doc = draft()
+    stage = doc["flows"][0]["stages"][0]
+    stage["tasks"] = [
+        {"id": "wait", "name": "Wait", "wait": {"event": "signed", "timeout": "P3D"}},
+    ]
+    assert "wait:wait" in ids(doc)
+    run = Run(flow="buy", activities=[ran], outcomes=[], case_status="active")
+    assert "wait:wait" in taken(doc, run)
+    assert "wait:wait" not in taken(doc, Run("buy", ["other"], [], "active"))
+
+
+def test_a_run_on_an_older_draft_proves_the_paths_its_upgrade_lists() -> None:
+    """`next_steps` and Publish list the upgraded draft's paths: a v3 `parallel` group is `lanes`
+    there, so a run on the stored v3 draft must prove them by the same ids."""
+    tpl = json.loads((TEMPLATES / "blank" / "workflow.json").read_text())
+    stage = tpl["flows"][0]["stages"][0]
+    stage["tasks"] = [{"parallel": [task("left"), task("right")]}]
+    v3 = {**tpl, "schema_version": 3}
+    from zm_schema.versioning import upgrade
+
+    listed = [p.id for p in paths(upgrade(dict(v3))) if p.id.startswith("lane:")]
+    assert listed == ["lane:left_lanes:0", "lane:left_lanes:1"]
+    run = Run(flow=tpl["flows"][0]["key"], activities=["left"], outcomes=[], case_status="active")
+    assert "lane:left_lanes:0" in taken(v3, run)

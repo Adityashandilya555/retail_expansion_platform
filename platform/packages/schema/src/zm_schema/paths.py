@@ -24,6 +24,7 @@ from typing import Any
 
 from zm_schema.approvals import step_ids
 from zm_schema.errors import join
+from zm_schema.versioning import SchemaVersionError, upgrade
 
 Doc = Mapping[str, Any]
 
@@ -216,7 +217,11 @@ def _items(
                     at,
                     "Let time pass past the wait (`advance`); an event's wait needs its timeout.",
                     script(_step(auto=True), _step(advance=after), _step(auto=True)),
-                    lambda r, sid=sid: sid in r.activities,
+                    # a wait with a timeout runs as `<id>__event` or `<id>__timeout` (an event
+                    # gateway, or a sub-process for `remind`), never as the bare id (#372 review)
+                    lambda r, sid=sid: bool(
+                        {sid, f"{sid}__event", f"{sid}__timeout"} & set(r.activities)
+                    ),
                 )
             )
         elif "integration" in it and sid:
@@ -302,5 +307,11 @@ def _approval(
 
 
 def taken(doc: Doc, run: Run) -> list[str]:
-    """The path ids `run` proves."""
+    """The path ids `run` proves, read on the draft as it upgrades: `next_steps` and Publish list
+    the paths of the upgraded draft, so an older one (a v3 `parallel` group, now `lanes`) gets the
+    same ids (#372 review)."""
+    try:
+        doc = upgrade(dict(doc))
+    except (SchemaVersionError, ValueError, TypeError):
+        pass  # read as it is, as coverage does
     return [p.id for p in paths(doc) if p.test(run)]

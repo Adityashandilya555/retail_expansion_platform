@@ -3781,16 +3781,24 @@ class CaseScript(_Args):
 NO_SANDBOX = "The sandbox engine isn't set up here; Publish still checks the draft itself"
 
 
-async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
-    """The draft compiled as Publish compiles it (published fields, migration decisions)."""
+async def _compiled_draft(ctx: ClientContext) -> tuple[Doc, Any, Doc, str]:
+    """The draft compiled as Publish compiles it (published fields, migration decisions), with
+    the draft and its sha256 read in the same statement: a proof (#354) names the draft that ran,
+    even when an edit lands while the sandbox runs it (#372 review)."""
     from zm_api import decisions, publish  # publish imports drafts, which these tools use
 
     async with ctx.db.connect() as conn:
-        draft = await drafts._draft(conn)
+        draft, sha = await drafts.read(conn)
         published = await releases.published_fields(conn)
         decided = await decisions.load(conn)
     wf, release = publish._compile(ctx.client.slug, draft, published, decided)
-    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release
+    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release, draft, sha
+
+
+async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
+    """The draft compiled as Publish compiles it."""
+    workflow, release, _, _ = await _compiled_draft(ctx)
+    return workflow, release
 
 
 async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3819,8 +3827,7 @@ async def _record(
 
 
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
-    doc, sha = await _draft(ctx)
-    workflow, release = await _compiled(ctx)
+    workflow, release, doc, sha = await _compiled_draft(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
@@ -3846,9 +3853,9 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
 
 
 async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
-    if a.key not in (await _draft(ctx))[0].get("rules", {}):
+    _, release, doc, sha = await _compiled_draft(ctx)
+    if a.key not in doc.get("rules", {}):
         raise NotFound(f"No rule table '{a.key}' in the draft")
-    _, release = await _compiled(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
@@ -3856,7 +3863,6 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
     finally:
         await engine.aclose()
-    sha = (await _draft(ctx))[1]
     await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, [], True)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     return _ok(f"{said} in rule table '{a.key}'", found)

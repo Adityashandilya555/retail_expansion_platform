@@ -4541,3 +4541,36 @@ def test_with_no_sandbox_nothing_is_recorded(
     result = call(held, "simulate_case", {"flow": "store_launch", "script": script})
     assert result == {"ok": False, "summary": tools.NO_SANDBOX}
     assert held.checks == []
+
+
+def test_a_proof_names_the_draft_that_ran_even_when_an_edit_lands_between_reads(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#372 review: the sha was read, then the draft read again to compile it; an edit between the
+    two made the record claim one draft for a run of another. Here every read is followed by
+    another session's edit: the run and its record must still be of the same draft."""
+    read_before = drafts.read
+    reads: dict[str, str] = {}  # each read's sha -> its flow name
+
+    async def read_then_edited(conn: Any) -> tuple[Doc, str]:
+        doc, at = await read_before(conn)
+        reads[at] = doc["flows"][0]["name"]
+        edited = copy.deepcopy(doc)
+        edited["flows"][0]["name"] += " (edited)"
+        held.doc = edited  # lands right after this read
+        return doc, at
+
+    ran: list[str] = []
+
+    async def simulate(_e: Any, _s: str, workflow: Any, *_a: Any) -> Any:
+        ran.append(workflow["flows"][0]["name"])
+        return COMPLETED
+
+    fake_sandbox(monkeypatch, COMPLETED)
+    monkeypatch.setattr(sandbox, "simulate", simulate)
+    monkeypatch.setattr(drafts, "read", read_then_edited)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"]
+    [check] = held.checks
+    assert [reads[check["sha"]]] == ran  # the record names the very draft that ran
+    assert check["sha"] != sha(held.doc)  # and the edit after it isn't proved
