@@ -46,7 +46,7 @@ const impact: MigrationImpactOut = {
 };
 
 /** The console's API, by "METHOD path" (the client's own prefix left out); every request is recorded. */
-function draw(answers: Record<string, (r: Request) => Response | Promise<Response>>) {
+function draw(answers: Record<string, (r: Request) => Response | Promise<Response>>, scheme?: "light" | "dark") {
   const sent: { method: string; path: string; query: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -62,6 +62,7 @@ function draw(answers: Record<string, (r: Request) => Response | Promise<Respons
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <RunningSites clientId={CLIENT} />
     </QueryClientProvider>,
+    { scheme },
   );
   return { sent, user: userEvent.setup() };
 }
@@ -171,6 +172,22 @@ test("#367: a changed decision is settled per site before the move, Keep or Reop
   await waitFor(() => expect(sent.some((r) => r.method === "POST")).toBe(true));
   expect(sent.find((r) => r.method === "POST")?.body).toEqual({ from_version: 1, codes: ["MX-0011", "MX-0013"], settle: { "MX-0011": "reopen" } });
 });
+
+// #367 review (light/dark): the screen has no /dev preview (stock Mantine), so it is drawn here in
+// each scheme, with a changed decision to settle and the move's confirmation open, under axe
+// (jsdom can't measure contrast: the live design pass does that where the data reaches it)
+for (const scheme of ["light", "dark"] as const)
+  test(`#367 review: settling a changed decision and confirming the move, ${scheme}, without axe violations`, async () => {
+    const { user } = draw({ "GET /migration/moves": () => json([]), "GET /migration": () => json(rechecked) }, scheme);
+    expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe(scheme);
+    const table = await screen.findByRole("table", { name: "Running sites on v1" });
+    await user.click(within(table).getByRole("checkbox", { name: "Move MX-0011" }));
+    await user.click(within(table).getByRole("radio", { name: "Reopen the stage" }));
+    await expectNoAxeViolations();
+    await user.click(screen.getByRole("button", { name: "Move 1 to v2" }));
+    await screen.findByText(/^MX-0011: once it moved/);
+    await expectNoAxeViolations(document.body);
+  });
 
 test("#367: Keep all settles every site with changed decisions", async () => {
   const { user } = draw({ "GET /migration/moves": () => json([]), "GET /migration": () => json(rechecked) });
