@@ -22,7 +22,8 @@ def test_tick_logs(caplog, monkeypatch) -> None:
     monkeypatch.delenv("PLATFORM_DATABASE_URL", raising=False)
     with caplog.at_level(logging.INFO, logger="zm_worker"):
         worker_main.tick()
-    assert caplog.records[-1].getMessage() == "tick"
+    # the once-per-process "reconciler off" warning may follow it, on a fresh (xdist) worker
+    assert "tick" in [r.getMessage() for r in caplog.records]
 
 
 def test_main_reads_env_and_stops_on_signal(monkeypatch) -> None:

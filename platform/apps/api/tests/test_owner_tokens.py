@@ -42,6 +42,7 @@ def _mcp(api: TestClient, raw: str) -> int:
         ("post", "/owner/tokens"),
         ("delete", f"/owner/tokens/{uuid.uuid4()}"),
     ],
+    ids=["list", "create", "revoke"],  # same on every run, so parallel workers agree
 )
 def test_an_mcp_token_cant_manage_tokens_and_a_client_user_is_refused(
     method: str, path: str
