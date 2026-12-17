@@ -145,8 +145,9 @@ CASE = tasks.Case(
 
 
 class Db:
-    def __init__(self, wf: dict[str, Any]) -> None:
+    def __init__(self, wf: dict[str, Any], admin: bool = False) -> None:
         self.workflow = wf
+        self.admin = admin
         self.sql: list[str] = []
         self.writes: list[dict[str, Any]] = []
 
@@ -159,7 +160,7 @@ class Db:
                 sql = str(stmt)
                 db.sql.append(sql)
                 if "from app.cases c join app.releases" in sql:
-                    return SimpleNamespace(one=lambda: (db.workflow, ME, False))
+                    return SimpleNamespace(one=lambda: (db.workflow, ME, db.admin))
                 if "pg_advisory_xact_lock" in sql:
                     assert params == {"k": "MX-0001:" + db.rule}
                     return None
@@ -193,6 +194,7 @@ def run(
     levels: dict[str, int] | None = None,
     engine: Engine | None = None,
     visible: bool = True,
+    admin: bool = False,
 ) -> tuple[Any, Any]:
     async def by_code(conn: Any, codes: Any) -> dict:
         return {"MX-0001": CASE}
@@ -210,7 +212,7 @@ def run(
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(cases, "visible", is_visible)
     monkeypatch.setattr(start_rules, "case_state", case_state)
-    db = Db(workflow(rule))
+    db = Db(workflow(rule), admin=admin)
     db.rule = rule["key"]
     ctx = SimpleNamespace(db=db, operaton=engine or Engine(), client=SimpleNamespace(slug="acme"))
     return ctx, asyncio.run(start_rules.start(ctx, ME, "MX-0001", rule["key"]))  # type: ignore[arg-type]
@@ -247,3 +249,77 @@ def test_a_start_the_rule_doesnt_admit_or_cant_open_now_is_refused(monkeypatch) 
         run(monkeypatch, STAGE_RULE, levels={"legal": 2}, engine=Engine(takes=0))
     with pytest.raises(NotFound):
         run(monkeypatch, STAGE_RULE, levels={"legal": 2}, visible=False)
+
+
+def test_a_client_admin_outside_who_is_forbidden_when_the_rule_says_no_admins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 394: `admins: false` makes a client admin outside `who` a 403, not only "not
+    offered"; with the default, the same admin may start it."""
+    with pytest.raises(Forbidden):
+        run(monkeypatch, STAGE_RULE | {"admins": False}, admin=True)
+    _, out = run(monkeypatch, STAGE_RULE, admin=True)
+    assert out.stages == ["legal"]
+
+
+def test_two_starts_at_once_of_a_max_open_one_step_give_one_step_and_a_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 394: two starts run at once. The advisory lock holds the second until the first's
+    transaction ends, and the case is read only once the lock is held, so the second sees the
+    step the first opened and gets a 409: one step, one recorded opening."""
+    opened: list[str] = []  # the step's open tasks on the case, as the engine has them
+    reads: list[bool] = []  # whether each read of the case held the lock
+
+    class Locking(Db):
+        """Postgres's advisory transaction lock: held from the statement to the commit."""
+
+        lock = asyncio.Lock()
+        holder: object = None
+
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            mine = object()
+            async with Db.connect(self) as conn:
+                plain = conn.execute
+
+                async def execute(stmt: Any, params: dict[str, Any]) -> Any:
+                    if "pg_advisory_xact_lock" in str(stmt):
+                        await self.lock.acquire()
+                        self.holder = mine
+                    return await plain(stmt, params)
+
+                conn.execute = execute
+                try:
+                    yield conn
+                finally:
+                    if self.holder is mine:
+                        self.holder = None
+                        self.lock.release()
+
+    class Opens(Engine):
+        async def correlate_all(self, message: str, key: str, values: dict) -> int:
+            await asyncio.sleep(0)  # the other start runs meanwhile
+            opened.append("visit_step")
+            return await super().correlate_all(message, key, values)
+
+    async def case_state(*_: Any) -> CaseState:
+        reads.append(db.holder is not None)
+        await asyncio.sleep(0)
+        return state(open_steps=["ops_task", *opened])
+
+    async def both() -> list[Any]:
+        Locking.lock = asyncio.Lock()
+        go = [start_rules.start(ctx, ME, "MX-0001", "visit") for _ in range(2)]  # type: ignore[arg-type]
+        return await asyncio.gather(*go, return_exceptions=True)
+
+    ctx, _ = run(monkeypatch, STEP_RULE)  # patches the lookups; this start isn't counted
+    db = Locking(workflow(STEP_RULE))
+    db.rule = "visit"
+    ctx.db, ctx.operaton = db, Opens()
+    monkeypatch.setattr(start_rules, "case_state", case_state)
+    first, second = asyncio.run(both())
+    assert first.stages == ["bd"]
+    assert isinstance(second, Conflict) and "already open" in str(second)
+    assert opened == ["visit_step"] and len(db.writes) == 1
+    assert reads == [True, True]  # each start read the case under the lock

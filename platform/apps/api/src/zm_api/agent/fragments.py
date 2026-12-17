@@ -31,6 +31,7 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.connectors import PLACEHOLDER, input_fields
+from zm_schema.models import after_keys
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -271,6 +272,16 @@ class _Needs:
                 self.field(name)
 
 
+def _rename_after(entry: Any, m: _Maps) -> Any:
+    """An `after` entry renamed: a stage key, or a milestone's stage and step (#409)."""
+    if isinstance(entry, str):
+        return m.stages.get(entry, entry)
+    return entry | {
+        "stage": m.stages.get(entry["stage"], entry["stage"]),
+        "step": m.tasks.get(entry["step"], entry["step"]),
+    }
+
+
 def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
     """`stage` (a copy) with every id of `m` rewritten; `after` too when it names the pick's own
     stages (a flow's, a sub-flow's), not the draft's."""
@@ -279,7 +290,7 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
         out["use"] = m.subflows.get(out["use"], out["use"])
     out["key"] = m.stages.get(out["key"], out["key"])
     if after:
-        out["after"] = [m.stages.get(k, k) for k in out.get("after", [])]
+        out["after"] = [_rename_after(k, m) for k in out.get("after", [])]
     for t in _tasks(out) if "tasks" in out else []:
         _rename_task(t, m)
     for step in steps_in(out.get("tasks")):
@@ -422,7 +433,7 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
         k = todo.pop()
         if k not in seen and k in by_key:
             seen.add(k)
-            todo.extend(by_key[k].get("after", []))
+            todo.extend(after_keys(by_key[k].get("after", [])))
     have = doc.get("fields", {})
     before = {
         f

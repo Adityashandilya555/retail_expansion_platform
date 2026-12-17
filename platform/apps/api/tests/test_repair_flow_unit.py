@@ -579,3 +579,63 @@ def test_the_preview_notes_what_a_repair_means_for_the_cleanup(
         f"{bd['name']}'s cleanup ran when the case closed: its work stays undone"
     ]
     assert plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal").notes == []
+
+
+def test_moving_a_milestone_stage_back_warns_about_a_stage_that_already_started() -> None:
+    """Issue 410: the milestone's mark is never unset, so Fit-out keeps running."""
+    from zm_api import repair
+
+    ms = {"stage": "legal", "step": "sign_loi"}
+    stages = [
+        {"key": "bd", "name": "BD"},
+        {"key": "legal", "name": "Legal", "after": ["bd"]},
+        {"key": "fitout", "name": "Fit-out", "after": [ms]},
+    ]
+    said = "Fit-out has already started; moving Legal back won't stop it"
+    assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
+    assert repair._milestone_notes(stages, "bd", {"fitout"}) == [said]  # before Legal too
+    assert repair._milestone_notes(stages, "legal", set()) == []  # Fit-out hasn't started
+    assert repair._milestone_notes(stages, "fitout", {"fitout"}) == []
+
+
+def test_a_move_keeps_a_stage_beside_the_target_running() -> None:
+    """Audit of issue 410: Legal and Finance run beside each other. Cancelling Finance on a move
+    to Legal would leave Design's join waiting for it for ever: by default it keeps running."""
+    found = plan(Engine(), "move", "legal")
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        {"type": "cancel", "activityInstanceId": "call_legal:1"},
+    ]
+    assert [c.stage for c in found.cancels] == ["legal"]
+
+
+def test_a_stage_beside_the_target_cancelled_by_name_starts_again() -> None:
+    found = plan(Engine(), "move", "legal", ["legal", "finance"])
+    assert found.starts == ["legal", "finance"]
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        {"type": "startBeforeActivity", "activityId": "call_finance"},
+        {"type": "cancel", "activityInstanceId": "call_legal:1"},
+        {"type": "cancel", "activityInstanceId": "call_finance:1"},
+    ]
+    assert any(n.endswith("starts again from its beginning") for n in found.notes)
+
+
+def test_a_gated_or_early_stage_is_apart_and_starts_again_at_its_gate() -> None:
+    """Issue 409's gated stage and issue 394's early one start from the case's start, at a gate
+    of their own: no stage leads to them, so a move never reaches them again."""
+    ms = {"stage": "legal", "step": "sign_loi"}
+    stages = [
+        {"key": "bd"},
+        {"key": "legal", "after": ["bd"]},
+        {"key": "design", "after": ["bd"]},
+        {"key": "fitout", "after": [ms]},
+        {"key": "launch", "after": ["design"]},
+        {"key": "handover", "after": ["fitout", "launch"]},
+    ]
+    assert repair._apart(stages, set(), "legal") == {"design", "launch", "fitout", "handover"}
+    assert repair._apart(stages, set(), "bd") == {"fitout"}  # nothing leads to it
+    assert repair._apart(stages, {"launch"}, "design") == {"legal", "fitout", "launch", "handover"}
+    assert repair._entry(stages, set(), "fitout") == "after_fitout"
+    assert repair._entry(stages, {"launch"}, "launch") == "early_launch"
+    assert repair._entry(stages, set(), "design") == "call_design"

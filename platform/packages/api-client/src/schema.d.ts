@@ -7075,7 +7075,8 @@ export interface components {
             cancels: components["schemas"]["CancelOut"][];
             /**
              * Notes
-             * @description What the repair means for the stages' cleanup (issue 247).
+             * @description What the repair means for the stages' cleanup (issue 247), and the stages that waited for
+             *     a step of the stage moved back to and have started, which it doesn't stop (issue 410).
              * @default []
              */
             notes: string[];
@@ -8039,6 +8040,10 @@ export interface components {
             icon?: string | null;
             /** Key */
             key: string;
+            /** Milestones */
+            milestones?: {
+                [key: string]: string;
+            } | null;
             /** Name */
             name: string;
             /** Short */

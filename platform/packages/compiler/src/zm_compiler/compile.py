@@ -48,11 +48,13 @@ from zm_schema.models import (
     Stage,
     StageItem,
     StartCaseStep,
+    StepRef,
     SubflowUse,
     Task,
     TimeoutTo,
     WaitStep,
     Watch,
+    after_key,
 )
 from zm_schema.rules import default_row
 from zm_schema.rules import var as rule_var
@@ -123,6 +125,23 @@ def child_done_message(step_id: str) -> str:
     return f"zm_child_done__{step_id}"
 
 
+def milestone_flag(ref: StepRef) -> str:
+    """The variable a milestone (#409) sets on the case's main instance, once."""
+    return f"zm_ms_{ref.step}" + (f"__{ref.outcome}" if ref.outcome else "")
+
+
+def milestone_reached(entry: str | StepRef) -> str:
+    """The condition on one `after` entry of a gated stage (#409): a stage has ended or was
+    skipped; a step's mark is set, or else its stage has ended or was skipped (the step was
+    skipped, rejected or cancelled: the stage doesn't wait for good)."""
+    k = after_key(entry)
+    ended = f"m_{k} == 'done' || m_{k} == 'skipped'"
+    if not isinstance(entry, StepRef):
+        return f"({ended})"
+    # read by name: a mark never set is null; a bare unset name fails the whole condition
+    return f"(execution.getVariable('{milestone_flag(entry)}') == 'true' || {ended})"
+
+
 def withdraw_message(process_key: str) -> str:
     """The message that withdraws a case of the process (issue 220): one name per process key, as
     the engine wants a message start event's name unique and expression-free."""
@@ -185,6 +204,8 @@ class _Compiler:
         """The stage being compiled, whose result an `end_stage` reject sets."""
         self.stage_dept = ""
         """Its department: a wait's follow-up task (issue 244) goes to it."""
+        self.milestones: dict[str, list[StepRef]] = {}
+        """#409: the milestones other stages wait for among this stage's steps, by step id."""
         self.cleans = False
         """Issue 247: the flow being compiled has a stage with cleanup, so its closes and its
         withdraw first undo the finished stages. Off otherwise: byte-identical output."""
@@ -474,7 +495,10 @@ class _Compiler:
         `early` (#394) waits from the case's start at a gate of its own: a message starts it at
         once, else it starts once its `after` stages have ended; they no longer lead to it."""
         after = {s.key: list(s.after) for s in stages}
-        preds = {k: [] if k in early else a for k, a in after.items()}
+        # #409: a stage waiting for a step leaves the graph too, to a gate of its own
+        gated = {k for k, a in after.items() if any(isinstance(x, StepRef) for x in a)}
+        preds = {k: [] if k in early or k in gated else [after_key(x) for x in a]
+                 for k, a in after.items()}  # fmt: skip
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
         guarded = {s.key for s in stages if isinstance(s, Stage) and s.run_if is not None}
 
@@ -496,6 +520,12 @@ class _Compiler:
             first = p.node("split_start", "par")
             p.flow("start", first)
         for k in roots:
+            if k in gated:
+                ends = " && ".join(milestone_reached(x) for x in after[k])
+                gate = p.node(f"after_{k}", "until", "Steps before done", condition=f"${{{ends}}}")
+                p.flow(first, gate)
+                p.flow(gate, inn(k))
+                continue
             if k not in early:
                 p.flow(first, inn(k))
                 continue
@@ -620,7 +650,7 @@ class _Compiler:
         """A stage's cleanup steps, in order, as a process of their own (issue 247)."""
         key = cleanup_process_key(process_key(self.slug, flow.key), stage.key)
         p = Proc(key, f"Clean up {stage.name}", startable=False)
-        self.stage_key = stage.key
+        self.stage_key, self.milestones = stage.key, {}
         skips = {t.id for t in stage.cleanup if t.skip_if is not None}
         # a job of its own (issue 261): a failing start is retried, then an incident, never a
         # rollback of the reject or withdraw that closed the case
@@ -664,6 +694,11 @@ class _Compiler:
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
         self.stage_key, self.stage_dept = stage.key, stage.department
+        self.milestones = {}
+        for other in flow.stages if isinstance(flow, Flow) else []:
+            for a in other.after if isinstance(other, Stage) else []:
+                if isinstance(a, StepRef) and a.stage == stage.key:
+                    self.milestones.setdefault(a.step, []).append(a)
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
         p.node("start", "start", "Start")
         p.flow("start", self.entry(stage.tasks[0]))
@@ -1050,7 +1085,8 @@ class _Compiler:
     ) -> None:
         tid = t.id
         approval_ids = self.approval_ids(t)
-        after = self.approval_entry(t, approval_ids, 0) if approval_ids else nxt
+        done = self.milestone(p, t, nxt)
+        after = self.approval_entry(t, approval_ids, 0) if approval_ids else done
 
         def target(to: str | None) -> str | End:
             if to is None:
@@ -1127,7 +1163,26 @@ class _Compiler:
         else:
             self.branches(p, t, after, target)
         if approval_ids:
-            self.approvals(p, t, approval_ids, nxt)
+            self.approvals(p, t, approval_ids, done)
+
+    def milestone(self, p: Proc, t: Task, nxt: str) -> str:
+        """#409: a step another stage waits for goes on through a none throw event whose start
+        listener marks it on the case's main instance; that wakes the waiting stage's gate in
+        the same transaction. Only the step's normal way on passes it (after its approval chain
+        passed); a skip, a reject, an outcome sent elsewhere or a cancel (whose `end` listeners
+        fire too) doesn't. The mark is never unset. Returns where the step goes on to."""
+        refs = self.milestones.get(t.id)
+        if not refs:
+            return nxt
+        listeners = []
+        for flag, outcome in dict.fromkeys((milestone_flag(r), r.outcome) for r in refs):
+            mark = f"{ROOT}.setVariable(execution.getRootProcessInstanceId(), '{flag}', 'true')"
+            if outcome is not None:
+                mark = f"{t.id}_outcome == '{outcome}' ? {mark} : null"
+            listeners.append(("start", f"${{{mark}}}"))
+        ms = p.node(f"{t.id}__ms", "throw", f"{t.name} done", listeners=listeners)
+        p.flow(ms, nxt)
+        return ms
 
     def branches(
         self, p: Proc, t: Task, after: str, target: Callable[[str | None], str | End]
@@ -1404,8 +1459,13 @@ def concurrent(
     stages: Sequence[Stage | SubflowUse], early: Collection[str] = ()
 ) -> dict[str, set[str]]:
     """#394: the stages (and sub-flow uses) of one unit each may run beside: neither waits for
-    the other, as compiled (a stage in `early` waits for none of its `after`)."""
-    preds = {s.key: set() if s.key in early else set(s.after) for s in stages}
+    the other, as compiled (a stage in `early` waits for none of its `after`; one waiting for a
+    step, #409, runs beside that step's stage). Counting too many beside is safe: a drop of a
+    name the stage doesn't fill only keeps the case's own value."""
+    preds = {
+        s.key: set() if s.key in early else {a for a in s.after if isinstance(a, str)}
+        for s in stages
+    }
 
     def ancestors(k: str, seen: set[str]) -> set[str]:
         for a in preds.get(k, ()):

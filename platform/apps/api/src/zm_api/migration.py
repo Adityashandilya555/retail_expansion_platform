@@ -59,10 +59,12 @@ from zm_api import cases, corrections, missing_details, recheck, releases, repai
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
-from zm_api.operaton import Json, OperatonClient
+from zm_api.operaton import Json, OperatonClient, OperatonError
 from zm_api.releases import ReleaseRow
+from zm_compiler.compile import milestone_flag
 from zm_schema import approvals as policy
 from zm_schema.blocks import is_block, steps_in, tasks_in
+from zm_schema.models import StepRef, after_key
 from zm_schema.rules import var as rule_var
 
 log = logging.getLogger("zm_api.migration")
@@ -195,6 +197,189 @@ def activities(tree: Mapping[str, Any]) -> list[Json]:
         out.extend(activities(child))
     out.extend(tree.get("childTransitionInstances") or [])
     return out
+
+
+# --- milestone gates (#410) -------------------------------------------------------------------
+# A stage that waits for a step of another (#409) waits at a gate of its own, `after_<stage>`,
+# which the main process starts with the case. A case started on a release without that gate has
+# no token there, and a move can't add one: the stage would never start. So the move starts the
+# gate itself once Operaton moved the case, and marks the milestones the case passed already.
+
+_ENDED = ("done", "skipped")
+
+
+def gated(workflow: Mapping[str, Any], flow_key: str) -> dict[str, list[Any]]:
+    """The flow's stages that wait for a step (#409), each with its `after`."""
+    flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
+    return {
+        s["key"]: s["after"]
+        for s in flow.get("stages", [])
+        if any(not isinstance(a, str) for a in s.get("after", []))
+    }
+
+
+def to_open(
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    flow_key: str,
+    tree: Mapping[str, Any],
+    marks: Mapping[str, Any],
+) -> list[str]:
+    """The stages whose gate a case moving from `old` to `new` needs: gated in `new` only, and the
+    case is neither at the gate nor past it, i.e. the stage isn't waiting to start, running, or
+    marked (`m_<stage>`: started, done or skipped). `tree`: the main instance's activities."""
+    before = gated(old, flow_key)
+    at = {str(a.get("activityId")) for a in activities(tree)}
+    return [
+        k
+        for k in gated(new, flow_key)
+        if k not in before and not {f"after_{k}", f"call_{k}"} & at and marks.get(k) is None
+    ]
+
+
+async def passed(
+    operaton: OperatonClient, code: str, main_key: str, refs: Iterable[Mapping[str, Any]]
+) -> dict[str, str]:
+    """The milestone marks (#409) a case already earned on a release without them: its step
+    completed, nothing of it is open (neither the step, sent back, nor its approval chain), and,
+    when the milestone names one, with that outcome. A skipped step, or one its chain rejected,
+    earns none: the gate then waits for the step's stage to end, as #409's does."""
+    refs = [StepRef.model_validate(r) for r in refs]
+    if not refs:
+        return {}
+    runs = await operaton.history_instances(code)
+    out: dict[str, str] = {}
+    for ref in refs:
+        for run in runs:
+            if run.get("processDefinitionKey") != f"{main_key}__{ref.stage}":
+                continue
+            mine = [
+                a
+                for a in await operaton.history_activities(run["id"], "userTask")
+                if a.get("activityId") == ref.step
+                or str(a.get("activityId")).startswith(f"{ref.step}__appr_")
+            ]
+            done = any(
+                a["activityId"] == ref.step and a.get("endTime") and not a.get("canceled")
+                for a in mine
+            )
+            if not done or any(not a.get("endTime") for a in mine):
+                continue
+            # each approval of its chain that ran: its last answer (the one its gateway read)
+            chain = sorted({str(a["activityId"]) for a in mine} - {ref.step})
+            names = [f"{x}_outcome" for x in chain]
+            if ref.outcome is not None:
+                names.append(f"{ref.step}_outcome")
+            said = {}
+            if names:
+                said = {
+                    v.get("name"): v.get("value")
+                    for v in await operaton.history_variables([run["id"]], names)
+                }
+            if any(said.get(f"{x}_outcome") != "approve" for x in chain):
+                continue  # rejected (or the case's chain ended otherwise): as #409's marker
+            if ref.outcome is not None and said.get(f"{ref.step}_outcome") != ref.outcome:
+                continue
+            out[milestone_flag(ref)] = "true"
+            break
+    return out
+
+
+def newly_gated(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> dict[str, list[Any]]:
+    """`gated` in `new` and not in `old`: the stages whose gate a case moving between them lacks."""
+    before = gated(old.workflow, flow_key)
+    return {k: a for k, a in gated(new.workflow, flow_key).items() if k not in before}
+
+
+@dataclass(frozen=True)
+class Gates:
+    """What a move does for a case's new gates (#410)."""
+
+    stages: list[str]
+    """The stages whose gate it starts."""
+    flags: dict[str, str]
+    """The milestone marks it sets first, so a gate whose steps are done passes at once."""
+    waiting: dict[str, list[Any]]
+    """Per stage, the `after` entries it still waits for."""
+
+
+async def gates(
+    operaton: OperatonClient,
+    old: ReleaseRow,
+    new: ReleaseRow,
+    flow_key: str,
+    code: str,
+    main: str,
+    tree: Mapping[str, Any],
+) -> Gates:
+    """`to_open` and `passed` for one case from the engine's state now (`main`: its main
+    instance, `tree` its activities): reading it again after the gates started finds none."""
+    after = newly_gated(old, new, flow_key)
+    if not after:
+        return Gates([], {}, {})
+    read = {*after, *(after_key(e) for a in after.values() for e in a)}
+    marks = {k: await operaton.variable(main, f"m_{k}") for k in sorted(read)}
+    stages = to_open(old.workflow, new.workflow, flow_key, tree, marks)
+    refs = [e for k in stages for e in after[k] if not isinstance(e, str)]
+    flags = await passed(operaton, code, new.process_keys.get(flow_key, ""), refs)
+
+    def met(e: Any) -> bool:
+        if isinstance(e, str):
+            return marks.get(e) in _ENDED
+        return milestone_flag(StepRef.model_validate(e)) in flags or marks.get(e["stage"]) in _ENDED
+
+    return Gates(stages, flags, {k: [e for e in after[k] if not met(e)] for k in stages})
+
+
+def gate_notes(workflow: Mapping[str, Any], flow_key: str, found: Gates) -> list[str]:
+    """The move's preview of its gates, in words: "Fit-out opens on the move: it starts once
+    Legal's Sign LOI is done"."""
+    flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
+    stages = {s["key"]: s for s in flow.get("stages", [])}
+
+    def words(e: Any) -> str:
+        if isinstance(e, str):
+            return str(stages.get(e, {}).get("name", e))
+        stage = stages.get(e["stage"], {})
+        step = next((t for t in tasks_in(stage.get("tasks")) if t["id"] == e["step"]), {})
+        said = f"{stage.get('name', e['stage'])}'s {step.get('name', e['step'])}"
+        return said + (f" ({e['outcome']})" if e.get("outcome") else "")
+
+    out = []
+    for k in found.stages:
+        name = stages.get(k, {}).get("name", k)
+        waiting = [words(e) for e in found.waiting.get(k, [])]
+        when = (
+            f"once {', '.join(waiting)} {'is' if len(waiting) == 1 else 'are'} done"
+            if waiting
+            else "at once"
+        )
+        out.append(f"{name} opens on the move: it starts {when}")
+    return out
+
+
+async def open_gates(
+    operaton: OperatonClient, old: ReleaseRow, new: ReleaseRow, flow_key: str, code: str, main: str
+) -> list[str]:
+    """Starts the case's new gates, the milestones it passed marked first, once Operaton moved it
+    to `new`; returns the stages it opened. Idempotent: a gate started, or a stage started or
+    marked, needs nothing, so a second call (a retried pass) opens nothing twice. One
+    modification is one transaction: refused, it changes nothing."""
+    if not newly_gated(old, new, flow_key):  # most moves: no engine read
+        return []
+    tree = await operaton.activity_instances(main)
+    found = await gates(operaton, old, new, flow_key, code, main, tree)
+    if not found.stages:
+        return []
+    if found.flags:
+        await operaton.set_variables(main, found.flags)
+    starts: list[Json] = [
+        {"type": "startBeforeActivity", "activityId": f"after_{k}"} for k in found.stages
+    ]
+    await operaton.modify(
+        main, starts, f"Moved to v{new.version}: {', '.join(found.stages)} now wait for a step"
+    )
+    return found.stages
 
 
 # --- impact -----------------------------------------------------------------------------------
@@ -617,6 +802,12 @@ async def _assess(
         has,
         later,
     )
+    if main_key:  # #410: the stages that now wait for a step, and that the move opens
+        async with gate:
+            opening = await gates(
+                operaton, old, new, case.flow, case.code, case.process_instance_id, trees[0]
+            )
+        out.notes += gate_notes(new.workflow, case.flow, opening)
     out.counts = dict(counts or {})
     fields = new.workflow.get("fields", {})
     each = tasks.for_each_names(new.workflow) - tasks.for_each_names(old.workflow)
@@ -1133,6 +1324,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
             )
         return Move(**{**move.__dict__, "batches": batches})
     async with ctx.db.connect() as conn:
+        old = await _release(conn, move.from_version)
         new = await _release(conn, move.to_version)
         rows = (
             await conn.execute(
@@ -1188,6 +1380,38 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         skipped,
     )
     async with ctx.db.begin() as conn:
+        # #410: one reader finishes the move at a time, so the first one opens the new gates
+        # before recording it; a pass cut off before that left it running, and the next opens
+        # what is still closed (`open_gates` opens nothing twice)
+        lock = {"k": f"zm_move_done:{move.id}"}
+        await conn.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), lock)
+        still = await conn.execute(
+            text("select status = 'running' from app.case_migrations where id = :id"),
+            {"id": move.id},
+        )
+        if still.scalar_one():
+            for r in rows:
+                if (
+                    r.process_instance_id not in running
+                    or r.process_instance_id not in moved_instances
+                ):
+                    continue
+                try:
+                    await open_gates(
+                        ctx.operaton, old, new, r.flow_key, r.code, r.process_instance_id
+                    )
+                except OperatonError as e:
+                    if e.upstream_status is None:  # unreachable: the next pass tries again
+                        raise
+                    # refused: recording the move anyway, so later moves aren't held up
+                    log.error(
+                        "%s: the move to v%s couldn't open its gates: %s",
+                        r.code,
+                        new.version,
+                        e.upstream_message,
+                    )
+                except NotFound:  # it ended meanwhile
+                    pass
         if moved:
             await conn.execute(
                 text("update app.cases set release_version = :v where id = any(:ids)"),

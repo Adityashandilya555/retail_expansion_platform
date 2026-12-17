@@ -869,6 +869,77 @@ def test_explain_names_a_watchs_exit(then: dict[str, Any], said: str) -> None:
     assert said in text and "notifies" not in text
 
 
+def test_explain_says_each_start_rule_who_what_when_and_while_what_is_pending() -> None:
+    """Issue 394: a stage rule and a step rule in words, with their access and conditions."""
+    who = {"department": "bd", "level": 1}
+    task = lambda id, name: {"id": id, "name": name, "performer": who}  # noqa: E731
+    flow = {
+        "key": "f",
+        "name": "Sites",
+        "start": {"performers": [who]},
+        "stages": [
+            {
+                "key": "legal",
+                "name": "Legal",
+                "department": "legal",
+                "tasks": [task("noc", "Legal NOC")],
+            },
+            {
+                "key": "fitout",
+                "name": "Fit-out",
+                "department": "bd",
+                "after": ["legal"],
+                "tasks": [task("plan", "Plan")],
+            },
+        ],  # fmt: skip
+        "broadcasts": [
+            {
+                "key": "visit",
+                "label": "Visit",
+                "stages": ["legal", "fitout"],
+                "step": task("visit_step", "Second site visit"),
+            },
+        ],  # fmt: skip
+        "start_rules": [
+            {
+                "key": "fitout_now",
+                "label": "Start Fit-out now",
+                "opens": {"stage": "fitout"},
+                "who": [{"department": "bd", "level": 2}],
+                "admins": False,
+                "while_pending": ["noc"],
+            },
+            {
+                "key": "visit",
+                "label": "Second visit",
+                "opens": {"step": "visit"},
+                "who": [{"initiator": True}],
+                "when": {"field": "amount", "op": "gt", "value": 1000000},
+                "where": "each",
+                "max_open": 2,
+            },
+        ],
+    }
+    wf = {
+        "flows": [flow],
+        "fields": {"amount": {"type": "number", "label": "Amount"}},
+        "org": {"departments": [{"key": "bd", "name": "BD"}, {"key": "legal", "name": "Legal"}]},
+    }
+    lines = sandbox.explain(wf, "f").splitlines()
+    at = lines.index("Out of the normal order, on one case:")
+    assert lines[at + 1 : at + 3] == [
+        "- Start Fit-out now: starts stage Fit-out before Legal ends (once only: it doesn't"
+        " start again when it ends); by BD L2 or above (not client admins); only while Legal NOC is"
+        " pending.",
+        "- Second visit: opens the step Second site visit in each of Legal, Fit-out, at most 2"
+        " open at once; by whoever started the case, or a client admin; only if Amount is more"
+        " than 1000000.",
+    ]
+    assert lines[at + 3].startswith("Stage Legal")  # before the stages
+    del flow["start_rules"]
+    assert "Out of the normal order" not in sandbox.explain(wf, "f")
+
+
 # --- issue 391: events and broadcasts --------------------------------------------------------
 
 

@@ -36,7 +36,7 @@ from zm_schema import approvals as policy
 from zm_schema import group_id, role_group
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.groups import level_groups, region_group
-from zm_schema.models import RuleTable
+from zm_schema.models import RuleTable, after_keys
 from zm_schema.rules import default_row
 
 PER_FLOW = 40
@@ -379,7 +379,7 @@ class Dataset:
 
 
 def _ancestors(stages: list[Mapping[str, Any]], key: str) -> set[str]:
-    after = {s["key"]: s.get("after", []) for s in stages}
+    after = {s["key"]: after_keys(s.get("after", [])) for s in stages}
     found: set[str] = set()
     todo = list(after.get(key, []))
     while todo:
@@ -435,7 +435,7 @@ def _schedule(
     for s in stages:  # in flow order: every stage's `after` comes before it
         k = s["key"]
         if k in started:
-            waits = max((end.get(a, 0.0) for a in s.get("after", [])), default=0.0)
+            waits = max((end.get(a, 0.0) for a in after_keys(s.get("after", []))), default=0.0)
             start[k] = waits + rng.uniform(0, 0.5)
             if k in done:
                 end[k] = start[k] + rng.uniform(0.3, 0.95) * _sla(s)
@@ -453,7 +453,9 @@ def _plan(stages: list[Mapping[str, Any]], now: datetime, rng: random.Random) ->
     done = set(keys) if status == "completed" else _ancestors(stages, target)
     running: set[str] = set()
     if status == "open":  # the frontier: every stage whose waits are done runs (parallel too)
-        running = {k for k in keys if k not in done and set(by_key[k].get("after", [])) <= done}
+        running = {
+            k for k in keys if k not in done and set(after_keys(by_key[k].get("after", []))) <= done
+        }
     started = done | running | ({target} if status == "closed" else set())
     start, end = _schedule(stages, done, started, rng)
     if status == "open":

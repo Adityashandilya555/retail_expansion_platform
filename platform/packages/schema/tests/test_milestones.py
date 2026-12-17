@@ -1,0 +1,157 @@
+"""Milestones (#409): a stage's `after` may name one step of another stage (`StepRef`)."""
+
+import copy
+from typing import Any
+
+import pytest
+
+from zm_schema import WorkflowV1, validate
+
+DRAFT: dict[str, Any] = {
+    "schema_version": 6,
+    "org": {
+        "departments": [
+            {"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]},
+            {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Exec"}]},
+            {"key": "proj", "name": "Projects", "levels": [{"n": 1, "name": "Exec"}]},
+        ]
+    },
+    "flows": [
+        {
+            "key": "launch",
+            "name": "Launch",
+            "case_label": "Site",
+            "case_code": {"pattern": "T-{seq:3}"},
+            "start": {"performers": [{"department": "bd", "level": 1}], "form": "start"},
+            "stages": [
+                {"key": "bd", "name": "BD", "department": "bd",
+                 "tasks": [{"id": "bd_task", "name": "BD task", "performer": {"initiator": True},
+                            "form": "bd"}]},
+                {"key": "legal", "name": "Legal", "department": "legal", "after": ["bd"],
+                 "tasks": [
+                     {"id": "sign_loi", "name": "Sign LOI",
+                      "performer": {"department": "legal", "level": 1}, "form": "loi",
+                      "outcomes": [{"id": "signed", "label": "Signed"},
+                                   {"id": "redo", "label": "Redo", "to": "sign_loi"}]},
+                     {"id": "register", "name": "Register", "form": "reg",
+                      "performer": {"department": "legal", "level": 1}},
+                 ]},
+                {"key": "fitout", "name": "Fit-out", "department": "proj",
+                 "after": [{"stage": "legal", "step": "sign_loi"}],
+                 "tasks": [{"id": "build", "name": "Build",
+                            "performer": {"department": "proj", "level": 1}}]},
+            ],
+        }
+    ],
+    "fields": {
+        "site_name": {"type": "text", "label": "Site name"},
+        "bd_note": {"type": "text", "label": "BD note"},
+        "loi_no": {"type": "text", "label": "LOI number"},
+        "reg_no": {"type": "text", "label": "Registration number"},
+    },
+    "forms": {
+        "start": {"sections": [{"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}]},
+        "bd": {"sections": [{"key": "b", "title": "BD", "rows": [[{"field": "bd_note"}]]}]},
+        "loi": {"sections": [{"key": "l", "title": "LOI", "rows": [[{"field": "loi_no"}]]}]},
+        "reg": {"sections": [{"key": "r", "title": "Reg", "rows": [[{"field": "reg_no"}]]}]},
+    },
+}  # fmt: skip
+
+
+def draft() -> dict[str, Any]:
+    return copy.deepcopy(DRAFT)
+
+
+def fitout(doc: dict[str, Any]) -> dict[str, Any]:
+    stage: dict[str, Any] = doc["flows"][0]["stages"][2]
+    return stage
+
+
+def errors(doc: dict[str, Any]) -> list[str]:
+    return [f"{e.path}: {e.message}" for e in validate(doc)]
+
+
+def test_a_stage_may_wait_for_a_step_or_one_of_its_outcomes() -> None:
+    assert errors(draft()) == []
+    doc = draft()
+    fitout(doc)["after"] = ["bd", {"stage": "legal", "step": "sign_loi", "outcome": "signed"}]
+    assert errors(doc) == []
+    model = WorkflowV1.model_validate(doc)
+    ref = model.flows[0].stages[2].after[1]
+    assert not isinstance(ref, str) and (ref.stage, ref.step, ref.outcome) == (
+        "legal",
+        "sign_loi",
+        "signed",
+    )
+
+
+@pytest.mark.parametrize(
+    ("ref", "found"),
+    [
+        ({"stage": "ghost", "step": "x"}, "after[0].stage: 'ghost' is not one of the flow's own"),
+        ({"stage": "fitout", "step": "build"}, "after[0].stage: a stage can't wait for a step of"),
+        ({"stage": "legal", "step": "ghost"}, "after[0].step: stage 'legal' has no step 'ghost'"),
+        ({"stage": "legal", "step": "bd_task"}, "stage 'legal' has no step 'bd_task'"),
+        (
+            {"stage": "legal", "step": "sign_loi", "outcome": "nope"},
+            "after[0].outcome: step 'sign_loi' has no outcome 'nope'",
+        ),
+        (
+            {"stage": "legal", "step": "sign_loi", "outcome": "redo"},
+            "outcome 'redo' goes to 'sign_loi', not on its normal way",
+        ),
+    ],
+)
+def test_a_milestone_names_a_step_of_another_stage(ref: dict[str, Any], found: str) -> None:
+    doc = draft()
+    fitout(doc)["after"] = [ref]
+    found_errors = errors(doc)
+    assert any(found in e for e in found_errors), found_errors
+
+
+def test_a_stage_named_both_whole_and_by_a_step_is_refused() -> None:
+    doc = draft()
+    fitout(doc)["after"] = ["legal", {"stage": "legal", "step": "sign_loi"}]
+    assert any("'legal' is in `after` already" in e for e in errors(doc))
+
+
+def test_a_milestone_counts_in_the_stage_order() -> None:
+    doc = draft()
+    doc["flows"][0]["stages"][1]["after"] = ["bd", "fitout"]
+    assert any("stage order has a cycle" in e for e in errors(doc))
+
+
+def test_the_milestone_stages_fields_arent_filled_before_but_its_ancestors_are() -> None:
+    doc = draft()
+    fitout(doc)["tasks"][0]["show"] = ["bd_note", "site_name"]
+    assert errors(doc) == []  # BD ended before Legal started
+    fitout(doc)["tasks"][0]["show"] = ["loi_no"]  # filled before the milestone, but in Legal
+    found = errors(doc)
+    assert any(e.startswith("flows[0].stages[2].tasks[0].show") for e in found), found
+    doc["flows"][0]["stages"][2]["after"] = ["legal"]  # the whole of Legal: filled
+    assert errors(doc) == []
+
+
+def test_a_dependent_stage_cant_read_the_milestone_stages_result() -> None:
+    doc = draft()
+    fitout(doc)["run_if"] = {"stage": "legal", "is": "completed"}
+    assert any(e.startswith("flows[0].stages[2].run_if") for e in errors(doc))
+    fitout(doc)["run_if"] = {"stage": "bd", "is": "completed"}
+    assert errors(doc) == []
+
+
+def test_a_stage_waiting_for_a_step_cant_be_started_early() -> None:
+    doc = draft()
+    doc["flows"][0]["start_rules"] = [
+        {"key": "now", "label": "Now", "opens": {"stage": "fitout"}, "who": [{"initiator": True}]}
+    ]
+    assert any("waits for a step (a milestone)" in e for e in errors(doc))
+
+
+def test_a_sub_flows_stage_waits_for_whole_stages() -> None:
+    doc = draft()
+    stages = doc["flows"][0]["stages"]
+    doc["subflows"] = {"ops": {"name": "Ops", "stages": copy.deepcopy(stages[1:])}}
+    doc["subflows"]["ops"]["stages"][0]["after"] = []
+    doc["flows"][0]["stages"] = [stages[0], {"use": "ops", "key": "ops_use", "after": ["bd"]}]
+    assert any("a sub-flow's stages wait for whole stages" in e for e in errors(doc))
