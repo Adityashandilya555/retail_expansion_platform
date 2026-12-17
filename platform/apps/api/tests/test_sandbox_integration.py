@@ -439,14 +439,14 @@ def test_a_broadcast_proves_its_stage_only_while_the_case_is_in_it() -> None:
     trace, proved = walk(eventful(), bd, recheck)
     assert trace.refused == []
     assert "fssai_recheck" in [t.task for t in trace.open_tasks]
-    assert "broadcast:fssai:legal" in proved and trace.broadcasts == ["fssai:legal"]
+    assert "broadcast:store_launch:fssai:legal" in proved and trace.broadcasts == ["fssai:legal"]
     # sent while the case is still in BD: refused, and the run goes on
     trace, proved = walk(eventful(), recheck, bd)
     assert [r.model_dump() for r in trace.refused] == [
         {"step": 1, "why": "fssai opened nowhere: the case isn't in legal"}
     ]
     assert [s.task for s in trace.steps] == ["bd_task"]
-    assert "broadcast:fssai:legal" not in proved
+    assert "broadcast:store_launch:fssai:legal" not in proved
 
 
 def test_an_event_nothing_waits_for_yet_is_refused_and_the_run_goes_on() -> None:
@@ -517,3 +517,101 @@ def test_a_control_the_flow_doesnt_offer_is_the_scripts_mistake() -> None:
     with pytest.raises(BadRequest, match="no `hold` control"):
         walk(controlled(withdraw={"who": who}), {"control": "hold"})
     assert deployments_left() == []
+
+
+def test_the_withdraw_paths_skeleton_proves_it_on_a_flow_of_tasks_only() -> None:
+    """Greptile on #407: the skeleton began with `auto`, which ran such a case to its end, so its
+    withdraw came too late and the path stayed unproved."""
+    from zm_schema import paths
+
+    from .test_sandbox_unit import controlled
+
+    draft = controlled()
+    draft["flows"][0]["stages"][1]["tasks"].pop(0)  # Legal reviews at once: no wait stops `auto`
+    [p] = [p for p in paths.paths(draft) if p.id == "withdraw:store_launch"]
+    trace, proved = walk(draft, *p.script["steps"])
+    assert trace.refused == [] and "withdraw:store_launch" in proved, trace
+
+
+def test_a_closing_case_refuses_hold_and_withdraw_as_production_does() -> None:
+    """Greptile on #407: while a close's cleanup runs, production refuses both
+    (`case_controls._not_closing`); the cleanup then ends the case withdrawn."""
+    from .test_sandbox_unit import controlled
+
+    draft = controlled()
+    undo = {"id": "bd_undo", "name": "Undo the budget", "performer": {"initiator": True}}
+    draft["flows"][0]["stages"][0]["cleanup"] = [undo]
+    bd = {"task": "bd_task", "values": {}}
+    hold, withdraw = {"control": "hold"}, {"control": "withdraw"}
+    trace, _ = walk(draft, bd, withdraw, hold, withdraw, AUTO)
+    assert [(r.step, r.why) for r in trace.refused] == [
+        (3, sandbox.CLOSING_WHY),
+        (4, sandbox.CLOSING_WHY),
+    ], trace
+    assert trace.case_status == "withdrawn" and "bd_undo" in [s.task for s in trace.steps]
+
+
+def test_a_held_cases_connector_step_is_refused_and_answered_once_resumed() -> None:
+    """Greptile on #407: the engine hands out no suspended external task, so a held case's
+    connector step isn't among the open ones; it is refused as on hold, not a script error."""
+    import copy
+
+    from .test_connectors_integration import WORKFLOW
+
+    draft = copy.deepcopy(WORKFLOW)
+    draft["flows"][0]["controls"] = {"hold": {"who": [{"initiator": True}]}}
+    model = migrate(draft)
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(model, "pilot")
+
+    def move(**fields: Any) -> sandbox.ScriptStep:
+        return sandbox.ScriptStep(**{"auto": False, **fields})
+
+    vendor = move(task="create_vendor", values={"vendor_code": "V-1"})
+    steps = [move(task="gst", values={"gstin": "27AAPFU0939F1ZV"}), move(control="hold"), vendor]
+    steps += [move(control="resume"), vendor, move(task="letter")]
+    script = sandbox.Script(start={"name": "Phoenix"}, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(engine, "pilot", workflow, release, "vendor", script)
+        finally:
+            await engine.aclose()
+
+    trace = asyncio.run(run())
+    assert [(r.step, r.why) for r in trace.refused] == [(3, sandbox.HELD_WHY)]
+    assert [s.task for s in trace.steps] == ["gst", "create_vendor", "letter"]
+
+
+def test_a_held_case_still_says_a_connector_it_isnt_at_isnt_open() -> None:
+    """Greptile on #421: only a connector step the held case is at (its external task there,
+    suspended) is refused as on hold; one it hasn't reached is still the script's mistake."""
+    import copy
+
+    from zm_api.errors import BadRequest
+
+    from .test_connectors_integration import WORKFLOW
+
+    draft = copy.deepcopy(WORKFLOW)
+    draft["flows"][0]["controls"] = {"hold": {"who": [{"initiator": True}]}}
+    model = migrate(draft)
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(model, "pilot")
+    steps = [
+        sandbox.ScriptStep(control="hold", auto=False),
+        sandbox.ScriptStep(task="create_vendor", values={"vendor_code": "V-1"}, auto=False),
+    ]  # the case is at `gst`: create_vendor comes later
+    script = sandbox.Script(start={"name": "Phoenix"}, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(engine, "pilot", workflow, release, "vendor", script)
+        finally:
+            await engine.aclose()
+
+    with pytest.raises(BadRequest, match="'create_vendor' isn't open \\(step 2\\)"):
+        asyncio.run(run())

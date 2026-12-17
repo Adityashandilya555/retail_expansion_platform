@@ -4615,7 +4615,7 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
 
     held.doc = eventful()
     scripts = {s["id"]: s for s in call(held, "next_steps", {})["scripts"]}
-    assert {"watch:bud_high", "event:signed", "broadcast:fssai:legal"} <= set(scripts)
+    assert {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} <= set(scripts)
     trace = COMPLETED.model_copy(
         update={
             "activities": ["signed", "watch__bud_high-start", "zm_bc__fssai__start"],
@@ -4629,11 +4629,11 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
     result = call(held, "simulate_case", {"flow": "store_launch", "script": skeleton["script"]})
     assert result["ok"], result
     assert result["data"]["refused"] == [{"step": 1, "why": "nothing waits for vendor_signed"}]
-    assert {"watch:bud_high", "event:signed", "broadcast:fssai:legal"} <= set(
+    assert {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} <= set(
         result["data"]["proved"]
     )
     left = {s["id"] for s in call(held, "next_steps", {})["scripts"]}
-    assert not {"watch:bud_high", "event:signed", "broadcast:fssai:legal"} & left
+    assert not {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} & left
 
 
 def test_a_failed_simulation_is_recorded_and_proves_nothing(

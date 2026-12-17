@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zm_api import case_controls, hooks, settings, tasks
+from zm_api import case_controls, cases, hooks, settings, tasks
 from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import Release, event_message, withdraw_message
@@ -229,6 +229,8 @@ class Traced(BaseModel):
 
 
 HELD_WHY = "the case is on hold"
+CLOSING_WHY = "the case is closing: its cleanup is running"
+"""Why a hold or withdraw is refused while a close's cleanup runs, as production refuses both."""
 
 
 class Refused(BaseModel):
@@ -302,8 +304,14 @@ class _Case:
             for i in steps_in(st["tasks"])
         ]  # fmt: skip
         self.connectors = {i["id"]: i for i in steps if "integration" in i}
-        self.waited = {e for i in steps if (e := (i.get("wait") or {}).get("event"))}
-        """The events some wait step takes."""
+        own = tasks._flow(workflow, flow_key) or {"stages": []}
+        self.waited = {
+            e
+            for st in own["stages"]
+            for i in steps_in(st["tasks"])
+            if (e := (i.get("wait") or {}).get("event"))
+        }
+        """The events some wait step of the simulated flow takes (its sub-flows' included)."""
 
     def check_budget(self) -> None:
         if time.monotonic() - self.began > BUDGET_SECONDS:
@@ -333,6 +341,17 @@ class _Case:
                 with contextlib.suppress(ApiError):  # the job executor took it first
                     await self.engine.execute_job(job["id"])
             await asyncio.sleep(0.05)
+
+    async def held_at(self, step: str) -> bool:
+        """Whether the held case is at connector step `step`: its external task is there,
+        suspended. The engine hands out no suspended external task, so `open_tasks` can't list
+        it (`GET /external-task/count`, ExternalTaskQueryDto.java:104,148,187 at v2.2.2)."""
+        found = await self.engine.find_instances({"businessKey": self.key})
+        if not found:
+            return False
+        ids = ",".join(i["id"] for i in found)
+        params = {"activityId": step, "processInstanceIdIn": ids, "suspended": "true"}
+        return await self.engine.count("external-task", **params) > 0
 
     async def open_tasks(self) -> list[Json]:
         """The open tasks, then the connectors' steps (#245), which no worker runs here: the script
@@ -412,6 +431,10 @@ class _Case:
         instances = sorted(found, key=lambda i: i["id"] != self.main_id)
         if not any(i["id"] == self.main_id for i in instances):
             return "the case has already ended"
+        if kind != "resume":  # as `case_controls._not_closing` refuses them
+            found = await self.engine.history_variables([self.main_id], ["case_status"])
+            if cases.case_status({v["name"]: v.get("value") for v in found}) == "closing":
+                return CLOSING_WHY
         held = bool(instances[0].get("suspended"))
         if kind == "hold":
             if held:
@@ -555,13 +578,20 @@ async def simulate(
                     matching = [
                         t for t in await case.open_tasks() if t["taskDefinitionKey"] == step.task
                     ]
-                    if not matching:
+                    # the engine hands out no suspended external task: a held case's connector
+                    # step isn't among the open ones
+                    held_connector = (
+                        not matching
+                        and step.task in case.connectors
+                        and await case.held_at(step.task)
+                    )
+                    if not matching and not held_connector:
                         open_ids = [t["taskDefinitionKey"] for t in await case.open_tasks()]
                         raise BadRequest(
                             f"'{step.task}' isn't open (step {n}); open: "
                             + (", ".join(open_ids) or "nothing")
                         )
-                    if matching[0].get("suspended"):  # as tasks.py refuses it
+                    if not matching or matching[0].get("suspended"):  # as tasks.py refuses it
                         refused.append(Refused(step=n, why=HELD_WHY))
                     else:
                         await case.complete(matching[0], step.values, step.outcome)

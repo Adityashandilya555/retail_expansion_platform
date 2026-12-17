@@ -70,11 +70,11 @@ def test_every_kind_of_path_is_listed_once() -> None:
         "reject:ask:end_stage",
         "approval:ask:1:above",
         "approval:ask:1:below",
-        "decision:pick:0",
-        "decision:pick:1",
-        "decision:pick:otherwise",
-        "lane:both:0",
-        "lane:both:1",
+        "decision:buy:s1:pick:0",
+        "decision:buy:s1:pick:1",
+        "decision:buy:s1:pick:otherwise",
+        "lane:buy:s1:both:0",
+        "lane:buy:s1:both:1",
         "wait:pause",
         "connector:erp:done",
         "connector:mail:done",
@@ -100,8 +100,8 @@ def test_the_templates_paths() -> None:
     assert of("qsr") == ["flow:store_launch:normal", "reject:qsr_licences:close_case"]
     assert of("matrix-retail") == [
         "flow:store_launch:normal",
-        "lane:nso_signoff_lanes:0",
-        "lane:nso_signoff_lanes:1",
+        "lane:store_launch:nso:nso_signoff_lanes:0",
+        "lane:store_launch:nso:nso_signoff_lanes:1",
     ]
 
 
@@ -119,9 +119,9 @@ def test_a_run_proves_what_it_passed() -> None:
     assert taken(doc, run) == [
         "flow:buy:normal",
         "approval:ask:1:below",  # its gateway ran and the step didn't
-        "decision:pick:otherwise",
-        "lane:both:0",
-        "lane:both:1",
+        "decision:buy:s1:pick:otherwise",
+        "lane:buy:s1:both:0",
+        "lane:buy:s1:both:1",
         "wait:pause",
         "connector:erp:done",
         "connector:mail:refused",
@@ -236,12 +236,12 @@ def test_a_stage_watch_a_flow_watch_and_a_broadcast_are_paths() -> None:
     ]
     flow["broadcasts"] = [{"key": "recheck", "label": "Re-check", "stages": ["s1"], "step": {}}]
     found = ids(doc)
-    assert "watch:big" in found and "broadcast:recheck:s1" in found
+    assert "watch:big" in found and "broadcast:buy:recheck:s1" in found
     assert "watch:nowhere" not in found  # no stage's form fills what it reads
     run = Run("buy", ["watch__big-start"], [], "active", broadcasts=["recheck:s1"])
     proved = taken(doc, run)
-    assert "watch:big" in proved and "broadcast:recheck:s1" in proved
-    bc = {p.id: p for p in paths(doc)}["broadcast:recheck:s1"]
+    assert "watch:big" in proved and "broadcast:buy:recheck:s1" in proved
+    bc = {p.id: p for p in paths(doc)}["broadcast:buy:recheck:s1"]
     assert (
         bc.script["steps"][0]["broadcast"] == "recheck" and bc.script["steps"][0]["stage"] == "s1"
     )
@@ -257,9 +257,9 @@ def test_a_run_on_an_older_draft_proves_the_paths_its_upgrade_lists() -> None:
     from zm_schema.versioning import upgrade
 
     listed = [p.id for p in paths(upgrade(dict(v3))) if p.id.startswith("lane:")]
-    assert listed == ["lane:left_lanes:0", "lane:left_lanes:1"]
+    assert listed == ["lane:main:work:left_lanes:0", "lane:main:work:left_lanes:1"]
     run = Run(flow=tpl["flows"][0]["key"], activities=["left"], outcomes=[], case_status="active")
-    assert "lane:left_lanes:0" in taken(v3, run)
+    assert "lane:main:work:left_lanes:0" in taken(v3, run)
 
 
 # --- #389: a rule table's rows ----------------------------------------------------------------
@@ -394,4 +394,79 @@ def test_a_flow_that_can_withdraw_has_a_withdraw_path() -> None:
     assert "withdraw:buy" not in taken(doc, Run("buy", ["ask"]))
     assert "withdraw:buy" not in taken(doc, Run("other", ["withdraw_start"]))
     p = {p.id: p for p in paths(doc)}["withdraw:buy"]
-    assert [s["control"] for s in p.script["steps"]] == [None, "withdraw", None]
+    # withdrawn at its first open task: an `auto` before it would end a case of tasks only first
+    assert [s["control"] for s in p.script["steps"]] == ["withdraw", None]
+
+
+def test_two_flows_broadcasting_to_same_named_stages_have_a_path_each() -> None:
+    """Greptile on #403 and #407: stage and broadcast keys are unique only within a flow, so the
+    flow is part of the path, and only a run of that flow proves it."""
+    doc = draft()
+    first = doc["flows"][0]
+    first["broadcasts"] = [{"key": "recheck", "label": "Re-check", "stages": ["s1"], "step": {}}]
+    doc["flows"].append({**first, "key": "sell"})
+    found = [i for i in ids(doc) if i.startswith("broadcast:")]
+    assert found == ["broadcast:buy:recheck:s1", "broadcast:sell:recheck:s1"]
+    run = Run("sell", [], [], "active", broadcasts=["recheck:s1"])
+    assert [i for i in taken(doc, run) if i.startswith("broadcast:")] == [
+        "broadcast:sell:recheck:s1"
+    ]
+
+
+def _split(p: str, *, lanes: bool = True) -> list[dict[str, Any]]:
+    """A `route` decision on the amount, then (with `lanes`) a `both` lane block: steps `<p>_…`."""
+    route = {
+        "key": "route",
+        "name": "Route",
+        "branches": [{"label": "Big", "when": AMOUNT, "steps": [task(f"{p}_big")]}],
+        "otherwise": [task(f"{p}_small")],
+    }
+    both = {"key": "both", "lanes": [[task(f"{p}_left")], [task(f"{p}_right")]]}
+    return [route, both] if lanes else [route]
+
+
+def test_same_named_decisions_and_lanes_in_two_stages_have_paths_each() -> None:
+    """Block keys are unique only within a stage: Finance and Legal can both split cases at a
+    `route` decision. Each one's branches and lanes are paths of their own, named by the flow and
+    the stage, and proved by their own steps only."""
+    finance = {"key": "finance", "department": "ops", "tasks": _split("fin")}
+    legal = {"key": "legal", "department": "ops", "after": ["finance"], "tasks": _split("leg")}
+    flow = {"key": "launch", "start": {"form": "start"}, "stages": [finance, legal]}
+    doc = {"flows": [flow], "forms": draft()["forms"]}
+    blocks = ("decision:", "lane:")
+    assert [i for i in ids(doc) if i.startswith(blocks)] == [
+        "decision:launch:finance:route:0",
+        "decision:launch:finance:route:otherwise",
+        "lane:launch:finance:both:0",
+        "lane:launch:finance:both:1",
+        "decision:launch:legal:route:0",
+        "decision:launch:legal:route:otherwise",
+        "lane:launch:legal:both:0",
+        "lane:launch:legal:both:1",
+    ]
+    run = Run("launch", ["fin_big", "fin_left", "leg_small", "leg_right"], [], "completed")
+    assert [i for i in taken(doc, run) if i.startswith(blocks)] == [
+        "decision:launch:finance:route:0",
+        "lane:launch:finance:both:0",
+        "decision:launch:legal:route:otherwise",
+        "lane:launch:legal:both:1",
+    ]
+
+
+def test_a_subflows_decision_is_listed_once_under_the_subflow() -> None:
+    """A sub-flow two flows use is one process: its decision's paths are listed once, named by
+    `subflows.<key>`, which no flow key can be (keys have no dot)."""
+    checks = {"key": "checks", "department": "ops", "tasks": _split("sub", lanes=False)}
+    flows = [
+        {"key": k, "start": {"form": "start"}, "stages": [{"key": "do_checks", "use": "vetting"}]}
+        for k in ("launch", "refit")
+    ]
+    doc = {
+        "subflows": {"vetting": {"name": "Vetting", "stages": [checks]}},
+        "flows": flows,
+        "forms": draft()["forms"],
+    }
+    assert [i for i in ids(doc) if i.startswith("decision:")] == [
+        "decision:subflows.vetting:checks:route:0",
+        "decision:subflows.vetting:checks:route:otherwise",
+    ]
