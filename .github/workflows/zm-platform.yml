@@ -30,10 +30,12 @@ jobs:
     outputs:
       python: ${{ steps.detect.outputs.python }}
       web: ${{ steps.detect.outputs.web }}
+      ui: ${{ steps.ui.outputs.ui }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2  # a PR checks out a merge commit: HEAD^1 is the base it merges into
       - name: No secrets committed
         run: |
           if git ls-files platform | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then
@@ -43,6 +45,21 @@ jobs:
         run: |
           echo "python=$( [ -n "$(git ls-files 'platform/**/pyproject.toml')" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
           echo "web=$( [ -n "$(git ls-files 'platform/**/package.json')" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
+      # Design QA renders only the client app's dev previews: a PR that leaves them alone skips it.
+      # Pushes to main and manual runs always run it.
+      - name: Detect client-app UI changes
+        id: ui
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then echo "ui=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --name-only HEAD^1 HEAD -- \
+            platform/apps/web platform/packages/zm-ui platform/packages/zm-forms \
+            platform/packages/zm-blocks platform/packages/api-client platform/packages/schema/ts \
+            platform/e2e/design platform/e2e/design.config.ts platform/e2e/package.json \
+            platform/package.json platform/pnpm-lock.yaml platform/pnpm-workspace.yaml \
+            .github/workflows/zm-platform.yml)
+          echo "ui=$( [ -n "$changed" ] && echo true || echo false )" >> "$GITHUB_OUTPUT"
 
   python:
     name: Python (ruff + pytest)
@@ -154,7 +171,7 @@ jobs:
   design-qa:
     name: Design QA (dev previews, ${{ matrix.shard }}/4)
     needs: guard
-    if: needs.guard.outputs.web == 'true'
+    if: needs.guard.outputs.web == 'true' && needs.guard.outputs.ui == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:

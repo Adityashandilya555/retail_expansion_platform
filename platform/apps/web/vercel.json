@@ -4,7 +4,7 @@
   "installCommand": "cd ../.. && corepack pnpm install --frozen-lockfile",
   "buildCommand": "cd ../.. && corepack pnpm --filter @zm/web build",
   "outputDirectory": "dist",
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- ../../",
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../../packages ../../package.json ../../pnpm-lock.yaml ../../pnpm-workspace.yaml",
   "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }],
   "headers": [
     {
