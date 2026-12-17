@@ -3,16 +3,17 @@ as the agent's draft is: a case no draft can pass, or a check that reads the dra
 otherwise only show in a paid run. Their `walk` checks run on the sandbox engine (integration)."""
 
 import asyncio
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from zm_api import agent_eval as ev
-from zm_schema import coverage
+from zm_schema import coverage, paths
 
 from ..test_sandbox_integration import engine  # noqa: F401 (autouse: the sandbox to walk on)
-from .test_tools import SLOT, call, held, sent  # noqa: F401 (held: the draft kept in memory)
+from .test_tools import SLOT, call, held, sent, sha  # noqa: F401 (held: the draft kept in memory)
 
 Doc = dict[str, Any]
 Calls = list[tuple[str, Doc]]
@@ -115,6 +116,66 @@ def brief(id: str, part: str, ask: str, answer: str | None = None, state: str = 
 SMALL = rule("carpet_area", "lt", 800)
 HEAD = {"department": "finance", "level": 3}  # named: the Head's own step has no next level
 GOODS = rule("category", "eq", "goods")
+
+
+def select(key: str, label: str, *options: tuple[str, str]) -> tuple[str, Doc]:
+    """A select field with its options' own ids."""
+    tool, args = field(key, "select", label)
+    return tool, {**args, "options": [{"id": i, "label": o} for i, o in options]}
+
+
+def cell(op: str, value: Any = None) -> Doc:
+    return {"op": op} | ({} if value is None else {"value": value})
+
+
+ANY = cell("any")
+NORTH_SOUTH = cell("in", ["north", "south"])
+FIT_OUT, IT = cell("eq", "fit_out"), cell("eq", "it")
+CAPEX_TABLE: Doc = {
+    "name": "Capex approver",
+    "inputs": ["region", "category", "amount"],
+    "outputs": [{"key": "approver", "type": "group"}],
+    "hit": "first",
+    "rows": [
+        {"when": [NORTH_SOUTH, FIT_OUT, cell("lte", 1000000)],
+         "then": {"approver": "operations__L2"}},
+        {"when": [NORTH_SOUTH, FIT_OUT, cell("gt", 1000000)],
+         "then": {"approver": "operations__L3"}},
+        {"when": [cell("eq", "west"), FIT_OUT, ANY], "then": {"approver": "operations__L3"}},
+        {"when": [ANY, IT, cell("lte", 500000)], "then": {"approver": "it__L2"}},
+        {"when": [ANY, ANY, ANY], "then": {"approver": "it__L3"}},  # IT above ₹5 L: the default
+    ],
+}  # fmt: skip
+CAPEX: Calls = from_blank(
+    *("Capex requests", "Capex request", "CX-{seq:4}", "Title", who("operations", 1)),
+    department("operations", "Operations", "Store Manager", "Area Manager", "Regional Director"),
+    department("it", "IT", "IT Lead", "IT Head", "CIO"),
+    select("region", "Region", ("north", "North"), ("south", "South"), ("west", "West")),
+    select("category", "Category", ("fit_out", "Fit-out"), ("it", "IT")),
+    field("amount", "currency", "Amount"),
+    field("po_number", "text", "PO number"),
+    form("start", "title", "region", "category", "amount"),
+    form("po", "po_number"),
+    ("set_rule_table", {"key": "capex_approver", "table": CAPEX_TABLE}),
+    stage(
+        *("approval", "Approval", "operations", []),
+        step("confirm_request", "Confirm the request", {"initiator": True}),
+    ),
+    (
+        "add_step",
+        {
+            "flow": "main",
+            "stage": "approval",
+            "before": "confirm_request",
+            "step": {"id": "pick_approver", "name": "Pick the approver", "rule": "capex_approver"},
+        },
+    ),
+    stage(
+        *("purchase", "Purchase", "operations", ["approval"]),
+        step("raise_po", "Enter the PO number", {"initiator": True}, "po"),
+    ),
+    approve("confirm_request", {"approver": {"rule": "capex_approver", "output": "approver"}}),
+)
 
 SOLUTIONS: dict[str, Calls] = {
     "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "condition": SMALL})],
@@ -464,6 +525,19 @@ SOLUTIONS: dict[str, Calls] = {
             ),
         ),
     ],
+    # issue 390: the approver matrix is one rule table, read by the approval step
+    "57-rule-table-approval-matrix": [*CAPEX],
+}
+
+
+def rule_rows(doc: Doc) -> Calls:
+    """A `test_rule_table` call per row of the draft's rule tables, from issue 389's scripts."""
+    return [("test_rule_table", p.script) for p in paths.paths(doc) if p.tool == "test_rule_table"]
+
+
+PROOFS: dict[str, Callable[[Doc], Calls]] = {
+    # issue 390: run on the sandbox after the last edit, so only the integration test has them
+    "57-rule-table-approval-matrix": rule_rows,
 }
 REPLIES = {
     "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",
@@ -503,5 +577,80 @@ def test_each_walk_passes_on_the_solution_and_not_on_the_start(
     case: ev.Case,
 ) -> None:
     start, outcome = solved(held, case)
+    for tool, args in PROOFS.get(case.id, lambda _: [])(held.doc):
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"] and result["data"]["proved"], (tool, args, result)
+
+    def records(doc: Doc) -> list[Doc]:
+        return [c for c in held.checks if c["sha"] == sha(doc)]
+
     assert asyncio.run(ev.walks(case, outcome.doc)) == []
+    assert ev.checked(case, records(outcome.doc)) == []
     assert asyncio.run(ev.walks(case, start))
+    if any("checked" in e for e in case.expect):
+        assert ev.checked(case, records(start))  # nothing was tested on the start draft
+
+
+# --- issue 390: what case 57 tells apart --------------------------------------------------------
+
+
+def as_decision() -> Calls:
+    """Case 57 modelled the other way: a 5-branch decision, each branch its own approval."""
+    built = list(CAPEX)
+    batch_args = built[0][1]
+    table = {"set_rule_table", "set_approval_chain", "add_step"}  # the table, its step, its use
+    ops = [o for o in batch_args["ops"] if o["tool"] not in table]
+    ns = rule("region", "in", ["north", "south"])
+    fit, it_ = rule("category", "eq", "fit_out"), rule("category", "eq", "it")
+
+    def both(*rules: Doc) -> Doc:
+        return {"all": list(rules)}
+
+    def approval(sid: str, dept: str, level: int) -> Doc:
+        return step(sid, f"Approve ({dept} L{level})", who(dept, level))
+
+    decision = (
+        "add_decision",
+        {
+            "flow": "main",
+            "stage": "approval",
+            "before": "confirm_request",
+            "key": "who_approves",
+            "name": "Who approves?",
+            "mode": "first",
+            "branches": [
+                branch("NS fit-out small", both(ns, fit, rule("amount", "lte", 1000000)),
+                       approval("ok_am", "operations", 2)),
+                branch("NS fit-out big", both(ns, fit, rule("amount", "gt", 1000000)),
+                       approval("ok_rd", "operations", 3)),
+                branch("West fit-out", both(rule("region", "eq", "west"), fit),
+                       approval("ok_rd_west", "operations", 3)),
+                branch("IT small", both(it_, rule("amount", "lte", 500000)),
+                       approval("ok_ith", "it", 2)),
+                branch("IT big", both(it_, rule("amount", "gt", 500000)),
+                       approval("ok_cio", "it", 3)),
+            ],
+            "otherwise": [],
+        },
+    )  # fmt: skip
+    return [(built[0][0], {**batch_args, "ops": ops}), *built[1:], decision]
+
+
+def test_case_57_fails_a_decision_in_place_of_a_rule_table(held: SimpleNamespace) -> None:  # noqa: F811
+    [case] = [c for c in NEW if c.id.startswith("57-")]
+    start = ev.start_doc(case)
+    held.doc = start
+    for tool, args in as_decision():
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], (tool, result)
+    failures = ev.grade(case, start, ev.Outcome(held.doc, [c["tool"] for c in held.log], "Done."))
+    assert any(f.startswith("rules.*:") for f in failures), failures
+    assert any(f.startswith("_gaps[rule=condition_matrix]:") for f in failures), failures
+
+
+def test_case_57s_edits_without_their_proofs_fail_checked(held: SimpleNamespace) -> None:  # noqa: F811
+    [case] = [c for c in NEW if c.id.startswith("57-")]
+    start, outcome = solved(held, case)
+    assert ev.grade(case, start, outcome) == []  # the edits pass what grade reads
+    now = [c for c in held.checks if c["sha"] == sha(outcome.doc)]
+    assert ev.checked(case, now) == ["checked rule_test ^rule:: 0 paths proved, want at least 3"]

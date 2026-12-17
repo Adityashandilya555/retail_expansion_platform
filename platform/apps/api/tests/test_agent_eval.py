@@ -4,10 +4,14 @@ The real run needs the local stack and a Claude plan: by hand only (agent_eval.p
 import argparse
 import asyncio
 import copy
+import json
+import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
 from zm_api import agent_eval as ev
 
@@ -20,12 +24,12 @@ def case(cid: str) -> ev.Case:
 
 
 def test_the_cases_cover_the_areas_the_issue_names() -> None:
-    assert [int(c.id[:2]) for c in CASES] == list(range(1, 57))
+    assert [int(c.id[:2]) for c in CASES] == list(range(1, 58))
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 5,
         "flow": 20,
-        "approvals": 9,
+        "approvals": 10,
         "forms": 7,
         "ui": 6,
         "templates": 4,
@@ -212,6 +216,12 @@ def test_an_unchanged_case_fails_on_any_change() -> None:
         ("{template: qsr}", "expect: [{path: 'a.b', absent: false}]", "only true"),
         ("{template: qsr}", "expect: [{path: 'org.departments[key]'}]", "bad filter"),
         ("{template: qsr}", "expect: [{path: 'org.departments[key=a&]'}]", "bad filter"),
+        # issue 390: `checked` takes a known kind, a regex and a min of at least 1
+        ("{template: qsr}", "expect: [{checked: {kind: nope, ids: x, min: 1}}]", "checked kind"),
+        ("{template: qsr}", "expect: [{checked: {kind: simulate, ids: '(', min: 1}}]", "regex"),
+        ("{template: qsr}", "expect: [{checked: {kind: rule_test, ids: x, min: 0}}]", "least 1"),
+        ("{template: qsr}", "expect: [{checked: {kind: rule_test, ids: x, min: true}}]", "least 1"),
+        ("{template: qsr}", "expect: [{checked: {kind: rule_test, ids: x}}]", "checked"),
     ],
 )
 def test_a_case_file_must_be_well_formed(tmp_path: Path, start: str, more: str, error: str) -> None:
@@ -221,6 +231,32 @@ def test_a_case_file_must_be_well_formed(tmp_path: Path, start: str, more: str, 
     )
     with pytest.raises((AssertionError, ValueError), match=error):
         ev.load_case(tmp_path / "x.yaml")
+
+
+def checked_case(tmp_path: Path) -> ev.Case:
+    (tmp_path / "x.yaml").write_text(
+        "id: x\narea: org\nmode: edit\nstart: {template: qsr}\nturns: [hi]\n"
+        "expect: [{checked: {kind: rule_test, ids: '^rule:capex:', min: 2}}]\n"
+    )
+    return ev.load_case(tmp_path / "x.yaml")
+
+
+def test_checked_counts_distinct_matching_paths_of_its_kind(tmp_path: Path) -> None:
+    """Issue 390: what the agent proved on the final draft, from its sandbox records."""
+    c = checked_case(tmp_path)
+    one = {"kind": "rule_test", "paths": ["rule:capex:1"]}
+    assert ev.checked(c, []) == ["checked rule_test ^rule:capex:: 0 paths proved, want at least 2"]
+    assert ev.checked(c, [one, one])  # the same row twice is one path
+    assert ev.checked(c, [one, {"kind": "simulate", "paths": ["rule:capex:2"]}])  # other kind
+    assert ev.checked(c, [one, {"kind": "rule_test", "paths": ["rule:other:2"]}])  # other table
+    assert ev.checked(c, [one, {"kind": "rule_test", "paths": ["rule:capex:2"]}]) == []
+    assert ev.checked(c, [{"kind": "rule_test", "paths": None}])  # a record that proved nothing
+
+
+def test_grade_leaves_checked_to_its_own_grader(tmp_path: Path) -> None:
+    c = checked_case(tmp_path)
+    start = ev.start_doc(c)
+    assert ev.grade(c, start, ev.Outcome(start, [], "")) == []
 
 
 def test_a_fixture_is_found_beside_its_case(tmp_path: Path) -> None:
@@ -272,6 +308,9 @@ class FakeVault:
     async def read(self, after: int) -> tuple[Doc, list[str]]:
         assert after == 41
         return self.after if self.after is not None else self.reset_to, self.used  # type: ignore[return-value]
+
+    async def checks(self) -> list[Doc]:
+        return []
 
 
 class FakeClaude:
@@ -540,3 +579,50 @@ def test_the_run_writes_the_report_and_the_baseline_and_fails_below_the_threshol
     assert (tmp_path / "baseline.json").read_text() == (
         '[\n  "01-fire-noc-upload",\n  "30-change-request-drop-approval"\n]\n'
     )
+
+
+@pytest.mark.integration
+def test_checked_counts_only_the_proofs_made_since_the_case_began() -> None:
+    """Greptile on #408: `app.draft_checks` keeps every run's proofs, so a later run that ends on
+    the same draft would pass `checked` on an earlier run's without proving anything itself."""
+    port = os.environ.get("PG_ISO_PORT", 5434)  # a client vault of the local stack (qsr-local)
+    vault = ev.Vault(f"postgresql://postgres:postgres@localhost:{port}/postgres")
+    proof = (
+        "insert into app.draft_checks (draft_sha256, kind, script, paths, ok, created_at)"
+        " select encode(sha256(convert_to(workflow::text, 'UTF8')), 'hex'), 'rule_test', '{}',"
+        " array[cast(:path as text)], true, now() - cast(:age as interval)"
+        " from app.drafts where id = 1"
+    )
+    paths = ["rule:pytest:earlier-run", "rule:pytest:this-run"]
+
+    async def run() -> list[dict[str, Any]]:
+        async with vault.engine.begin() as conn:
+            made = (
+                await conn.execute(
+                    text(
+                        "insert into app.drafts (workflow) values ('{}') on conflict (id)"
+                        " do nothing returning id"
+                    )
+                )
+            ).first() is not None
+        saved = await vault.saved()
+        try:
+            async with vault.engine.begin() as conn:  # an earlier run's, on this same draft
+                await conn.execute(text(proof), {"path": paths[0], "age": timedelta(minutes=1)})
+            await vault.reset(json.loads(saved[0]))  # the case begins, on the same draft
+            async with vault.engine.begin() as conn:
+                await conn.execute(text(proof), {"path": paths[1], "age": timedelta(0)})
+            return await vault.checks()
+        finally:
+            async with vault.engine.begin() as conn:
+                await conn.execute(
+                    text("delete from app.draft_checks where paths && cast(:p as text[])"),
+                    {"p": paths},
+                )
+                if made:
+                    await conn.execute(text("delete from app.drafts where id = 1"))
+            if not made:
+                await vault.restore(saved)
+            await vault.close()
+
+    assert asyncio.run(run()) == [{"kind": "rule_test", "paths": [paths[1]]}]
