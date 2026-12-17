@@ -427,6 +427,19 @@ class OperatonClient:
             if len(found) < page:
                 return out
 
+    async def variable_instances(self, body: Mapping[str, Any], *, page: int = 500) -> list[Json]:
+        """Every runtime variable `body` matches, `page` at a time: `POST /variable-instance` with
+        a VariableInstanceQueryDto, e.g. `variableName`, `taskIdIn` (:125@v2.2.2)."""
+        out: list[Json] = []
+        while True:
+            params = {"firstResult": len(out), "maxResults": page, "deserializeValues": "false"}
+            found = await self._call(
+                "variable_instances", "POST", "variable-instance", params=params, json=dict(body)
+            )
+            out += found
+            if len(found) < page:
+                return out
+
     async def get_task(self, task_id: str) -> Json:
         return await self._call("get_task", "GET", f"task/{_id(task_id)}")
 

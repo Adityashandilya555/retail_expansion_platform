@@ -10,9 +10,10 @@ from typing import Any
 import pytest
 
 from zm_compiler import compile
+from zm_compiler.bpmn import ORIGIN_SET
 from zm_schema import validate
 
-from .conftest import GOLDEN, TEMPLATES, TWO_STAGE, doc, template
+from .conftest import GOLDEN, TEMPLATES, TWO_STAGE, doc, template, unmarked
 
 NS = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL"}
 OP = "{http://operaton.org/schema/1.0/bpmn}"
@@ -66,7 +67,11 @@ def test_a_fallback_adds_the_manager_or_the_level_on_create() -> None:
     xml = r.bpmn["zm_t__store_launch__bd.bpmn"]
     task = _tasks(xml)["bd_task__appr_mgr_initiator_1"]
     assert task.get(OP + "candidateUsers") is None and task.get(OP + "candidateGroups") is None
-    listeners = [(x.get("event"), x.get("expression")) for x in task.iter(f"{OP}taskListener")]
+    listeners = [
+        (x.get("event"), x.get("expression"))
+        for x in task.iter(f"{OP}taskListener")
+        if x.get("expression") != ORIGIN_SET  # #422's marker, on every task
+    ]
     assert listeners == [
         (
             "create",
@@ -109,7 +114,7 @@ def test_escalate_to_holders_manager_leaves_no_timer() -> None:
     assert validate(data) == []
     xml = compile(doc(data), "t").bpmn["zm_t__store_launch__bd.bpmn"]
     found = _tasks(xml)["bd_task"]
-    timeouts = [x.get("id") for x in found.iter(f"{OP}taskListener")]
+    timeouts = [x.get("id") for x in found.iter(f"{OP}taskListener") if x.get("event") == "timeout"]
     assert timeouts == ["bd_task_esc0"]  # only the initiator's; the worker does the manager
     assert "addCandidateUser(initiator)" in xml.decode()
     task["sla"]["escalate"][0]["action"] = "reassign"
@@ -181,7 +186,7 @@ def test_a_client_without_regions_or_managers_compiles_as_before(key: str) -> No
     256, byte for byte: the hashes committed before it, never rewritten here."""
     before = json.loads((GOLDEN / "bpmn_hashes.json").read_text())
     for name, xml in compile(template(key), "golden").bpmn.items():
-        assert hashlib.sha256(xml).hexdigest() == before[f"{key}/{name}"], name
+        assert hashlib.sha256(unmarked(xml)).hexdigest() == before[f"{key}/{name}"], name
     assert not any("__r_" in g.id for g in compile(template(key), "golden").groups)
 
 
@@ -190,7 +195,7 @@ def test_every_construct_compiles_as_before() -> None:
     every = Path(__file__).parent / "fixtures" / "every_construct.json"
     wf = doc(json.loads(every.read_text()))
     for name, xml in compile(wf, "golden").bpmn.items():
-        assert hashlib.sha256(xml).hexdigest() == before[f"every_construct/{name}"], name
+        assert hashlib.sha256(unmarked(xml)).hexdigest() == before[f"every_construct/{name}"], name
 
 
 # ── regions, level 1: no engine feature (the default recipe) ──

@@ -173,11 +173,22 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
                 {"id": "i3", "definitionId": "def-v1"},
             ]
 
+    followed: list[list[str]] = []
+
+    async def follow(_ctx: Any, codes: list[str]) -> Any:
+        followed.append(codes)
+        raise RuntimeError("engine down")  # the move is recorded anyway
+
     monkeypatch.setattr(migration, "_release", release_of)
     monkeypatch.setattr(migration, "reopen_stage", reopen)
+    monkeypatch.setattr(migration.org_moves, "follow", follow)
     done = asyncio.run(
         migration.refresh(
-            SimpleNamespace(db=FinishingVault(cases, row), operaton=Engine()),  # type: ignore[arg-type]
+            SimpleNamespace(  # type: ignore[arg-type]
+                db=FinishingVault(cases, row),
+                operaton=Engine(),
+                client=SimpleNamespace(slug="pilot"),
+            ),
             migration._move(row),
         )
     )
@@ -190,6 +201,8 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
     assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == ("reopen", None, "keep")
     # Greptile on #381: a case it didn't move is marked, so its activity leaves the move out
     assert [done.rechecks[c].get("moved") for c in ("MX-1", "MX-2", "MX-3")] == [None, None, False]
+    # #422: the steps of the cases it moved follow the org moves once, as it records the move
+    assert followed == [["MX-1", "MX-2"]] and done.status == "done"
 
 
 class Reopening:
