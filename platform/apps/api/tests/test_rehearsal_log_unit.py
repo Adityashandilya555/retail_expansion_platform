@@ -67,15 +67,68 @@ def test_a_running_move_has_no_count_yet() -> None:
     assert move.text == "Moving 3 sites from v1 to v2"
 
 
-def test_changed_decisions_show_up_when_the_move_recorded_them() -> None:
-    by_case = {
-        "SL-12": [{"rule": "Finance L3 above 10 L", "was": "Finance L3", "now": "Otherwise"}],
+def test_a_move_that_failed_before_counting_says_it_failed() -> None:
+    [move] = entries(
+        releases=[],
+        moves=[
+            {
+                "from_version": 1,
+                "to_version": 2,
+                "cases": 20,
+                "moved": None,
+                "status": "failed",
+                "started_at": at(1),
+                "rechecks": None,
+            }
+        ],
+        imports=[],
+        purge=[],
+    )
+    assert move.text == "Move of 20 sites from v1 to v2 failed"
+
+
+def test_changed_decisions_in_the_shape_issue_381_records() -> None:
+    """`app.case_migrations.rechecks` as migration.settled() writes it (PR 381)."""
+    rechecks = {
+        "MX-1": {
+            "choice": "keep",
+            "stage": "finance",
+            "stage_name": "Finance",
+            "rechecks": [
+                {
+                    "kind": "when",
+                    "rule": "Finance L3 above 10 L",
+                    "stage": "finance",
+                    "was": "Finance L3",
+                    "now": "Otherwise",
+                }
+            ],
+            "outcome": None,
+        },
+        "MX-2": {
+            "choice": "reopen",
+            "stage": "legal",
+            "stage_name": "Legal",
+            "rechecks": [
+                {
+                    "kind": "run_if",
+                    "rule": "Legal",
+                    "stage": "legal",
+                    "was": "Skipped",
+                    "now": "Runs",
+                }
+            ],
+            "outcome": "Reopened Legal",
+        },
     }
-    assert changed_decisions(by_case) == [
-        "SL-12: Finance L3 above 10 L was Finance L3, now Otherwise"
+    assert changed_decisions(rechecks) == [
+        "MX-1: Finance L3 above 10 L was Finance L3, now Otherwise (keep)",
+        "MX-2: Legal was Skipped, now Runs (reopen: Reopened Legal)",
     ]
-    listed = [
-        {"code": "SL-3", "rule": "Fire NOC", "was": "skipped", "now": "runs", "choice": "keep"}
-    ]
-    assert changed_decisions(listed) == ["SL-3: Fire NOC was skipped, now runs (keep)"]
-    assert changed_decisions(None) == []
+
+
+def test_a_rechecks_row_in_an_unknown_shape_never_breaks_the_log() -> None:
+    odd = {"MX-1": "keep", "MX-2": {"rechecks": ["x", 3]}, "MX-3": ["x"]}
+    assert changed_decisions(odd) == []
+    assert changed_decisions("x") == []
+    assert changed_decisions([1, "x"]) == []

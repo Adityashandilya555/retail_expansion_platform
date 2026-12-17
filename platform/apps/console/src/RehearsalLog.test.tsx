@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
@@ -11,14 +12,20 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 
 afterEach(() => vi.unstubAllGlobals());
 
-function draw(log: LogEntryOut[]) {
+function draw(log: LogEntryOut[], failFirst = false) {
   const asked: string[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (r: Request) => {
       const path = new URL(r.url).pathname.replace(`/owner/clients/${CLIENT}`, "");
       asked.push(path);
-      if (path === "/rehearsal/log") return json(log);
+      if (path === "/rehearsal/log") {
+        if (failFirst) {
+          failFirst = false;
+          return new Response("{}", { status: 500 });
+        }
+        return json(log);
+      }
       if (path === "/migration") return json({ to_version: 2, releases: [] });
       return json([]);
     }),
@@ -62,4 +69,11 @@ test("#362: running sites and the log, newest first, with a move's changed decis
 test("#362: an empty rehearsal says what will show", async () => {
   draw([]);
   expect(await screen.findByText("Nothing yet: releases, sample sites and moves show here.")).toBeDefined();
+});
+
+test("#362: a failed load says so, and Retry reads the log again", async () => {
+  draw([{ kind: "release", at: "2026-12-14T08:00:00Z", text: "Published v1", status: null, changed_decisions: [] }], true);
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Published v1")).toBeDefined();
+  expect(screen.queryByText("Couldn't load the rehearsal log.")).toBeNull();
 });

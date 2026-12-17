@@ -36,25 +36,30 @@ class LogEntryOut(BaseModel):
     choice."""
 
 
-def _line(item: Mapping[str, Any], code: Any = None) -> str:
-    code = item.get("code", code)
-    line = f"{item.get('rule', '?')} was {item.get('was', '?')}, now {item.get('now', '?')}"
-    if item.get("choice"):
-        line += f" ({item['choice']})"
-    return f"{code}: {line}" if code else line
-
-
 def changed_decisions(rechecks: Any) -> list[str]:
-    """`rechecks` as a move records it: case code → its rechecks, or a list of them."""
-    if isinstance(rechecks, Mapping):
-        return [_line(r, code) for code, found in rechecks.items() for r in found]
-    return [_line(r) for r in rechecks or []]
+    """`rechecks` as a move records it (issue 367, `migration.settled`): case code → {choice,
+    rechecks: [{rule, was, now, …}], outcome}. Anything else is skipped: one odd row never
+    breaks the log."""
+    lines = []
+    for code, settled in rechecks.items() if isinstance(rechecks, Mapping) else []:
+        if not isinstance(settled, Mapping) or not isinstance(settled.get("rechecks"), list):
+            continue
+        choice = ": ".join(str(x) for x in (settled.get("choice"), settled.get("outcome")) if x)
+        for r in settled["rechecks"]:
+            if isinstance(r, Mapping):
+                line = (
+                    f"{code}: {r.get('rule', '?')} was {r.get('was', '?')}, now {r.get('now', '?')}"
+                )
+                lines.append(f"{line} ({choice})" if choice else line)
+    return lines
 
 
 def _move(m: Mapping[str, Any]) -> str:
     versions = f"from v{m['from_version']} to v{m['to_version']}"
-    if m["moved"] is None:
+    if m["status"] == "running":
         return f"Moving {m['cases']} sites {versions}"
+    if m["moved"] is None:
+        return f"Move of {m['cases']} sites {versions} failed"
     return f"Moved {m['moved']} of {m['cases']} sites {versions}"
 
 

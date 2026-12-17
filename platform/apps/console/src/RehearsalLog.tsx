@@ -1,10 +1,10 @@
 // Versions in a rehearsal (#362): Running sites (impact and Move, as for any client) and the rehearsal log: releases,
 // sample batches and imports, moves with their changed decisions (#366/#367, once moves record them) and the purge
 // (#363), newest first. Made for the Rehearsal tab (#359); until it exists the client page shows it while not live.
-import { List, Stack, Text, Title } from "@mantine/core";
+import { Button, List, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { StatusPill, timeText, type StatusTone } from "@zm/ui";
+import { Notice, StatusPill, timeText, type StatusTone } from "@zm/ui";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
@@ -31,6 +31,18 @@ export function RehearsalLog({ clientId }: { clientId: string }) {
       <Title order={2} size="h3">
         Rehearsal log
       </Title>
+      {log.isPending && (
+        <Text size="sm" c="dimmed">
+          Loading…
+        </Text>
+      )}
+      {log.isError && (
+        <Notice tone="warning" title="Couldn't load the rehearsal log.">
+          <Button mt="sm" variant="default" loading={log.isFetching} onClick={() => void log.refetch()}>
+            Retry
+          </Button>
+        </Notice>
+      )}
       {log.data?.length === 0 && (
         <Text size="sm" c="dimmed">
           Nothing yet: releases, sample sites and moves show here.
