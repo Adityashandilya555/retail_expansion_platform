@@ -94,6 +94,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -575,6 +576,7 @@ class Vault:
         if host not in LOCAL:
             raise SystemExit(f"zm-agent-eval resets the draft: the vault must be local, not {host}")
         self.engine = create_async_engine(dsn.replace("postgresql://", "postgresql+asyncpg://", 1))
+        self.since: datetime | None = None  # the last reset: proofs count from here (`checks`)
 
     async def saved(self) -> tuple[str, str | None]:
         """The draft and its template as they are, for `restore` once the run ends."""
@@ -604,8 +606,11 @@ class Vault:
         await self.engine.dispose()
 
     async def reset(self, doc: Doc) -> int:
-        """Set the draft to `doc`; the last change's id, to read the run's changes after."""
+        """Set the draft to `doc`; the last change's id, to read the run's changes after. Proofs
+        count from here: `app.draft_checks` keeps earlier runs', and a run that ends on the same
+        draft would otherwise pass `checked` on them."""
         async with self.engine.begin() as conn:
+            self.since = (await conn.execute(text("select now()"))).scalar_one()
             await conn.execute(
                 text(
                     "update app.drafts set workflow = cast(:w as jsonb), updated_at = now()"
@@ -627,15 +632,16 @@ class Vault:
             return doc, [t.split(":", 1)[-1] for t in rows.scalars()]
 
     async def checks(self) -> list[Doc]:
-        """The sandbox records (`kind`, `paths`) of the draft as it is now: `drafts.proved_now`'s
-        join, with the kind."""
+        """The sandbox records (`kind`, `paths`) of the draft as it is now, made since the last
+        `reset`: `drafts.proved_now`'s join, with the kind."""
         async with self.engine.connect() as conn:
             rows = await conn.execute(
                 text(
                     "select c.kind, c.paths from app.draft_checks c join app.drafts d on d.id = 1"
                     " and c.draft_sha256 = encode(sha256(convert_to(d.workflow::text, 'UTF8')),"
-                    " 'hex')"
-                )
+                    " 'hex') where c.created_at >= coalesce(:since, '-infinity'::timestamptz)"
+                ),
+                {"since": self.since},
             )
             return [{"kind": r.kind, "paths": list(r.paths or [])} for r in rows]
 

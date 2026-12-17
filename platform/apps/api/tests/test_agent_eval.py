@@ -4,10 +4,14 @@ The real run needs the local stack and a Claude plan: by hand only (agent_eval.p
 import argparse
 import asyncio
 import copy
+import json
+import os
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 
 from zm_api import agent_eval as ev
 
@@ -575,3 +579,50 @@ def test_the_run_writes_the_report_and_the_baseline_and_fails_below_the_threshol
     assert (tmp_path / "baseline.json").read_text() == (
         '[\n  "01-fire-noc-upload",\n  "30-change-request-drop-approval"\n]\n'
     )
+
+
+@pytest.mark.integration
+def test_checked_counts_only_the_proofs_made_since_the_case_began() -> None:
+    """Greptile on #408: `app.draft_checks` keeps every run's proofs, so a later run that ends on
+    the same draft would pass `checked` on an earlier run's without proving anything itself."""
+    port = os.environ.get("PG_ISO_PORT", 5434)  # a client vault of the local stack (qsr-local)
+    vault = ev.Vault(f"postgresql://postgres:postgres@localhost:{port}/postgres")
+    proof = (
+        "insert into app.draft_checks (draft_sha256, kind, script, paths, ok, created_at)"
+        " select encode(sha256(convert_to(workflow::text, 'UTF8')), 'hex'), 'rule_test', '{}',"
+        " array[cast(:path as text)], true, now() - cast(:age as interval)"
+        " from app.drafts where id = 1"
+    )
+    paths = ["rule:pytest:earlier-run", "rule:pytest:this-run"]
+
+    async def run() -> list[dict[str, Any]]:
+        async with vault.engine.begin() as conn:
+            made = (
+                await conn.execute(
+                    text(
+                        "insert into app.drafts (workflow) values ('{}') on conflict (id)"
+                        " do nothing returning id"
+                    )
+                )
+            ).first() is not None
+        saved = await vault.saved()
+        try:
+            async with vault.engine.begin() as conn:  # an earlier run's, on this same draft
+                await conn.execute(text(proof), {"path": paths[0], "age": timedelta(minutes=1)})
+            await vault.reset(json.loads(saved[0]))  # the case begins, on the same draft
+            async with vault.engine.begin() as conn:
+                await conn.execute(text(proof), {"path": paths[1], "age": timedelta(0)})
+            return await vault.checks()
+        finally:
+            async with vault.engine.begin() as conn:
+                await conn.execute(
+                    text("delete from app.draft_checks where paths && cast(:p as text[])"),
+                    {"p": paths},
+                )
+                if made:
+                    await conn.execute(text("delete from app.drafts where id = 1"))
+            if not made:
+                await vault.restore(saved)
+            await vault.close()
+
+    assert asyncio.run(run()) == [{"kind": "rule_test", "paths": [paths[1]]}]
