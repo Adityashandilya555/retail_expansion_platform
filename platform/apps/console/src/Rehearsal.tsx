@@ -1,7 +1,7 @@
 // The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
 // Members (the cast, the test password of #358, "Open the app as") is the first, then the connector answers (#364),
-// the rehearsal outbox (#361), and the versions and log (#362).
-import { Button, Checkbox, Code, CopyButton, Group, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
+// the rehearsal outbox (#361), the versions and log (#362), and last Release to client (#363).
+import { Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
@@ -28,6 +28,7 @@ export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; wo
       <RehearsalConnectors clientId={clientId} />
       <Outbox clientId={clientId} />
       <RehearsalVersions clientId={clientId} />
+      <Release clientId={clientId} />
     </Stack>
   );
 }
@@ -239,5 +240,87 @@ function AddMember({
         </Stack>
       </form>
     </Modal>
+  );
+}
+
+/** Release to client (#363): the confirmation counts what goes; the worker then purges it and makes the client live. */
+export function Release({ clientId }: { clientId: string }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { client_id: clientId } } };
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const preview = useQuery({
+    queryKey: ["release-preview", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/release/preview", path)),
+    enabled: open,
+    staleTime: 0,
+  });
+  const p = preview.data;
+
+  async function release() {
+    setBusy(true);
+    try {
+      // the client page goes on from here: stage releasing, the release step in its provisioning list
+      queries.setQueryData(["client", clientId], await must(api.POST("/owner/clients/{client_id}/release", path)));
+      setOpen(false);
+    } catch (e) {
+      notifyError(message(e, "Couldn't release the client."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return (
+    <Stack gap="sm">
+      <Title order={2} size="h3">
+        Release to client
+      </Title>
+      <Group justify="space-between" wrap="nowrap" align="flex-start">
+        <Text size="sm" maw={560}>
+          When the rehearsal is done: everything it made is deleted, from the engine, the database and the files, and the client goes live. Then the people you
+          add get real invites.
+        </Text>
+        <Button color="red" variant="light" onClick={() => setOpen(true)}>
+          Release…
+        </Button>
+      </Group>
+      <Modal opened={open} onClose={() => setOpen(false)} title="Release to client?">
+        <Stack gap="sm">
+          {p ? (
+            <>
+              <Text size="sm">This deletes, for good:</Text>
+              <List size="sm" spacing={4}>
+                <List.Item>{count(p.users, "test user", "test users")};</List.Item>
+                {p.cases.map((v) => (
+                  <List.Item key={v.version}>
+                    {count(v.cases, "case", "cases")} on v{v.version};
+                  </List.Item>
+                ))}
+                <List.Item>{count(p.instances, "running process", "running processes")} in the engine, with their history;</List.Item>
+                <List.Item>
+                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "imported list row", "imported list rows")};
+                </List.Item>
+                <List.Item>{count(p.notifications, "notification", "notifications")};</List.Item>
+                <List.Item>
+                  {count(p.schedule_runs, "schedule run", "schedule runs")} and {count(p.date_rule_runs, "date rule run", "date rule runs")}.
+                </List.Item>
+              </List>
+              <Text size="sm">The releases, the draft and the client's settings stay, and the next Publish carries on from them.</Text>
+            </>
+          ) : (
+            <Text size="sm">{preview.isError ? "Couldn't count what the rehearsal made." : "Counting what the rehearsal made…"}</Text>
+          )}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button color="red" loading={busy} disabled={!p} onClick={() => void release()}>
+              Release
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </Stack>
   );
 }

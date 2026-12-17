@@ -7799,6 +7799,58 @@
         "title": "ReleaseOut",
         "type": "object"
       },
+      "ReleasePreview": {
+        "description": "What Release removes, for the console's confirmation.",
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/VersionCases"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "date_rule_runs": {
+            "title": "Date Rule Runs",
+            "type": "integer"
+          },
+          "imports": {
+            "title": "Imports",
+            "type": "integer"
+          },
+          "instances": {
+            "title": "Instances",
+            "type": "integer"
+          },
+          "list_rows": {
+            "title": "List Rows",
+            "type": "integer"
+          },
+          "notifications": {
+            "title": "Notifications",
+            "type": "integer"
+          },
+          "schedule_runs": {
+            "title": "Schedule Runs",
+            "type": "integer"
+          },
+          "users": {
+            "title": "Users",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "users",
+          "cases",
+          "instances",
+          "imports",
+          "notifications",
+          "list_rows",
+          "schedule_runs",
+          "date_rule_runs"
+        ],
+        "title": "ReleasePreview",
+        "type": "object"
+      },
       "RenameFieldLabel": {
         "additionalProperties": false,
         "properties": {
@@ -10647,6 +10699,24 @@
           "exact"
         ],
         "title": "ValueMatch",
+        "type": "object"
+      },
+      "VersionCases": {
+        "properties": {
+          "cases": {
+            "title": "Cases",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "cases"
+        ],
+        "title": "VersionCases",
         "type": "object"
       },
       "WebhookOut": {
@@ -19251,6 +19321,94 @@
           }
         },
         "summary": "New Rehearsal Password",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release": {
+      "post": {
+        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.",
+        "operationId": "release_client_owner_clients__client_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Release Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release/preview": {
+      "get": {
+        "description": "What Release (issue 363) removes: the console's confirmation shows it.",
+        "operationId": "release_preview_owner_clients__client_id__release_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleasePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Release Preview",
         "tags": [
           "owner"
         ]

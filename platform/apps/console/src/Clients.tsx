@@ -430,8 +430,11 @@ export function ClientPage() {
   const client = useQuery({
     queryKey: ["client", id],
     queryFn: () => must(api.GET("/owner/clients/{client_id}", { params: { path: { client_id: id } } })),
-    // provisioning and deleting move on their own; publish and the lifecycle buttons refetch it
-    refetchInterval: (q) => (q.state.data?.status === "ready" || q.state.data?.status === "revoked" ? false : 5000),
+    // provisioning, deleting and releasing (#363) move on their own; publish and the lifecycle buttons refetch it
+    refetchInterval: (q) => {
+      const c = q.state.data;
+      return c && (c.status === "ready" || c.status === "revoked") && c.stage !== "releasing" ? false : 5000;
+    },
   });
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -472,7 +475,8 @@ export function ClientPage() {
 
   return (
     <>
-      <Tabs value={tab} onChange={setTab} variant="pills">
+      {/* released (#363): its Rehearsal tab is gone, so the Overview shows the release step */}
+      <Tabs value={tab === "rehearsal" && !rehearsing ? "overview" : tab} onChange={setTab} variant="pills">
         <PageHeader
           title={c.name}
           tabs={

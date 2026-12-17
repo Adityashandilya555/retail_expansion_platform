@@ -648,7 +648,8 @@ def test_deprovision_cli_needs_yes(monkeypatch, capsys) -> None:
 
 
 def test_worker_knows_every_step_the_api_queues_in_order() -> None:
-    assert list(STEPS) == [*api_clients.STEPS, api_clients.DELETE_STEP]  # delete: queued alone
+    # delete: queued alone; release (issue 363): after the client's own steps
+    assert list(STEPS) == [*api_clients.STEPS, api_clients.DELETE_STEP, api_clients.RELEASE_STEP]
 
 
 def test_railway_settings_from_env(monkeypatch) -> None:

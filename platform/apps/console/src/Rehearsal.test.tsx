@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { RehearsalTab } from "./Rehearsal";
+import { RehearsalTab, Release } from "./Rehearsal";
 
 type Member = components["schemas"]["UserOut"];
 
@@ -84,4 +84,64 @@ test("the owner adds a member from the draft's departments and levels, with a ma
   await user.click(dialog.getByRole("checkbox", { name: /Client admin/ }));
   await user.click(dialog.getByRole("button", { name: "Add" }));
   await vi.waitFor(() => expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", department: "legal", level: 2, role: null, region: null, manager: "m2", admin: true }));
+});
+
+const PREVIEW = {
+  users: 13,
+  cases: [
+    { version: 1, cases: 12 },
+    { version: 2, cases: 8 },
+  ],
+  instances: 20,
+  imports: 1,
+  notifications: 31,
+  list_rows: 4,
+  schedule_runs: 2,
+  date_rule_runs: 1,
+};
+
+function drawRelease() {
+  const sent: string[] = [];
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const call = `${r.method} ${new URL(r.url).pathname.replace(`/owner/clients/${ID}`, "")}`;
+      sent.push(call);
+      if (call === "GET /release/preview") return json(PREVIEW);
+      if (call === "POST /release") return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release", status: "pending" }] }, 202);
+      return json({}, 404);
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={queries}>
+      <Release clientId={ID} />
+    </QueryClientProvider>,
+  );
+  return { sent, queries };
+}
+
+test("#363: Release confirms with what the rehearsal made, then queues the release", async () => {
+  const user = userEvent.setup();
+  const { sent, queries } = drawRelease();
+  expect(sent).toEqual([]); // nothing is counted until the owner asks
+  await user.click(screen.getByRole("button", { name: "Release…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
+  for (const line of ["13 test users;", "12 cases on v1;", "8 cases on v2;", "20 running processes in the engine, with their history;"]) {
+    expect(await within(dialog).findByText(line)).toBeTruthy();
+  }
+  expect(within(dialog).getByText("1 import and 4 imported list rows;")).toBeTruthy();
+  await user.click(within(dialog).getByRole("button", { name: "Release" }));
+  expect(sent).toEqual(["GET /release/preview", "POST /release"]);
+  expect(queries.getQueryData(["client", ID])).toMatchObject({ stage: "releasing" }); // the client page goes on from it
+});
+
+test("#363: Cancel releases nothing", async () => {
+  const user = userEvent.setup();
+  const { sent } = drawRelease();
+  await user.click(screen.getByRole("button", { name: "Release…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
+  await within(dialog).findByText("13 test users;");
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(sent).toEqual(["GET /release/preview"]);
 });

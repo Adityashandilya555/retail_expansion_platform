@@ -3131,6 +3131,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Client
+         * @description Release to client (issue 363): stage `releasing` at once, which takes the client out of the
+         *     worker's loops, and the worker's `release` step queued after its provisioning steps. That
+         *     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
+         *     failed one is retried like any step. Asked again while releasing, it changes nothing.
+         */
+        post: operations["release_client_owner_clients__client_id__release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/release/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Release Preview
+         * @description What Release (issue 363) removes: the console's confirmation shows it.
+         */
+        get: operations["release_preview_owner_clients__client_id__release_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/resume": {
         parameters: {
             query?: never;
@@ -6576,6 +6619,28 @@ export interface components {
             /** Version */
             version: number;
         };
+        /**
+         * ReleasePreview
+         * @description What Release removes, for the console's confirmation.
+         */
+        ReleasePreview: {
+            /** Cases */
+            cases: components["schemas"]["VersionCases"][];
+            /** Date Rule Runs */
+            date_rule_runs: number;
+            /** Imports */
+            imports: number;
+            /** Instances */
+            instances: number;
+            /** List Rows */
+            list_rows: number;
+            /** Notifications */
+            notifications: number;
+            /** Schedule Runs */
+            schedule_runs: number;
+            /** Users */
+            users: number;
+        };
         /** RenameFieldLabel */
         RenameFieldLabel: {
             /** Field */
@@ -7754,6 +7819,13 @@ export interface components {
             suggested: string | null;
             /** Value */
             value: string;
+        };
+        /** VersionCases */
+        VersionCases: {
+            /** Cases */
+            cases: number;
+            /** Version */
+            version: number;
         };
         /** WebhookOut */
         WebhookOut: {
@@ -13215,6 +13287,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RehearsalPasswordOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    release_client_owner_clients__client_id__release_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    release_preview_owner_clients__client_id__release_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasePreview"];
                 };
             };
             /** @description Problem details (RFC 9457) */

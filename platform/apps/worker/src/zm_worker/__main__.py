@@ -30,23 +30,27 @@ HISTORY_EVERY = 3600.0  # seconds between checks for clients due an engine histo
 
 def start_provisioner(stop: threading.Event, interval: float) -> threading.Thread | None:
     """Provisioning (S2-02a, #24) in its own thread: a step can wait 10 minutes for a new project,
-    which must hold up neither the reconciler nor shutdown. None while it isn't configured."""
-    if not all(os.environ.get(v) for v in (*RECONCILE_ENV, *PROVISION_ENV)):
+    which must hold up neither the reconciler nor shutdown. Without PROVISION_ENV (compose) it
+    runs only the `release` step (issue 363), which needs no cloud settings. None without
+    RECONCILE_ENV."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
         return None
     try:
         # imports zm_api, like the reconciler: inside the try so a broken image logs
         from zm_worker import provision
+        from zm_worker.provision import release
         from zm_worker.provision.runner import Settings
 
-        settings = Settings.from_env()
+        settings = Settings.from_env() if all(os.environ.get(v) for v in PROVISION_ENV) else None
     except Exception:
         log.exception("provisioning off: it failed to start")
         return None
-    if settings is None:  # can't happen once PROVISION_ENV is set; keeps the type narrow
-        return None
+    steps = provision.STEPS if settings is not None else release.STEPS
+    if settings is None:  # Supabase's and Railway's settings stay empty: `release` reads none
+        settings = Settings.railway_from_env()
     thread = threading.Thread(
         target=provision.loop,
-        args=(os.environ["PLATFORM_DATABASE_URL"], settings, stop, interval),
+        args=(os.environ["PLATFORM_DATABASE_URL"], settings, stop, interval, steps),
         name="provisioner",
         daemon=True,
     )

@@ -17,7 +17,7 @@ from fastapi import Depends
 from pydantic import BaseModel
 from sqlalchemy import text
 
-from zm_api import people, preview
+from zm_api import people, preview, release
 from zm_api.context import ClientContext, Preview, owner_router
 from zm_api.drafts import owner_client
 from zm_api.errors import Conflict, FieldError, UnprocessableContent
@@ -160,3 +160,9 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
         ) from None
     async with ctx.db.connect() as conn:
         return (await people._users(conn, "u.id = :id", id=seeded.id))[0]
+
+
+@routes.get("/clients/{client_id}/release/preview")
+async def release_preview(client_id: UUID, ctx: RehearsalClient) -> release.ReleasePreview:
+    """What Release (issue 363) removes: the console's confirmation shows it."""
+    return await release.preview(ctx)
