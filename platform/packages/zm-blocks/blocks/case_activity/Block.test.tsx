@@ -77,6 +77,18 @@ test("S3-12: a reassignment reads from and to whom, or only that it moved when t
   expect(found[0]?.textContent).toContain("Design Lead");
 });
 
+test("issue 423: a step the client admin gave someone reads with the admin's reason", async () => {
+  const at = "2026-12-01T09:00:00Z";
+  const gave = { kind: "reassigned" as const, at, stage: "design", task: "design_recce", task_name: "Site recce", by: "u-a", by_name: "Client Admin" };
+  drawPage(activityPage, {
+    path: PATH,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: [{ ...gave, from_name: null, to_name: "Ravi Kumar", reason: "Asha left" }] }) },
+  });
+  const found = await items();
+  expect(titles(found)).toEqual(["Site recce reassigned to Ravi Kumar: Asha left"]);
+  expect(found[0]?.textContent).toContain("Client Admin");
+});
+
 test("S3-53: Changes lists who changed which field, without values", async () => {
   const history = {
     entries: [

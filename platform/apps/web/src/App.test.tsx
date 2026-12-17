@@ -1970,7 +1970,7 @@ test("#245: every admin page is the current one in the nav", async () => {
   expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined(); // nothing stuck: no count
 });
 
-// --- steps no one can take (#423) ----------------------------------------------------------------
+// --- steps no one can take (issue 423) ----------------------------------------------------------------
 
 const unreachableStep = (task_id: string, case_code: string, step: string) => ({
   task_id,
@@ -1991,7 +1991,7 @@ const LEGAL_L2 = {
   steps: [unreachableStep("t1", "MX-0007", "Approve the lease"), unreachableStep("t2", "MX-0009", "Approve the lease")],
 };
 
-test("#423: steps no one can take are listed by cause, and Fix in People opens that level's department", async () => {
+test("issue 423: steps no one can take are listed by cause, and Fix in People opens that level's department", async () => {
   adminApi({ "GET /app/admin/attention": () => json([]), "GET /app/admin/attention/unreachable": () => json([LEGAL_L2]) });
   renderAt("/app/admin/attention");
   const user = userEvent.setup();
@@ -2003,13 +2003,13 @@ test("#423: steps no one can take are listed by cause, and Fix in People opens t
   expect(await within(await screen.findByRole("table", { name: "People" })).findByText("Priya")).toBeDefined(); // Legal's people
 });
 
-test("#423: nothing out of reach says so", async () => {
+test("issue 423: nothing out of reach says so", async () => {
   adminApi({ "GET /app/admin/attention": () => json([]), "GET /app/admin/attention/unreachable": () => json([]) });
   renderAt("/app/admin/attention");
   expect(await screen.findByText("Every open step has someone who can take it.")).toBeDefined();
 });
 
-test("#423: Give to a person sends the steps with a reason and names the one refused", async () => {
+test("issue 423: Give to a person sends the steps with a reason and names the one refused", async () => {
   const seen = adminApi({
     "GET /app/admin/attention": () => json([]),
     "GET /app/admin/attention/unreachable": () => json([LEGAL_L2]),
@@ -2032,7 +2032,7 @@ test("#423: Give to a person sends the steps with a reason and names the one ref
   expect(await Promise.all(posted.map((r) => r.json()))).toEqual([{ task_ids: ["t1", "t2"], user_id: PRIYA.id, reason: "Covering for Asha" }]);
 });
 
-test("#423: Offer to a team sends the chosen steps to a department and level", async () => {
+test("issue 423: Offer to a team sends the chosen steps to a department and level", async () => {
   let causes = [LEGAL_L2];
   const seen = adminApi({
     "GET /app/admin/attention": () => json([]),

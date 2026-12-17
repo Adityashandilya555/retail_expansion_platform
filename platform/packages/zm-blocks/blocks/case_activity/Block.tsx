@@ -50,7 +50,9 @@ export function CaseActivity({ ui, page }: BlockProps) {
     if (e.kind === "created") return `${label} created`;
     if (e.kind === "submitted") return `${e.task_name ?? e.task} ${e.connector ? CONNECTOR[e.connector] : "submitted"}`;
     // S3-12: names only when the user may see the person field; else just that it moved
-    if (e.kind === "reassigned") return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}`;
+    // issue 423: a step the client admin gave someone or offered to a team carries the admin's reason
+    if (e.kind === "reassigned")
+      return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     if (e.kind === "repaired") return `${REPAIRS[e.action ?? "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
     // S3-61: "Rent corrected from 120000 to 12000 by Asha: typo in LOI"; no values when the field is hidden from the user
     if (e.kind === "corrected") {
