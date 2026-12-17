@@ -169,7 +169,9 @@ def test_reopening_a_running_stage_starts_it_again_and_keeps_one_process_per_sta
         async def reopen() -> list[str]:
             operaton = OperatonClient(REST, auth=AUTH, client=slug)
             try:
-                ctx: Any = SimpleNamespace(db=NoDb(), operaton=operaton)
+                ctx: Any = SimpleNamespace(
+                    db=NoDb(), operaton=operaton, client=SimpleNamespace(slug=slug)
+                )
                 found = await repair.plan(ctx, case, "move", "legal", restart_running=True)
                 await operaton.modify(found.instance_id, found.instructions, "test #367")
                 return found.notes
