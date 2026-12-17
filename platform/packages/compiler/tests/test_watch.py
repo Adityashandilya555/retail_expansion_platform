@@ -308,3 +308,66 @@ def test_a_wait_steps_id_may_not_use_the_watch_prefix() -> None:
         {"id": "watch__x", "name": "Pause", "wait": {"after": "P1D"}}
     )
     assert any("'watch__' is reserved for watch rules" in e for e in errors(data))
+
+
+# --- #392: a watch that ends the stage or closes the case --------------------------------------
+
+
+def exit_watch(then: dict) -> dict:
+    return watched(then=then)
+
+
+def test_a_closing_watch_interrupts_and_ends_as_a_close_case_reject() -> None:
+    data = exit_watch({"close_case": True})
+    assert errors(data) == []
+    xml = compile(doc(data), "t").bpmn[BD].decode()
+    sub = re.search(r'<bpmn:subProcess id="watch__bud_high".*?</bpmn:subProcess>', xml, re.S)
+    assert sub is not None
+    body = sub[0]
+    assert 'isInterrupting="true"' in body and 'isInterrupting="false"' not in body
+    assert "zm_watch_bud_high_fired" in body  # once per case
+    # the same error end a reject with close_case throws: the call activity's boundary catches it
+    assert 'errorRef="Error_CLOSED"' in body
+    assert "watch__bud_high-end" not in xml and "cfo_ok" not in xml
+
+
+def test_an_ending_watch_ends_the_stage_rejected() -> None:
+    data = exit_watch({"end_stage": True})
+    assert errors(data) == []
+    xml = compile(doc(data), "t").bpmn[BD].decode()
+    body = re.search(r'<bpmn:subProcess id="watch__bud_high".*?</bpmn:subProcess>', xml, re.S)
+    assert body is not None
+    assert 'isInterrupting="true"' in body[0]
+    assert "<bpmn:terminateEventDefinition" in body[0]
+    assert "bd_result" in body[0] and "rejected" in body[0]
+    # the stage now sets a result at all (#216's gate): a normal end reads `completed`
+    assert "setVariable('bd_result', 'completed')" in xml
+    assert "bd_result" not in compile(doc(watched()), "t").bpmn[BD].decode()
+
+
+@pytest.mark.parametrize(
+    ("then", "found"),
+    [
+        ({"close_case": True, "notify": [{"to": "initiator", "channel": "in_app"}]},
+         "a watch does exactly one thing"),
+        ({"end_stage": True, "close_case": True}, "a watch does exactly one thing"),
+    ],
+)  # fmt: skip
+def test_an_exit_watch_does_one_thing(then: dict, found: str) -> None:
+    assert any(found in e for e in errors(exit_watch(then)))
+
+
+def test_an_exit_watch_fires_once_and_only_on_a_stage() -> None:
+    data = watched(then={"close_case": True}, repeat=True)
+    assert any("a watch that ends the stage or the case fires once" in e for e in errors(data))
+    data = watched()
+    del data["flows"][0]["stages"][0]["watch"]
+    data["flows"][0]["watch"] = [
+        {"key": "w", "when": {"field": "bud_total", "op": "gt", "value": 1},
+         "then": {"end_stage": True}}
+    ]  # fmt: skip
+    assert any("a flow's watch can't close the case or end a stage" in e for e in errors(data))
+
+
+def test_watches_without_an_exit_compile_as_before() -> None:
+    assert 'isInterrupting="true"' not in compile(doc(watched()), "t").bpmn[BD].decode()

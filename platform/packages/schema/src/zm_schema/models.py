@@ -421,7 +421,8 @@ StageResult = Literal["completed", "rejected", "skipped"]
 
 class StageRule(_Model):
     """A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
-    end_stage`) or `skipped` (its `run_if` didn't hold). Only a later stage's `run_if` reads it."""
+    end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
+    Only a later stage's `run_if` reads it."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -1028,12 +1029,26 @@ class WatchThen(_Model):
     """A step that opens at once beside the stage's own (its stage waits for it too). A stage's
     watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
     notify: list[WatchNotice] | None = Field(default=None, min_length=1)
+    close_case: Literal[True] | None = None
+    """Exit criterion (#392): close the case as `closed:<stage>`, as a reject with `close_case`
+    does (cleanup included). A stage's watch only; it fires once."""
+    end_stage: Literal[True] | None = None
+    """Exit criterion (#392): end the stage with the result `rejected`, as a reject with
+    `end_stage` does (later stages decide with `run_if`). A stage's watch only; it fires once."""
 
     @model_validator(mode="after")
     def _one(self) -> "WatchThen":
-        if (self.add_step is None) == (self.notify is None):
-            raise ValueError("a watch does exactly one thing: add_step or notify")
+        chosen = [self.add_step, self.notify, self.close_case, self.end_stage]
+        if sum(x is not None for x in chosen) != 1:
+            raise ValueError(
+                "a watch does exactly one thing: add_step, notify, close_case or end_stage"
+            )
         return self
+
+    @property
+    def exits(self) -> Literal["case", "stage"] | None:
+        """What the watch ends (#392): the case, its stage, or nothing."""
+        return "case" if self.close_case else "stage" if self.end_stage else None
 
 
 class Watch(_Model):

@@ -4404,7 +4404,7 @@
     },
     "StageRule": {
       "additionalProperties": false,
-      "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`) or `skipped` (its `run_if` didn't hold). Only a later stage's `run_if` reads it.",
+      "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
       "properties": {
         "stage": {
           "type": "string"
@@ -5108,6 +5108,32 @@
             }
           ],
           "default": null
+        },
+        "close_case": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exit criterion (#392): close the case as `closed:<stage>`, as a reject with `close_case`\ndoes (cleanup included). A stage's watch only; it fires once."
+        },
+        "end_stage": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Exit criterion (#392): end the stage with the result `rejected`, as a reject with\n`end_stage` does (later stages decide with `run_if`). A stage's watch only; it fires once."
         }
       },
       "title": "WatchThen",

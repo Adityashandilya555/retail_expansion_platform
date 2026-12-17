@@ -377,6 +377,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "when": CIVIL_HIGH,
             "add_step": CFO_STEP,
             "notify": None,
+            "ends": None,
             "repeat": False,
         },
         lambda d: stage(d, "pe_budget")["watch"],
@@ -391,6 +392,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "when": None,
             "add_step": None,
             "notify": [{"to": "initiator", "channel": "in_app"}],
+            "ends": None,
             "repeat": True,
         },
         lambda d: stage(d, "pe_budget")["watch"],
@@ -4963,6 +4965,50 @@ def test_the_matrix_advice_follows_the_clients_own_thresholds(held: SimpleNamesp
     args = {"min_conditions": None, "min_fields": None, "enabled": True}
     assert call(held, "set_matrix_check", sent("set_matrix_check", args))["ok"]
     assert "checks" not in held.doc and len(matrix()) == 1
+
+
+# --- #392: a watch that ends the stage or closes the case -------------------------------------
+
+
+def _exit_args(ends: str | None, **more: Any) -> Doc:
+    return {
+        "flow": "store_launch",
+        "stage": "pe_budget",
+        "key": "civil_gone",
+        "when": CIVIL_HIGH,
+        "add_step": None,
+        "notify": None,
+        "ends": ends,
+        "repeat": False,
+    } | more
+
+
+@pytest.mark.parametrize(("ends", "then"), [("case", "close_case"), ("stage", "end_stage")])
+def test_add_watch_can_end_the_case_or_the_stage(
+    held: SimpleNamespace, ends: str, then: str
+) -> None:
+    result = call(held, "add_watch", sent("add_watch", _exit_args(ends)))
+    assert result["ok"], result
+    [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
+    assert watch["then"] == {then: True}
+    assert call(held, "validate_draft", {})["ok"]
+
+
+def test_a_watch_with_ends_and_a_step_is_refused(held: SimpleNamespace) -> None:
+    summary = refused(held, "add_watch", _exit_args("case", add_step=CFO_STEP))
+    assert "A watch does one thing" in summary
+
+
+def test_update_watch_turns_a_step_into_an_exit(held: SimpleNamespace) -> None:
+    _watching(held.doc)
+    args = _exit_args("stage", key="civil_high", when=None, repeat=None)
+    assert call(held, "update_watch", sent("update_watch", args))["ok"]
+    assert stage(held.doc, "pe_budget")["watch"][0]["then"] == {"end_stage": True}
+
+
+def test_a_flow_watch_that_ends_things_is_invalid(held: SimpleNamespace) -> None:
+    result = call(held, "add_watch", sent("add_watch", _exit_args("case", stage=None)))
+    assert result["ok"] is False or not call(held, "validate_draft", {})["ok"]
 
 
 # --- #389: a rule table's rows are proof paths ----------------------------------------------------

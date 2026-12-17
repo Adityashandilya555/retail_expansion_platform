@@ -266,8 +266,10 @@ class Proc:
         wait = ' operaton:asyncBefore="true"' if n.get("async_before") else ""  # #261
         if k == "start" and n.get("condition"):  # issue 249: a watch's conditional start
             var = f' operaton:variableName="{n["variable"]}"' if n.get("variable") else ""
+            # #392: an exit watch interrupts; read as TRUE.equalsIgnoreCase, always written out
+            stops = "true" if n.get("interrupting") else "false"
             return (
-                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="false">{ext}'
+                f'<bpmn:startEvent id="{id_}"{name} isInterrupting="{stops}">{ext}'
                 f'<bpmn:conditionalEventDefinition id="{id_}_cond"{var} '
                 'operaton:variableEvents="create, update">'
                 '<bpmn:condition xsi:type="bpmn:tFormalExpression">'
