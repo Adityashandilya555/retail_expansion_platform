@@ -8,6 +8,7 @@ import asyncio
 
 from zm_api import context
 from zm_api import release as purge
+from zm_api.people import TEST_PASSWORD
 from zm_worker.provision.runner import POLL_SECONDS, STARTUP_TIMEOUT, Context
 
 STEP = "release"
@@ -33,6 +34,7 @@ def release(ctx: Context) -> None:
             await client.aclose()
 
     asyncio.run(run())
+    ctx.persist_secrets({TEST_PASSWORD: None})  # the shared test password goes with its users
     ctx.go_live()
 
 
