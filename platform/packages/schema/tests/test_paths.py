@@ -151,14 +151,15 @@ def test_each_path_has_a_skeleton_script_the_tool_takes() -> None:
         assert p.script["start"] == {"amount": None, "who": None}
         for step in p.script["steps"]:
             assert set(step) == {
-                "task", "values", "outcome", "auto", "advance", "event", "broadcast", "stage"
+                "task", "values", "outcome", "auto", "advance", "event", "broadcast", "stage",
+                "control",
             }  # fmt: skip
         assert p.hint
     by_id = {p.id: p for p in paths(draft())}
     assert by_id["wait:pause"].script["steps"][1]["advance"] == "P2D"
     assert by_id["connector:mail:refused"].script["steps"] == [
         {"task": "mail", "values": {}, "outcome": "refused", "auto": False, "advance": None,
-         "event": None, "broadcast": None, "stage": None}
+         "event": None, "broadcast": None, "stage": None, "control": None}
     ]  # fmt: skip
 
 
@@ -207,7 +208,7 @@ def test_an_event_wait_with_a_timeout_has_an_event_path_and_a_timer_path() -> No
     by_id = {p.id: p for p in paths(doc)}
     assert by_id["event:wait"].script["steps"][1] | {"values": None} == {
         "task": None, "values": None, "outcome": None, "auto": False, "advance": None,
-        "event": "signed", "broadcast": None, "stage": None,
+        "event": "signed", "broadcast": None, "stage": None, "control": None,
     }  # fmt: skip
     assert by_id["event:wait"].script["steps"][1]["values"] == {"amount": None}
     assert by_id["wait:wait"].script["steps"][1]["advance"] == "P3D"
@@ -380,3 +381,17 @@ def test_a_value_past_a_bound_matches_its_cell_even_where_adding_1_rounds_back(
     cell = {"op": op, "value": bound}
     found = _candidates(cell, "number", None, [cell])
     assert found and all(_hits(cell, v) for v in found)
+
+
+def test_a_flow_that_can_withdraw_has_a_withdraw_path() -> None:
+    """Issue 405: proved when the withdraw event subprocess started; hold has no path."""
+    doc = draft()
+    assert not [i for i in ids(doc) if i.startswith("withdraw:")]
+    doc["flows"][0]["controls"] = {"withdraw": {"who": []}, "hold": {"who": []}}
+    found = [i for i in ids(doc) if i.startswith(("withdraw:", "hold:"))]
+    assert found == ["withdraw:buy"]
+    assert "withdraw:buy" in taken(doc, Run("buy", ["withdraw_start"]))
+    assert "withdraw:buy" not in taken(doc, Run("buy", ["ask"]))
+    assert "withdraw:buy" not in taken(doc, Run("other", ["withdraw_start"]))
+    p = {p.id: p for p in paths(doc)}["withdraw:buy"]
+    assert [s["control"] for s in p.script["steps"]] == [None, "withdraw", None]

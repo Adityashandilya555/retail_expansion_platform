@@ -30,7 +30,11 @@ from sqlalchemy import text
 from zm_api import cases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
+from zm_api.operaton import OperatonClient
 from zm_compiler import process_key, withdraw_message
+
+Engine = OperatonClient
+"""The client project's engine, or the sandbox's."""
 
 _log = logging.getLogger(__name__)
 
@@ -163,20 +167,65 @@ async def _not_closing(ctx: ClientContext, case: tasks.Case) -> None:
 async def _set_suspended(
     ctx: ClientContext, instances: list[dict[str, Any]], suspended: bool
 ) -> None:
+    await set_suspended(ctx.operaton, instances, suspended)
+
+
+# --- the engine side, shared with the sandbox (issue 405): no database, no permission check -------
+
+
+async def set_suspended(engine: Engine, instances: list[dict[str, Any]], suspended: bool) -> None:
     """Suspend (or activate) each instance; one failing puts the others back."""
     done: list[str] = []
     try:
         for i in instances:
             if bool(i.get("suspended")) != suspended:
-                await ctx.operaton.suspend(i["id"], suspended)
+                await engine.suspend(i["id"], suspended)
                 done.append(i["id"])
     except BaseException:
         for instance_id in reversed(done):
             try:
-                await ctx.operaton.suspend(instance_id, not suspended)
+                await engine.suspend(instance_id, not suspended)
             except ApiError:
                 _log.exception("case control: couldn't put %s back", instance_id)
         raise
+
+
+async def suspend_case(
+    engine: Engine, business_key: str, main_id: str, instances: list[dict[str, Any]]
+) -> None:
+    """Hold: the flag on the main instance, then every running instance of the case suspended
+    (main, stages, lanes), listed again for a stage that started meanwhile; a failure puts all
+    of it back."""
+    await engine.set_variables(main_id, {ON_HOLD: True})
+    held: list[dict[str, Any]] = []
+    try:
+        batch = instances
+        for _ in range(RELIST):  # until a fresh listing finds nothing still active
+            active = [i for i in batch if not i.get("suspended")]
+            if not active:
+                break
+            await set_suspended(engine, active, True)
+            held += active
+            batch = await engine.find_instances({"businessKey": business_key})
+    except BaseException:
+        await set_suspended(engine, [{**i, "suspended": True} for i in held], False)
+        await engine.set_variables(main_id, {ON_HOLD: False})
+        raise
+
+
+async def activate_case(engine: Engine, main_id: str, instances: list[dict[str, Any]]) -> None:
+    """Resume: the flag goes first (as hold sets it first), and comes back if activating fails."""
+    await engine.set_variables(main_id, {ON_HOLD: False})
+    try:
+        await set_suspended(engine, instances, False)
+    except BaseException:
+        await engine.set_variables(main_id, {ON_HOLD: True})
+        raise
+
+
+def withdraw_values(reason: str | None, by: str) -> dict[str, Any]:
+    """What the withdraw message carries: the case is no longer on hold."""
+    return {"withdraw_reason": reason, "withdrawn_by": by, ON_HOLD: False}
 
 
 # --- the actions ---------------------------------------------------------------------------------
@@ -200,7 +249,7 @@ async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawI
     await _not_closing(ctx, case)
     held = bool(instances[0].get("suspended"))
     await _set_suspended(ctx, instances, False)
-    values = {"withdraw_reason": body.reason, "withdrawn_by": str(user_id), ON_HOLD: False}
+    values = withdraw_values(body.reason, str(user_id))
     message = withdraw_message(process_key(ctx.client.slug, case.flow))
     ok = False
     try:
@@ -223,21 +272,7 @@ async def hold_case(
     await _not_closing(ctx, case)
     if instances[0].get("suspended"):
         raise Conflict("The case is already on hold")
-    await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})
-    held: list[dict[str, Any]] = []
-    try:
-        batch = instances
-        for _ in range(RELIST):  # until a fresh listing finds nothing still active
-            active = [i for i in batch if not i.get("suspended")]
-            if not active:
-                break
-            await _set_suspended(ctx, active, True)
-            held += active
-            batch = await ctx.operaton.find_instances({"businessKey": case.code})
-    except BaseException:
-        await _set_suspended(ctx, [{**i, "suspended": True} for i in held], False)
-        await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: False})
-        raise
+    await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
     await _record(ctx, case, "hold", reason, by)
     return ControlOut(code=case.code, status="on_hold")
 
@@ -262,11 +297,6 @@ async def resume_case(
     instances = await _running(ctx, case)
     if not instances[0].get("suspended"):
         raise Conflict("The case isn't on hold")
-    await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: False})
-    try:
-        await _set_suspended(ctx, instances, False)
-    except BaseException:
-        await ctx.operaton.set_variables(case.process_instance_id, {ON_HOLD: True})
-        raise
+    await activate_case(ctx.operaton, case.process_instance_id, instances)
     await _record(ctx, case, "resume", reason, by)
     return ControlOut(code=case.code, status="open")

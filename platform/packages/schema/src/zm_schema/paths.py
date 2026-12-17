@@ -11,6 +11,8 @@ passed, each step's outcome, the case's status). Ids:
 - `event:<id>`: an event wait step received its event (#391);
 - `watch:<key>`: a watch fired, a stage's or a flow's (#391);
 - `broadcast:<key>:<stage>`: a broadcast opened its step in that stage (#391);
+- `withdraw:<flow>`: a case of a flow with `controls.withdraw` was withdrawn (#405). Hold has no
+  path: it compiles to nothing, so running it proves nothing about the draft;
 - `connector:<id>:done`, and `connector:<id>:refused` only for a step with `on_error` (the
   sandbox refuses `refused` otherwise);
 - `reject:<task>:<on_reject>`: an approval rejected (`close_case`, `end_stage` or the task the
@@ -37,6 +39,9 @@ from zm_schema.semantics import stage_fills, watch_start, watched_fields
 from zm_schema.versioning import SchemaVersionError, upgrade
 
 Doc = Mapping[str, Any]
+
+WITHDRAW_START = "withdraw_start"
+"""The start of a flow's withdraw event subprocess, as the compiler names it (issue 220)."""
 
 
 @dataclass(frozen=True)
@@ -101,12 +106,13 @@ def _str(v: Any) -> str | None:
 def _step(
     task: str | None = None, outcome: str | None = None, *, auto: bool = False,
     advance: str | None = None, event: str | None = None, values: dict[str, Any] | None = None,
-    broadcast: str | None = None, stage: str | None = None,
+    broadcast: str | None = None, stage: str | None = None, control: str | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """A script step with every key, as the tool's schema asks."""
     return {
         "task": task, "values": dict(values or {}), "outcome": outcome, "auto": auto,
         "advance": advance, "event": event, "broadcast": broadcast, "stage": stage,
+        "control": control,
     }  # fmt: skip
 
 
@@ -187,6 +193,17 @@ def paths(doc: Doc) -> list[PathDef]:
         for wi, w in enumerate(_list(flow.get("watch"))):
             if wi in fired:
                 found += _watch(key, join("flows", fi, "watch", wi), _dict(w), script)
+        if _dict(flow.get("controls")).get("withdraw") is not None:
+            found.append(
+                PathDef(
+                    f"withdraw:{key}",
+                    key,
+                    join("flows", fi, "controls.withdraw"),
+                    "Fill in the start values, withdraw the case, then `auto` runs its cleanup.",
+                    script(_step(auto=True), _step(control="withdraw"), _step(auto=True)),
+                    lambda r, key=key: r.flow == key and WITHDRAW_START in r.activities,
+                )
+            )
         for bi, b in enumerate(_list(flow.get("broadcasts"))):
             found += _broadcast(key, join("flows", fi, "broadcasts", bi), _dict(b), script)
         for table in dict.fromkeys(tables):

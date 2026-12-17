@@ -5483,12 +5483,15 @@ TOOLS: dict[str, Tool] = {
         " values, then each step completes an open task with its values and button, runs every"
         " open task on its first button (`auto`), lets time pass (`advance`, e.g. P2D) so"
         " timers fire, sends an event with the values its `sets` fill (`event`, as the webhook"
-        " would), or sends a broadcast to the case in a stage (`broadcast` with `stage`). A"
+        " would), sends a broadcast to the case in a stage (`broadcast` with `stage`), or holds,"
+        " resumes or withdraws the case (`control`, on a flow that offers it; a held case's tasks"
+        " and timers wait). A"
         " connector's step is completed like a task, as the other system: values for its"
         " outputs, or the outcome `refused`. Answers who each task went to, the path taken"
         " (branches, lanes), timers, what is still open, the stages' state and the paths it"
-        " proved (`proved`). An event or broadcast nothing took (no wait open for it, the case"
-        " not in that stage) is listed under `refused` and the run goes on. Holds no real data;"
+        " proved (`proved`). A move the engine didn't take (an event no wait is open for, a"
+        " broadcast while the case isn't in that stage, a task while the case is on hold) is"
+        " listed under `refused` and the run goes on. Holds no real data;"
         " deleted afterwards.",
         CaseScript,
         read=simulate_case,
