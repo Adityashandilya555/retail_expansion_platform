@@ -5,6 +5,7 @@ import asyncio
 import dataclasses
 import os
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -293,3 +294,64 @@ def test_a_skeleton_script_run_on_the_sandbox_proves_its_path() -> None:
     assert trace.case_status == "completed", trace
     assert paths.taken(draft, run_) == ["flow:main:normal"]
     assert trace.activities  # by id, as the paths name them
+
+
+# --- #389: each row's generated script matches its own row on the engine ------------------------
+
+RENT_ROWS = {
+    "first": [
+        (["eq", "kiosk"], ["lt", 100000], ["any"]),
+        (["eq", "kiosk"], ["between", [0, 300000]], ["any"]),  # its low end is row 1's
+        (["ne", "kiosk"], ["gte", 200000], ["is_true"]),
+        (["in", ["btc_cafe", "btc_cafe_plus"]], ["any"], ["is_false"]),
+        (["any"], ["any"], ["any"]),
+    ],
+    "unique": [
+        (["eq", "kiosk"], ["any"], ["any"]),
+        (["ne", "kiosk"], ["lt", 100000], ["any"]),
+        (["ne", "kiosk"], ["gte", 100000], ["any"]),
+    ],
+}
+
+
+def rule_cell(spec: list[Any]) -> dict[str, Any]:
+    return {"op": spec[0]} if len(spec) == 1 else {"op": spec[0], "value": spec[1]}
+
+
+@pytest.mark.parametrize("hit", ["first", "unique"])
+def test_each_rule_rows_script_matches_that_row_on_the_engine(hit: str) -> None:
+    from zm_schema.paths import paths
+
+    draft = matrix_retail()
+    draft["rules"] = {
+        "rent": {
+            "name": "Rent",
+            "inputs": ["store_model", "monthly_rent", "dd_title_doc"],
+            "outputs": [{"key": "who", "type": "text"}],
+            "hit": hit,
+            "rows": [
+                {"when": [rule_cell(c) for c in row], "then": {"who": f"row{n}"}}
+                for n, row in enumerate(RENT_ROWS[hit], 1)
+            ],
+        }
+    }
+    last = draft["flows"][0]["stages"][-1]["tasks"]
+    last.append({"id": "pick_rent", "name": "Pick", "rule": "rent"})
+    release = compile(migrate(draft), "pilot")
+    found = [p for p in paths(draft) if p.id.startswith("rule:")]
+    assert len(found) == len(RENT_ROWS[hit])
+
+    async def run() -> list[Any]:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return [
+                (await sandbox.test_rule(engine, "pilot", release, "rent", p.script["values"]))[
+                    "row"
+                ]
+                for p in found
+            ]
+        finally:
+            await engine.aclose()
+
+    assert asyncio.run(run()) == [int(p.id.rsplit(":", 1)[1]) for p in found]
