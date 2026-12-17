@@ -615,3 +615,35 @@ def test_a_held_case_still_says_a_connector_it_isnt_at_isnt_open() -> None:
 
     with pytest.raises(BadRequest, match="'create_vendor' isn't open \\(step 2\\)"):
         asyncio.run(run())
+
+
+def test_auto_on_a_case_held_at_a_connector_step_says_it_is_on_hold() -> None:
+    """Audit of issue 405: the engine hands out no suspended external task, so a held case at
+    a connector step looks like it has nothing open; `auto` records it as on hold."""
+    import copy
+
+    from .test_connectors_integration import WORKFLOW
+
+    draft = copy.deepcopy(WORKFLOW)
+    draft["flows"][0]["controls"] = {"hold": {"who": [{"initiator": True}]}}
+    model = migrate(draft)
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(model, "pilot")
+    steps = [
+        sandbox.ScriptStep(task="gst", values={"gstin": "27AAPFU0939F1ZV"}),
+        sandbox.ScriptStep(control="hold"),  # at create_vendor, a connector step
+        sandbox.ScriptStep(auto=True),
+    ]
+    script = sandbox.Script(start={"name": "Phoenix"}, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(engine, "pilot", workflow, release, "vendor", script)
+        finally:
+            await engine.aclose()
+
+    trace = asyncio.run(run())
+    assert [r.model_dump() for r in trace.refused] == [{"step": 3, "why": "the case is on hold"}]
+    assert [s.task for s in trace.steps] == ["gst"] and deployments_left() == []

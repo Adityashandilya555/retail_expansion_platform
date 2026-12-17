@@ -343,7 +343,7 @@ class _Case:
                     await self.engine.execute_job(job["id"])
             await asyncio.sleep(0.05)
 
-    async def held_at(self, step: str) -> bool:
+    async def held_at(self, step: str | None = None) -> bool:
         """Whether the held case is at connector step `step`: its external task is there,
         suspended. The engine hands out no suspended external task, so `open_tasks` can't list
         it (`GET /external-task/count`, ExternalTaskQueryDto.java:104,148,187 at v2.2.2)."""
@@ -351,7 +351,9 @@ class _Case:
         if not found:
             return False
         ids = ",".join(i["id"] for i in found)
-        params = {"activityId": step, "processInstanceIdIn": ids, "suspended": "true"}
+        params = {"processInstanceIdIn": ids, "suspended": "true"}
+        if step is not None:  # None: at any connector step
+            params["activityId"] = step
         return await self.engine.count("external-task", **params) > 0
 
     async def open_tasks(self) -> list[Json]:
@@ -557,14 +559,20 @@ async def simulate(
                 if step.advance:
                     await case.advance(_duration(step.advance), definitions)
                 elif step.auto:
+                    held, open_now = False, []
                     while moves < MAX_STEPS and (open_now := await case.open_tasks()):
                         case.check_budget()
-                        if open_now[0].get("suspended"):
-                            refused.append(Refused(step=n, why=HELD_WHY))
+                        if held := bool(open_now[0].get("suspended")):
                             break
                         await case.complete(open_now[0], {}, None)
                         moves += 1
                         await case.settle(definitions)
+                    # a held case's connector steps aren't handed out, so nothing looked open
+                    stopped = moves >= MAX_STEPS
+                    if held or (
+                        case.connectors and not open_now and not stopped and await case.held_at()
+                    ):
+                        refused.append(Refused(step=n, why=HELD_WHY))
                     continue
                 elif step.control:
                     if why := await case.control(step.control, flow, definitions):
