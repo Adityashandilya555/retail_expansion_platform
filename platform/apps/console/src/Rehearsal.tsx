@@ -1,6 +1,6 @@
 // The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
-// Members (the cast, the test password of #358, "Open the app as") is the first; the rehearsal outbox (#361) and
-// versions and log (#362) each add their own component to the list in `RehearsalTab`.
+// Members (the cast, the test password of #358, "Open the app as") is the first, then the connector answers (#364),
+// the rehearsal outbox (#361), and the versions and log (#362).
 import { Button, Checkbox, Code, CopyButton, Group, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
@@ -9,6 +9,7 @@ import { useState, type FormEvent } from "react";
 import { Outbox } from "./Outbox";
 import { onWeb } from "./Preview";
 import { RehearsalConnectors } from "./RehearsalConnectors";
+import { RehearsalVersions } from "./RehearsalLog";
 import { api, must } from "./session";
 
 type Member = components["schemas"]["UserOut"];
@@ -26,7 +27,7 @@ export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; wo
       <Members clientId={clientId} workspaceCode={workspaceCode} />
       <RehearsalConnectors clientId={clientId} />
       <Outbox clientId={clientId} />
-      {/* #362 versions and log: one self-contained section, here */}
+      <RehearsalVersions clientId={clientId} />
     </Stack>
   );
 }
