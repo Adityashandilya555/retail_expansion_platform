@@ -342,10 +342,16 @@ class _Case:
                     await self.engine.execute_job(job["id"])
             await asyncio.sleep(0.05)
 
-    async def held(self) -> bool:
-        """Whether the case is on hold: its main instance suspended."""
+    async def held_at(self, step: str) -> bool:
+        """Whether the held case is at connector step `step`: its external task is there,
+        suspended. The engine hands out no suspended external task, so `open_tasks` can't list
+        it (`GET /external-task/count`, ExternalTaskQueryDto.java:104,148,187 at v2.2.2)."""
         found = await self.engine.find_instances({"businessKey": self.key})
-        return any(i["id"] == self.main_id and i.get("suspended") for i in found)
+        if not found:
+            return False
+        ids = ",".join(i["id"] for i in found)
+        params = {"activityId": step, "processInstanceIdIn": ids, "suspended": "true"}
+        return await self.engine.count("external-task", **params) > 0
 
     async def open_tasks(self) -> list[Json]:
         """The open tasks, then the connectors' steps (#245), which no worker runs here: the script
@@ -575,7 +581,9 @@ async def simulate(
                     # the engine hands out no suspended external task: a held case's connector
                     # step isn't among the open ones
                     held_connector = (
-                        not matching and step.task in case.connectors and await case.held()
+                        not matching
+                        and step.task in case.connectors
+                        and await case.held_at(step.task)
                     )
                     if not matching and not held_connector:
                         open_ids = [t["taskDefinitionKey"] for t in await case.open_tasks()]

@@ -583,3 +583,35 @@ def test_a_held_cases_connector_step_is_refused_and_answered_once_resumed() -> N
     trace = asyncio.run(run())
     assert [(r.step, r.why) for r in trace.refused] == [(3, sandbox.HELD_WHY)]
     assert [s.task for s in trace.steps] == ["gst", "create_vendor", "letter"]
+
+
+def test_a_held_case_still_says_a_connector_it_isnt_at_isnt_open() -> None:
+    """Greptile on #421: only a connector step the held case is at (its external task there,
+    suspended) is refused as on hold; one it hasn't reached is still the script's mistake."""
+    import copy
+
+    from zm_api.errors import BadRequest
+
+    from .test_connectors_integration import WORKFLOW
+
+    draft = copy.deepcopy(WORKFLOW)
+    draft["flows"][0]["controls"] = {"hold": {"who": [{"initiator": True}]}}
+    model = migrate(draft)
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(model, "pilot")
+    steps = [
+        sandbox.ScriptStep(control="hold", auto=False),
+        sandbox.ScriptStep(task="create_vendor", values={"vendor_code": "V-1"}, auto=False),
+    ]  # the case is at `gst`: create_vendor comes later
+    script = sandbox.Script(start={"name": "Phoenix"}, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(engine, "pilot", workflow, release, "vendor", script)
+        finally:
+            await engine.aclose()
+
+    with pytest.raises(BadRequest, match="'create_vendor' isn't open \\(step 2\\)"):
+        asyncio.run(run())
