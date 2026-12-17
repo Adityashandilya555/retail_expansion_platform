@@ -1,5 +1,6 @@
 """workflow.json → release: BPMN, JSON Schema forms, UI config, groups (#19, S1-08a)."""
 
+from zm_compiler.bpmn import ORIGIN
 from zm_compiler.compile import (
     ESCALATE_MESSAGE,
     ESCALATION_TASK,
@@ -23,6 +24,7 @@ __all__ = [
     "broadcast_message",
     "FormSpec",
     "Group",
+    "ORIGIN",
     "Release",
     "compile",
     "event_message",

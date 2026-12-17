@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from zm_compiler import CompileError, compile, process_key
-from zm_compiler.bpmn import Proc, set_var
+from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
 
 from .conftest import doc, template
 
@@ -321,6 +321,7 @@ def _timeouts(root: ET.Element, task: str) -> dict[str, tuple[str, str]]:
             x.get("expression"),
         )
         for x in t.iter(OP + "taskListener")
+        if x.get("expression") != ORIGIN_SET  # #422's marker: no timer
     }
 
 

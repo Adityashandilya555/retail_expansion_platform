@@ -41,6 +41,7 @@ from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import DRAFT, OwnedClient
 from zm_api.errors import NotFound, UnprocessableContent
 from zm_api.operaton import OperatonError
+from zm_compiler import ORIGIN
 from zm_schema.groups import REGION_SEP, group_id
 
 _log = logging.getLogger("zm_api.org_moves")
@@ -116,6 +117,17 @@ def problems(
     """What stops `moves` from the `live` release's workflow to the `draft`'s."""
     departments = [_org(w).get("departments") or [] for w in (live, draft)]
     return move_map(moves, *departments, held)[1]
+
+
+def release_levels(workflow: Any) -> dict[Place, Place]:
+    """The level map release `workflow`'s org moves made when it was published, read back from
+    the release: a department move takes each level its target department has (publish refused
+    one with a level that has nowhere to go)."""
+    moves = moves_of(workflow)
+    departments = _org(workflow).get("departments") or []
+    there = _ladders(departments)
+    held = {m["from"]["department"]: there.get(m["to"]["department"], set()) for m in moves}
+    return move_map(moves, [], departments, held)[0]
 
 
 def parse_group(group: str) -> tuple[str, int, str | None] | None:
@@ -334,6 +346,115 @@ def pending_groups(
     return out
 
 
+Plan = tuple[int, dict[Place, Place]]
+"""A release's version and the level map of its org moves."""
+
+
+_MOVE_RELEASES = (
+    "select version, workflow -> 'org' from app.releases where version <= :v"
+    " and jsonb_typeof(workflow #> '{org,moves}') = 'array'"
+    " and jsonb_array_length(workflow #> '{org,moves}') > 0 order by version"
+)
+
+
+async def _move_releases(conn: AsyncConnection, upto: int = 2**31 - 1) -> list[Plan]:
+    """The releases up to `upto` that carry org moves, oldest first, with their level maps."""
+    rows = await conn.execute(text(_MOVE_RELEASES), {"v": upto})
+    found = [(v, release_levels({"org": org})) for v, org in rows]
+    return [(v, levels) for v, levels in found if levels]
+
+
+async def _origins(ctx: ClientContext, tasks: Sequence[Doc]) -> dict[str, int | None]:
+    """Each task's release: the one whose org named its candidate groups. That is the release of
+    the definition that created it (`ORIGIN`, which a migration keeps) or, for a task created
+    before #422, of its definition now: the same unless its case moved since. None: no release
+    holds the definition (a standalone task, a rehearsal's)."""
+    ids = [t["id"] for t in tasks]
+    marks: dict[str, str] = {}
+    for i in range(0, len(ids), 100):
+        body = {"variableName": ORIGIN, "taskIdIn": ids[i : i + 100]}
+        for var in await ctx.operaton.variable_instances(body):
+            if var.get("taskId") and isinstance(var.get("value"), str):
+                marks[var["taskId"]] = var["value"]
+    versions: dict[str, int | None] = {}
+    out: dict[str, int | None] = {}
+    for t in tasks:
+        definition = marks.get(t["id"]) or t.get("processDefinitionId")
+        if definition and definition not in versions:
+            try:
+                versions[definition] = (await releases.release_for_task(ctx, definition)).version
+            except NotFound:
+                versions[definition] = None
+        out[t["id"]] = versions.get(definition) if definition else None
+    return out
+
+
+async def _plan(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    tasks: Sequence[Doc],
+    plans: Sequence[Plan],
+    unknown: int | None,
+) -> int:
+    """Plan for each task the moves of every release in `plans` newer than its origin that it
+    has no plan for yet, from its groups as the earlier ones leave them: moves compose in release
+    order (a task v1 named follows v2's merge, then v3's renumbering), and a renumbering applies
+    once. A task whose origin isn't known counts as named by release `unknown` (publish: the live
+    one), or is left alone (None). A plan that changes nothing is recorded done, so the task is
+    not read again for it. Counts the tasks given a change."""
+    if not tasks or not plans:
+        return 0
+    origins = await _origins(ctx, tasks)
+    ids = sorted(origins)
+    found = await conn.execute(
+        text(
+            "select release_version, task_id, add_groups, remove_groups, done_at is not null"
+            " from app.task_group_moves where task_id = any(:ids) order by release_version"
+        ),
+        {"ids": ids},
+    )
+    rows: dict[str, dict[int, tuple[Sequence[str], Sequence[str], bool]]] = defaultdict(dict)
+    for version, task_id, add, remove, done in found:
+        rows[task_id][version] = (add, remove, done)
+    planned = 0
+    for task_id in ids:
+        origin = origins[task_id] if origins[task_id] is not None else unknown
+        due = [(v, levels) for v, levels in plans if origin is not None and v > origin]
+        mine = rows.get(task_id, {})
+        if all(v in mine for v, _ in due):
+            continue
+        try:
+            links = await ctx.operaton.identity_links(task_id)
+        except NotFound:
+            continue  # done or deleted since: nothing to move
+        first = due[0][0]
+        # an earlier plan not applied yet (its engine call failed) comes first, as `finish` runs it
+        groups = pending_groups(
+            _candidates(links),
+            [(a, r) for v, (a, r, done) in sorted(mine.items()) if v < first and not done],
+        )
+        changed = False
+        for version, levels in due:
+            if version in mine:
+                add, remove, done = mine[version]
+                if not done:
+                    groups = (groups | set(add)) - set(remove)
+                continue
+            add, remove = plan_task(groups, levels)
+            await conn.execute(
+                text(
+                    "insert into app.task_group_moves (release_version, task_id, add_groups,"
+                    " remove_groups, done_at) values (:v, :t, :a, :r, case when :d then now() end)"
+                    " on conflict do nothing"
+                ),
+                {"v": version, "t": task_id, "a": add, "r": remove, "d": not add and not remove},
+            )
+            groups = (groups | set(add)) - set(remove)
+            changed = changed or bool(add or remove)
+        planned += changed
+    return planned
+
+
 async def _plan_tasks(
     ctx: ClientContext,
     conn: AsyncConnection,
@@ -341,39 +462,55 @@ async def _plan_tasks(
     levels: Mapping[Place, Place],
     regions: Sequence[str],
 ) -> int:
-    """Plan release `version`'s group changes from each task's groups as they will be once the
-    earlier releases' unfinished plans are applied (`finish` applies them in release order): a
-    task v2 still has to move from Audit to Compliance follows v3's Compliance → Legal too."""
-    rows = await conn.execute(
+    """At publish: plan the open tasks that name a level release `version` moves, or that an
+    earlier release's unfinished plan still has to move (`finish` applies them in release order),
+    with every release's moves still due for each (`_plan`): a task v2 still has to move from
+    Audit to Compliance follows v3's Compliance → Legal too. A task named by an older release
+    than its plans say gets the releases between first; `follow` plans the ones no level of this
+    release names yet."""
+    found = await conn.execute(
         text(
-            "select task_id, add_groups, remove_groups from app.task_group_moves"
-            " where done_at is null and release_version < :v order by release_version"
+            "select distinct task_id from app.task_group_moves"
+            " where done_at is null and release_version < :v"
         ),
         {"v": version},
     )
-    earlier: dict[str, list[tuple[Sequence[str], Sequence[str]]]] = defaultdict(list)
-    for task_id, add, remove in rows:
-        earlier[task_id].append((add, remove))
-    ids = {t["id"] for t in await open_tasks(ctx, from_groups(levels, regions))} | set(earlier)
-    planned = 0
-    for task_id in sorted(ids):
-        try:
-            links = await ctx.operaton.identity_links(task_id)
-        except NotFound:
-            continue  # done or deleted since: nothing to move
-        groups = pending_groups(_candidates(links), earlier.get(task_id, ()))
-        add, remove = plan_task(groups, levels)
-        if not add and not remove:
-            continue
-        await conn.execute(
-            text(
-                "insert into app.task_group_moves (release_version, task_id, add_groups,"
-                " remove_groups) values (:v, :t, :a, :r) on conflict do nothing"
-            ),
-            {"v": version, "t": task_id, "a": add, "r": remove},
+    tasks = {t["id"]: t for t in await open_tasks(ctx, from_groups(levels, regions))}
+    for task_id in found.scalars():
+        tasks.setdefault(task_id, {"id": task_id})
+    plans = [*await _move_releases(conn, version - 1), (version, dict(levels))]
+    return await _plan(ctx, conn, list(tasks.values()), plans, unknown=version - 1)
+
+
+async def follow(ctx: ClientContext) -> Counter[str]:
+    """#422: plan the group changes of the open tasks created after a release's org moves under
+    an older release's names: a case still on an older release, or moved from one since, creates
+    its later tasks from that release's BPMN, which no publish saw. The worker runs it each pass,
+    before `finish` applies the plans. It reads the engine only once a release carries moves and
+    some case started before the newest such release, and never beside a publish (its lock): a
+    pass that finds one running leaves the work to the next. Counts `tasks_followed`."""
+    counts: Counter[str] = Counter()
+    async with ctx.db.begin() as conn:
+        plans = await _move_releases(conn)
+        if not plans:
+            return counts
+        # ponytail: an ended case keeps this true; a watermark if reading every open task each
+        # pass ever shows up in the worker's timings
+        older = await conn.scalar(
+            text("select exists (select 1 from app.cases where started_version < :v)"),
+            {"v": plans[-1][0]},
         )
-        planned += 1
-    return planned
+        if not older:
+            return counts
+        free = await conn.scalar(
+            text("select pg_try_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"zm_publish:{ctx.client.slug}"},
+        )
+        if not free:
+            return counts
+        tasks = await ctx.operaton.all_tasks({})
+        counts["tasks_followed"] += await _plan(ctx, conn, tasks, plans, unknown=None)
+    return counts
 
 
 FINISH_LOCK = "zm_task_group_moves"

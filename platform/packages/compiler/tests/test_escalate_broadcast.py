@@ -13,7 +13,7 @@ import pytest
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, broadcast_message, compile
 from zm_schema import validate
 
-from .conftest import GOLDEN, TEMPLATES, TWO_STAGE, doc, template
+from .conftest import GOLDEN, TEMPLATES, TWO_STAGE, doc, template, unmarked
 
 BD = "zm_t__store_launch__bd.bpmn"
 LEGAL = "zm_t__store_launch__legal.bpmn"
@@ -94,7 +94,7 @@ def test_a_flow_without_broadcasts_or_escalation_compiles_byte_identically_to_ma
     assert keys
     for k in keys:
         for name, xml in compile(template(k), "golden").bpmn.items():
-            assert hashlib.sha256(xml).hexdigest() == golden[f"{k}/{name}"], name
+            assert hashlib.sha256(unmarked(xml)).hexdigest() == golden[f"{k}/{name}"], name
             assert b"zm_escalate" not in xml and b"zm_bc__" not in xml
 
 

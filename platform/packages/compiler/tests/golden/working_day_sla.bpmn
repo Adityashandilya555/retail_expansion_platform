@@ -5,27 +5,27 @@
 <bpmn:process id="zm_ec__every__bd" name="BD" isExecutable="true" operaton:isStartableInTasklist="false">
 <bpmn:startEvent id="start" name="Start"></bpmn:startEvent>
 <bpmn:endEvent id="done" name="Done"></bpmn:endEvent>
-<bpmn:userTask id="bd_submit" name="Prepare the site" operaton:formKey="zm:bd_submit" operaton:assignee="${initiator}"></bpmn:userTask>
-<bpmn:userTask id="bd_route" name="Size the site" operaton:formKey="zm:bd_route" operaton:candidateGroups="bd__L1,bd__L2"></bpmn:userTask>
+<bpmn:userTask id="bd_submit" name="Prepare the site" operaton:formKey="zm:bd_submit" operaton:assignee="${initiator}"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
+<bpmn:userTask id="bd_route" name="Size the site" operaton:formKey="zm:bd_route" operaton:candidateGroups="bd__L1,bd__L2"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:exclusiveGateway id="bd_route_gw" default="f5" />
-<bpmn:userTask id="bd_small" name="Small site check" operaton:formKey="zm:bd_small" operaton:candidateGroups="bd__L1" operaton:dueDate="P3650D"><bpmn:extensionElements><operaton:taskListener event="timeout" id="bd_small_esc0" expression="${task.addCandidateGroup('bd__L2')}"><bpmn:timerEventDefinition id="bd_small_esc0_timer"><bpmn:timeDuration>P3650D</bpmn:timeDuration></bpmn:timerEventDefinition></operaton:taskListener><operaton:taskListener event="timeout" id="bd_small_esc1" expression="${task.addCandidateGroup('role__cfo')}"><bpmn:timerEventDefinition id="bd_small_esc1_timer"><bpmn:timeDuration>P3650D</bpmn:timeDuration></bpmn:timerEventDefinition></operaton:taskListener></bpmn:extensionElements></bpmn:userTask>
+<bpmn:userTask id="bd_small" name="Small site check" operaton:formKey="zm:bd_small" operaton:candidateGroups="bd__L1" operaton:dueDate="P3650D"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /><operaton:taskListener event="timeout" id="bd_small_esc0" expression="${task.addCandidateGroup('bd__L2')}"><bpmn:timerEventDefinition id="bd_small_esc0_timer"><bpmn:timeDuration>P3650D</bpmn:timeDuration></bpmn:timerEventDefinition></operaton:taskListener><operaton:taskListener event="timeout" id="bd_small_esc1" expression="${task.addCandidateGroup('role__cfo')}"><bpmn:timerEventDefinition id="bd_small_esc1_timer"><bpmn:timeDuration>P3650D</bpmn:timeDuration></bpmn:timerEventDefinition></operaton:taskListener></bpmn:extensionElements></bpmn:userTask>
 <bpmn:boundaryEvent id="bd_small_breach" name="SLA breached" attachedToRef="bd_small" cancelActivity="true"><bpmn:timerEventDefinition id="bd_small_breach_timer"><bpmn:timeDuration>P3650D</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>
 <bpmn:endEvent id="bd_small_breach_end" name="Closed"><bpmn:errorEventDefinition errorRef="Error_CLOSED" /></bpmn:endEvent>
 <bpmn:exclusiveGateway id="bd_large_skip" name="Skip?" />
-<bpmn:userTask id="bd_large" name="Large site check" operaton:formKey="zm:bd_large" operaton:candidateGroups="bd__L2" operaton:priority="${((area != null &amp;&amp; area &gt; 500)) ? 100 : 50}"></bpmn:userTask>
+<bpmn:userTask id="bd_large" name="Large site check" operaton:formKey="zm:bd_large" operaton:candidateGroups="bd__L2" operaton:priority="${((area != null &amp;&amp; area &gt; 500)) ? 100 : 50}"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:exclusiveGateway id="bd_lane_a_lanes" />
 <bpmn:parallelGateway id="bd_lane_a_lanes__split" />
 <bpmn:parallelGateway id="bd_lane_a_lanes__join" />
 <bpmn:exclusiveGateway id="bd_lane_a_lanes__lane0" />
 <bpmn:exclusiveGateway id="bd_lane_a_skip" name="Skip?" />
-<bpmn:userTask id="bd_lane_a" name="Check A" operaton:formKey="zm:bd_lane_a" operaton:candidateGroups="bd__L1"></bpmn:userTask>
+<bpmn:userTask id="bd_lane_a" name="Check A" operaton:formKey="zm:bd_lane_a" operaton:candidateGroups="bd__L1"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:exclusiveGateway id="bd_lane_a_lanes__lane1" />
-<bpmn:userTask id="bd_lane_b" name="Check B" operaton:formKey="zm:bd_lane_b" operaton:assignee="${site_owner}"></bpmn:userTask>
+<bpmn:userTask id="bd_lane_b" name="Check B" operaton:formKey="zm:bd_lane_b" operaton:assignee="${site_owner}"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:serviceTask id="bd_open_follow_up" name="Open a follow-up" operaton:type="external" operaton:topic="zm-start-case"></bpmn:serviceTask>
 <bpmn:intermediateCatchEvent id="bd_open_follow_up_wait" name="Open a follow-up"><bpmn:messageEventDefinition messageRef="Msg_bd_open_follow_up" /></bpmn:intermediateCatchEvent>
 <bpmn:exclusiveGateway id="bd_after_follow_up_skip" name="Skip?" />
-<bpmn:userTask id="bd_after_follow_up" name="Act on the follow-up" operaton:formKey="zm:bd_after_follow_up" operaton:candidateGroups="bd__L1"></bpmn:userTask>
-<bpmn:userTask id="bd_peers" name="Peer review" operaton:formKey="zm:bd_peers" operaton:candidateUsers="${reviewers}" operaton:priority="75"></bpmn:userTask>
+<bpmn:userTask id="bd_after_follow_up" name="Act on the follow-up" operaton:formKey="zm:bd_after_follow_up" operaton:candidateGroups="bd__L1"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
+<bpmn:userTask id="bd_peers" name="Peer review" operaton:formKey="zm:bd_peers" operaton:candidateUsers="${reviewers}" operaton:priority="75"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="bd_submit" />
 <bpmn:sequenceFlow id="f2" sourceRef="bd_submit" targetRef="bd_route" name="Submit for review" />
 <bpmn:sequenceFlow id="f3" sourceRef="bd_route" targetRef="bd_route_gw" />

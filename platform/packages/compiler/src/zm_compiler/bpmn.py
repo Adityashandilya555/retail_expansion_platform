@@ -20,6 +20,13 @@ MESSAGE_PREFIX = "zm_child_done__"
 RETRY_CYCLE = "R3/PT1M"
 """An async point's job (#261): three tries a minute apart, then an incident for the owner."""
 
+ORIGIN = "zm_def"
+"""#422: a user task's local variable holding the process definition that created it, so the
+release whose group names it carries is known after a migration moves it to another definition
+(Operaton keeps a migrated task's variables, MigratingUserTaskInstance.java:64-73@v2.2.2, and
+overwrites its processDefinitionId, :82)."""
+ORIGIN_SET = f"${{task.setVariableLocal('{ORIGIN}', task.processDefinitionId)}}"
+
 
 class CompileError(ValueError):
     pass
@@ -241,6 +248,8 @@ class Proc:
             f'<operaton:executionListener event="{ev}" expression={quoteattr(ex)} />'
             for ev, ex in n.get("listeners", [])
         )
+        if n["kind"] == "task":  # #422: the definition that named its groups (`ORIGIN`)
+            inner += f'<operaton:taskListener event="create" expression={quoteattr(ORIGIN_SET)} />'
         inner += "".join(  # issue 218: an N-of-M step's counters
             f'<operaton:taskListener event="{ev}" expression={quoteattr(ex)} />'
             for ev, ex in n.get("task_listeners", [])

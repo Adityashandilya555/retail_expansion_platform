@@ -155,16 +155,23 @@ class Result(list):
 
 class FakeConn:
     def __init__(
-        self, members: list[tuple[Any, ...]] = (), groups: list[tuple] = (), free: bool = True
+        self,
+        members: list[tuple[Any, ...]] = (),
+        groups: list[tuple] = (),
+        free: bool = True,
+        releases: list[tuple[int, dict[str, Any]]] = (),
+        older: bool = True,
     ) -> None:
         self.members = list(members)
-        self.groups = list(groups)  # (release_version, task_id, add, remove), none done yet
-        self.free = free  # whether `finish`'s lock is free
+        self.groups = list(groups)  # (release_version, task_id, add, remove[, done])
+        self.free = free  # whether `finish`'s (or publish's) lock is free
+        self.releases = list(releases)  # (version, org) of the releases that carry moves
+        self.older = older  # whether a case started before the newest of them
         self.sql: list[tuple[str, dict[str, Any]]] = []
 
     async def scalar(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
         self.sql.append((str(stmt), params or {}))
-        return self.free
+        return self.older if str(stmt).startswith("select exists") else self.free
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(stmt)
@@ -174,30 +181,62 @@ class FakeConn:
         if sql.startswith("select user_id, department, level, scope, region"):
             touched = {r[0] for r in self.members if r[1] in params["d"]}
             return Result(sorted(r for r in self.members if r[0] in touched))
-        if sql.startswith("select task_id, add_groups, remove_groups from app.task_group_moves"):
-            return Result((t, a, r) for v, t, a, r in self.groups if v < params["v"])
+        if sql.startswith("select distinct task_id from app.task_group_moves"):
+            return Result((g[1],) for g in self.groups if g[0] < params["v"] and not done(g))
+        if sql.startswith("select release_version, task_id, add_groups, remove_groups, done_at"):
+            return Result((*g[:4], done(g)) for g in self.groups if g[1] in params["ids"])
+        if sql.startswith("select version, workflow -> 'org' from app.releases"):
+            return Result(r for r in self.releases if r[0] <= params["v"])
         if "from app.task_group_moves where done_at is null" in sql:
-            return Result(self.groups)
+            return Result(g[:4] for g in self.groups if not done(g))
         return Result()
 
     def ran(self, start: str) -> list[dict[str, Any]]:
         return [p for s, p in self.sql if s.startswith(start)]
 
 
-class FakeEngine:
-    """Open tasks and their candidate groups, as Operaton keeps them (a link per add)."""
+def done(group_move: tuple) -> bool:
+    return len(group_move) > 4 and bool(group_move[4])
 
-    def __init__(self, links: dict[str, list[str]], down: set[str] = frozenset()) -> None:
+
+class FakeEngine:
+    """Open tasks and their candidate groups, as Operaton keeps them (a link per add); `defs`:
+    a task's process definition now, `marks`: the one that created it (#422's `zm_def`)."""
+
+    def __init__(
+        self,
+        links: dict[str, list[str]],
+        down: set[str] = frozenset(),
+        defs: dict[str, str] | None = None,
+        marks: dict[str, str] | None = None,
+    ) -> None:
         self.links = links
         self.down = down
+        self.defs = defs or {}
+        self.marks = marks or {}
         self.writes: list[tuple[str, str, str]] = []
+        self.reads: list[str] = []
+
+    def _task(self, task_id: str) -> dict[str, Any]:
+        return {
+            "id": task_id,
+            **({"processDefinitionId": self.defs[task_id]} if task_id in self.defs else {}),
+        }
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        self.reads.append("all_tasks")
+        if not query:  # every open task (`follow`)
+            return [self._task(t) for t in self.links]
         assert query["includeAssignedTasks"] is True
         wanted = set(query["candidateGroups"])
-        return [{"id": t} for t, gs in self.links.items() if wanted & set(gs)]
+        return [self._task(t) for t, gs in self.links.items() if wanted & set(gs)]
+
+    async def variable_instances(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        assert body["variableName"] == "zm_def"
+        return [{"taskId": t, "value": self.marks[t]} for t in body["taskIdIn"] if t in self.marks]
 
     async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
+        self.reads.append(f"links:{task_id}")
         if task_id in self.down:
             raise OperatonError("identity_links", 503, None)
         if task_id not in self.links:
@@ -617,3 +656,130 @@ def test_the_draft_moves_route_is_in_the_api() -> None:
     paths = create_app().openapi()["paths"]
     assert "get" in paths["/owner/clients/{client_id}/draft/moves"]
     assert httpx  # imported for respx's mocks
+
+
+# --- #422: steps an older release names follow later moves ---------------------------------------
+
+V2_MERGE = {"departments": [dept("legal", 1, 2)], "moves": [move("audit", "legal")]}
+V3_SWAP = {
+    "departments": [dept("legal", 1, 2)],
+    "moves": [move("legal", "legal", 1, 2), move("legal", "legal", 2, 1)],
+}
+
+
+@pytest.fixture
+def versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Process definition `d<n>` belongs to release n; anything else to no release."""
+
+    async def release_for_task(_ctx: Any, definition: str) -> Any:
+        if not definition.startswith("d"):
+            raise NotFound("No release for this process")
+        return SimpleNamespace(version=int(definition[1:]))
+
+    monkeypatch.setattr(releases, "release_for_task", release_for_task)
+
+
+def planned_of(conn: FakeConn) -> dict[tuple[int, str], tuple[list[str], list[str], bool]]:
+    return {
+        (p["v"], p["t"]): (p["a"], p["r"], p["d"])
+        for p in conn.ran("insert into app.task_group_moves")
+    }
+
+
+def test_a_release_s_level_map_is_read_back_from_its_moves() -> None:
+    assert org_moves.release_levels({"org": V2_MERGE}) == {
+        ("audit", 1): ("legal", 1),
+        ("audit", 2): ("legal", 2),
+    }
+    assert org_moves.release_levels({"org": V3_SWAP}) == {
+        ("legal", 1): ("legal", 2),
+        ("legal", 2): ("legal", 1),
+    }
+    assert org_moves.release_levels({"org": {"departments": []}}) == {}
+
+
+def test_a_step_an_older_release_named_follows_each_later_move_in_order_once(
+    versions: None,
+) -> None:
+    # v2 merges Audit into Legal, v3 swaps Legal's levels. A step v1 created for Audit L1 goes
+    # to Legal L1 (v2), then to L2 (v3); a step v2 created for Legal L1 only takes the swap; v3's
+    # own step, and a standalone task, nothing
+    engine = FakeEngine(
+        {"a1": ["audit__L1"], "l1": ["legal__L1"], "new": ["legal__L2"], "solo": ["audit__L1"]},
+        defs={"a1": "d1", "l1": "d2", "new": "d3"},
+    )
+    conn = FakeConn(releases=[(2, V2_MERGE), (3, V3_SWAP)])
+    counts = asyncio.run(org_moves.follow(ctx_of(engine, conn)))
+    assert planned_of(conn) == {
+        (2, "a1"): (["legal__L1"], ["audit__L1"], False),
+        (3, "a1"): (["legal__L2"], ["legal__L1"], False),
+        (3, "l1"): (["legal__L2"], ["legal__L1"], False),
+    }
+    assert counts["tasks_followed"] == 2
+    assert "links:new" not in engine.reads and "links:solo" not in engine.reads
+    # the next pass finds every plan made: nothing is read or planned again, a swap never twice
+    again = FakeConn(
+        groups=[(v, t, a, r) for (v, t), (a, r, _) in planned_of(conn).items()],
+        releases=conn.releases,
+    )
+    engine.reads.clear()
+    assert asyncio.run(org_moves.follow(ctx_of(engine, again)))["tasks_followed"] == 0
+    assert planned_of(again) == {} and not [r for r in engine.reads if r.startswith("links:")]
+
+
+def test_the_definition_that_created_a_step_wins_over_the_one_a_move_gave_it(
+    versions: None,
+) -> None:
+    # created under v1 for Audit L1, then the case moved to v3: the engine says v3's definition,
+    # the marker says v1's, and v1's names are the ones it carries
+    engine = FakeEngine({"a1": ["audit__L1"]}, defs={"a1": "d3"}, marks={"a1": "d1"})
+    conn = FakeConn(releases=[(2, V2_MERGE), (3, V3_SWAP)])
+    asyncio.run(org_moves.follow(ctx_of(engine, conn)))
+    assert planned_of(conn) == {
+        (2, "a1"): (["legal__L1"], ["audit__L1"], False),
+        (3, "a1"): (["legal__L2"], ["legal__L1"], False),
+    }
+
+
+def test_a_move_that_changes_nothing_for_a_step_is_recorded_done(versions: None) -> None:
+    engine = FakeEngine({"bd": ["bd__L1"]}, defs={"bd": "d1"})
+    conn = FakeConn(releases=[(2, V2_MERGE)])
+    assert asyncio.run(org_moves.follow(ctx_of(engine, conn)))["tasks_followed"] == 0
+    assert planned_of(conn) == {(2, "bd"): ([], [], True)}
+
+
+@pytest.mark.parametrize(
+    "conn",
+    [
+        FakeConn(),  # no release carries moves
+        FakeConn(releases=[(2, V2_MERGE)], older=False),  # every case started on v2 or later
+        FakeConn(releases=[(2, V2_MERGE)], free=False),  # a publish is running
+    ],
+)
+def test_follow_reads_no_task_without_work_or_beside_a_publish(
+    conn: FakeConn, versions: None
+) -> None:
+    engine = FakeEngine({"a1": ["audit__L1"]}, defs={"a1": "d1"})
+    assert asyncio.run(org_moves.follow(ctx_of(engine, conn))) == Counter()
+    assert engine.reads == [] and planned_of(conn) == {}
+
+
+def test_publish_plans_the_releases_a_step_missed_before_its_own(versions: None) -> None:
+    # v2 swapped Legal's levels; v3 moves Legal L1 into Compliance. A step v1 created for Legal L1
+    # (v1's juniors, Legal L2 since v2) must not go to Compliance: v2's swap is planned first,
+    # and v3 then has nothing to move
+    v3 = {
+        "org": {
+            "departments": [dept("legal", 1, 2), dept("compliance", 1)],
+            "moves": [move("legal", "compliance", 1, 1)],
+        }
+    }
+    live = {"org": {"departments": [dept("legal", 1, 2), dept("compliance", 1)]}}
+    engine = FakeEngine({"j": ["legal__L1"], "s": ["legal__L1"]}, defs={"j": "d1", "s": "d2"})
+    conn = FakeConn([(ASHA, "legal", 1, "own", None)], releases=[(2, V3_SWAP)])
+    asyncio.run(org_moves.apply(ctx_of(engine), conn, 3, v3, live))
+    assert planned_of(conn) == {
+        (2, "j"): (["legal__L2"], ["legal__L1"], False),
+        (3, "j"): ([], [], True),
+        (3, "s"): (["compliance__L1"], ["legal__L1"], False),  # v2's own Legal L1: v3 moves it
+    }
