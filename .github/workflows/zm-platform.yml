@@ -203,12 +203,18 @@ jobs:
           if-no-files-found: ignore
 
   # Local stack smoke test: Supabase CLI Postgres (pilot vault) + docker compose, then pytest -m integration.
+  # In three shards, each with its own stack: the tests share one stack's data, so they can't run in
+  # parallel on one runner. platform/conftest.py splits them by whole file and CI time.
   zm-integration:
-    name: Integration (compose + Supabase CLI)
+    name: Integration (compose + Supabase CLI, ${{ matrix.shard }}/3)
     needs: guard
     if: needs.guard.outputs.python == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     defaults:
       run:
         working-directory: platform
@@ -242,6 +248,8 @@ jobs:
         run: docker compose up -d --build --wait
       # The files tests (#51) use the CLI stack's own local service key (not a secret).
       - name: Integration tests
+        env:
+          PYTEST_SHARD: ${{ matrix.shard }}/3
         run: |
           LOCAL_STORAGE_SERVICE_KEY="$(supabase --workdir infra status -o env | sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p')"
           [ -n "$LOCAL_STORAGE_SERVICE_KEY" ] || { echo "::error::supabase status printed no SERVICE_ROLE_KEY"; exit 1; }
@@ -249,13 +257,13 @@ jobs:
           # the compose sandbox engine (#226): every publish here is tried on it first
           export SANDBOX_OPERATON_URL=http://localhost:8082/engine-rest
           export SANDBOX_OPERATON_USER=zm-sandbox SANDBOX_OPERATON_PASSWORD=zm-sandbox-local-only
-          uv run pytest -m integration -v --cov --cov-report=xml:coverage-integration.xml
+          uv run pytest -m integration -v --cov --cov-report="xml:coverage-integration-${PYTEST_SHARD%/*}.xml"
       # Code that needs a real database (vault migrations, registry) is only covered here.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-integration
+          name: coverage-integration-${{ matrix.shard }}
           path: |
-            platform/coverage-integration.xml
+            platform/coverage-integration-${{ matrix.shard }}.xml
             platform/sonar-project.properties
           if-no-files-found: ignore
       - name: Logs on failure
