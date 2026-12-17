@@ -722,7 +722,8 @@ export interface OutcomeRef {
 }
 /**
  * A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
- * end_stage`) or `skipped` (its `run_if` didn't hold). Only a later stage's `run_if` reads it.
+ * end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
+ * Only a later stage's `run_if` reads it.
  */
 export interface StageRule {
   stage: string;
@@ -1120,6 +1121,16 @@ export interface WatchThen {
    */
   add_step?: Task | null;
   notify?: [WatchNotice, ...WatchNotice[]] | null;
+  /**
+   * Exit criterion (#392): close the case as `closed:<stage>`, as a reject with `close_case`
+   * does (cleanup included). A stage's watch only; it fires once.
+   */
+  close_case?: true | null;
+  /**
+   * Exit criterion (#392): end the stage with the result `rejected`, as a reject with
+   * `end_stage` does (later stages decide with `run_if`). A stage's watch only; it fires once.
+   */
+  end_stage?: true | null;
 }
 export interface WatchNotice {
   to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;

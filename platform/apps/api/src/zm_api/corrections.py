@@ -309,6 +309,25 @@ async def _undo(ctx: ClientContext, done: _Done) -> None:
             _log.exception("correct: couldn't restore %s on %s", name, instance_id)
 
 
+async def _send(ctx: ClientContext, code: str, sent: Mapping[str, Any], done: _Done) -> None:
+    """Every running instance of the case (suspended ones too: one left out would bring the old
+    value back) takes the changed values in one call, so a watch sees them all at once. A watch
+    may end the case on what it reads (#392): an instance gone by its turn is skipped, not an
+    error."""
+    for instance in await ctx.operaton.find_instances({"businessKey": code}):
+        iid = instance["id"]
+        before = {var: await ctx.operaton.variable(iid, var) for var in sent}
+        try:
+            await ctx.operaton.set_variables(iid, sent)
+        except Exception:
+            if any(
+                i["id"] == iid for i in await ctx.operaton.find_instances({"businessKey": code})
+            ):
+                raise
+            continue  # ended meanwhile: an exit an earlier write fired
+        done.changed += [(iid, var, before[var]) for var in sent]
+
+
 async def correct(
     ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, body: CorrectionIn
 ) -> CorrectionOut:
@@ -329,15 +348,10 @@ async def correct(
     )
     done = _Done()
     try:
-        if sent:
-            # every instance of the case, suspended ones too: it would bring the old value back
-            for instance in await ctx.operaton.find_instances({"businessKey": code}):
-                for var, new in sent.items():
-                    before = await ctx.operaton.variable(instance["id"], var)
-                    await ctx.operaton.set_variables(instance["id"], {var: new})
-                    done.changed.append((instance["id"], var, before))
         async with ctx.db.begin() as conn:
-            # two corrections of one field queue here; the second sees the first's value
+            # two corrections of one field queue here; the second sees the first's value. Checked
+            # before the engine is touched: once a write fires an exit watch (#392) the case has
+            # ended and can't be put back, so after that the correction is always recorded
             await conn.execute(
                 text("select id from app.cases where id = :c for update"), {"c": found.case.id}
             )
@@ -352,6 +366,8 @@ async def correct(
             ).scalar_one_or_none()
             if latest != old:
                 raise Conflict("The value changed meanwhile; reload")
+            if sent:
+                await _send(ctx, code, sent, done)
             row = (
                 await conn.execute(
                     text(

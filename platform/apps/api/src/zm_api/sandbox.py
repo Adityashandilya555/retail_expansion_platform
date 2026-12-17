@@ -802,6 +802,10 @@ def _watch(
     how = "each time" if w.get("repeat") else "the first time"
     head = f"{pad}- Watch {w['key']}: {how} {rule_words(w['when'], fields, names)} mid-stage"
     then = w["then"]
+    if then.get("close_case"):  # #392: exit criteria
+        return [f"{head}, closes the case (the stage's open steps are cancelled)"]
+    if then.get("end_stage"):
+        return [f"{head}, ends this stage with the result rejected"]
     if then.get("add_step"):  # `add_step: null` is none
         return [
             f"{head}, opens at once:",

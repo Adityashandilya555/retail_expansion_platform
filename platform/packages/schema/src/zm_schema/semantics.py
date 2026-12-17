@@ -1217,6 +1217,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         # the engine wakes a watch for one variable; a list's total and its count are two (#214)
         tests = {tested(x) for x in leaves(w.when) if isinstance(x, FieldLeaf)}
         read = watched_fields(w)
+        if w.repeat and w.then.exits:
+            err(join(path, "repeat"), "a watch that ends the stage or the case fires once")
         if w.repeat and (len(read) != 1 or len(tests) != 1):
             msg = "repeat needs a rule that reads one field (of a list, its total or its count)"
             err(join(path, "repeat"), msg)
@@ -1954,6 +1956,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(
                     join(wp, "then.add_step"),
                     "a flow's watch only notifies: add a step from a stage's watch",
+                )
+            if w.then.exits:
+                err(
+                    join(wp, "then"),
+                    "a flow's watch can't close the case or end a stage: put it on a stage",
                 )
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)

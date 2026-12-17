@@ -1973,3 +1973,104 @@ def test_skipping_the_stage_an_early_one_waits_for_starts_it(rest, deploy) -> No
     assert sent.status_code == 204, sent.text
     found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["legal_review"])
     assert found == ["legal_review"]
+
+
+# --- #392: a watch that ends the stage or closes the case -------------------------------------
+
+
+def _exit_case(rest: httpx.Client, release: Release, **start: Any) -> tuple[str, str]:
+    business_key = f"X-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", **start}),
+        },
+    )
+    assert started.status_code == 200, started.text
+    return business_key, started.json()["id"]
+
+
+def _submit(rest: httpx.Client, business_key: str, key: str, **values: Any) -> None:
+    (task,) = eventually(
+        lambda: rest.get(
+            "/task", params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": key}
+        ).json()
+    )
+    done = rest.post(f"/task/{task['id']}/complete", json={"variables": _engine_variables(values)})
+    assert done.status_code == 204, done.text  # the submit stands: the interrupt comes after it
+
+
+def test_a_closing_watch_closes_the_case_from_mid_stage(rest, deploy) -> None:
+    """#392: below ₹50 L the case goes on; above it the watch closes the case `closed:bd`, the
+    other step of BD gone; a value already above it as BD starts closes it at once."""
+    release = compile(doc(watched(then={"close_case": True})), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "exit-watch-close-test")
+    low, _ = _exit_case(rest, release, bud_total=None)
+    _submit(rest, low, "bd_task", bud_total=3_000_000)
+    assert eventually(lambda: _open_keys(rest, low), lambda k: k == ["bd_revise"]) == ["bd_revise"]
+
+    high, main_id = _exit_case(rest, release, bud_total=None)
+    _submit(rest, high, "bd_task", bud_total=6_000_000)
+    status = eventually(lambda: main_variable(rest, main_id, "case_status"))
+    assert status == ["closed:bd"]
+    assert _open_keys(rest, high) == []
+    assert rest.get("/process-instance", params={"businessKey": high}).json() == []
+
+    at_start, main_id = _exit_case(rest, release, bud_total=6_000_000)
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != ["open"]
+    )
+    assert status == ["closed:bd"]
+    assert _open_keys(rest, at_start) == []
+
+
+def test_an_ending_watch_ends_the_stage_rejected_and_a_later_stage_decides(rest, deploy) -> None:
+    """#392: the watch ends BD with the result `rejected` while `bd_revise` is open; Legal, run
+    only if BD was rejected, then runs. Below the threshold BD completes and Legal is skipped."""
+    data = watched(then={"end_stage": True})
+    data["flows"][0]["stages"][1]["run_if"] = {"stage": "bd", "is": "rejected"}
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "exit-watch-end-test")
+    high, _ = _exit_case(rest, release, bud_total=None)
+    _submit(rest, high, "bd_task", bud_total=6_000_000)
+    found = eventually(lambda: _open_keys(rest, high), lambda k: k == ["legal_review"])
+    assert found == ["legal_review"]  # bd_revise is gone, and Legal runs
+
+    low, main_id = _exit_case(rest, release, bud_total=None)
+    _submit(rest, low, "bd_task", bud_total=3_000_000)
+    _submit(rest, low, "bd_revise", bud_total=3_500_000)
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["completed"]
+    )
+    assert status == ["completed"]
+
+
+def test_a_closing_watch_runs_the_cleanup_of_the_stages_done_before(rest, deploy) -> None:
+    """#392: closing from Legal by data runs BD's cleanup, as a reject in Legal does (#247)."""
+    data = cleaned()
+    data["fields"]["landlord_withdrew"] = {"type": "yes_no", "label": "Landlord withdrew"}
+    data["forms"]["landlord"] = {
+        "sections": [{"key": "l", "title": "Landlord", "rows": [[{"field": "landlord_withdrew"}]]}]
+    }
+    legal = data["flows"][0]["stages"][1]
+    legal["tasks"][0]["form"] = "landlord"
+    legal["watch"] = [
+        {
+            "key": "landlord_gone",
+            "when": {"field": "landlord_withdrew", "op": "is_true"},
+            "then": {"close_case": True},
+        }
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "exit-watch-cleanup-test")
+    business_key, main_id = _clean_case(rest, release, ["bd_task"])
+    _submit(rest, business_key, "legal_review", landlord_withdrew=True)
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["refund_deposit"])
+    assert found == ["refund_deposit"]
+    assert main_variable(rest, main_id, "case_status") == ["closing:legal"]
+    complete(rest, business_key, "refund_deposit")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["closed:legal"]
+    )
+    assert status == ["closed:legal"]
