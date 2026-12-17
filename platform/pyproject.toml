@@ -18,6 +18,7 @@ dev = [
     "psycopg[binary]>=3.3",
     "pytest>=9.1",
     "pytest-cov>=7.1",
+    "pytest-xdist>=3.8",  # CI's unit tests run on every core of the runner (`-n auto`)
     "respx>=0.22",
     "ruff>=0.17",
 ]
@@ -63,3 +64,7 @@ addopts = ["-m", "not integration and not isolation and not live", "--import-mod
 [tool.coverage.run]
 # scripts/ too: the demo driver and the local helpers (#31) are run by tests from their path
 source = ["zm_api", "zm_worker", "zm_compiler", "zm_schema", "scripts"]
+# sys.monitoring (Python 3.12+) instead of sys.settrace, whose overhead on 3.12 made the unit tests
+# 18x slower with coverage on (43 s → 13 min locally; 2.5 min with this, the same lines covered).
+# It measures line coverage, which is all this config asks for.
+core = "sysmon"
