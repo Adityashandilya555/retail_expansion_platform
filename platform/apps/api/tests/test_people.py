@@ -710,8 +710,11 @@ def test_seed_still_returns_every_password_when_mirroring_fails(
         def __init__(self, found: object) -> None:
             self.found = found
 
-        def scalar_one_or_none(self) -> object:
+        def first(self) -> object:  # the lookup by email: no one has it yet
             return None if self.found == "new" else self.found
+
+        def scalar_one_or_none(self) -> object:  # the insert's `returning id`
+            return uuid.uuid4()
 
         def scalar_one(self) -> object:
             return uuid.uuid4()
