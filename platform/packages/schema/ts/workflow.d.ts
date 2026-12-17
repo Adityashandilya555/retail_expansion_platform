@@ -338,9 +338,10 @@ export interface Stage {
     | null;
   department: string;
   /**
-   * Stage keys of the same flow that must finish first; several = parallel join.
+   * Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
+   * (#409) waits only for one step of that stage.
    */
-  after?: string[];
+  after?: (string | StepRef)[];
   /**
    * @minItems 1
    */
@@ -386,6 +387,17 @@ export interface Stage {
    * only, and a cleanup step can't close the case or end a stage.
    */
   cleanup?: Task[];
+}
+/**
+ * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
+ * starts once the step has gone its normal way on (its approval chain passed); with `outcome`,
+ * only when that outcome was chosen. Or once the step's stage has ended or was skipped: a
+ * skipped, rejected or closed step doesn't hold the stage up for good.
+ */
+export interface StepRef {
+  stage: string;
+  step: string;
+  outcome?: string | null;
 }
 export interface Task {
   id: string;

@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -77,6 +77,7 @@ from zm_schema.models import (
     Stage,
     StageRule,
     StartCaseStep,
+    StepRef,
     Subflow,
     SubflowUse,
     Task,
@@ -84,6 +85,7 @@ from zm_schema.models import (
     WaitStep,
     Watch,
     WorkflowV1,
+    after_key,
 )
 from zm_schema.subflows import flat_stage_models
 
@@ -315,6 +317,30 @@ def watch_of_start(activity_id: str) -> str | None:
 def watch_flag(key: str) -> str:
     """The variable a once-per-case watch sets when it fires (issue 249)."""
     return f"zm_watch_{key}_fired"
+
+
+def fill_graph(
+    stages: Sequence[Stage | SubflowUse], order: Mapping[str, set[str]]
+) -> dict[str, set[str]]:
+    """The stages each one's fill analysis may count as finished before it: `order` (each
+    stage's `after`, a milestone as its stage) with a milestone's stage (#409) replaced by what
+    that stage itself counts. Its fields reach the case only when it ends, after the milestone.
+    Without milestones: `order` itself."""
+    steps = {
+        s.key: {a.stage for a in s.after if isinstance(a, StepRef)} & set(order)
+        for s in stages
+        if isinstance(s, Stage)
+    }
+    graph = {k: set(v) - steps.get(k, set()) for k, v in order.items()}
+    changed = any(steps.values())
+    while changed:  # a fixed point: a milestone's stage may wait on a milestone too
+        changed = False
+        for k, via in steps.items():
+            for m in via:
+                if m != k and not graph[m] <= graph[k]:
+                    graph[k] |= graph[m]
+                    changed = True
+    return graph
 
 
 def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
@@ -1364,6 +1390,44 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if missing:
             err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
 
+    def check_step_ref(
+        stage: Stage, a: StepRef, at: str, own: Mapping[int, Stage], flow: Flow | Subflow
+    ) -> None:
+        """#409: a milestone names a task of another of the flow's own stages, and one of its
+        outcomes that goes the normal way on (the marker sits on that way)."""
+        if not isinstance(flow, Flow):
+            err(at, "a sub-flow's stages wait for whole stages: name the stage, not a step")
+            return
+        target = next((st for st in own.values() if st.key == a.stage), None)
+        if a.stage == stage.key:
+            err(join(at, "stage"), "a stage can't wait for a step of its own")
+        elif target is None:
+            err(join(at, "stage"), f"'{a.stage}' is not one of the flow's own stages")
+        elif a.stage in stage.after:
+            err(at, f"stage '{a.stage}' is in `after` already: it waits for all of it")
+        else:
+            root = Place(())
+            task = next(
+                (
+                    i
+                    for i, _, _ in stage_items(target.tasks, "", root)
+                    if isinstance(i, Task) and i.id == a.step
+                ),
+                None,
+            )
+            if task is None:
+                err(join(at, "step"), f"stage '{a.stage}' has no step '{a.step}'")
+            elif a.outcome is not None:
+                out = next((o for o in task.outcomes if o.id == a.outcome), None)
+                if out is None:
+                    err(join(at, "outcome"), f"step '{a.step}' has no outcome '{a.outcome}'")
+                elif out.to is not None:
+                    err(
+                        join(at, "outcome"),
+                        f"outcome '{a.outcome}' goes to '{out.to}', not on its normal way: wait"
+                        " for the step it goes to, or for the stage",
+                    )
+
     def check_start_rules(flow: Flow, fp: str, tasks: set[str]) -> None:
         """#394: a rule opens a broadcast's step, or a stage of the flow's own with an `after`
         of plain stages and no `run_if` (it starts at a gate of its own); who exists; `when`
@@ -1391,6 +1455,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 elif st.run_if is not None:
                     err(at, f"stage '{st.key}' has a run_if: a stage that may be skipped can't"
                             " start early")  # fmt: skip
+                elif [a for a in st.after if isinstance(a, StepRef)]:
+                    err(at, f"stage '{st.key}' waits for a step (a milestone): it has a gate of"
+                            " its own and can't start early")  # fmt: skip
                 elif bad := [a for a in st.after if not isinstance(stages.get(a), Stage)]:
                     err(at, f"stage '{st.key}' runs after sub-flow {bad[0]!r}: it can't start"
                             " early")  # fmt: skip
@@ -1558,7 +1625,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if stage.department not in levels:
                 err(join(sp, "department"), f"unknown department '{stage.department}'")
             for ai, a in enumerate(stage.after):
-                if a not in keys:
+                if isinstance(a, StepRef):
+                    check_step_ref(stage, a, join(sp, "after", ai), dict(own), flow)
+                elif a not in keys:
                     err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
 
             if stage.sets_status is not None:
@@ -1740,9 +1809,14 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         check_mode(step, join(tp, "approval.chain", ci))
 
         # stage order: no cycles
-        graph = {s.key: set(s.after) & set(keys) for s in flow.stages if isinstance(s, Stage)}
-        graph |= {u.key: set(u.after) & set(keys) for _, u in uses}
-        pending = {k: set(v) for k, v in graph.items()}
+        order = {
+            s.key: {after_key(a) for a in s.after} & set(keys)
+            for s in flow.stages
+            if isinstance(s, Stage)
+        }
+        order |= {u.key: set(u.after) & set(keys) for _, u in uses}
+        graph = fill_graph(flow.stages, order)
+        pending = {k: set(v) for k, v in order.items()}
         while pending:
             ready = [k for k, deps in pending.items() if not deps]
             if not ready:
@@ -2537,12 +2611,12 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
             if st is None:
                 continue
             before: set[str] = set()
-            todo = list(st.after)
+            todo = [after_key(a) for a in st.after]
             while todo:
                 k = todo.pop()
                 if k in stages and k not in before:
                     before.add(k)
-                    todo += stages[k].after
+                    todo += [after_key(a) for a in stages[k].after]
             fills = set().union(*(stage_fills(doc, stages[k]) for k in before))
             reads = _reads(st.model_dump(by_alias=True, exclude_none=True), doc)
             late = (reads & fills) - stage_fills(doc, st)

@@ -67,3 +67,15 @@ test("S3-54: a sub-flow's stages carry its name", async () => {
   await screen.findAllByText("0 open", { exact: false });
   expect(await stages()).toEqual(["A: 0 open", "KYC: B, after A: 0 open"]);
 });
+
+test("#409: a stage waiting for one step of another names that step", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("no flow");
+  const ui = {
+    ...sampleUi,
+    flows: [{ ...flow, stages: [{ key: "a", name: "Legal", department: "bd", after: [] }, { key: "b", name: "Fit-out", department: "bd", after: ["a"], milestones: { a: "Sign LOI" } }] }],
+  };
+  drawPage(home, { path: "/app/home", ui, routes: { "GET /app/cases": () => sampleCases } });
+  await screen.findAllByText("0 open", { exact: false });
+  expect(await stages()).toEqual(["Legal: 0 open", "Fit-out, after Legal's Sign LOI: 0 open"]);
+});

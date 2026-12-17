@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeStep, diff, elsewhere, layout, period, read, steps, withRemoved, type Level, type Workflow } from "./graph";
+import { describeStage, describeStep, diff, elsewhere, layout, period, read, steps, withRemoved, type Level, type Workflow } from "./graph";
 
 const FILES = import.meta.glob<Record<string, unknown>>(["../../../schema/tests/valid/*.json", "../../../templates/*/workflow.json"], { eager: true, import: "default" });
 const SAMPLES = Object.keys(FILES);
@@ -147,4 +147,29 @@ describe("period", () => {
     expect(period("PT4H")).toBe("4 hours");
     expect(period("P2W")).toBe("2 weeks");
   });
+});
+
+it("reads a milestone as its stage and names the step it waits for (#409)", () => {
+  const doc = {
+    schema_version: 6,
+    org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+    flows: [
+      {
+        key: "site",
+        name: "Sites",
+        case_label: "Site",
+        start: { performers: [by], form: "" },
+        stages: [
+          { key: "legal", name: "Legal", department: "ops", tasks: [{ id: "sign", name: "Sign LOI", performer: by }, { id: "reg", name: "Register", performer: by }] },
+          { key: "fit", name: "Fit-out", department: "ops", after: [{ stage: "legal", step: "sign" }], tasks: [{ id: "build", name: "Build", performer: by }] },
+        ],
+      },
+    ],
+  };
+  const wf = read(doc);
+  const [flow] = wf.flows;
+  const fit = flow.stages[1];
+  expect(fit.after).toEqual(["legal"]);
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI)");
+  expect(describeStage(wf, flow, flow.stages[0]).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
 });

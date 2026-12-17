@@ -19,7 +19,7 @@ import pytest
 
 from zm_compiler import Release, compile
 
-from .conftest import TWO_STAGE, cleaned, doc, template, two_tracks, watched
+from .conftest import TWO_STAGE, cleaned, doc, milestones, template, two_tracks, watched
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -2074,3 +2074,143 @@ def test_a_closing_watch_runs_the_cleanup_of_the_stages_done_before(rest, deploy
         lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["closed:legal"]
     )
     assert status == ["closed:legal"]
+
+
+# --- #409: a stage waits for one step of another (a milestone) ----------------------------------
+
+
+def _ms_case(
+    rest: httpx.Client, deploy: Any, outcome: str | None = None, skip: bool = False
+) -> tuple[str, str]:
+    """A case of `milestones()` with BD and Design done: Legal's Sign LOI is open (or, skipped,
+    Register), and Fit-out waits at its gate."""
+    release = compile(doc(milestones(outcome)), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "milestone-test")
+    business_key = f"M-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", "skip_loi": skip}),
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "design_task")
+    first = "register" if skip else "sign_loi"
+    assert eventually(lambda: _open_keys(rest, business_key), lambda k: k == [first]) == [first]
+    return business_key, started.json()["id"]
+
+
+def _flag(rest: httpx.Client, main_id: str, name: str = "zm_ms_sign_loi") -> list[Any]:
+    return main_variable(rest, main_id, name)
+
+
+APPROVE = "sign_loi__appr_legal_L2"
+
+
+def test_a_milestone_starts_the_stage_while_its_own_stage_is_open(rest, deploy) -> None:
+    """#409: Fit-out (after Design and the LOI's signing) waits while the LOI awaits its approval;
+    once approved, it opens beside Legal's next step; the case ends once all are done."""
+    business_key, main_id = _ms_case(rest, deploy)
+    complete(rest, business_key, "sign_loi")
+    assert eventually(lambda: _open_keys(rest, business_key)) == [APPROVE]  # not yet: approval
+    complete(rest, business_key, APPROVE, **{f"{APPROVE}_outcome": "approve"})
+    both = eventually(lambda: _open_keys(rest, business_key), lambda k: len(k) == 2)
+    assert both == ["build", "register"]
+    assert _flag(rest, main_id) == ["true"]
+    complete(rest, business_key, "register")
+    complete(rest, business_key, "build")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["completed"]
+    )
+    assert status == ["completed"]
+    assert main_variable(rest, main_id, "m_legal") == ["done"]  # Fit-out's stale copy dropped
+
+
+def test_a_milestone_reached_before_the_gate_passes_it_at_once(rest, deploy) -> None:
+    """#409: the gate is state-based: the LOI signed while Design is still open, Fit-out opens
+    the moment Design ends."""
+    release = compile(doc(milestones()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "milestone-test")
+    business_key = f"M-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": _engine_variables({"initiator_groups": ",bd__L1,", "skip_loi": False}),
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "sign_loi")
+    complete(rest, business_key, APPROVE, **{f"{APPROVE}_outcome": "approve"})
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: "register" in k)
+    assert found == ["design_task", "register"]
+    complete(rest, business_key, "design_task")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: "build" in k)
+    assert found == ["build", "register"]
+
+
+def test_a_cancelled_step_sets_no_mark_and_its_stage_end_opens_the_gate(rest, deploy) -> None:
+    """#409: an `end` listener would fire on a cancel too; the marker sits on the way on, so a
+    Sign LOI cancelled (here by a modification, as repair does) marks nothing. Fit-out then
+    starts when Legal ends (the fallback)."""
+    business_key, main_id = _ms_case(rest, deploy)
+    [child] = rest.get("/process-instance", params={"superProcessInstance": main_id}).json()
+    tree = rest.get(f"/process-instance/{child['id']}/activity-instances").json()
+    [sign] = [a["id"] for a in tree["childActivityInstances"] if a["activityId"] == "sign_loi"]
+    sent = rest.post(
+        f"/process-instance/{child['id']}/modification",
+        json={
+            "instructions": [
+                {"type": "startBeforeActivity", "activityId": "register"},
+                {"type": "cancel", "activityInstanceId": sign},
+            ]
+        },
+    )
+    assert sent.status_code == 204, sent.text
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["register"]
+    assert _flag(rest, main_id) == []
+    complete(rest, business_key, "register")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["build"])
+    assert found == ["build"]
+
+
+def test_a_skipped_step_waits_for_its_stage_to_end(rest, deploy) -> None:
+    """#409: a skip goes round the marker; Fit-out starts when Legal ends."""
+    business_key, main_id = _ms_case(rest, deploy, skip=True)
+    time.sleep(1)
+    assert _open_keys(rest, business_key) == ["register"]
+    complete(rest, business_key, "register")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["build"])
+    assert found == ["build"]
+    assert _flag(rest, main_id) == []
+
+
+def test_a_rejected_step_ends_its_stage_and_that_opens_the_gate(rest, deploy) -> None:
+    """#409: `on_reject: end_stage`: no mark; Legal ends `rejected`, so Fit-out starts, as it
+    would after a plain `after: [legal]`."""
+    business_key, main_id = _ms_case(rest, deploy)
+    complete(rest, business_key, "sign_loi")
+    complete(rest, business_key, APPROVE, **{f"{APPROVE}_outcome": "reject"})
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["build"])
+    assert found == ["build"]
+    assert _flag(rest, main_id) == []
+    assert main_variable(rest, main_id, "legal_result") == ["rejected"]
+
+
+def test_an_outcome_milestone_waits_for_that_outcome(rest, deploy) -> None:
+    """#409: `outcome: signed`: Hold marks nothing (Fit-out waits for Legal's end); Signed
+    opens Fit-out beside Register."""
+    business_key, main_id = _ms_case(rest, deploy, outcome="signed")
+    complete(rest, business_key, "sign_loi", sign_loi_outcome="hold")
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["register"]
+    time.sleep(1)
+    assert _open_keys(rest, business_key) == ["register"]
+    assert _flag(rest, main_id, "zm_ms_sign_loi__signed") == []
+    business_key, main_id = _ms_case(rest, deploy, outcome="signed")
+    complete(rest, business_key, "sign_loi", sign_loi_outcome="signed")
+    both = eventually(lambda: _open_keys(rest, business_key), lambda k: len(k) == 2)
+    assert both == ["build", "register"]
+    assert _flag(rest, main_id, "zm_ms_sign_loi__signed") == ["true"]

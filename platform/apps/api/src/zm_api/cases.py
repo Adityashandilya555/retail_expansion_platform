@@ -33,6 +33,7 @@ from zm_api.operaton import Json, time_of, time_or_none
 from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
+from zm_schema.models import after_keys
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -90,7 +91,7 @@ def _after(stages: list[Mapping[str, Any]], key: str) -> set[str]:
     while todo:
         k = todo.pop()
         for s in stages:
-            if k in s.get("after", []) and s["key"] not in found:
+            if k in after_keys(s.get("after", [])) and s["key"] not in found:
                 found.add(s["key"])
                 todo.append(s["key"])
     return found
