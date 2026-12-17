@@ -143,7 +143,11 @@ def task(**kw: Any) -> dict[str, Any]:
 
 
 def run(
-    db: Db, tasks: list[dict[str, Any]], fail: list[bool] | None = None, mailed: bool = True
+    db: Db,
+    tasks: list[dict[str, Any]],
+    fail: list[bool] | None = None,
+    mailed: bool = True,
+    stage: str = "live",
 ) -> tuple[Counter[str], list[dict[str, Any]]]:
     sent: list[dict[str, Any]] = []
 
@@ -154,7 +158,9 @@ def run(
         return httpx.Response(200, json={"id": "e"})
 
     async def go() -> Counter[str]:
-        ctx = SimpleNamespace(db=db, operaton=Engine(tasks), client=SimpleNamespace(slug="p"))
+        ctx = SimpleNamespace(
+            db=db, operaton=Engine(tasks), client=SimpleNamespace(slug="p", stage=stage)
+        )
         if not mailed:
             return await reminders.send(ctx, None, now=NOW)
         async with httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail:
@@ -194,6 +200,17 @@ def test_a_due_soon_task_is_reminded_once_across_two_passes() -> None:
     # outside the 4 h window, or already due: nothing
     assert run(Db(), [task(due=due_in(hours=5))])[0] == Counter()
     assert run(Db(), [task(due=due_in(hours=-1))])[0] == Counter()
+
+
+def test_a_rehearsal_is_reminded_in_the_app_and_mails_nobody() -> None:
+    """Issue 361: a rehearsal's people may have made-up addresses, or real ones a client admin
+    added; neither gets a "Due soon" email. The bell still hears of it."""
+    db = Db()
+    soon = [task(due=due_in(hours=3))]
+    out, sent = run(db, soon, stage="rehearsal")
+    assert sent == [] and out == Counter(remind_suppressed=1)
+    assert list(db.events) == ["due_soon:t1:14400"]
+    assert run(db, soon, stage="rehearsal") == (Counter(), [])  # claimed: not counted again
 
 
 def test_a_held_cases_task_is_not_reminded() -> None:

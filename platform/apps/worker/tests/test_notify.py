@@ -194,8 +194,9 @@ class Db:
             for n in self.notifications:
                 if n["channel"] == "email" and n["sent_at"] is None:
                     n["sent_at"] = NOW
-                    n["suppressed_at"] = NOW if p["rehearsal"] else None
                     user = self.users[n["user"]]
+                    off = user["prefs"] == "off"
+                    n["suppressed_at"] = NOW if p["rehearsal"] and not off else None
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
         if "set sent_at = null" in sql:
@@ -361,6 +362,16 @@ def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:
     assert got == {("in_app", None, None), ("email", NOW, NOW)}
     _, again = cycle(db, Engine(), NOW + timedelta(minutes=1), stage="rehearsal")
     assert again == []
+
+
+def test_a_rehearsal_lists_no_mail_for_someone_who_switched_it_off() -> None:
+    """Issue 361: the outbox shows what would have gone; mail switched off wouldn't have."""
+    db = Db()
+    db.users[ANA]["prefs"] = "off"
+    seed(db, "approved", actor=BEN)
+    out, sent = cycle(db, Engine(), stage="rehearsal")
+    assert sent == [] and out["email_suppressed"] == 0 and out["email_skipped"] == 1
+    assert (db.notifications[0]["sent_at"], db.notifications[0]["suppressed_at"]) == (NOW, None)
 
 
 def test_a_live_client_mails_as_before() -> None:

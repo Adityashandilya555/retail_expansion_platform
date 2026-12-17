@@ -580,9 +580,9 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
 
 
 async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str]) -> None:
-    """Mails the due `email` rows. A rehearsal's (#361) are settled as suppressed instead: its
-    people have made-up addresses; the owner sees them in the console's outbox."""
-    rehearsal = ctx.client.stage == "rehearsal"
+    """Mails the due `email` rows. A rehearsal's (issue 361) are settled without a send, and
+    stamped suppressed unless the person switched email off: the console's outbox lists those."""
+    rehearsal = not invites.mails_people(ctx.client)
     async with ctx.db.begin() as conn:
         rows = [
             dict(r)
@@ -590,7 +590,9 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str
                 await conn.execute(
                     text(
                         "update app.notifications n set sent_at = now(),"
-                        " suppressed_at = case when :rehearsal then now() end from app.users u"
+                        " suppressed_at = case when :rehearsal and"
+                        " u.preferences->>'email_notifications' is distinct from 'off'"
+                        " then now() end from app.users u"
                         " where u.id = n.user_id and n.id in (select id from app.notifications"
                         " where channel = 'email' and sent_at is null order by id limit :n"
                         " for update skip locked) returning n.id, n.title, n.link, u.email,"
@@ -601,7 +603,8 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str
             ).mappings()
         ]
     if rehearsal:
-        out["email_suppressed"] += len(rows)
+        for row in rows:
+            out["email_skipped" if row["pref"] == "off" else "email_suppressed"] += 1
         return
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     for row in rows:
