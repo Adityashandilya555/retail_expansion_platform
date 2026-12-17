@@ -103,7 +103,7 @@ class FakeConn:
         return None
 
     def execute(self, query: str, params: Any = None) -> "FakeConn":
-        self.calls.append(("sql", query.split()[0], params))
+        self.calls.append(("sql", query.split()[0], params, query))
         self.query = query
         return self
 
@@ -136,7 +136,9 @@ def test_provision_migrates_registers_then_seeds(
     kinds = [c[0] if c[0] != "sql" else c[1] for c in calls]
     # the template and any earlier secrets are read before any change
     assert kinds == ["select", "select", "migrate", "insert", "seed"]
-    insert = calls[3][2]
+    insert, sql = calls[3][2], calls[3][3]
+    # a local client stands in for the live pilot (issue 358); a later run keeps its stage
+    assert "'live')" in sql and "stage" not in sql.split("on conflict")[1]
     assert insert[:6] == (
         "qsr-local",
         "QSR Local",

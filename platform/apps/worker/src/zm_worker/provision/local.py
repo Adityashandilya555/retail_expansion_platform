@@ -134,9 +134,12 @@ def provision(
         }
     )
     with psycopg.connect(libpq(platform_dsn), autocommit=True) as conn:
+        # live (issue 358): these clients stand in for the cloud pilot, which is live; a new one
+        # made in the console is a rehearsal. A later run keeps the stage the row has.
         conn.execute(
             "insert into platform.clients (slug, name, workspace_code, template_key, status,"
-            " operaton_url, bucket, secrets) values (%s, %s, %s, %s, 'ready', %s, %s, %s)"
+            " operaton_url, bucket, secrets, stage)"
+            " values (%s, %s, %s, %s, 'ready', %s, %s, %s, 'live')"
             " on conflict (slug) do update set name = excluded.name,"
             " workspace_code = excluded.workspace_code, template_key = excluded.template_key,"
             " status = 'ready', operaton_url = excluded.operaton_url, bucket = excluded.bucket,"
