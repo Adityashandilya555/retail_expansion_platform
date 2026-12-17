@@ -615,3 +615,61 @@ def test_a_held_case_still_says_a_connector_it_isnt_at_isnt_open() -> None:
 
     with pytest.raises(BadRequest, match="'create_vendor' isn't open \\(step 2\\)"):
         asyncio.run(run())
+
+
+def test_auto_on_a_case_held_at_a_connector_step_says_it_is_on_hold() -> None:
+    """Audit of issue 405: the engine hands out no suspended external task, so a held case at
+    a connector step looks like it has nothing open; `auto` records it as on hold."""
+    import copy
+
+    from .test_connectors_integration import WORKFLOW
+
+    draft = copy.deepcopy(WORKFLOW)
+    draft["flows"][0]["controls"] = {"hold": {"who": [{"initiator": True}]}}
+    model = migrate(draft)
+    workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(model, "pilot")
+    steps = [
+        sandbox.ScriptStep(task="gst", values={"gstin": "27AAPFU0939F1ZV"}),
+        sandbox.ScriptStep(control="hold"),  # at create_vendor, a connector step
+        sandbox.ScriptStep(auto=True),
+    ]
+    script = sandbox.Script(start={"name": "Phoenix"}, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(engine, "pilot", workflow, release, "vendor", script)
+        finally:
+            await engine.aclose()
+
+    trace = asyncio.run(run())
+    assert [r.model_dump() for r in trace.refused] == [{"step": 3, "why": "the case is on hold"}]
+    assert [s.task for s in trace.steps] == ["gst"] and deployments_left() == []
+
+
+def test_an_events_value_reaches_the_case_and_a_rule_reads_it() -> None:
+    """Audit of issue 391: the case reads what the event set. A decision after the wait on
+    `vendor_signed_on` takes its Signed branch only when the event carried the date."""
+    from .test_sandbox_unit import eventful
+
+    draft = eventful()
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    draft["flows"][0]["stages"][1]["tasks"][1] = {
+        "key": "signed_check",
+        "name": "Signed?",
+        "branches": [
+            {
+                "label": "Signed",
+                "when": {"field": "vendor_signed_on", "op": "is_set"},
+                "steps": [{"id": "legal_review", "name": "Legal review", "performer": legal1}],
+            }
+        ],
+        "otherwise": [{"id": "chase", "name": "Chase the vendor", "performer": legal1}],
+    }
+    trace, proved = walk(draft, AUTO, SIGNED, AUTO)
+    assert "decision:store_launch:legal:signed_check:0" in proved, trace
+    assert "decision:store_launch:legal:signed_check:otherwise" not in proved
+    _, proved = walk(draft, AUTO, {"event": "vendor_signed", "values": {}}, AUTO)
+    assert "decision:store_launch:legal:signed_check:otherwise" in proved  # sent without the date

@@ -411,6 +411,9 @@ class Mappings:
     def all(self) -> Any:
         return self.row
 
+    def scalar_one(self) -> Any:
+        return self.row
+
 
 class FinishingVault:
     """`refresh` once Operaton finished: the move's cases, and the row it writes back."""
@@ -421,8 +424,10 @@ class FinishingVault:
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Mappings:
         sql = str(statement)
-        if sql.startswith("select c.id, c.code, c.process_instance_id"):
+        if sql.startswith("select c.id, c.code"):
             return Mappings(self.cases)
+        if "pg_advisory_xact_lock" in sql or sql.startswith("select status = 'running'"):
+            return Mappings(True)  # #410: one reader finishes the move, and it still runs
         if sql.startswith("update app.cases set release_version"):
             return Mappings(None)
         if sql.startswith("update app.case_migrations set status"):
@@ -462,12 +467,16 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
         "skipped": {"MX-1": [step], "MX-2": [step]},
     }
     cases = [
-        SimpleNamespace(id=row["case_ids"][0], code="MX-1", process_instance_id="i1"),
-        SimpleNamespace(id=row["case_ids"][1], code="MX-2", process_instance_id="i2"),
+        SimpleNamespace(
+            id=row["case_ids"][0], code="MX-1", flow_key="store_launch", process_instance_id="i1"
+        ),
+        SimpleNamespace(
+            id=row["case_ids"][1], code="MX-2", flow_key="store_launch", process_instance_id="i2"
+        ),
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2")
+        return SimpleNamespace(deployment_id="d2", workflow={}, version=version)
 
     class Engine:
         async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
@@ -506,13 +515,13 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
         "skipped": {"MX-1": [step], "MX-2": [step], "MX-3": [step]},
     }
     cases = [
-        SimpleNamespace(id=ids[0], code="MX-1", process_instance_id="i1"),
-        SimpleNamespace(id=ids[1], code="MX-2", process_instance_id="i2"),
-        SimpleNamespace(id=ids[2], code="MX-3", process_instance_id="i3"),
+        SimpleNamespace(id=ids[0], code="MX-1", flow_key="store_launch", process_instance_id="i1"),
+        SimpleNamespace(id=ids[1], code="MX-2", flow_key="store_launch", process_instance_id="i2"),
+        SimpleNamespace(id=ids[2], code="MX-3", flow_key="store_launch", process_instance_id="i3"),
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2")
+        return SimpleNamespace(deployment_id="d2", workflow={}, version=version)
 
     asked: list[str] = []
 

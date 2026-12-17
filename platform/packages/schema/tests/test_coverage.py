@@ -446,12 +446,12 @@ def test_routes_and_an_approval_chain_are_matrices_too(full: dict[str, Any]) -> 
     routes = [{"when": w, "to": "raise", "label": f"r{i}"} for i, w in enumerate(CELLS)]
     chain = [{"approver": {"department": "admin", "level": 1}, "when": w} for w in CELLS[:4]]
     doc = with_items(full, task("route_me", route=routes), task("ok", approval={"chain": chain}))
-    found = {g.path: g.message for g in gaps(doc, "condition_matrix")}
-    assert set(found) == {
+    found = gaps(doc, "condition_matrix")
+    assert [g.path for g in found] == [
         "flows[0].stages[0].tasks[1].route",
         "flows[0].stages[0].tasks[2].approval.chain",
-    }
-    assert "{rule, output}" in found["flows[0].stages[0].tasks[2].approval.chain"]
+    ]  # one warning each, in order: a duplicate fails
+    assert "{rule, output}" in found[1].message
 
 
 def test_a_nested_decision_and_a_shared_subflow_warn_once_at_their_path(

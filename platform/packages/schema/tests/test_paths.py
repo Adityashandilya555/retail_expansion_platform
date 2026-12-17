@@ -241,6 +241,9 @@ def test_a_stage_watch_a_flow_watch_and_a_broadcast_are_paths() -> None:
     run = Run("buy", ["watch__big-start"], [], "active", broadcasts=["recheck:s1"])
     proved = taken(doc, run)
     assert "watch:big" in proved and "broadcast:buy:recheck:s1" in proved
+    # a run of another flow passing an activity of the same id proves nothing here
+    other = Run("other", ["watch__big-start"], [], "active")
+    assert "watch:big" not in taken(doc, other)
     bc = {p.id: p for p in paths(doc)}["broadcast:buy:recheck:s1"]
     assert (
         bc.script["steps"][0]["broadcast"] == "recheck" and bc.script["steps"][0]["stage"] == "s1"

@@ -369,6 +369,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["nso", "project"],
     ),
     (
+        "set_after",  # #409: a milestone, one step of another stage
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": ["nso", {"stage": "project", "step": "prj_accept", "outcome": None}],
+        },
+        lambda d: stage(d, "launch")["after"],
+        ["nso", {"stage": "project", "step": "prj_accept"}],
+    ),
+    (
         "add_watch",
         {
             "flow": "store_launch",
@@ -5024,6 +5034,43 @@ def test_set_start_rules_refuses_a_rule_that_opens_both_or_neither() -> None:
     args = {"draft_sha256": "x", "flow": "store_launch", "rules": [rule]}
     with pytest.raises(UnprocessableContent, match="exactly one of step and stage"):
         tools.set_start_rules(matrix_retail(), tools.StartRulesIn.model_validate(args))
+
+
+def test_the_agent_lets_a_held_up_stage_start_while_a_step_is_pending(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 394, scripted (no paid run): "Design may start before Legal is done if the
+    agreement is pending" is a stage rule with `while_pending`; the draft then validates clean
+    and explain_flow says it."""
+    rule = {
+        "key": "design_early",
+        "label": "Start Design now",
+        "step": None,
+        "stage": "design",
+        "who": [{"department": "design", "level": 2, "or_above": True}],
+        "admins": True,
+        "when": None,
+        "while_pending": ["legal_agreement"],
+        "where": None,
+        "max_open": None,
+    }
+    args = {"flow": "store_launch", "rules": [rule]}
+    result = call(held, "set_start_rules", sent("set_start_rules", args))
+    assert result["ok"], result
+    assert held.doc["flows"][0]["start_rules"] == [
+        {
+            "key": "design_early",
+            "label": "Start Design now",
+            "opens": {"stage": "design"},
+            "who": [{"department": "design", "level": 2, "or_above": True}],
+            "while_pending": ["legal_agreement"],
+        }
+    ]
+    checked = call(held, "validate_draft", {})
+    assert checked["ok"] and not checked.get("errors"), checked
+    words = call(held, "explain_flow", {"flow": "store_launch"})["data"]
+    assert "- Start Design now: starts stage Design before " in words
+    assert "only while " in words and " is pending." in words
 
 
 def test_the_matrix_advice_follows_the_clients_own_thresholds(held: SimpleNamespace) -> None:

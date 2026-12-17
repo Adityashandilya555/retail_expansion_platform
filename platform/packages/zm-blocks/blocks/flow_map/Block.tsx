@@ -124,7 +124,8 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
   }));
   // an arrowhead on each: which stage waits for which
   const edges: Edge[] = flow.stages.flatMap((s) =>
-    s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed } })),
+    // a milestone (issue 409): the arrow names the one step this stage waits for
+    s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed }, label: s.milestones?.[a] })),
   );
   const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + GAP_X) + 1;
   const height = Math.max(...[...positions.values()].map((p) => p.y)) + HEIGHT + 40;
@@ -158,7 +159,11 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       <VisuallyHidden>
         <ol aria-label={`${flow.name} stages`}>
           {flow.stages.map((s) => {
-            const before = s.after.map((a) => flow.stages.find((x) => x.key === a)?.name ?? a);
+            const before = s.after.map((a) => {
+              const name = flow.stages.find((x) => x.key === a)?.name ?? a;
+              const step = s.milestones?.[a];
+              return step ? `${name}'s ${step}` : name;
+            });
             return (
               <li key={s.key}>
                 {s.via_name && `${s.via_name}: `}

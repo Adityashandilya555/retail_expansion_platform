@@ -22,7 +22,10 @@ export type Step = {
 };
 type Block = { key: string; name?: string; lanes?: Item[][]; branches?: { label: string; when?: unknown; steps: Item[] }[]; otherwise?: Item[]; for_each?: string; steps?: Item[] };
 export type Item = Step | Block;
-export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; tasks: Item[]; sla_days?: number; run_if?: unknown };
+/** `after` holds stage keys; a milestone (issue 409) waits only for one step of its stage: `steps` maps that stage to the step. */
+export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; steps?: Record<string, string>; tasks: Item[]; sla_days?: number; run_if?: unknown };
+type After = (string | { stage: string; step: string; outcome?: string | null })[];
+type RawStage = Omit<Stage, "after" | "steps"> & { after?: After };
 export type Flow = {
   key: string;
   name: string;
@@ -43,7 +46,7 @@ export type Workflow = {
 
 type Raw = Partial<Omit<Workflow, "flows" | "org">> & {
   org?: Partial<Workflow["org"]>;
-  flows?: (Omit<Flow, "stages"> & { stages?: (Stage | { use: string; key: string; after?: string[] })[] })[];
+  flows?: (Omit<Flow, "stages"> & { stages?: (RawStage | { use: string; key: string; after?: string[] })[] })[];
   subflows?: Record<string, { stages?: Stage[] }>;
 };
 
@@ -60,7 +63,12 @@ export function read(doc: Record<string, unknown>): Workflow {
     flows: (raw.flows ?? []).map((f) => {
       const last = new Map<string, string[]>(); // a use's key → its last stages
       const stages = (f.stages ?? []).flatMap((s): Stage[] => {
-        if (!("use" in s)) return [{ ...s, after: s.after ?? [], tasks: s.tasks ?? [] }];
+        if (!("use" in s)) {
+          const after = s.after ?? [];
+          const picked = after.flatMap((a) => (typeof a === "string" ? [] : [[a.stage, a.step] as const]));
+          const keys = after.map((a) => (typeof a === "string" ? a : a.stage));
+          return [{ ...s, after: keys, ...(picked.length ? { steps: Object.fromEntries(picked) } : {}), tasks: s.tasks ?? [] }];
+        }
         const own = (raw.subflows?.[s.use]?.stages ?? []).map((x) => ({ ...x, after: x.after ?? [], tasks: x.tasks ?? [] }));
         last.set(s.key, own.filter((x) => !own.some((y) => y.after.includes(x.key))).map((x) => x.key));
         return own.map((x) => (x.after.length ? x : { ...x, after: s.after ?? [] }));
@@ -160,10 +168,17 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["Skipped", !!s.skip_if && "When its condition is met"],
   ]);
 }
+/** What `s` waits for in stage `k`: its name, and for a milestone (issue 409) the step, e.g. "Legal (Sign LOI)". */
+export function waitsFor(flow: Flow, s: Stage, k: string): string {
+  const other = flow.stages.find((x) => x.key === k);
+  const step = s.steps?.[k];
+  if (step === undefined) return other?.name ?? k;
+  return `${other?.name ?? k} (${(other && steps(other.tasks).find((t) => t.id === step)?.name) ?? step})`;
+}
 export const describeStage = (wf: Workflow, flow: Flow, s: Stage): Row[] =>
   rows([
     ["Department", department(wf, s.department)],
-    ["Starts after", s.after.map((k) => flow.stages.find((x) => x.key === k)?.name ?? k).join(", ") || "The start form"],
+    ["Starts after", s.after.map((k) => waitsFor(flow, s, k)).join(", ") || "The start form"],
     ["Steps", steps(s.tasks).map((t) => t.name).join("\n")],
     ["Deadline", s.sla_days !== undefined && `${s.sla_days} days`],
     ["Runs", !!s.run_if && "Only when its condition is met"],

@@ -264,7 +264,7 @@ def _watch(
             at,
             f"Submit a value that makes `when` hold in a stage that fills it: {w.get('when')}.",
             script(_step(auto=True)),
-            lambda r, start=start: start in r.activities,
+            lambda r, flow=flow, start=start: r.flow == flow and start in r.activities,
         )
     ]
 
