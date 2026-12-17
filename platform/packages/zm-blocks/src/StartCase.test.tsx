@@ -78,6 +78,16 @@ async function fill(user: UserEvent, dialog: HTMLElement) {
 
 const sent = (calls: Request[], key: string) => calls.filter((c) => `${c.method} ${new URL(c.url).pathname}` === key);
 
+/** A send the server never answers: it fails only when the client aborts it, at once if it already has (as
+ * `fetch` does). The harness answers in openapi-fetch's middleware, where a slow runner can call this after
+ * the test's 30 s already passed, and an abort listener added then would never fire. */
+const noAnswer = (r: Request) =>
+  new Promise<Response>((_, reject) => {
+    const fail = () => reject(new DOMException("aborted", "AbortError"));
+    if (r.signal.aborted) fail();
+    else r.signal.addEventListener("abort", fail);
+  });
+
 test("the four start fields start the site: its page opens, and the sites and inboxes reload", async () => {
   let body: unknown;
   const calls = drawPage(SITES, {
@@ -327,7 +337,7 @@ test("a start with no answer unlocks after 30 s and says so; the retry reuses th
       ...reads,
       "POST /app/cases": (r) =>
         hang
-          ? new Promise<Response>((_, reject) => r.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))))
+          ? noAnswer(r)
           : Response.json(CREATED, { status: 200 }),
     },
   });
@@ -357,7 +367,7 @@ test("Discard after a send with no answer warns the site may already exist (S3-1
     ui: startableUi,
     routes: {
       ...reads,
-      "POST /app/cases": (r) => new Promise<Response>((_, reject) => r.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+      "POST /app/cases": (r) => noAnswer(r),
     },
   });
   const { user, dialog } = await openStart();
