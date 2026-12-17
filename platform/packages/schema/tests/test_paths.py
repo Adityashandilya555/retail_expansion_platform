@@ -210,3 +210,112 @@ def test_a_run_on_an_older_draft_proves_the_paths_its_upgrade_lists() -> None:
     assert listed == ["lane:left_lanes:0", "lane:left_lanes:1"]
     run = Run(flow=tpl["flows"][0]["key"], activities=["left"], outcomes=[], case_status="active")
     assert "lane:left_lanes:0" in taken(v3, run)
+
+
+# --- #389: a rule table's rows ----------------------------------------------------------------
+
+RULE_FIELDS = {
+    "region": {"type": "select", "label": "Region",
+               "options": [{"id": "north", "label": "North"}, {"id": "south", "label": "South"}]},
+    "amount": {"type": "currency", "label": "Amount"},
+    "urgent": {"type": "yes_no", "label": "Urgent"},
+}  # fmt: skip
+
+
+def cell(op: str = "any", value: Any = None) -> dict[str, Any]:
+    return {"op": op} if value is None else {"op": op, "value": value}
+
+
+def rule_draft(hit: str = "first", used: bool = True) -> dict[str, Any]:
+    """A `first` table whose row 2 is partly covered by row 1, row 4 wholly (never reached)."""
+    rows = [
+        ([cell("eq", "north"), cell("lt", 500000), cell()], "a"),
+        ([cell("eq", "north"), cell("between", [0, 1000000]), cell()], "b"),
+        ([cell("ne", "north"), cell(), cell("is_true")], "c"),
+        ([cell("eq", "north"), cell("lt", 100), cell()], "d"),
+        ([cell(), cell(), cell()], "e"),
+    ]
+    doc = draft()
+    doc["fields"] = RULE_FIELDS
+    doc["rules"] = {
+        "approver": {
+            "name": "Approver",
+            "inputs": ["region", "amount", "urgent"],
+            "outputs": [{"key": "who", "type": "text"}],
+            "hit": hit,
+            "rows": [{"when": when, "then": {"who": who}} for when, who in rows],
+        }
+    }
+    if used:  # inside the decision's branch: a nested rule step counts
+        branch = doc["flows"][0]["stages"][0]["tasks"][1]["branches"][0]
+        branch["steps"].insert(0, {"id": "look", "name": "Look", "rule": "approver"})
+    return doc
+
+
+def rows(doc: dict[str, Any]) -> dict[str, Any]:
+    return {p.id: p for p in paths(doc) if p.id.startswith("rule:")}
+
+
+def test_each_row_a_rule_step_uses_is_a_path_but_one_never_reached() -> None:
+    found = rows(rule_draft())
+    assert list(found) == ["rule:approver:1", "rule:approver:2", "rule:approver:3",
+                           "rule:approver:5"]  # fmt: skip
+    one = found["rule:approver:1"]
+    assert one.tool == "test_rule_table" and one.flow == "buy"
+    assert one.where == "rules.approver.rows[0]"
+    assert one.as_dict()["tool"] == "test_rule_table"
+    assert rows(rule_draft(used=False)) == {}
+
+
+def test_each_rows_values_match_it_and_no_earlier_row() -> None:
+    values = {k: p.script for k, p in rows(rule_draft()).items()}
+    assert values["rule:approver:1"] == {
+        "key": "approver", "values": {"region": "north", "amount": 499999, "urgent": None}
+    }  # fmt: skip
+    # row 2's low end (0) would match row 1 first: a bound past row 1's is taken
+    assert values["rule:approver:2"]["values"] == {"region": "north", "amount": 500000,
+                                                   "urgent": None}  # fmt: skip
+    assert values["rule:approver:3"]["values"] == {"region": "south", "amount": None,
+                                                   "urgent": True}  # fmt: skip
+    assert values["rule:approver:5"]["values"] == {"region": None, "amount": None,
+                                                   "urgent": None}  # fmt: skip
+    assert "choose values" not in rows(rule_draft())["rule:approver:2"].hint
+
+
+def test_a_unique_table_takes_each_rows_plain_values() -> None:
+    doc = rule_draft("unique")
+    doc["rules"]["approver"]["rows"] = doc["rules"]["approver"]["rows"][2:3]
+    [only] = rows(doc).values()
+    assert only.script["values"] == {"region": "south", "amount": None, "urgent": True}
+
+
+def test_a_row_no_values_can_reach_says_so() -> None:
+    doc = rule_draft()
+    table = doc["rules"]["approver"]
+    # rows 1 and 2 together hide row 3, which neither hides alone (the table's check sees one)
+    table["rows"] = [
+        {"when": [cell("eq", "north"), cell(), cell()], "then": {"who": "a"}},
+        {"when": [cell("eq", "south"), cell(), cell()], "then": {"who": "b"}},
+        {"when": [cell("in", ["north", "south"]), cell(), cell()], "then": {"who": "c"}},
+    ]
+    found = rows(doc)
+    assert "rows before 3 match these values" in found["rule:approver:3"].hint
+    assert "choose values" not in found["rule:approver:2"].hint
+
+
+def test_a_case_run_never_proves_a_row_and_its_gap_names_test_rule_table() -> None:
+    doc = rule_draft()
+    run = Run(flow="buy", activities={"look", "big"}, case_status="completed")
+    assert not [i for i in taken(doc, run) if i.startswith("rule:")]
+    proved = {p.id for p in paths(doc)} - {"rule:approver:3"}
+    [gap] = [g for g in coverage(doc, proved) if g.rule == "paths_proved"]
+    assert gap.tool == "test_rule_table" and gap.path == "rules.approver.rows[2]"
+    assert gap.message == "row 3 of rule table 'approver' isn't tested on this draft"
+
+
+def test_a_malformed_rule_table_never_raises() -> None:
+    doc = rule_draft()
+    doc["rules"]["approver"]["rows"] = [{"when": "x"}, 3, {"when": [cell("between", "x"), 1]}]
+    paths(doc)
+    doc["rules"] = {"approver": None}
+    assert rows(doc) == {}

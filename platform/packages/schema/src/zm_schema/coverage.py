@@ -398,8 +398,9 @@ def _brief_open(doc: Doc) -> Iterator[Gap]:
 
 
 def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
-    """`paths_proved` (#354): each path no sandbox run recorded on this draft took. A warning,
-    never an error: Publish reports it and doesn't refuse (decided on #354)."""
+    """`paths_proved` (#354): each path no sandbox run recorded on this draft took, a rule
+    table's row (#389) included. A warning, never an error: Publish reports it and doesn't refuse
+    (decided on #354). Its tool is the one that proves the path."""
     try:
         found = paths(doc)
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -410,6 +411,7 @@ def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
                 "paths_proved",
                 "warning",
                 p.where,
-                f"path {p.id} isn't simulated on this draft",
-                "simulate_case",
+                f"{p.what} isn't {'tested' if p.tool == 'test_rule_table' else 'simulated'}"
+                " on this draft",
+                p.tool,
             )
