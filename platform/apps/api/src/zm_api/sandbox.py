@@ -1001,6 +1001,7 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             who = ", ".join(_who(p, fields, names) for p in control["who"])
             why = " with a reason" if control.get("reason_required") else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
+    lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:
         after = [after_words(a) for a in st.get("after") or []]
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
@@ -1020,6 +1021,60 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _start_rules(
+    flow: Mapping[str, Any],
+    stages: Sequence[Json],
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    steps: Mapping[str, str],
+) -> list[str]:
+    """Issue 394: each start rule in words: what it opens, who may use it, when, and while
+    what is pending."""
+    rules = flow.get("start_rules") or []
+    if not rules:
+        return []
+    by_key = {st["key"]: st for st in stages}
+
+    def stage_name(key: str) -> str:
+        return (by_key.get(key) or {}).get("name") or key
+
+    def who(p: Mapping[str, Any]) -> str:  # a department entry admits that level or above
+        return _who({**p, "or_above": True} if "department" in p else p, fields, names)
+
+    out = ["Out of the normal order, on one case:"]
+    for r in rules:
+        opens = r.get("opens") or {}
+        if "stage" in opens:
+            st = by_key.get(opens["stage"]) or {}
+            before = [stage_name(a) if isinstance(a, str) else after_words(a)
+                      for a in st.get("after") or []]  # fmt: skip
+            end, it = ("ends", "it ends") if len(before) == 1 else ("end", "they end")
+            what = f"starts stage {stage_name(opens['stage'])} before {' and '.join(before)} {end}"
+            what += f" (once only: it doesn't start again when {it})"
+        else:
+            b = next(
+                (x for x in flow.get("broadcasts") or [] if x["key"] == opens.get("step")), None
+            )
+            if b is None:
+                what = f"opens the step {opens.get('step')}"
+            else:
+                where = ", ".join(stage_name(k) for k in b["stages"])
+                how = "in each of" if r.get("where") == "each" else "in the first running of"
+                what = f"opens the step {b['step'].get('name', b['key'])} {how} {where}"
+            n = r.get("max_open") or 1
+            what += f", at most {n} open at once"
+        by = " or ".join(who(p) for p in r.get("who") or [])
+        by += ", or a client admin" if r.get("admins", True) else " (not client admins)"
+        line = f"- {r['label']}: {what}; by {by}"
+        if r.get("when"):
+            line += f"; only if {rule_words(r['when'], fields, names, steps)}"
+        if r.get("while_pending"):
+            pending = " or ".join(steps.get(t, t) for t in r["while_pending"])
+            line += f"; only while {pending} is pending"
+        out.append(line + ".")
+    return out
 
 
 def _watch(
