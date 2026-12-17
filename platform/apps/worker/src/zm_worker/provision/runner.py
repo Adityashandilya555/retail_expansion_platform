@@ -17,7 +17,8 @@ import string
 import threading
 import time
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -135,6 +136,8 @@ class Context:
     client: Callable[[], Client] = lambda: _no_row()
     # stage `live`, and the rehearsal's cases out of the warehouse, in one transaction
     go_live: Callable[[], None] = lambda: None
+    # the step's row locked for a block: no other worker claims the step while it runs
+    held: Callable[[], AbstractContextManager[None]] = nullcontext
 
     def seal(self, **values: Any) -> None:
         """Merge into clients.secrets and write it at once (before the call that needs it).
@@ -333,6 +336,22 @@ def open_context(
                 _exec(conn, "delete from wh.tasks where client_id = %s", (client_id,))
                 _exec(conn, "delete from wh.cases where client_id = %s", (client_id,))
 
+    @contextmanager
+    def held() -> Iterator[None]:
+        """`claim` skips locked rows, so while the block runs no other worker takes the step over,
+        however long it runs past LEASE; a worker that dies drops the lock with its connection, and
+        the lease applies again. A block that fails rolls back the heartbeats in it: the token goes
+        back to what the row holds again, so the failure is still recorded as this worker's."""
+        token = lease[0] if lease else None
+        try:
+            with conn.transaction():
+                heartbeat()
+                yield
+        except BaseException:
+            if lease:
+                lease[0] = token
+            raise
+
     def sleep(seconds: float) -> None:
         if stop is None:
             time.sleep(seconds)
@@ -360,6 +379,7 @@ def open_context(
         forget=lambda: _exec(conn, "delete from platform.clients where id = %s", (client_id,)),
         client=client,
         go_live=go_live,
+        held=held,
     )
 
 

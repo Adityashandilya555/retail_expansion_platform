@@ -8,7 +8,7 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -386,6 +386,33 @@ def test_go_live_changes_nothing_once_another_worker_took_the_step_over(conn) ->
         assert (client(conn, client_id)["stage"], cases()) == ("releasing", 1)
         runner.open_context(conn, client_id, SETTINGS, http, http, step, [lease]).go_live()
     assert (client(conn, client_id)["stage"], cases()) == ("live", 0)
+
+
+def test_no_other_worker_claims_a_held_step_however_long_it_runs(conn) -> None:
+    """issue 363 (Greptile on #395): a release that runs past LEASE keeps its step, so no second
+    worker purges alongside it or goes live under it. A held block that fails leaves the token on
+    what the row holds again, so the failure is still this worker's to record."""
+    client_id = new_client(conn)
+    step = f"release_{client_id.hex[:8]}"
+    conn.execute(
+        "insert into platform.provisioning_steps (client_id, step, seq, status, updated_at)"
+        " values (%s, %s, 1, 'running', now() - interval '1 day')",  # long past its lease
+        (client_id, step),
+    )
+
+    def token() -> datetime:
+        sql = "select updated_at from platform.provisioning_steps where client_id = %s"
+        return conn.execute(sql, (client_id,)).fetchone()["updated_at"]
+
+    lease = [token()]
+    with psycopg.connect(URL, autocommit=True) as other, httpx.Client() as http:
+        ctx = runner.open_context(conn, client_id, SETTINGS, http, http, step, lease)
+        with ctx.held():
+            assert runner.claim(other, [step], client_id) is None  # past LEASE, but locked
+        assert lease == [token()]
+        with pytest.raises(RuntimeError), ctx.held():
+            raise RuntimeError("the purge failed")
+        assert lease == [token()]
 
 
 def test_needs_human_is_rechecked_and_clears(conn) -> None:

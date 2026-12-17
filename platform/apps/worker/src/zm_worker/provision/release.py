@@ -33,9 +33,11 @@ def release(ctx: Context) -> None:
         finally:
             await client.aclose()
 
-    asyncio.run(run())
-    ctx.persist_secrets({TEST_PASSWORD: None})  # the shared test password goes with its users
-    ctx.go_live()
+    # while it runs, no other worker claims the step: none purges alongside it or goes live under it
+    with ctx.held():
+        asyncio.run(run())
+        ctx.persist_secrets({TEST_PASSWORD: None})  # the shared test password goes with its users
+        ctx.go_live()
 
 
 STEPS = {STEP: release}
