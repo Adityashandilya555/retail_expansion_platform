@@ -1,15 +1,16 @@
 // `/app/admin/import` (S3-59): the client admin brings in work already in progress from a sheet (.xlsx or .csv; a
 // Google Sheet is File → Download → .xlsx): sites placed at their real stage, people invited, or a data list's rows.
-// A wizard (#356): what and file → a column per field → each select value's option → statuses, dates and the dry
-// run, which writes nothing → import, in batches with progress, with undo while nothing has been done on the sites
-// since. Back and Next keep what was chosen. The API reads the sheet; this page only sends the file, so no
+// A wizard (#356, #357): what and file → a column per field → each select value's option → (sites) one choice per
+// status, and the stages' end dates → the dry run, problems grouped by kind, which writes nothing → import, in
+// batches with progress, then the past imports with undo while nothing has been done on the sites since. Back and
+// Next keep what was chosen. The API reads the sheet; this page only sends the file, so no
 // spreadsheet parser is loaded here.
-import { Alert, Badge, Button, Checkbox, FileInput, Group, Modal, Select, Stack, Stepper, Table, Text } from "@mantine/core";
+import { Alert, Badge, Button, FileInput, Group, Modal, MultiSelect, Select, Stack, Stepper, Table, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { notifyError, PageHeader, timeText, TONE_COLORS } from "@zm/ui";
 import { Download, Upload } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { must } from "./People";
 import { api, type AppUi } from "./session";
 
@@ -21,6 +22,7 @@ type StatusMap = components["schemas"]["StatusMap"];
 type PastImport = components["schemas"]["PastImport"];
 type RowPlan = DryRunOut["rows"][number];
 type ValueColumn = components["schemas"]["ValueColumn"];
+type ImportStage = components["schemas"]["ImportStage"];
 type Kind = ImportOut["kind"];
 
 const COMPLETED = "completed";
@@ -34,12 +36,28 @@ async function base64(file: File): Promise<string> {
   return btoa(raw);
 }
 
-/** A status's picks in the multi-select ("legal", "completed", "closed:legal") as where the case is. */
-export function statusOf(picks: string[]): StatusMap | null {
-  if (picks.includes(COMPLETED)) return { outcome: "completed", stages: [] };
-  const closed = picks.find((p) => p.startsWith(CLOSED));
-  if (closed) return { outcome: "closed", stages: [closed.slice(CLOSED.length)] };
-  return picks.length ? { outcome: "open", stages: picks } : null;
+const OPEN = "open:";
+const SEVERAL = "several";
+
+/** A status's one choice (#357): "open:legal", "completed", "closed:legal", or SEVERAL for parallel stages. */
+export function whereOf(m: StatusMap | undefined, several = false): string | null {
+  if (!m) return several ? SEVERAL : null;
+  if (m.outcome === "completed") return COMPLETED;
+  if (m.outcome === "closed") return `${CLOSED}${m.stages?.[0] ?? ""}`;
+  return several || (m.stages?.length ?? 0) !== 1 ? SEVERAL : `${OPEN}${m.stages?.[0] ?? ""}`;
+}
+
+/** Where a case with this status is, for a choice; "several" keeps the stages already picked. */
+export function statusFor(choice: string, before?: StatusMap): StatusMap {
+  if (choice === COMPLETED) return { outcome: "completed", stages: [] };
+  if (choice.startsWith(CLOSED)) return { outcome: "closed", stages: [choice.slice(CLOSED.length)] };
+  if (choice === SEVERAL) return { outcome: "open", stages: before?.outcome === "open" ? (before.stages ?? []) : [] };
+  return { outcome: "open", stages: [choice.slice(OPEN.length)] };
+}
+
+/** The stages a "several stages" pick may hold: those picked, and those that run at the same time as every one of them. */
+export function canJoin(stages: ImportStage[], picked: string[]): ImportStage[] {
+  return stages.filter((s) => picked.includes(s.key) || picked.every((p) => s.parallel?.includes(p)));
 }
 
 /** A downloaded file saved by the browser under `name`. */
@@ -56,22 +74,6 @@ function save(blob: Blob, name: string) {
 function put<T>(record: Record<string, T>, key: string, value: T | null): Record<string, T> {
   const rest = Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
   return value === null ? rest : { ...rest, [key]: value };
-}
-
-/** The ticks of one status row after a click: the box just ticked wins. "Completed" and "Closed in …" each stand
- * alone, so ticking one clears the rest; ticking a stage clears them, but keeps other stages (parallel work). */
-export function nextPicks(before: string[], after: string[]): string[] {
-  const added = after.find((p) => !before.includes(p));
-  if (added === undefined) return after; // a box was unticked
-  if (added === COMPLETED || added.startsWith(CLOSED)) return [added];
-  return after.filter((p) => p !== COMPLETED && !p.startsWith(CLOSED));
-}
-
-function picksOf(m: StatusMap | undefined): string[] {
-  if (!m) return [];
-  if (m.outcome === "completed") return [COMPLETED];
-  if (m.outcome === "closed") return m.stages?.map((s) => `${CLOSED}${s}`) ?? [];
-  return m.stages ?? [];
 }
 
 /** Step 1: what to import, and the file. */
@@ -332,52 +334,91 @@ function Values({ columns, mapping, onChange }: { columns: ValueColumn[]; mappin
   );
 }
 
-/** Step 4 (sites): where each status is, and when stages finished. */
-function StatusesAndDates({ found, mapping, onChange }: { found: ImportOut; mapping: ImportMapping; onChange: (m: ImportMapping) => void }) {
-  const headers = found.headers.map((h) => ({ value: h, label: h }));
-  const stages = found.stages.map((s) => ({ value: s.key, label: s.name }));
-  // in one or more stages (parallel work), or ended: completed, or closed in a stage
-  const outcomes = [
-    ...stages,
-    { value: COMPLETED, label: "Completed" },
-    ...found.stages.map((s) => ({ value: `${CLOSED}${s.key}`, label: `Closed in ${s.name}` })),
+/** Step 4 (sites): one row per status value with its rows, and one choice of where such a case is. */
+function Statuses({ found, mapping, onChange }: { found: ImportOut; mapping: ImportMapping; onChange: (m: ImportMapping) => void }) {
+  const [several, setSeveral] = useState<string[]>([]);
+  const column = mapping.status_column;
+  if (!column) return <Text c="dimmed">Pick the Status column first, on Columns.</Text>;
+  const choices = [
+    { group: "In a stage", items: found.stages.map((s) => ({ value: `${OPEN}${s.key}`, label: `In ${s.name}` })) },
+    {
+      group: "Ended",
+      items: [{ value: COMPLETED, label: "Completed" }, ...found.stages.map((s) => ({ value: `${CLOSED}${s.key}`, label: `Closed in ${s.name}` }))],
+    },
+    { group: "Parallel work", items: [{ value: SEVERAL, label: "In several stages…" }] },
   ];
-  const set = (part: Partial<ImportMapping>) => onChange({ ...mapping, ...part });
-  if (!mapping.status_column) return null;
+  // "several" with no stage picked yet isn't written: the dry run would refuse the whole mapping
+  const set = (value: string, m: StatusMap) => onChange({ ...mapping, statuses: put(mapping.statuses ?? {}, value, m.outcome === "open" && !m.stages?.length ? null : m) });
   return (
-    <Stack gap="xs">
-      <Text fw={600}>Where each status is</Text>
-      {(found.values[mapping.status_column] ?? []).map((value) => (
-        <Checkbox.Group
-          key={value}
-          label={value}
-          value={picksOf(mapping.statuses?.[value])}
-          onChange={(picks) => set({ statuses: put(mapping.statuses ?? {}, value, statusOf(nextPicks(picksOf(mapping.statuses?.[value]), picks))) })}
-        >
-          <Group gap="sm" mt={4}>
-            {outcomes.map((o) => (
-              <Checkbox key={o.value} value={o.value} label={o.label} />
-            ))}
-          </Group>
-        </Checkbox.Group>
+    <Table.ScrollContainer minWidth={560}>
+      <Table aria-label="Statuses">
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>Status in the sheet</Table.Th>
+            <Table.Th>Rows</Table.Th>
+            <Table.Th>Such a case is</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {(found.values[column] ?? []).map((value) => {
+            const m = mapping.statuses?.[value];
+            const choice = whereOf(m, several.includes(value));
+            return (
+              <Table.Tr key={value}>
+                <Table.Td>{value}</Table.Td>
+                <Table.Td>{found.counts?.[column]?.[value] ?? ""}</Table.Td>
+                <Table.Td>
+                  <Stack gap={6}>
+                    <Select
+                      aria-label={`${value} is`}
+                      placeholder="Pick where it is"
+                      data={choices}
+                      value={choice}
+                      allowDeselect={false}
+                      onChange={(c) => {
+                        if (!c) return;
+                        setSeveral((x) => (c === SEVERAL ? [...x, value] : x.filter((v) => v !== value)));
+                        set(value, statusFor(c, m));
+                      }}
+                    />
+                    {choice === SEVERAL && (
+                      <MultiSelect
+                        aria-label={`${value}: its stages`}
+                        placeholder="The stages running at once"
+                        data={canJoin(found.stages, m?.stages ?? []).map((s) => ({ value: s.key, label: s.name }))}
+                        value={m?.stages ?? []}
+                        onChange={(stages) => set(value, { outcome: "open", stages })}
+                      />
+                    )}
+                  </Stack>
+                </Table.Td>
+              </Table.Tr>
+            );
+          })}
+        </Table.Tbody>
+      </Table>
+    </Table.ScrollContainer>
+  );
+}
+
+/** Step 5 (sites): per stage, the column holding the date it finished, if the sheet has one. */
+function Dates({ found, mapping, onChange }: { found: ImportOut; mapping: ImportMapping; onChange: (m: ImportMapping) => void }) {
+  const headers = found.headers.map((h) => ({ value: h, label: h }));
+  return (
+    <Group gap="sm">
+      {found.stages.map((s) => (
+        <Select
+          key={s.key}
+          label={`${s.name} finished on`}
+          placeholder="No column"
+          data={headers}
+          clearable
+          value={mapping.dates?.[s.key]?.ended ?? null}
+          onChange={(v) => onChange({ ...mapping, dates: put(mapping.dates ?? {}, s.key, v ? { ended: v } : null) })}
+          w={220}
+        />
       ))}
-      <Text fw={600} mt="sm">
-        When stages finished (optional)
-      </Text>
-      <Group gap="sm">
-        {found.stages.map((s) => (
-          <Select
-            key={s.key}
-            label={`${s.name} finished on`}
-            data={headers}
-            clearable
-            value={mapping.dates?.[s.key]?.ended ?? null}
-            onChange={(v) => set({ dates: put(mapping.dates ?? {}, s.key, v ? { ended: v } : null) })}
-            w={220}
-          />
-        ))}
-      </Group>
-    </Stack>
+    </Group>
   );
 }
 
@@ -389,11 +430,38 @@ export function outcomeCounts(rows: RowPlan[]): string {
   return `${count("open")} in a stage · ${count("completed")} completed · ${count("closed")} closed`;
 }
 
-function DryRun({ dry, sites }: { dry: DryRunOut; sites: boolean }) {
+/** Step 6: what each row will become, the problems grouped by kind first (#357); nothing is written. */
+function DryRun({ dry, sites, onDownload }: { dry: DryRunOut; sites: boolean; onDownload: () => void }) {
+  const problems = dry.problems ?? [];
   return (
     <Stack gap="xs">
       <Text>{`${dry.ready} to import, ${dry.skipped} imported before, ${dry.refused} refused.`}</Text>
       {sites && <Text fw={600}>{outcomeCounts(dry.rows)}</Text>}
+      {problems.length > 0 && (
+        <>
+          <Table aria-label="Problems">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Problem</Table.Th>
+                <Table.Th>Rows</Table.Th>
+                <Table.Th>First rows</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {problems.map((p) => (
+                <Table.Tr key={`${p.kind}:${p.message}`}>
+                  <Table.Td>{p.message}</Table.Td>
+                  <Table.Td>{p.count}</Table.Td>
+                  <Table.Td>{p.rows.join(", ") + (p.count > p.rows.length ? "…" : "")}</Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+          <Button variant="default" leftSection={<Download size={16} aria-hidden />} onClick={onDownload} w="fit-content">
+            Download with problems
+          </Button>
+        </>
+      )}
       {dry.warnings.map((w) => (
         <Alert key={w} color="yellow">
           {w}
@@ -532,7 +600,8 @@ function PastImports({ ui }: { ui: AppUi | null }) {
   );
 }
 
-const STEPS = ["What and file", "Columns", "Values", "Statuses and import"];
+const SITE_STEPS = ["What and file", "Columns", "Values", "Statuses", "Dates", "Dry run", "Import"];
+const OTHER_STEPS = ["What and file", "Columns", "Values", "Dry run", "Import"];
 
 export function Import({ ui }: { ui: AppUi | null }) {
   const [found, setFound] = useState<ImportOut | null>(null);
@@ -541,14 +610,18 @@ export function Import({ ui }: { ui: AppUi | null }) {
   const [dry, setDry] = useState<DryRunOut | null>(null);
   const [progress, setProgress] = useState<ProgressOut | null>(null);
   const [busy, setBusy] = useState(false);
-  const [undone, setUndone] = useState<number | null>(null);
   const path = found ? { params: { path: { import_id: found.id } } } : null;
+  const steps = !found || found.kind === "cases" ? SITE_STEPS : OTHER_STEPS;
+  const name = steps[active];
   const values = useValueColumns(found ?? ({ id: "" } as ImportOut), mapping, !!found && active >= 2);
   const missing = found ? missingColumns(found, mapping) : [];
   // the API's likely matches count as chosen until the admin picks otherwise, so they need no click
   const chosen = values.data ? withSuggestions(mapping, values.data) : mapping;
 
+  // a dry run answered after the mapping changed is dropped: its choices are no longer the page's
+  const asked = useRef(0);
   const change = (m: ImportMapping) => {
+    asked.current++;
     setMapping(m);
     setDry(null);
   };
@@ -568,7 +641,9 @@ export function Import({ ui }: { ui: AppUi | null }) {
   const dryRun = () =>
     step(async () => {
       if (!path) return;
-      setDry(await must(api.POST("/app/admin/imports/{import_id}/dry-run", { ...path, body: chosen })));
+      const n = asked.current;
+      const got = await must(api.POST("/app/admin/imports/{import_id}/dry-run", { ...path, body: chosen }));
+      if (n === asked.current) setDry(got);
     });
 
   const run = () =>
@@ -581,19 +656,100 @@ export function Import({ ui }: { ui: AppUi | null }) {
       } while (!now.done);
     });
 
-  const undo = () =>
+  const download = () =>
     step(async () => {
-      if (!path) return;
-      setUndone((await must(api.POST("/app/admin/imports/{import_id}/undo", path))).count);
+      if (!path || !found) return;
+      const blob = await must(api.GET("/app/admin/imports/{import_id}/problems.xlsx", { ...path, parseAs: "blob" }));
+      save(blob as Blob, `${found.file_name.replace(/\.[^.]+$/, "")}-problems.xlsx`);
     });
+
+  // no step changes once the import runs, nor while its first batch is on its way: leaving then would strand its
+  // progress and Undo on a step the page no longer shows (a first batch that failed lets the admin go back)
+  const locked = !!progress || (name === "Import" && busy);
+
+  const go = (to: number) => {
+    setActive(to);
+    if (steps[to] === "Dry run" && !dry) void dryRun();
+  };
 
   const restart = () => {
     setFound(null);
     setActive(0);
     setDry(null);
     setProgress(null);
-    setUndone(null);
   };
+
+  function content(): ReactNode {
+    if (name === "What and file")
+      return (
+        <Stack gap="xl">
+          <PickFile
+            ui={ui}
+            onDone={(f) => {
+              asked.current++;
+              setFound(f);
+              setMapping(f.mapping);
+              setDry(null); // a new file: the last one's dry run and import no longer apply
+              setProgress(null);
+              setActive(1);
+            }}
+          />
+          <PastImports ui={ui} />
+        </Stack>
+      );
+    if (!found) return null;
+    if (name === "Columns")
+      return (
+        <Stack gap="md">
+          <Text size="sm" c="dimmed">{`${found.file_name}: ${found.total} rows.`}</Text>
+          <Columns found={found} mapping={mapping} onChange={change} />
+          {missing.map((m) => (
+            <Alert key={m} color="yellow">
+              {m}
+            </Alert>
+          ))}
+        </Stack>
+      );
+    if (name === "Values")
+      return values.isError ? (
+        <Alert color={TONE_COLORS.error} title="Couldn't read the sheet's values">
+          <Button variant="default" size="xs" onClick={() => void values.refetch()}>
+            Retry
+          </Button>
+        </Alert>
+      ) : values.isPending ? (
+        <Text c="dimmed">Reading the values…</Text>
+      ) : (
+        <Values columns={values.data} mapping={chosen} onChange={change} />
+      );
+    if (name === "Statuses") return <Statuses found={found} mapping={chosen} onChange={change} />;
+    if (name === "Dates") return <Dates found={found} mapping={chosen} onChange={change} />;
+    if (name === "Dry run")
+      return dry ? (
+        <DryRun dry={dry} sites={found.kind === "cases"} onDownload={() => void download()} />
+      ) : (
+        <Button variant="default" loading={busy} onClick={() => void dryRun()} w="fit-content">
+          Dry run
+        </Button>
+      );
+    return progress ? (
+      <Stack gap="sm">
+        <Text fw={600}>{progress.done ? "Done" : `Importing… ${Math.round((100 * progress.position) / Math.max(progress.total, 1))}%`}</Text>
+        <Text>{`${progress.imported} imported, ${progress.skipped} skipped, ${progress.failed} failed of ${progress.total}.`}</Text>
+        {progress.errors.map((e) => (
+          <Text key={e} size="sm" c="red">
+            {e}
+          </Text>
+        ))}
+        {progress.done && <PastImports ui={ui} />}
+      </Stack>
+    ) : (
+      // the first batch failed (its error is shown): try again here
+      <Button loading={busy} onClick={() => void run()} w="fit-content">
+        {`Import ${dry?.ready ?? 0} rows`}
+      </Button>
+    );
+  }
 
   return (
     <Stack gap="md">
@@ -602,98 +758,37 @@ export function Import({ ui }: { ui: AppUi | null }) {
         description="Bring in sites already under way, people or list rows from a sheet. A dry run shows what each row will become; nothing is written until you import."
         actions={found && <Button variant="default" onClick={restart}>Start over</Button>}
       />
-      <Stepper active={active} onStepClick={setActive} allowNextStepsSelect={false} size="sm">
-        <Stepper.Step label={STEPS[0]}>
-          <Stack gap="xl">
-            <PickFile
-              ui={ui}
-              onDone={(f) => {
-                setFound(f);
-                setMapping(f.mapping);
-                setDry(null); // a new file: the last one's dry run and import no longer apply
-                setProgress(null);
-                setUndone(null);
-                setActive(1);
-              }}
-            />
-            <PastImports ui={ui} />
-          </Stack>
-        </Stepper.Step>
-        <Stepper.Step label={STEPS[1]}>
-          {found && (
-            <Stack gap="md">
-              <Text size="sm" c="dimmed">{`${found.file_name}: ${found.total} rows.`}</Text>
-              <Columns found={found} mapping={mapping} onChange={change} />
-              {missing.map((m) => (
-                <Alert key={m} color="yellow">
-                  {m}
-                </Alert>
-              ))}
-            </Stack>
-          )}
-        </Stepper.Step>
-        <Stepper.Step label={STEPS[2]}>
-          {values.isError ? (
-            <Alert color={TONE_COLORS.error} title="Couldn't read the sheet's values">
-              <Button variant="default" size="xs" onClick={() => void values.refetch()}>
-                Retry
-              </Button>
-            </Alert>
-          ) : values.isPending ? (
-            <Text c="dimmed">Reading the values…</Text>
-          ) : (
-            <Values columns={values.data} mapping={chosen} onChange={change} />
-          )}
-        </Stepper.Step>
-        <Stepper.Step label={STEPS[3]}>
-          {found &&
-            (progress ? (
-              <Stack gap="sm">
-                <Text fw={600}>{progress.done ? "Done" : `Importing… ${Math.round((100 * progress.position) / Math.max(progress.total, 1))}%`}</Text>
-                <Text>{`${progress.imported} imported, ${progress.skipped} skipped, ${progress.failed} failed of ${progress.total}.`}</Text>
-                {progress.errors.map((e) => (
-                  <Text key={e} size="sm" c="red">
-                    {e}
-                  </Text>
-                ))}
-                {progress.done && found.kind !== "people" && undone === null && (
-                  <Group>
-                    <Button variant="default" loading={busy} onClick={() => void undo()}>
-                      Undo this import
-                    </Button>
-                  </Group>
-                )}
-                {undone !== null && <Text>{`Undone: ${undone} removed.`}</Text>}
-              </Stack>
-            ) : (
-              <Stack gap="md">
-                {found.kind === "cases" && <StatusesAndDates found={found} mapping={chosen} onChange={change} />}
-                <Group>
-                  <Button variant="default" loading={busy && !dry} onClick={() => void dryRun()}>
-                    Dry run
-                  </Button>
-                  {dry && (
-                    <Button loading={busy} disabled={dry.ready === 0} onClick={() => void run()}>
-                      {`Import ${dry.ready} rows`}
-                    </Button>
-                  )}
-                </Group>
-                {dry && <DryRun dry={dry} sites={found.kind === "cases"} />}
-              </Stack>
-            ))}
-        </Stepper.Step>
+      <Stepper active={active} onStepClick={(to) => !locked && go(to)} allowNextStepsSelect={false} size="sm">
+        {steps.map((label, i) => (
+          <Stepper.Step key={label} label={label}>
+            {i === active && content()}
+          </Stepper.Step>
+        ))}
       </Stepper>
-      {found && !progress && (
+      {found && !locked && (
         <Group>
           {active > 0 && (
-            <Button variant="default" onClick={() => setActive(active - 1)}>
+            <Button variant="default" onClick={() => go(active - 1)}>
               Back
             </Button>
           )}
-          {active < STEPS.length - 1 && (
-            <Button disabled={(active === 1 && missing.length > 0) || (active === 2 && !values.isSuccess)} onClick={() => setActive(active + 1)}>
-              Next
+          {name === "Dry run" ? (
+            <Button
+              loading={busy}
+              disabled={!dry || dry.ready === 0}
+              onClick={() => {
+                go(active + 1);
+                void run();
+              }}
+            >
+              {`Import ${dry?.ready ?? 0} rows`}
             </Button>
+          ) : (
+            name !== "Import" && (
+              <Button disabled={(name === "Columns" && missing.length > 0) || (name === "Values" && !values.isSuccess)} onClick={() => go(active + 1)}>
+                Next
+              </Button>
+            )
           )}
         </Group>
       )}

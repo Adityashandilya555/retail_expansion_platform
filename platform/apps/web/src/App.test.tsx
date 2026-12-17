@@ -1555,13 +1555,15 @@ const progress = (position: number, done: boolean) => ({
 
 test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches and undoes", { timeout: 20_000 }, async () => {
   let runs = 0;
+  let undone = false;
   const seen = adminApi({
     "GET /app/admin/lists": () => json([CITIES]),
     "POST /app/admin/imports": () => json(SHEET, 201),
     "POST /app/admin/imports/imp-1/values": () => json([]),
     "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
     "POST /app/admin/imports/imp-1/run": () => json(++runs === 1 ? progress(1, false) : progress(2, true)),
-    "POST /app/admin/imports/imp-1/undo": () => json({ count: 1 }),
+    "GET /app/admin/imports": () => json([{ ...PAST[0], id: "imp-1", file_name: "sites.xlsx", status: undone ? "undone" : "done" }]),
+    "POST /app/admin/imports/imp-1/undo": () => ((undone = true), json({ count: 1 })),
   });
   renderAt("/app/admin/import");
   const user = userEvent.setup();
@@ -1570,7 +1572,8 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
   expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
   await toStatuses(user);
-  await user.click(screen.getByRole("button", { name: "Dry run" }));
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run, run on arrival
   expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
   expect(screen.getByText("1 in a stage · 0 completed · 0 closed")).toBeDefined(); // issue 346
   expect(screen.getByText("The status 'On hold' isn't mapped to a stage")).toBeDefined();
@@ -1581,10 +1584,41 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   await user.click(screen.getByRole("button", { name: "Import 1 rows" }));
   expect(await screen.findByText("1 imported, 0 skipped, 1 failed of 2.")).toBeDefined();
   expect(runs).toBe(2);
-  await user.click(screen.getByRole("button", { name: "Undo this import" }));
-  expect(await screen.findByText("Undone: 1 removed.")).toBeDefined();
+  const past = await screen.findByRole("table", { name: "Past imports" }); // #357: afterwards, the past imports
+  await user.click(within(past).getByRole("button", { name: "Undo sites.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Undo import" }));
+  expect(await within(past).findByText("Undone")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Start over" }));
   expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();
+});
+
+test("PR 379 review: while the first batch is on its way the steps stay put, so its progress and Undo show", { timeout: 20_000 }, async () => {
+  let release = (): void => undefined;
+  const first = new Promise<Response>((resolve) => (release = () => resolve(json(progress(2, true)))));
+  adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
+    "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
+    "POST /app/admin/imports/imp-1/run": () => first,
+    "GET /app/admin/imports": () => json([]),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
+  expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
+  await toStatuses(user);
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run
+  expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Import 1 rows" }));
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /Dry run/ })); // the step: nothing happens
+  expect(screen.queryByText("1 to import, 0 imported before, 1 refused.")).toBeNull();
+  release();
+  expect(await screen.findByText("1 imported, 0 skipped, 1 failed of 2.")).toBeDefined();
 });
 
 test("issue 346: the dry run counts the rows to import by where they land", async () => {
@@ -1630,30 +1664,34 @@ test("issue 346: Import lists past imports with Undo; a refusal shows the API's 
   expect(seen.filter((r) => r.method === "POST").map((r) => new URL(r.url).pathname)).toEqual(["/app/admin/imports/imp-8/undo", "/app/admin/imports/imp-9/undo"]);
 });
 
-test("S3-59: a status's picks become where the case is", async () => {
-  const { statusOf } = await import("./Import");
-  expect(statusOf([])).toBeNull();
-  expect(statusOf(["legal", "finance"])).toEqual({ outcome: "open", stages: ["legal", "finance"] });
-  expect(statusOf(["legal", "completed"])).toEqual({ outcome: "completed", stages: [] });
-  expect(statusOf(["closed:legal"])).toEqual({ outcome: "closed", stages: ["legal"] });
+test("#357: a status's one choice becomes where the case is; several stages only those that run at once", async () => {
+  const { whereOf, statusFor, canJoin } = await import("./Import");
+  expect(statusFor("open:legal")).toEqual({ outcome: "open", stages: ["legal"] });
+  expect(statusFor("completed")).toEqual({ outcome: "completed", stages: [] });
+  expect(statusFor("closed:lease")).toEqual({ outcome: "closed", stages: ["lease"] });
+  expect(statusFor("several", { outcome: "open", stages: ["legal"] })).toEqual({ outcome: "open", stages: ["legal"] });
+  expect(statusFor("several", { outcome: "completed", stages: [] })).toEqual({ outcome: "open", stages: [] });
+  expect([whereOf(undefined), whereOf({ outcome: "open", stages: ["legal", "finance"] }), whereOf({ outcome: "closed", stages: ["lease"] })]).toEqual([null, "several", "closed:lease"]);
+  const stages = [
+    { key: "bd", name: "BD", parallel: [] },
+    { key: "legal", name: "Legal", parallel: ["finance"] },
+    { key: "finance", name: "Finance", parallel: ["legal"] },
+  ];
+  expect(canJoin(stages, []).map((s) => s.key)).toEqual(["bd", "legal", "finance"]);
+  expect(canJoin(stages, ["legal"]).map((s) => s.key)).toEqual(["legal", "finance"]);
+  expect(canJoin(stages, ["bd"]).map((s) => s.key)).toEqual(["bd"]);
 });
 
-test("a status row: the box just ticked wins; Completed and Closed stand alone, stages combine", async () => {
-  const { nextPicks } = await import("./Import");
-  expect(nextPicks(["closed:legal"], ["closed:legal", "closed:bd_qualification"])).toEqual(["closed:bd_qualification"]);
-  expect(nextPicks(["closed:legal"], ["closed:legal", "legal"])).toEqual(["legal"]);
-  expect(nextPicks(["legal"], ["legal", "completed"])).toEqual(["completed"]);
-  expect(nextPicks(["completed"], ["completed", "legal"])).toEqual(["legal"]);
-  expect(nextPicks(["legal"], ["legal", "bd_qualification"])).toEqual(["legal", "bd_qualification"]); // parallel work
-  expect(nextPicks(["legal", "bd_qualification"], ["legal"])).toEqual(["legal"]); // unticking
-});
+const TEN = Array.from({ length: 10 }, (_, n) => ({ key: `s${n}`, name: n === 9 ? "Lease" : `Stage ${n}`, parallel: [] as string[] }));
 
-test("S3-59: ticking another box in a status row moves the tick there", async () => {
+test("#357: each status is one Select, not a box per stage; Closed in Lease shows as closed before the import", async () => {
   const seen = adminApi({
     "GET /app/admin/lists": () => json([CITIES]),
-    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports": () =>
+      json({ ...SHEET, stages: TEN, values: { Status: ["Lease"] }, counts: { Status: { Lease: 1 } }, mapping: { ...SHEET.mapping, statuses: {} } }, 201),
     "POST /app/admin/imports/imp-1/values": () => json([]),
-    "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
+    "POST /app/admin/imports/imp-1/dry-run": () =>
+      json({ ...DRY, rows: [{ row: 2, ref: "S-01", action: "import", outcome: "closed", stages: ["s9"], errors: [] }], ready: 1, refused: 0, warnings: [] }),
   });
   renderAt("/app/admin/import");
   const user = userEvent.setup();
@@ -1662,20 +1700,49 @@ test("S3-59: ticking another box in a status row moves the tick there", async ()
   await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
   await screen.findByText("sites.xlsx: 2 rows.");
   await toStatuses(user);
-  const launched = within(await screen.findByRole("group", { name: "Launched" }));
-  const box = (name: string) => launched.getByRole("checkbox", { name }) as HTMLInputElement;
-  expect(box("Completed").checked).toBe(true);
-  await user.click(box("Closed in Legal"));
-  expect([box("Completed").checked, box("Closed in Legal").checked]).toEqual([false, true]);
-  await user.click(box("Closed in BD qualification"));
-  expect([box("Closed in Legal").checked, box("Closed in BD qualification").checked]).toEqual([false, true]);
-  await user.click(screen.getByRole("button", { name: "Dry run" }));
-  expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
-  const [, , mapping] = (await bodies(seen, "POST")) as [unknown, unknown, { statuses: Record<string, unknown> }];
-  expect(mapping.statuses.Launched).toEqual({ outcome: "closed", stages: ["bd_qualification"] });
+  const statuses = within(await screen.findByRole("table", { name: "Statuses" }));
+  expect(statuses.queryAllByRole("checkbox")).toEqual([]);
+  expect(statuses.getAllByRole("combobox")).toHaveLength(1);
+  const lease = statuses.getByRole("combobox", { name: "Lease is" });
+  await user.click(lease);
+  const list = document.getElementById(lease.getAttribute("aria-controls") ?? "") as HTMLElement;
+  expect(within(list).getAllByRole("option", { hidden: true })).toHaveLength(21 + 1); // one list, not 21 boxes
+  await user.click(within(list).getByRole("option", { name: "Closed in Lease", hidden: true }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("0 in a stage · 0 completed · 1 closed")).toBeDefined();
+  const dry = (await bodies(seen, "POST")).at(-1) as { statuses: Record<string, unknown> };
+  expect(dry.statuses.Lease).toEqual({ outcome: "closed", stages: ["s9"] });
 });
 
-/** From the columns step to the statuses step of the Import wizard (#356): Next, values, Next. */
+test("#357: the dry run lists the problems by kind with a download of the sheet marked", async () => {
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
+    "POST /app/admin/imports/imp-1/dry-run": () =>
+      json({ ...DRY, refused: 30, problems: [{ kind: "required_missing", message: "No Site name", count: 30, rows: Array.from({ length: 20 }, (_, n) => n + 2) }] }),
+    "GET /app/admin/imports/imp-1/problems.xlsx": () => new Response(new Blob(["x"]), { status: 200, headers: { "Content-Type": "application/octet-stream" } }),
+  });
+  URL.createObjectURL = vi.fn(() => "blob:x");
+  URL.revokeObjectURL = vi.fn();
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
+  await screen.findByText("sites.xlsx: 2 rows.");
+  await toStatuses(user);
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  const problems = within(await screen.findByRole("table", { name: "Problems" }));
+  expect(problems.getByText("No Site name")).toBeDefined();
+  expect(problems.getByText("30")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Download with problems" }));
+  await vi.waitFor(() => expect(seen.some((r) => new URL(r.url).pathname.endsWith("/problems.xlsx"))).toBe(true));
+});
+
+/** From the columns step to the statuses step of the Import wizard (#356, #357): Next, values, Next. */
 async function toStatuses(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Next" }));
   await screen.findByText(/nothing to match|Values of/);
@@ -1741,8 +1808,9 @@ test("#356: a value that isn't an option shows matched to its likely option, and
   expect(await screen.findByRole("table", { name: "Columns" })).toBeDefined(); // Back keeps the columns
   await user.click(screen.getByRole("button", { name: "Next" }));
   await screen.findByRole("table", { name: "Values of City" });
-  await user.click(screen.getByRole("button", { name: "Next" }));
-  await user.click(await screen.findByRole("button", { name: "Dry run" }));
+  await user.click(screen.getByRole("button", { name: "Next" })); // Statuses
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run
   await screen.findByText("1 to import, 0 imported before, 1 refused.");
   const dry = (await bodies(seen, "POST")).at(-1) as { values: Record<string, Record<string, string | null>> };
   expect(dry.values).toEqual({ city: { Bangalore: "bengaluru", Mumbai: "mumbai" } }); // an exact label match too

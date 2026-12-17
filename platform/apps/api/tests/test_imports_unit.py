@@ -524,6 +524,35 @@ def test_the_problems_sheet_marks_the_refused_rows() -> None:
     ]
 
 
+def test_the_upload_says_which_stages_run_together_and_counts_each_value() -> None:
+    """#357: "In several stages" offers only stages that can run at once (Legal and Finance in
+    Matrix Retail); each status shows its rows."""
+    release = ui_release(workflow=matrix_retail())
+    rows = [site(1, "Legal"), site(2, "Legal"), site(3, "Launched")]
+    batch = imports.Batch(
+        id=uuid.uuid4(),
+        kind="cases",
+        target="store_launch",
+        file_name="sites.xlsx",
+        headers=HEADERS,
+        rows=rows,
+        mapping=None,
+        status="ready",
+        total=3,
+        position=0,
+        imported=0,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_at=datetime.now(UTC),
+    )
+    out = imports._out(batch, release, MAPPING)
+    parallel = {s.key: s.parallel for s in out.stages}
+    assert parallel["legal"] == ["finance"] and parallel["finance"] == ["legal"]
+    assert parallel["bd_qualification"] == []
+    assert out.counts["Status"] == {"Legal": 2, "Launched": 1}
+
+
 def test_a_saved_choice_no_longer_an_option_refuses_the_row() -> None:
     """Review of #355: a mapping saved before a release removed the option isn't taken as is."""
     chosen = MAPPING.model_copy(update={"values": {"city": {"Bangalore": "chennai"}}})
@@ -621,3 +650,29 @@ def test_downloads_are_safe_for_any_name_and_cell() -> None:
     sheet = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
     assert {c.data_type for c in sheet[2]} <= {"s", "n"}
     assert {c.data_type for c in sheet[1]} == {"s"}
+
+
+def test_an_open_status_in_stages_that_dont_run_together_is_refused() -> None:
+    """Review of #357: the server checks what the page's "several stages" pick does. BD LOI runs
+    before Legal, so a case can't be in both; Legal and Finance run at once."""
+    mapping = MAPPING.model_copy(
+        update={
+            "statuses": {**MAPPING.statuses, "Legal": imports.StatusMap(stages=["bd_loi", "legal"])}
+        }
+    )
+    with pytest.raises(imports.UnprocessableContent, match="don't run at the same time"):
+        imports.plan_cases(
+            matrix_retail(), "store_launch", mapping, HEADERS, [site(1, "Legal")], set()
+        )
+    ok = MAPPING.model_copy(
+        update={
+            "statuses": {
+                **MAPPING.statuses,
+                "Legal": imports.StatusMap(stages=["legal", "finance"]),
+            }
+        }
+    )
+    (row,) = imports.plan_cases(
+        matrix_retail(), "store_launch", ok, HEADERS, [site(1, "Legal")], set()
+    )
+    assert row.plan.action == "import"

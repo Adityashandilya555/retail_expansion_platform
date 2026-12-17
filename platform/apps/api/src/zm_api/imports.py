@@ -92,6 +92,9 @@ class ImportField(BaseModel):
 class ImportStage(BaseModel):
     key: str
     name: str
+    parallel: list[str] = []
+    """The stages that can run at the same time as this one: neither waits for the other
+    (#357's "In several stages")."""
 
 
 class StatusMap(BaseModel):
@@ -163,6 +166,8 @@ class ImportOut(BaseModel):
     """The first rows as text, for the mapping step."""
     values: dict[str, list[str]]
     """Each column's distinct values (up to 50), for mapping statuses."""
+    counts: dict[str, dict[str, int]] = {}
+    """Each column's rows per distinct value (those in `values`), e.g. a status's (#357)."""
     fields: list[ImportField]
     stages: list[ImportStage]
     mapping: ImportMapping
@@ -410,7 +415,10 @@ def _value(
     return sheets.convert("number" if kind == "percent" else kind, cell)
 
 
-def _mapping_errors(mapping: ImportMapping, headers: list[str], stages: list[str]) -> list[str]:
+def _mapping_errors(
+    mapping: ImportMapping, headers: list[str], flow: list[Mapping[str, Any]]
+) -> list[str]:
+    stages = [s["key"] for s in flow]
     errors = [f"No column {h!r} in the sheet" for h in mapping.columns if h not in headers]
     if mapping.id_column is None:
         errors.append("Pick the column with each site's ID")
@@ -425,6 +433,10 @@ def _mapping_errors(mapping: ImportMapping, headers: list[str], stages: list[str
             errors.append(f"Status {value!r}: no stage {', '.join(unknown)} in this flow")
         elif m.outcome == "open" and not m.stages:
             errors.append(f"Status {value!r}: pick the stage(s) it is in")
+        elif m.outcome == "open" and any(b in _after(flow, a) for a in m.stages for b in m.stages):
+            # a case can only be in stages that run at the same time: one after another, the
+            # engine would start the later one now and again when the earlier one ends
+            errors.append(f"Status {value!r}: {', '.join(m.stages)} don't run at the same time")
         elif m.outcome == "closed" and len(m.stages) != 1:
             errors.append(f"Status {value!r}: pick the one stage it was closed in")
     for k, d in mapping.dates.items():
@@ -454,7 +466,7 @@ def plan_cases(
     `required`: the fields a row can't come in without (`start_required`)."""
     stages = flow_stages(workflow, flow_key)
     keys = [s["key"] for s in stages]
-    if errors := _mapping_errors(mapping, headers, keys):
+    if errors := _mapping_errors(mapping, headers, stages):
         raise UnprocessableContent(errors[0])
     defs = workflow.get("fields", {})
     seen: dict[str, int] = {}
@@ -1295,23 +1307,42 @@ routes = APIRouter(
 
 
 def _out(batch: Batch, release: ReleaseRow, mapping: ImportMapping) -> ImportOut:
-    stages = (
-        [
-            ImportStage(key=s["key"], name=s["name"])
-            for s in flow_stages(release.workflow, str(batch.target))
-        ]
-        if batch.kind == "cases"
-        else []
-    )
+    flow = flow_stages(release.workflow, str(batch.target)) if batch.kind == "cases" else []
+    later = {s["key"]: _after(flow, s["key"]) for s in flow}
+    stages = [
+        ImportStage(
+            key=s["key"],
+            name=s["name"],
+            parallel=[
+                t["key"]
+                for t in flow
+                if t is not s
+                and t["key"] not in later[s["key"]]
+                and s["key"] not in later[t["key"]]
+            ],
+        )
+        for s in flow
+    ]
+    # every status is listed, so each can be mapped; other columns show the first 50
+    values = {
+        h: sheets.distinct(batch.rows, h, sheets.MAX_ROWS if h == mapping.status_column else 50)
+        for h in batch.headers
+    }
     return ImportOut(
         **{k: getattr(batch, k) for k in ImportSummary.model_fields},
         headers=batch.headers,
         sample=[{h: sheets.as_text(r.get(h)) for h in batch.headers} for r in batch.rows[:5]],
-        values={h: sheets.distinct(batch.rows, h) for h in batch.headers},
+        values=values,
+        counts={h: _counts(batch.rows, h, set(v)) for h, v in values.items()},
         fields=_targets(release, batch.kind, batch.target),
         stages=stages,
         mapping=mapping,
     )
+
+
+def _counts(rows: list[dict[str, Any]], header: str, shown: set[str]) -> dict[str, int]:
+    found = Counter(sheets.as_text(r[header]) for r in rows if r.get(header) is not None)
+    return {v: n for v, n in found.items() if v in shown}
 
 
 def _suggested(

@@ -4840,6 +4840,17 @@
       },
       "ImportOut": {
         "properties": {
+          "counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -5000,6 +5011,14 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "parallel": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Parallel",
+            "type": "array"
           }
         },
         "required": [
