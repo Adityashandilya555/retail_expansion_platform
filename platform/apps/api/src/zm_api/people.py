@@ -42,7 +42,14 @@ from zm_api.context import (
     client_router,
     owner_router,
 )
-from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.registry import Client, get_client
 from zm_api.users import sync_user
 from zm_schema import approvals as policy
@@ -369,8 +376,11 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
     answer is built before the commit, so a new link is never committed without being returned.
 
     While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
-    the client's test password, mirrored into Operaton at once, and gets no invite or link."""
-    if ctx.client.stage != "live":
+    the client's test password, mirrored into Operaton at once, and gets no invite or link.
+    While it is being released no one is added (409)."""
+    if ctx.client.stage == "releasing":  # the purge may have passed app.users already
+        raise Conflict("The client is being released: add people once it is live")
+    if ctx.client.stage == "rehearsal":
         return await _rehearsal_user(ctx, body)
     raw = token_bytes.token_urlsafe(32)
     token = f"{ctx.client.slug}.{raw}"
@@ -489,6 +499,8 @@ async def get_rehearsal_password(
     if row is None:
         raise NotFound("No such client")
     response.headers["Cache-Control"] = "no-store"
+    if row.stage == "live":  # released: the rehearsal is over
+        return RehearsalPasswordOut(password=None)
     box = secrets.unseal(row.secrets) if row.secrets else {}
     return RehearsalPasswordOut(password=box.get(TEST_PASSWORD))
 
@@ -520,13 +532,21 @@ async def new_rehearsal_password(
             {"s": secrets.seal({**sealed, TEST_PASSWORD: password}), "id": client_id},
         )
         row = await get_client(conn, "id", client_id)
-    request.app.state.resolver.forget(row.slug)  # the next invite reads the new one
+    # Only this instance's cache: another API replica hashes new people with the old password
+    # until its resolver entry expires (60 s). shortcut: fine for a rehearsal, purge it in #363.
+    request.app.state.resolver.forget(row.slug)
     ctx = await request.app.state.resolver.context(row)
-    async with ctx.db.begin() as conn:
-        await conn.execute(
-            text("update app.users set password_hash = :p where rehearsal"),
-            {"p": hash_password(password)},
-        )
+    try:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("update app.users set password_hash = :p where rehearsal"),
+                {"p": hash_password(password)},
+            )
+    except Exception as e:
+        raise ServiceUnavailable(
+            "The new password is saved, but the test users still have the old one."
+            " Press New password again."
+        ) from e
     response.headers["Cache-Control"] = "no-store"
     return RehearsalPasswordOut(password=password)
 
