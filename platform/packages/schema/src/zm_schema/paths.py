@@ -5,8 +5,10 @@ says which of them one run took, from what the sandbox engine reports (the activ
 passed, each step's outcome, the case's status). Ids:
 
 - `flow:<flow>:normal`: a case that completes;
-- `decision:<key>:<n>` (or `:otherwise`): a decision's branch;
-- `lane:<key>:<n>`: a parallel block's lane;
+- `decision:<scope>:<key>:<n>` (or `:otherwise`): a decision's branch;
+- `lane:<scope>:<key>:<n>`: a parallel block's lane. A block's key is unique only within its
+  stage, so `<scope>` names the stage: `<flow>:<stage>`, or `subflows.<key>:<stage>` for a
+  sub-flow's stage (listed once, however many flows use it; no flow key has a dot);
 - `wait:<id>`: a wait step's timer fired (a date or duration wait, or an event wait's timeout);
 - `event:<id>`: an event wait step received its event (#391);
 - `watch:<key>`: a watch fired, a stage's or a flow's (#391);
@@ -145,18 +147,25 @@ def _start(doc: Doc, flow: Mapping[str, Any]) -> dict[str, Any]:
     return dict.fromkeys(i for i in ids if i is not None)
 
 
-def _stages(doc: Doc, flow: Mapping[str, Any]) -> Iterator[tuple[str, Mapping[str, Any]]]:
-    """Each stage of the flow with its JSON path; a sub-flow use's stages under `subflows`."""
+def _stages(doc: Doc, flow: Mapping[str, Any]) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
+    """Each stage of the flow with its JSON path and the scope of its blocks' paths
+    (`<flow>:<stage>`); a sub-flow use's stages under `subflows`, scoped
+    `subflows.<key>:<stage>`."""
     fi = flow.get("_index", 0)
     for si, entry in enumerate(_list(flow.get("stages"))):
         entry = _dict(entry)
         if "use" not in entry:
-            yield join("flows", fi, "stages", si), entry
+            yield join("flows", fi, "stages", si), f"{flow.get('key')}:{_key(entry, si)}", entry
             continue
         use = _str(entry.get("use"))
         sub = _dict(_dict(doc.get("subflows")).get(use)) if use else {}
         for ssi, st in enumerate(_list(sub.get("stages"))):
-            yield join(f"subflows.{use}.stages", ssi), _dict(st)
+            st = _dict(st)
+            yield join(f"subflows.{use}.stages", ssi), f"subflows.{use}:{_key(st, ssi)}", st
+
+
+def _key(stage: Mapping[str, Any], index: int) -> str:
+    return _str(stage.get("key")) or str(index)
 
 
 def paths(doc: Doc) -> list[PathDef]:
@@ -185,8 +194,8 @@ def paths(doc: Doc) -> list[PathDef]:
         ]
         tables: list[str] = []
         events = _event_fields(doc)
-        for where, stage in _stages(doc, {**flow, "_index": fi}):
-            found += _items(key, f"{where}.tasks", stage.get("tasks"), auto, script, events)
+        for where, scope, stage in _stages(doc, {**flow, "_index": fi}):
+            found += _items(key, scope, f"{where}.tasks", stage.get("tasks"), auto, script, events)
             tables += _rules_used(stage.get("tasks"))
             for wi, w in enumerate(_list(stage.get("watch"))):
                 found += _watch(key, join(where, "watch", wi), _dict(w), script)
@@ -462,6 +471,7 @@ def _hits(cell: Mapping[str, Any], v: Any) -> bool:
 
 def _items(
     flow: str,
+    scope: str,
     where: str,
     items: Any,
     auto: dict[str, Any],
@@ -481,7 +491,7 @@ def _items(
                 label = _str(branch.get("label")) or str(bi)
                 out.append(
                     PathDef(
-                        f"decision:{key}:{bi}",
+                        f"decision:{scope}:{key}:{bi}",
                         flow,
                         join(at, "branches", bi),
                         f"Set the values so that branch '{label}' holds: {branch.get('when')}.",
@@ -489,13 +499,13 @@ def _items(
                         lambda r, inside=inside: bool(inside & set(r.activities)),
                     )
                 )
-                out += _items(flow, join(at, "branches", bi, "steps"), branch.get("steps"),
+                out += _items(flow, scope, join(at, "branches", bi, "steps"), branch.get("steps"),
                               auto, script, events)  # fmt: skip
             if _list(it.get("otherwise")):
                 inside = _ids(it.get("otherwise"))
                 out.append(
                     PathDef(
-                        f"decision:{key}:otherwise",
+                        f"decision:{scope}:{key}:otherwise",
                         flow,
                         join(at, "otherwise"),
                         "Set the values so that no branch holds.",
@@ -504,14 +514,14 @@ def _items(
                     )
                 )
                 out += _items(
-                    flow, join(at, "otherwise"), it.get("otherwise"), auto, script, events
+                    flow, scope, join(at, "otherwise"), it.get("otherwise"), auto, script, events
                 )
         elif "lanes" in it and key:  # a parallel block
             for li, lane in enumerate(_list(it.get("lanes"))):
                 inside = _ids(lane)
                 out.append(
                     PathDef(
-                        f"lane:{key}:{li}",
+                        f"lane:{scope}:{key}:{li}",
                         flow,
                         join(at, "lanes", li),
                         "Run the case through the block.",
@@ -519,9 +529,9 @@ def _items(
                         lambda r, inside=inside: bool(inside & set(r.activities)),
                     )
                 )
-                out += _items(flow, join(at, "lanes", li), lane, auto, script, events)
+                out += _items(flow, scope, join(at, "lanes", li), lane, auto, script, events)
         elif "for_each" in it:
-            out += _items(flow, join(at, "steps"), it.get("steps"), auto, script, events)
+            out += _items(flow, scope, join(at, "steps"), it.get("steps"), auto, script, events)
         elif "wait" in it and sid:
             out += _wait(flow, at, sid, _dict(it.get("wait")), script, events)
         elif "integration" in it and sid:
