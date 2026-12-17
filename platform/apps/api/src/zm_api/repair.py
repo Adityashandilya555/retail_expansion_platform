@@ -5,7 +5,11 @@ process instance modification (`POST /process-instance/{id}/modification`) and r
 (`POST /process-definition/{id}/restart`), on the release the case runs. Neither skips listeners
 or IO mappings. The stages are `call_<stage>` call activities of the main process:
 
-- **move** cancels the running stages (all, or `branches`) and starts the target stage. Only for
+- **move** cancels the running stages (`branches`, or by default every one before or after the
+  target) and starts the target stage. A stage apart from the target (beside it, waiting for a
+  step, #409, or one a start rule may start early, #394) keeps running by default: nothing would
+  start it again, and the case's end would wait for it for ever. Cancelled by name, it starts
+  again at its entry (#410). Only for
   #367's "Reopen the stage" (`restart_running`), to a stage running now it modifies that stage's
   own process instead: back to its start, its open steps cancelled, in one request (a lone cancel
   would end the stage and the case goes on), and its call activity never restarted (that would
@@ -56,7 +60,8 @@ class RepairIn(BaseModel):
     stage: str
     """The stage to move to, skip or reopen at."""
     branches: list[str] | None = None
-    """move: cancel only these running stages; none: every running one."""
+    """move: cancel only these running stages; none: every running one before or after the
+    target (one beside it keeps running)."""
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     """Shown in the case's activity."""
 
@@ -200,6 +205,43 @@ def _joins(
     return out
 
 
+def _entry(stages: list[Mapping[str, Any]], early: set[str], key: str) -> str:
+    """Where a stage's branch starts: a stage waiting for a step (#409) or one a start rule may
+    start early (#394) waits at a gate of its own from the case's start; any other at its call."""
+    stage = next(s for s in stages if s["key"] == key)
+    if any(not isinstance(a, str) for a in stage.get("after", [])):
+        return f"after_{key}"
+    return f"early_{key}" if key in early else f"call_{key}"
+
+
+def _apart(stages: list[Mapping[str, Any]], early: set[str], stage: str) -> set[str]:
+    """The stages the case won't reach again once it runs from `stage`: neither before it nor
+    after it as compiled. A stage gated on a step (#409) or one a start rule may start early
+    (#394) starts from the case's start, so no stage leads to it."""
+    preds = {
+        s["key"]: (
+            set()
+            if s["key"] in early or any(not isinstance(a, str) for a in s.get("after", []))
+            else set(s.get("after", []))
+        )
+        for s in stages
+    }
+
+    def reach(k: str, step: Any) -> set[str]:
+        found: set[str] = set()
+        todo = [k]
+        while todo:
+            for n in step(todo.pop()):
+                if n not in found:
+                    found.add(n)
+                    todo.append(n)
+        return found
+
+    before = reach(stage, lambda k: preds.get(k, ()))
+    after = reach(stage, lambda k: [j for j, p in preds.items() if k in p])
+    return set(preds) - before - after - {stage}
+
+
 def _milestone_notes(stages: list[Mapping[str, Any]], stage: str, started: set[str]) -> list[str]:
     """#410: a milestone's mark (#409) is never unset, so moving back to its stage, or before it,
     doesn't stop a stage that waited for it and has started (`started`: running on, or done)."""
@@ -292,16 +334,32 @@ async def plan(
             )
         if on == {stage}:
             raise Conflict("That stage is the only one running: nothing would change")
-        cut = [r for r in running if branches is None or r[1] in branches]
+        # a stage apart from the target would be cut for good, stranding the end join: by
+        # default it keeps running, and cancelled by name it starts again at its entry (#410)
+        early = {
+            r["opens"]["stage"]
+            for r in flow.get("start_rules", [])
+            if "stage" in r.get("opens", {})
+        }
+        apart = _apart(stages, early, stage)
+        cut = [r for r in running if (r[1] not in apart if branches is None else r[1] in branches)]
         if stage in on and stage not in {k for _, k in cut}:
             raise Conflict("That stage is running and isn't among the ones to cancel")
-        starts = [stage]
-        instructions = [_start(stage), *[_cancel(i, waiting) for i, _ in cut]]  # start first: above
+        again = [k for k in dict.fromkeys(k for _, k in cut) if k in apart]
+        starts = [stage, *again]
+        instructions = [  # start first: above
+            _start(stage),
+            *[
+                {"type": "startBeforeActivity", "activityId": _entry(stages, early, k)}
+                for k in again
+            ],
+            *[_cancel(i, waiting) for i, _ in cut],
+        ]
     cut_stages = {k for _, k in cut}
     notes: list[str] = []
     if action == "move":  # a skip continues through the join itself, as the stage finishing does
         done = await _done(ctx, case)
-        instructions += _joins(stages, {stage}, on - cut_stages, done)
+        instructions += _joins(stages, set(starts), on - cut_stages, done)
         # issue 247: each finished run of a stage leaves its own compensation subscription
         again = next((s for s in stages if s["key"] == stage and s.get("cleanup")), None)
         if again is not None and stage in done:
@@ -309,6 +367,8 @@ async def plan(
                 f"{again['name']} finished before: its cleanup will run twice if the case closes"
             )
         notes += _milestone_notes(stages, stage, (on - cut_stages) | done)
+        names = {s["key"]: s.get("name", s["key"]) for s in stages}
+        notes += [f"{names[k]} starts again from its beginning" for k in starts[1:]]
     by_stage: dict[str, list[Json]] = {}
     for t in open_tasks:
         found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
@@ -372,6 +432,10 @@ async def _plan_restart(
         if (found_in.get("via") or found_in.get("key")) == stage:  # as `plan` reads them
             mine.append(t)
     notes = ["The other running stages keep running"] if on - {stage} else []
+    # issue 410: as a move back to a milestone's stage says it
+    stages = _entries(workflow, case.flow)
+    if any(not isinstance(a, str) for s in stages for a in s.get("after", [])):
+        notes += _milestone_notes(stages, stage, (on - {stage}) | await _done(ctx, case))
     return Plan(
         "move",
         stage,

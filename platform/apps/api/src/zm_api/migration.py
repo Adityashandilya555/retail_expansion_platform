@@ -265,10 +265,21 @@ async def passed(
             )
             if not done or any(not a.get("endTime") for a in mine):
                 continue
+            # each approval of its chain that ran: its last answer (the one its gateway read)
+            chain = sorted({str(a["activityId"]) for a in mine} - {ref.step})
+            names = [f"{x}_outcome" for x in chain]
             if ref.outcome is not None:
-                chose = await operaton.history_variables([run["id"]], [f"{ref.step}_outcome"])
-                if not any(v.get("value") == ref.outcome for v in chose):
-                    continue
+                names.append(f"{ref.step}_outcome")
+            said = {}
+            if names:
+                said = {
+                    v.get("name"): v.get("value")
+                    for v in await operaton.history_variables([run["id"]], names)
+                }
+            if any(said.get(f"{x}_outcome") != "approve" for x in chain):
+                continue  # rejected (or the case's chain ended otherwise): as #409's marker
+            if ref.outcome is not None and said.get(f"{ref.step}_outcome") != ref.outcome:
+                continue
             out[milestone_flag(ref)] = "true"
             break
     return out

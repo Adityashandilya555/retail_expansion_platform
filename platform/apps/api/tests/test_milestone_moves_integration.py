@@ -35,9 +35,10 @@ LEVELS = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
 ME = {"initiator": True}
 
 
-def draft(milestone: bool) -> dict[str, Any]:
+def draft(milestone: bool, design: bool = True) -> dict[str, Any]:
     """BD, then Legal (Sign LOI: signed or hold, then Register) and Design beside it; Fit-out
-    after Design and Legal (v1), or Design and Legal's Sign LOI signed (v2)."""
+    after Design and Legal (v1), or Design and Legal's Sign LOI signed (v2); without `design`,
+    after Legal's Sign LOI alone."""
     legal: Any = (
         {"stage": "legal", "step": "sign_loi", "outcome": "signed"} if milestone else "legal"
     )
@@ -71,7 +72,7 @@ def draft(milestone: bool) -> dict[str, Any]:
                 {"key": "design", "name": "Design", "department": "bd", "after": ["bd"],
                  "tasks": [{"id": "design_task", "name": "Design", "performer": ME}]},
                 {"key": "fitout", "name": "Fit-out", "department": "legal",
-                 "after": ["design", legal],
+                 "after": ["design", legal] if design else [legal],
                  "tasks": [{"id": "build", "name": "Build", "performer": LEGAL1}]},
             ],
         }],
@@ -94,11 +95,21 @@ def rest() -> Iterator[httpx.Client]:
 @pytest.fixture
 def world(rest: httpx.Client) -> Iterator[SimpleNamespace]:
     """v1 and v2 of one slug deployed; both gone afterwards (cascade)."""
+    yield from releases(rest, draft(False), draft(True))
+
+
+@pytest.fixture
+def lone(rest: httpx.Client) -> Iterator[SimpleNamespace]:
+    """As `world`, v2's Fit-out waiting for Legal's Sign LOI alone."""
+    yield from releases(rest, draft(False), draft(True, design=False))
+
+
+def releases(rest: httpx.Client, *drafts: dict[str, Any]) -> Iterator[SimpleNamespace]:
     slug = f"t{uuid.uuid4().hex[:6]}"
     made: list[str] = []
     rows = []
-    for n, milestone in ((1, False), (2, True)):
-        model = migrate(draft(milestone))
+    for n, doc in enumerate(drafts, 1):
+        model = migrate(doc)
         release = compile(model, slug)
         files = {k: (k, x, "application/xml") for k, x in release.bpmn.items()}
         data = {"deployment-name": f"ms-move-v{n}", "deployment-source": "zm-api-test"}
@@ -240,3 +251,16 @@ def test_a_case_past_the_join_is_left_as_it_is(world: SimpleNamespace) -> None:
     move(world, key)
     assert open_gates(world, key, main) == []
     assert open_keys(world.rest, key) == ["build"]
+
+
+def test_a_case_whose_milestone_passed_before_the_move_starts_the_gated_stage_at_once(
+    lone: SimpleNamespace,
+) -> None:
+    """Audit of issue 410: Sign LOI was signed before the move and Fit-out waits for nothing
+    else, so its gate passes as the move opens it, beside the rest of Legal and Design."""
+    key, main = start(lone, ("sign_loi", {"sign_loi_outcome": "signed"}))
+    eventually(lambda: open_keys(lone.rest, key), lambda k: "register" in k)
+    move(lone, key)
+    assert open_gates(lone, key, main) == ["fitout"]
+    found = eventually(lambda: open_keys(lone.rest, key), lambda k: "build" in k)
+    assert found == ["build", "design_task", "register"]

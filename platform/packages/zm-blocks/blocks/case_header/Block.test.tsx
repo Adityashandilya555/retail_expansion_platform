@@ -408,3 +408,21 @@ test("issue 394: no start rules, or a held case: no Start menu", async () => {
   expect(await screen.findByText("On hold")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
 });
+
+test("issue 394: an open case whose start-rule list is empty shows no Start menu", async () => {
+  let asked = 0;
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ start_rules: true }),
+      "GET /app/cases/MX-0001/start-rules": () => {
+        asked += 1;
+        return [];
+      },
+    },
+  });
+  expect(await screen.findByText("MX-0001")).toBeDefined();
+  await vi.waitFor(() => expect(asked).toBe(1)); // the list was read, and it is empty
+  await new Promise((r) => setTimeout(r, 0));
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+});
