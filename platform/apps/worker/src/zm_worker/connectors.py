@@ -432,8 +432,9 @@ async def stand_in(step: Step) -> tuple[dict[str, Any], str]:
         f = defs.get(field)
         if f is not None and f["type"] == "user":  # a rule may read it: a rehearsal person
             out[field] = [str(member)] if f.get("multiple") else str(member)
+        # shortcut: a table or checklist output stays empty; give it a sample once a rule reads one
         elif f is not None and (value := preview_mock.value(f, made, rng)) is not None:
-            out[field] = value  # shortcut: a table or checklist stays empty; sample it once a rule reads one
+            out[field] = value
     return out, said
 
 
