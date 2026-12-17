@@ -833,6 +833,22 @@
       "title": "Cell",
       "type": "object"
     },
+    "Checks": {
+      "additionalProperties": false,
+      "description": "The client's settings for the build checks (#388): advice the agent and Publish give,\ntuned to the client's own policy. Data, never compiled.",
+      "properties": {
+        "condition_matrix": {
+          "$ref": "#/$defs/MatrixCheck",
+          "default": {
+            "min_conditions": 4,
+            "min_fields": 2,
+            "enabled": true
+          }
+        }
+      },
+      "title": "Checks",
+      "type": "object"
+    },
     "CountCondition": {
       "additionalProperties": false,
       "description": "How many rows a line_items field has (0 until it is filled): `{count, op, value}`.",
@@ -2825,6 +2841,33 @@
         "manager_of"
       ],
       "title": "ManagerApprover",
+      "type": "object"
+    },
+    "MatrixCheck": {
+      "additionalProperties": false,
+      "description": "When a group of conditions counts as a matrix a rule table should hold (#388).",
+      "properties": {
+        "min_conditions": {
+          "default": 4,
+          "description": "A decision's branches, a task's routes or a chain's conditional steps: at least this many.",
+          "maximum": 50,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "min_fields": {
+          "default": 2,
+          "description": "Read over at least this many fields.",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "False: the client wants no `condition_matrix` advice at all.",
+          "type": "boolean"
+        }
+      },
+      "title": "MatrixCheck",
       "type": "object"
     },
     "NavItem": {
@@ -5425,6 +5468,17 @@
         "items": []
       },
       "description": "What the agent asked the owner and the answers (#352): data, never compiled."
+    },
+    "checks": {
+      "$ref": "#/$defs/Checks",
+      "default": {
+        "condition_matrix": {
+          "enabled": true,
+          "min_conditions": 4,
+          "min_fields": 2
+        }
+      },
+      "description": "The build checks' settings (#388): data, never compiled."
     }
   },
   "required": [

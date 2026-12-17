@@ -12,6 +12,7 @@ import pytest
 
 from zm_schema import WorkflowV1, coverage
 from zm_schema.coverage import Gap
+from zm_schema.models import Checks
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
 
@@ -388,3 +389,168 @@ def test_the_first_case_page_of_a_flow_is_the_one_judged() -> None:
     pages[at]["regions"] = {}
     pages.append(full)
     assert [g.path for g in coverage(doc) if g.rule == "flow_case_page"] == [f"apps.pages[{at}]"]
+
+
+# --- #388: condition_matrix --------------------------------------------------------------------
+
+MATRIX_FIELDS = {
+    "region": {"type": "select", "label": "Region", "options": [
+        {"id": r, "label": r.title()} for r in ("north", "south", "west")]},
+    "category": {"type": "select", "label": "Category", "options": [
+        {"id": c, "label": c.title()} for c in ("fitout", "it")]},
+    "amount": {"type": "currency", "label": "Amount"},
+    "urgent": {"type": "yes_no", "label": "Urgent"},
+    "total": {"type": "line_items", "label": "Lines"},
+    "site": {"type": "text", "label": "Site"},
+}  # fmt: skip
+CELLS = [
+    {
+        "all": [
+            {"field": "region", "op": "eq", "value": r},
+            {"field": "amount", "op": op, "value": v},
+        ]
+    }  # fmt: skip
+    for r in ("north", "south", "west")
+    for op, v in (("lte", 1000000), ("gt", 1000000))
+]
+"""6 conditions over region and amount: a matrix."""
+
+
+def task(tid: str, **more: Any) -> dict[str, Any]:
+    return {"id": tid, "name": tid, "performer": {"department": "admin", "level": 1}, **more}
+
+
+def decision(whens: list[Any], **more: Any) -> dict[str, Any]:
+    branches = [
+        {"label": f"b{i}", "when": w, "steps": [task(f"t{i}")]} for i, w in enumerate(whens)
+    ]
+    return {"key": "approver", "name": "Approver", "branches": branches, **more}
+
+
+def with_items(full: dict[str, Any], *items: Any) -> dict[str, Any]:
+    doc = copy.deepcopy(full)
+    doc["fields"].update(copy.deepcopy(MATRIX_FIELDS))
+    doc["flows"][0]["stages"][0]["tasks"] = [task("raise"), *items]
+    return doc
+
+
+def test_a_decision_over_two_fields_with_six_branches_is_a_matrix(full: dict[str, Any]) -> None:
+    [gap] = gaps(with_items(full, decision(CELLS)), "condition_matrix")
+    assert gap.severity == "warning" and gap.tool == "set_rule_table" and gap.phase == 4
+    assert gap.path == "flows[0].stages[0].tasks[1]"
+    assert "decision 'approver' has 6 branches over 'region', 'amount'" in gap.message
+    assert "set_rule_table" in gap.message
+
+
+def test_routes_and_an_approval_chain_are_matrices_too(full: dict[str, Any]) -> None:
+    routes = [{"when": w, "to": "raise", "label": f"r{i}"} for i, w in enumerate(CELLS)]
+    chain = [{"approver": {"department": "admin", "level": 1}, "when": w} for w in CELLS[:4]]
+    doc = with_items(full, task("route_me", route=routes), task("ok", approval={"chain": chain}))
+    found = {g.path: g.message for g in gaps(doc, "condition_matrix")}
+    assert set(found) == {
+        "flows[0].stages[0].tasks[1].route",
+        "flows[0].stages[0].tasks[2].approval.chain",
+    }
+    assert "{rule, output}" in found["flows[0].stages[0].tasks[2].approval.chain"]
+
+
+def test_a_nested_decision_and_a_shared_subflow_warn_once_at_their_path(
+    full: dict[str, Any],
+) -> None:
+    lanes = {"key": "both", "lanes": [[decision(CELLS)], [task("other")]]}
+    doc = with_items(full, lanes)
+    assert [g.path for g in gaps(doc, "condition_matrix")] == [
+        "flows[0].stages[0].tasks[1].lanes[0][0]"
+    ]
+    doc = with_items(full)
+    doc["subflows"] = {
+        "approve": {
+            "stages": [
+                {"key": "check", "name": "Check", "department": "admin", "tasks": [decision(CELLS)]}
+            ]
+        }
+    }
+    second = copy.deepcopy(doc["flows"][0]) | {"key": "second"}
+    doc["flows"].append(second)
+    for flow in doc["flows"]:
+        flow["stages"].append({"use": "approve"})
+    assert [g.path for g in gaps(doc, "condition_matrix")] == [
+        "subflows.approve.stages[0].tasks[0]"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "whens, more",
+    [
+        (CELLS[:3], {}),  # 3 branches
+        ([{"field": "amount", "op": "gt", "value": n} for n in range(6)], {}),  # 1 field
+        (CELLS, {"mode": "all"}),  # every branch that holds runs: not one lookup
+    ],
+)
+def test_too_few_rows_one_field_or_mode_all_is_no_matrix(
+    full: dict[str, Any], whens: list[Any], more: dict[str, Any]
+) -> None:
+    assert gaps(with_items(full, decision(whens, **more)), "condition_matrix") == []
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        {"sum": "total", "op": "gt", "value": 5},
+        {"field": "amount", "op": "gt", "value": {"field": "region"}},
+        {"not": {"field": "region", "op": "eq", "value": "north"}},
+        {"rule": "approver", "output": "level", "is": 2},
+    ],
+)
+def test_a_leaf_that_cant_be_a_cell_is_no_matrix(full: dict[str, Any], leaf: Any) -> None:
+    whens = [*CELLS[:5], {"all": [{"field": "urgent", "op": "is_true"}, leaf]}]
+    assert gaps(with_items(full, decision(whens)), "condition_matrix") == []
+
+
+def test_a_value_a_table_cell_refuses_is_no_matrix(full: dict[str, Any]) -> None:
+    """A text value with a double quote is a valid condition but not a valid cell: moving these
+    branches into a table would only give the owner a table that's refused."""
+    whens = [
+        {"all": [{"field": "site", "op": "eq", "value": f'Mall "{i}"'},
+                 {"field": "amount", "op": "gt", "value": i}]}
+        for i in range(6)
+    ]  # fmt: skip
+    assert gaps(with_items(full, decision(whens)), "condition_matrix") == []
+    plain = [{"all": [{"field": "site", "op": "eq", "value": f"Mall {i}"},
+                      {"field": "amount", "op": "gt", "value": i}]} for i in range(6)]  # fmt: skip
+    assert len(gaps(with_items(full, decision(plain)), "condition_matrix")) == 1
+
+
+def test_a_yes_no_and_an_any_can_be_cells(full: dict[str, Any]) -> None:
+    whens = [*CELLS[:5], {"any": [{"field": "urgent", "op": "is_true"},
+                                  {"field": "category", "op": "in", "value": ["it"]}]}]  # fmt: skip
+    assert len(gaps(with_items(full, decision(whens)), "condition_matrix")) == 1
+
+
+def test_branches_on_a_rule_tables_output_are_no_matrix(full: dict[str, Any]) -> None:
+    whens = [{"rule": "approver", "output": "who", "is": w} for w in "abcdef"]
+    doc = with_items(full, {"id": "look", "name": "Look", "rule": "approver"}, decision(whens))
+    assert gaps(doc, "condition_matrix") == []
+
+
+@pytest.mark.parametrize("key", ["blank", "qsr", "matrix-retail"])
+def test_no_template_has_a_matrix(key: str) -> None:
+    assert gaps(template(key), "condition_matrix") == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "warns"),
+    [
+        ({"min_conditions": 7}, False),
+        ({"min_conditions": 6, "min_fields": 3}, False),
+        ({"min_conditions": 6, "min_fields": 2}, True),
+        ({"enabled": False}, False),
+    ],
+)
+def test_a_client_sets_its_own_matrix_thresholds(
+    full: dict[str, Any], setting: dict[str, Any], warns: bool
+) -> None:
+    doc = with_items(full, decision(CELLS))
+    doc["checks"] = {"condition_matrix": setting}
+    Checks.model_validate(doc["checks"])  # the setting itself is valid
+    assert bool(gaps(doc, "condition_matrix")) is warns
