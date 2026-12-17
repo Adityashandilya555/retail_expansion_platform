@@ -57,7 +57,9 @@ async def add_state_and_district(owner: UUID, request: UUID) -> None:
         await resolver.aclose()
 
 
-def test_the_demo_runs_and_can_be_reset_and_run_again(world: World, demo: ModuleType) -> None:
+def test_the_demo_runs_and_can_be_reset_and_run_again(
+    world: World, demo: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
     http = world.http
     cast = [
         {"email": world.pilot.email(r), "password": world.pilot.passwords[r]}
@@ -86,7 +88,9 @@ def test_the_demo_runs_and_can_be_reset_and_run_again(world: World, demo: Module
             "Authorization": f"Bearer {ok('POST', '/auth/invite/accept', {}, body)['access_token']}"
         }
 
-    site, first = demo.seed(http, PILOT.code, cast)
+    site, first, started = demo.seed(http, PILOT.code, cast)
+    assert started
+    assert demo.seed(http, PILOT.code, cast) == (site, first, False)  # run again: no second site
 
     admin_mail, priya_mail = demo.INVITED
     path = f"/owner/clients/{client}/client-admin"
@@ -126,7 +130,8 @@ def test_the_demo_runs_and_can_be_reset_and_run_again(world: World, demo: Module
     assert platform_sql("select 1 from platform.change_requests where id = %s", request) == []
     assert vault_sql(PILOT, "select 1 from app.cases where code = %s", site) == [(1,)]
     assert demo.main(["--client", PILOT.code, *args, "--yes"]) == 0  # nothing left to remove
+    assert "unchanged" in capsys.readouterr().out
 
     third = publish()
-    again, version = demo.seed(http, PILOT.code, cast)
-    assert (version, again != site) == (third, True)
+    again, version, started = demo.seed(http, PILOT.code, cast)
+    assert (version, again != site, started) == (third, True, True)
