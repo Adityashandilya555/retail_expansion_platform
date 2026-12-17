@@ -1,13 +1,15 @@
 """The browser e2e suite's people (#57): one user per role it drives, in each local client.
 
     uv run python scripts/e2e_users.py
+    uv run python scripts/e2e_users.py stage qsr rehearsal|live
 
 scripts/e2e.sh runs it after both clients are registered and published. The users are the
 suite's own (`<client>.<role>@e2e.test`), so nobody else's sign-in changes: they are created when
 missing, their levels set, and each gets a fresh random password every run, written with the
 workspace codes to e2e/.auth/users.json (gitignored, mode 600), where the specs read them. So
 does the suite's platform owner (`owner@e2e.test`), who opens the owner console's agent dock and
-preview in the design pass (#59). Needs
+preview in the design pass (#59). `stage` puts a local client in rehearsal for
+rehearsal.spec.ts (#360) and back to live after it: the local clients are registered live. Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, as the API does.
 """
 
@@ -161,14 +163,33 @@ def refusal(env: dict[str, str] | os._Environ[str]) -> str | None:
     return None
 
 
+async def set_stage(client: str, stage: str) -> None:
+    """The client's stage, as the owner console reads it. Back to live keeps its rehearsal members
+    (the next run's cast reuses them) and whatever sample sites weren't undone."""
+    slug_var, default, _ = CLIENTS[client]
+    registry = PlatformRegistry()
+    try:
+        async with registry.engine().begin() as conn:
+            await conn.execute(
+                text("update platform.clients set stage = :s where slug = :slug"),
+                {"s": stage, "slug": os.environ.get(slug_var) or default},
+            )
+    finally:
+        await registry.aclose()
+
+
 def main(argv: list[str]) -> int:
-    if argv:
+    staging = len(argv) == 3 and argv[0] == "stage" and argv[1] in CLIENTS
+    if argv and not (staging and argv[2] in ("rehearsal", "live")):
         print(__doc__, file=sys.stderr)
         return 2
     why = refusal(os.environ)
     if why:
         print(f"e2e_users: {why}", file=sys.stderr)
         return 1
+    if staging:
+        asyncio.run(set_stage(argv[1], argv[2]))
+        return 0
     write(asyncio.run(seed()))
     return 0
 

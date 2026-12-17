@@ -41,6 +41,8 @@ export default defineConfig({
     { name: "look", testMatch: "look.spec.ts" },
     // the client admin's Import wizard (#356, #357), light and dark: last, as it adds sites
     { name: "import", testMatch: "import.spec.ts" },
+    // sample sites in a rehearsal (#360): last, as it puts qsr-local in rehearsal while it runs
+    { name: "rehearsal", testMatch: "rehearsal.spec.ts" },
   ],
   webServer: [
     {
