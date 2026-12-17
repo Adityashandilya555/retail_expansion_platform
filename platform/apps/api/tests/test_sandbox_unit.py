@@ -630,8 +630,11 @@ def test_a_step_is_one_move_and_has_defaults() -> None:
         {"broadcast": "b"},
         {"stage": "s", "auto": True},
         {"broadcast": "b", "stage": "s", "values": {"a": 1}},
+        {"control": "hold", "auto": True},  # issue 405
+        {"control": "withdraw", "values": {"a": 1}},
+        {"control": "pause"},
     ):
-        with pytest.raises(ValueError, match="exactly one|belong|go together"):
+        with pytest.raises(ValueError, match="exactly one|belong|go together|literal_error|Input"):
             sandbox.ScriptStep(**bad)
     assert sandbox.ScriptStep(event="e", values={"a": 1}).values == {"a": 1}
     assert sandbox.ScriptStep(broadcast="b", stage="s").stage == "s"
@@ -1141,3 +1144,22 @@ def test_a_deployment_delete_the_engine_refuses_once_is_tried_again(
 
     asyncio.run(sandbox._delete(Engine(), "dep-1"))
     assert calls == ["dep-1"] * tries
+
+
+def controlled(**controls: Any) -> dict[str, Any]:
+    """Issue 405: the eventful draft, Legal pausing two days instead of waiting for the vendor,
+    with the flow's `controls` (hold and withdraw by the initiator by default)."""
+    draft = eventful()
+    draft["events"] = []
+    legal = draft["flows"][0]["stages"][1]
+    legal["tasks"][0] = {"id": "pause", "name": "Pause", "wait": {"after": "P2D"}}
+    who = [{"initiator": True}]
+    draft["flows"][0]["controls"] = controls or {"hold": {"who": who}, "withdraw": {"who": who}}
+    return draft
+
+
+def test_the_tool_schema_lists_control_with_its_three_moves() -> None:
+    schema = sandbox.ScriptStep.model_json_schema()
+    assert "control" in schema["required"]
+    found = schema["properties"]["control"]["anyOf"][0]
+    assert found["enum"] == ["hold", "resume", "withdraw"]

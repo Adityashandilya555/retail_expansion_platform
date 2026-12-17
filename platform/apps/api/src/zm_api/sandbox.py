@@ -19,14 +19,14 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zm_api import hooks, settings, tasks
+from zm_api import case_controls, hooks, settings, tasks
 from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
-from zm_compiler import Release, event_message
+from zm_compiler import Release, event_message, withdraw_message
 from zm_compiler.compile import connector_error, connector_topic
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
@@ -179,6 +179,8 @@ class ScriptStep(BaseModel):
     """A broadcast's key, sent to the case in `stage` (issue 391)."""
     stage: str | None = None
     """The stage a `broadcast` goes to; null with another move."""
+    control: Literal["hold", "resume", "withdraw"] | None = None
+    """Hold, resume or withdraw the case, as its people would (issue 405)."""
 
     @model_validator(mode="after")
     def _one_move(self) -> "ScriptStep":
@@ -190,13 +192,14 @@ class ScriptStep(BaseModel):
                 ("advance", self.advance),
                 ("event", self.event),
                 ("broadcast", self.broadcast),
+                ("control", self.control),
             )
             if on
         ]
         if len(moves) != 1:
             raise ValueError(
-                "a step is exactly one of `task`, `auto`, `advance`, `event` or `broadcast`"
-                + (f" (got {' and '.join(moves)})" if moves else "")
+                "a step is exactly one of `task`, `auto`, `advance`, `event`, `broadcast` or"
+                " `control`" + (f" (got {' and '.join(moves)})" if moves else "")
             )
         if self.task is None and self.outcome is not None:
             raise ValueError("`outcome` belongs to a `task` step")
@@ -223,6 +226,9 @@ class Traced(BaseModel):
     groups: list[str]
     assignee: str | None
     outcome: str | None
+
+
+HELD_WHY = "the case is on hold"
 
 
 class Refused(BaseModel):
@@ -276,9 +282,16 @@ def _first_outcome(workflow: Mapping[str, Any], task_def_key: str) -> str | None
 
 class _Case:
     def __init__(
-        self, engine: OperatonClient, workflow: Mapping[str, Any], release: Release, key: str
+        self,
+        engine: OperatonClient,
+        workflow: Mapping[str, Any],
+        release: Release,
+        key: str,
+        main_id: str = "",
+        flow_key: str = "",
     ) -> None:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
+        self.main_id, self.flow_key = main_id, flow_key
         self.done: list[Traced] = []
         self.timers: list[str] = []
         self.offset = timedelta()
@@ -306,7 +319,12 @@ class _Case:
                 j
                 for d in definitions
                 for j in await self.engine.jobs(
-                    {"processDefinitionId": d, "messages": "true", "executable": "true"}
+                    {
+                        "processDefinitionId": d,
+                        "messages": "true",
+                        "executable": "true",
+                        "active": "true",  # a held case's continuations wait (issue 405)
+                    }
                 )
             ]
             if not found:
@@ -382,6 +400,37 @@ class _Case:
             task["id"], SOURCE, connector_error(it["connector"]), "Refused in the simulation"
         )
 
+    async def control(
+        self, kind: str, flow: Mapping[str, Any], definitions: Sequence[str]
+    ) -> str | None:
+        """Hold, resume or withdraw the case with production's engine steps (issue 405): why the
+        engine didn't, or None. A control the flow doesn't offer is the script's mistake."""
+        offered = "hold" if kind == "resume" else kind
+        if case_controls.control_of(self.workflow, self.flow_key, offered) is None:  # type: ignore[arg-type]
+            raise BadRequest(f"Flow '{flow['key']}' has no `{offered}` control")
+        found = await self.engine.find_instances({"businessKey": self.key})
+        instances = sorted(found, key=lambda i: i["id"] != self.main_id)
+        if not any(i["id"] == self.main_id for i in instances):
+            return "the case has already ended"
+        held = bool(instances[0].get("suspended"))
+        if kind == "hold":
+            if held:
+                return "the case is already on hold"
+            await case_controls.suspend_case(self.engine, self.key, self.main_id, instances)
+            return None
+        if kind == "resume":
+            if not held:
+                return "the case isn't on hold"
+            await case_controls.activate_case(self.engine, self.main_id, instances)
+            await self.advance(timedelta(), definitions)  # the time that passed meanwhile
+            return None
+        await case_controls.set_suspended(self.engine, instances, False)
+        message = withdraw_message(self.release.process_keys[self.flow_key])
+        values = case_controls.withdraw_values("Simulated", INITIATOR)
+        if await self.engine.correlate(message, self.main_id, values):
+            return None
+        return "nothing took the withdraw"
+
     async def send_event(self, event: str, values: Mapping[str, Any]) -> str | None:
         """Event `event` with `values`, as `hooks.deliver` sends it: why the engine didn't take
         it, or None. One the flow has no wait for is the script's mistake."""
@@ -429,7 +478,14 @@ class _Case:
         )
         for d in definitions:
             for job in await self.engine.jobs(
-                {"processDefinitionId": d, "timers": "true", "dueDates": f"lt_{due}"}
+                {
+                    "processDefinitionId": d,
+                    "timers": "true",
+                    "dueDates": f"lt_{due}",
+                    # `execute` runs a suspended job too: a held case's timers wait, as in
+                    # production (issue 405)
+                    "active": "true",
+                }
             ):
                 await self.engine.execute_job(job["id"])
                 self.timers.append(job.get("activityId") or job["id"])
@@ -469,7 +525,7 @@ async def simulate(
         refused: list[Refused] = []
         try:
             instance = await engine.start(main["id"], business_key=key, values=values)
-            case = _Case(engine, workflow, release, key)
+            case = _Case(engine, workflow, release, key, instance["id"], flow_key)
             await case.settle(definitions)
             moves = 0
             for n, step in enumerate(script.steps, 1):  # noqa: B007
@@ -479,10 +535,16 @@ async def simulate(
                 elif step.auto:
                     while moves < MAX_STEPS and (open_now := await case.open_tasks()):
                         case.check_budget()
+                        if open_now[0].get("suspended"):
+                            refused.append(Refused(step=n, why=HELD_WHY))
+                            break
                         await case.complete(open_now[0], {}, None)
                         moves += 1
                         await case.settle(definitions)
                     continue
+                elif step.control:
+                    if why := await case.control(step.control, flow, definitions):
+                        refused.append(Refused(step=n, why=why))
                 elif step.event:
                     if why := await case.send_event(step.event, step.values):
                         refused.append(Refused(step=n, why=why))
@@ -499,8 +561,11 @@ async def simulate(
                             f"'{step.task}' isn't open (step {n}); open: "
                             + (", ".join(open_ids) or "nothing")
                         )
-                    await case.complete(matching[0], step.values, step.outcome)
-                    moves += 1
+                    if matching[0].get("suspended"):  # as tasks.py refuses it
+                        refused.append(Refused(step=n, why=HELD_WHY))
+                    else:
+                        await case.complete(matching[0], step.values, step.outcome)
+                        moves += 1
                 await case.settle(definitions)
                 if moves >= MAX_STEPS:
                     break

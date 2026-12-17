@@ -318,3 +318,84 @@ def test_a_closing_case_cant_be_withdrawn_or_held(monkeypatch: pytest.MonkeyPatc
         with pytest.raises(Conflict, match="cleanup"):
             asyncio.run(case_controls.hold_case(ctx, CASE, None, None))
         assert ctx.operaton.calls == [] and ctx.db.writes == []
+
+
+# --- issue 405: the engine side, shared by production and the sandbox --------------------------
+
+
+class Suspending:
+    """An engine whose `suspend` fails on instance `fail_on`; a stage starts after the first
+    listing, so hold lists again."""
+
+    def __init__(self, fail_on: str | None = None) -> None:
+        self.fail_on, self.calls = fail_on, []  # type: ignore[var-annotated]
+        self.listed = 0
+
+    async def set_variables(self, instance_id, values):  # noqa: ANN001, ANN201
+        self.calls.append(("vars", instance_id, dict(values)))
+
+    async def suspend(self, instance_id, suspended):  # noqa: ANN001, ANN201
+        if instance_id == self.fail_on:
+            raise case_controls.ApiError("refused")
+        self.calls.append(("suspend", instance_id, suspended))
+
+    async def find_instances(self, query):  # noqa: ANN001, ANN201
+        self.listed += 1
+        late = {"id": "stage-2", "suspended": False}
+        return [{"id": "main", "suspended": True}, {"id": "stage-1", "suspended": True}] + (
+            [late] if self.listed == 1 else [{**late, "suspended": True}]
+        )
+
+
+def test_suspend_case_flags_and_suspends_every_instance_a_late_stage_too() -> None:
+    engine = Suspending()
+    instances = [{"id": "main", "suspended": False}, {"id": "stage-1", "suspended": False}]
+    asyncio.run(case_controls.suspend_case(engine, "T-1", "main", instances))  # type: ignore[arg-type]
+    assert engine.calls == [
+        ("vars", "main", {"case_on_hold": True}),
+        ("suspend", "main", True),
+        ("suspend", "stage-1", True),
+        ("suspend", "stage-2", True),
+    ]
+
+
+def test_suspend_case_puts_everything_back_when_one_instance_fails() -> None:
+    engine = Suspending(fail_on="stage-2")
+    instances = [{"id": "main", "suspended": False}, {"id": "stage-1", "suspended": False}]
+    with pytest.raises(case_controls.ApiError):
+        asyncio.run(case_controls.suspend_case(engine, "T-1", "main", instances))  # type: ignore[arg-type]
+    assert engine.calls[-3:] == [
+        ("suspend", "main", False),
+        ("suspend", "stage-1", False),
+        ("vars", "main", {"case_on_hold": False}),
+    ]
+
+
+def test_activate_case_clears_the_flag_first_and_sets_it_back_on_a_failure() -> None:
+    engine = Suspending(fail_on="stage-1")
+    instances = [{"id": "main", "suspended": True}, {"id": "stage-1", "suspended": True}]
+    with pytest.raises(case_controls.ApiError):
+        asyncio.run(case_controls.activate_case(engine, "main", instances))  # type: ignore[arg-type]
+    assert engine.calls == [
+        ("vars", "main", {"case_on_hold": False}),
+        ("suspend", "main", False),
+        ("suspend", "main", True),  # put back
+        ("vars", "main", {"case_on_hold": True}),
+    ]
+
+
+def test_hold_case_and_the_sandbox_both_hold_through_suspend_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import inspect
+
+    from zm_api import sandbox
+
+    assert "case_controls.suspend_case(" in inspect.getsource(sandbox._Case.control)
+    assert "suspend_case(" in inspect.getsource(case_controls.hold_case)
+    assert "activate_case(" in inspect.getsource(case_controls.resume_case)
+    assert case_controls.withdraw_values("r", "u") == {
+        "withdraw_reason": "r",
+        "withdrawn_by": "u",
+        "case_on_hold": False,
+    }

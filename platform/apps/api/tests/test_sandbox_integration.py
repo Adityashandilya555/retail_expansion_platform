@@ -458,3 +458,62 @@ def test_an_event_nothing_waits_for_yet_is_refused_and_the_run_goes_on() -> None
     ]
     assert [s.task for s in trace.steps] == ["bd_task"]  # the `auto` after it ran
     assert "event:signed" not in proved
+
+
+# --- issue 405: hold, resume and withdraw on the engine ---------------------------------------
+
+
+def test_a_held_case_refuses_its_task_until_resumed() -> None:
+    from .test_sandbox_unit import controlled
+
+    bd = {"task": "bd_task", "values": {}}
+    trace, _ = walk(controlled(), {"control": "hold"}, bd, {"control": "resume"}, bd)
+    assert [r.model_dump() for r in trace.refused] == [{"step": 2, "why": "the case is on hold"}]
+    assert [s.task for s in trace.steps] == ["bd_task"]  # the second one went through
+
+
+def test_a_held_case_refuses_auto_and_a_second_hold() -> None:
+    from .test_sandbox_unit import controlled
+
+    trace, _ = walk(controlled(), {"control": "hold"}, {"control": "hold"}, AUTO)
+    assert [r.why for r in trace.refused] == [
+        "the case is already on hold",
+        "the case is on hold",
+    ]
+    assert trace.steps == []
+    trace, _ = walk(controlled(), {"control": "resume"})
+    assert [r.why for r in trace.refused] == ["the case isn't on hold"]
+
+
+def test_a_held_timer_waits_and_fires_once_resumed() -> None:
+    from .test_sandbox_unit import controlled
+
+    bd = {"task": "bd_task", "values": {}}
+    held = walk(controlled(), bd, {"control": "hold"}, {"advance": "P3D"})[0]
+    assert held.timers == [] and "pause" not in held.ended
+    trace, proved = walk(
+        controlled(), bd, {"control": "hold"}, {"advance": "P3D"}, {"control": "resume"}, AUTO
+    )
+    assert len(trace.timers) == 1 and "pause" in trace.ended and "wait:pause" in proved
+    assert trace.case_status == "completed", trace
+
+
+@pytest.mark.parametrize("hold_first", [False, True])
+def test_a_withdrawn_case_ends_withdrawn_and_proves_its_path(hold_first: bool) -> None:
+    from .test_sandbox_unit import controlled
+
+    moves = [{"control": "hold"}] if hold_first else []
+    trace, proved = walk(controlled(), *moves, {"control": "withdraw"}, AUTO)
+    assert trace.refused == [] and trace.case_status == "withdrawn", trace
+    assert trace.open_tasks == [] and "withdraw:store_launch" in proved
+
+
+def test_a_control_the_flow_doesnt_offer_is_the_scripts_mistake() -> None:
+    from zm_api.errors import BadRequest
+
+    from .test_sandbox_unit import controlled
+
+    who = [{"initiator": True}]
+    with pytest.raises(BadRequest, match="no `hold` control"):
+        walk(controlled(withdraw={"who": who}), {"control": "hold"})
+    assert deployments_left() == []

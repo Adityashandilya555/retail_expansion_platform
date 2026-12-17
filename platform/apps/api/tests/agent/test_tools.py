@@ -4598,6 +4598,7 @@ def test_a_missing_path_comes_with_a_skeleton_that_run_clears_it(
             "event": None,
             "broadcast": None,
             "stage": None,
+            "control": None,
         }
     ]
     assert "flow:store_launch:normal" not in {

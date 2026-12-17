@@ -76,7 +76,8 @@ Model it this way:
 
 Prove it before you hand over (phase 7, Proof): `validate_draft`, then `check_publish` (the process engine itself,
 on a sandbox), then `simulate_case` for the normal case, each branch, each reject, each event (send it),
-each watch (submit the value that fires it) and each broadcast (send it while the case is in the stage), and `test_rule_table`
+each watch (submit the value that fires it), each broadcast (send it while the case is in the stage) and,
+for a flow with withdraw, withdraw a case once, and `test_rule_table`
 for each row of a rule table (`next_steps` gives a script per row not tested yet). Fix what
 your edits broke and report what was wrong before. If the sandbox isn't set up, say so and go on.
 End with one line per change and anything still open. In `edit` mode make the change asked for and
